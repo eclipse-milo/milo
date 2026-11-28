@@ -728,10 +728,21 @@ class SamplingGroupTest {
   }
 
   @Test
-  void theNextDelayKeepsAFixedRateUntilACycleIsOverdue() {
-    assertEquals(75, SamplingGroup.nextDelayMillis(100, 25));
-    assertEquals(1, SamplingGroup.nextDelayMillis(100, 100));
-    assertEquals(1, SamplingGroup.nextDelayMillis(100, 125));
+  void monotonicCycleTargetReAnchorsWhenUnsetOrFiredEarly() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+    long start = 1_000_000_000L;
+    long now = start + TimeUnit.MILLISECONDS.toNanos(2);
+
+    // No prior target anchors at start + interval.
+    long initial = SamplingGroup.nextCycleTargetNanos(false, 0L, interval, start, now, minDelay);
+    assertEquals(start + interval, initial);
+
+    // Firing more than half an interval early (e.g. deterministic test scheduler) re-anchors.
+    long farFutureTarget = start + TimeUnit.MILLISECONDS.toNanos(8);
+    long early =
+        SamplingGroup.nextCycleTargetNanos(true, farFutureTarget, interval, start, now, minDelay);
+    assertEquals(start + interval, early);
   }
 
   @Test
