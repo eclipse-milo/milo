@@ -1,9 +1,10 @@
 name: Generate Maven SBOM
 
 on:
-  workflow_run:
-    workflows: [Maven Release]
-    types: [completed]
+  # The SBOM upload service accepts OIDC tokens only from push, release, schedule, and
+  # workflow_dispatch events. It rejects workflow_run, so this cannot chain off Maven Release.
+  release:
+    types: [ published ]
   workflow_dispatch:
     inputs:
       version:
@@ -24,8 +25,6 @@ permissions:
 jobs:
   generate-sbom:
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || 
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
     permissions:
       contents: read
       id-token: write
@@ -34,7 +33,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.workflow_run.head_sha || github.event.inputs.version }}
+          # Empty on release events, which check out the release tag.
+          ref: ${{ inputs.version }}
 
       - name: Setup Java SDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
