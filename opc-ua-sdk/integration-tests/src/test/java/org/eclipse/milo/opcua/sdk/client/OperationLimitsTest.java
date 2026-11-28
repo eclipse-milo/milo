@@ -76,9 +76,13 @@ public class OperationLimitsTest extends AbstractClientServerTest {
 
   @Test
   void readThrowsWhenDisconnected() throws UaException {
-    client.disconnect();
+    try {
+      client.disconnect();
 
-    assertThrows(UaException.class, () -> client.readOperationLimits());
+      assertThrows(UaException.class, () -> client.readOperationLimits());
+    } finally {
+      client.connect();
+    }
   }
 
   @Test

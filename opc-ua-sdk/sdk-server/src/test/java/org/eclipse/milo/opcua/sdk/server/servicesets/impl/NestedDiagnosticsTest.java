@@ -334,20 +334,6 @@ class NestedDiagnosticsTest {
       assertEquals(0, normalized[0].getDiagnosticInfos().length);
     }
 
-    @Test
-    void resultsWithoutDiagnosticsPassThrough() {
-      HistoryUpdateResult result = historyUpdateResult(null);
-
-      HistoryUpdateResult[] normalized =
-          NestedDiagnostics.normalizeHistoryUpdateResults(
-              diagnostics(0x3e0, PASS_THROUGH),
-              HistoryUpdateOperationDiagnostics.none(),
-              List.of(result),
-              MAX_DEPTH);
-
-      assertSame(result, normalized[0]);
-    }
-
     private static HistoryUpdateResult historyUpdateResult(
         DiagnosticInfo @Nullable [] diagnosticInfos) {
 

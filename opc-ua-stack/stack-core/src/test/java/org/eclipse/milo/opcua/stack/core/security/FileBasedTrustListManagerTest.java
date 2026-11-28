@@ -18,24 +18,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyPair;
-import java.security.PrivateKey;
-import java.security.Security;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
-import java.util.Date;
 import java.util.List;
 import java.util.Set;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.cert.X509CRLHolder;
-import org.bouncycastle.cert.X509v2CRLBuilder;
-import org.bouncycastle.cert.jcajce.JcaX509CRLConverter;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
+import org.eclipse.milo.opcua.stack.core.util.CrlTestUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -43,8 +36,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class FileBasedTrustListManagerTest {
 
-  static {
-    Security.addProvider(new BouncyCastleProvider());
+  private static Material materialA;
+  private static Material materialB;
+  private static Material materialC;
+
+  @BeforeAll
+  static void generateMaterials() throws Exception {
+    materialA = material("MaterialA");
+    materialB = material("MaterialB");
+    materialC = material("MaterialC");
   }
 
   @TempDir Path directory;
@@ -57,8 +57,8 @@ class FileBasedTrustListManagerTest {
   @CsvSource({"trusted,remove", "trusted,replace", "issuer,remove", "issuer,replace"})
   void removingCertificateWithArbitraryFilenameDeletesItsFiles(String list, String operation)
       throws Exception {
-    Material removed = material("Removed");
-    Material retained = material("Retained");
+    Material removed = materialA;
+    Material retained = materialB;
     Path certs = Files.createDirectories(directory.resolve(list).resolve("certs"));
     Path imported = certs.resolve("operator-certificate.pem");
     Path duplicate = certs.resolve("another-name.cer");
@@ -100,9 +100,9 @@ class FileBasedTrustListManagerTest {
   @ParameterizedTest
   @ValueSource(strings = {"trusted", "issuer"})
   void removingCrlFromBundlePreservesOtherMembers(String list) throws Exception {
-    Material removed = material("Removed");
-    Material retained = material("Retained");
-    Material alsoRetained = material("AlsoRetained");
+    Material removed = materialA;
+    Material retained = materialB;
+    Material alsoRetained = materialC;
     Path crls = Files.createDirectories(directory.resolve(list).resolve("crl"));
     Path bundle = crls.resolve("operator-bundle.pem");
     Files.writeString(
@@ -150,8 +150,8 @@ class FileBasedTrustListManagerTest {
   @ParameterizedTest
   @ValueSource(strings = {"trusted", "issuer"})
   void hiddenFilesAreNotRead(String list) throws Exception {
-    Material visible = material("Visible");
-    Material hidden = material("Hidden");
+    Material visible = materialA;
+    Material hidden = materialB;
     Path certs = Files.createDirectories(directory.resolve(list).resolve("certs"));
     Path crls = Files.createDirectories(directory.resolve(list).resolve("crl"));
     Files.write(certs.resolve("visible.der"), visible.certificate().getEncoded());
@@ -184,25 +184,7 @@ class FileBasedTrustListManagerTest {
             .setApplicationUri("urn:eclipse:milo:test:" + name)
             .build();
 
-    return new Material(certificate, generateCrl(certificate, keyPair.getPrivate()));
-  }
-
-  private static X509CRL generateCrl(X509Certificate issuer, PrivateKey privateKey)
-      throws Exception {
-    X509v2CRLBuilder builder =
-        new X509v2CRLBuilder(
-            X500Name.getInstance(issuer.getSubjectX500Principal().getEncoded()), new Date());
-    builder.setNextUpdate(new Date(System.currentTimeMillis() + 60_000));
-
-    JcaContentSignerBuilder signerBuilder = new JcaContentSignerBuilder("SHA256WithRSAEncryption");
-    signerBuilder.setProvider("BC");
-
-    X509CRLHolder holder = builder.build(signerBuilder.build(privateKey));
-
-    JcaX509CRLConverter converter = new JcaX509CRLConverter();
-    converter.setProvider("BC");
-
-    return converter.getCRL(holder);
+    return new Material(certificate, CrlTestUtil.generateCrl(certificate, keyPair.getPrivate()));
   }
 
   private static String pem(String type, byte[] bytes) {

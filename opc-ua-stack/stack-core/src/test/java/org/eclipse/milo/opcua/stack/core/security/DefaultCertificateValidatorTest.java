@@ -73,6 +73,14 @@ class DefaultCertificateValidatorTest {
   private static PrivateKey caIntermediateKey;
   private static PrivateKey caRootKey;
 
+  private static KeyPair rsaKeyPair;
+  private static X509Certificate rsaCertificate;
+  private static X509Certificate rsaCertificateWithoutKeyUsage;
+  private static X509Certificate rsaCertificateMissingLegacyKeyUsageBits;
+  private static X509Certificate expiredSelfSigned;
+  private static X509Certificate notYetValidSelfSigned;
+  private static X509Certificate minimalEccCertificate;
+
   @BeforeAll
   static void generateCaSignedChain() throws Exception {
     TestCertificates certificates = TestCertificateGenerator.generateAll();
@@ -82,6 +90,28 @@ class DefaultCertificateValidatorTest {
     caSignedLeaf = certificates.getCertificate(ALIAS_LEAF_INTERMEDIATE_SIGNED);
     caIntermediateKey = certificates.getPrivateKey(ALIAS_CA_INTERMEDIATE);
     caRootKey = certificates.getPrivateKey(ALIAS_CA_ROOT);
+
+    rsaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    rsaCertificate =
+        new SelfSignedCertificateBuilder(rsaKeyPair)
+            .setCommonName("Eclipse Milo OPC UA Test")
+            .setOrganization("digitalpetri")
+            .setApplicationUri("urn:eclipse:milo:test")
+            .addDnsName("localhost")
+            .build();
+    rsaCertificateWithoutKeyUsage = buildSelfSignedRsaCertificate(new NoKeyUsageGenerator());
+    rsaCertificateMissingLegacyKeyUsageBits =
+        buildSelfSignedRsaCertificate(
+            new NonCriticalKeyUsageGenerator(
+                KeyUsage.digitalSignature | KeyUsage.keyEncipherment | KeyUsage.keyCertSign));
+    expiredSelfSigned = buildSelfSignedCertificate(rsaKeyPair, -2, -1);
+    notYetValidSelfSigned = buildSelfSignedCertificate(rsaKeyPair, 1, 2);
+    minimalEccCertificate =
+        SelfSignedCertificateBuilder.forEccApplicationCertificate(
+                SelfSignedCertificateGenerator.generateNistP256KeyPair())
+            .setApplicationUri("urn:eclipse:milo:test")
+            .addDnsName("localhost")
+            .build();
   }
 
   @Test
@@ -487,10 +517,7 @@ class DefaultCertificateValidatorTest {
   void defaultServerValidatorMasksValidityFailureDuringCaPathConstruction() throws Exception {
     Instant now = Instant.now();
     X509Certificate certificate =
-        new CaSignedCertificateBuilder(
-                SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
-                caIntermediate,
-                caIntermediateKey)
+        new CaSignedCertificateBuilder(rsaKeyPair, caIntermediate, caIntermediateKey)
             .setCommonName("Expired CA-issued leaf")
             .setValidity(
                 Date.from(now.minus(2, ChronoUnit.DAYS)), Date.from(now.minus(1, ChronoUnit.DAYS)))
@@ -574,7 +601,17 @@ class DefaultCertificateValidatorTest {
 
   private static X509Certificate createSelfSignedCertificate(int notBeforeDays, int notAfterDays)
       throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    if (notBeforeDays == -2 && notAfterDays == -1) {
+      return expiredSelfSigned;
+    }
+    if (notBeforeDays == 1 && notAfterDays == 2) {
+      return notYetValidSelfSigned;
+    }
+    return buildSelfSignedCertificate(rsaKeyPair, notBeforeDays, notAfterDays);
+  }
+
+  private static X509Certificate buildSelfSignedCertificate(
+      KeyPair keyPair, int notBeforeDays, int notAfterDays) throws Exception {
     var subject = new X500Name("CN=Validity test");
     Instant now = Instant.now();
     var builder =
@@ -592,41 +629,26 @@ class DefaultCertificateValidatorTest {
                 new JcaContentSignerBuilder("SHA256withRSA").build(keyPair.getPrivate())));
   }
 
-  private static X509Certificate createMinimalEccCertificate() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
-
-    return SelfSignedCertificateBuilder.forEccApplicationCertificate(keyPair)
-        .setApplicationUri("urn:eclipse:milo:test")
-        .addDnsName("localhost")
-        .build();
+  private static X509Certificate createMinimalEccCertificate() {
+    return minimalEccCertificate;
   }
 
   private static X509Certificate createRsaCertificate() {
-    TestCertificateFactory factory = new TestCertificateFactory();
-    KeyPair keyPair = factory.createRsaSha256KeyPair();
-
-    return factory.createRsaSha256CertificateChain(keyPair)[0];
+    return rsaCertificate;
   }
 
   private static X509Certificate createRsaCertificateWithoutKeyUsage() {
-    return buildSelfSignedRsaCertificate(new NoKeyUsageGenerator());
+    return rsaCertificateWithoutKeyUsage;
   }
 
   private static X509Certificate createRsaCertificateMissingLegacyKeyUsageBits() {
-    // digitalSignature + keyEncipherment + keyCertSign, omitting nonRepudiation and
-    // dataEncipherment, written as a non-critical KeyUsage extension so the failure is
-    // suppressible.
-    return buildSelfSignedRsaCertificate(
-        new NonCriticalKeyUsageGenerator(
-            KeyUsage.digitalSignature | KeyUsage.keyEncipherment | KeyUsage.keyCertSign));
+    return rsaCertificateMissingLegacyKeyUsageBits;
   }
 
   private static X509Certificate buildSelfSignedRsaCertificate(
       SelfSignedCertificateGenerator generator) {
     try {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-
-      return new SelfSignedCertificateBuilder(keyPair, generator)
+      return new SelfSignedCertificateBuilder(rsaKeyPair, generator)
           .setCommonName("Eclipse Milo OPC UA Test")
           .setOrganization("digitalpetri")
           .setApplicationUri("urn:eclipse:milo:test")

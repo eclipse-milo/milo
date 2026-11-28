@@ -103,6 +103,8 @@ import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfig;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -111,6 +113,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  * End-to-end integration tests for {@link OpcUaClient#changeIdentity(IdentityProvider)} and {@link
  * OpcUaClient#changeIdentityAsync(IdentityProvider)} against a real {@link OpcUaServer}.
  */
+@Execution(ExecutionMode.CONCURRENT)
 class ChangeIdentityIntegrationTest {
 
   private static final long TIMEOUT_SECONDS = 10L;
@@ -119,6 +122,22 @@ class ChangeIdentityIntegrationTest {
 
   private static final Map<CertificateKey, CertificateMaterial> CERTIFICATES =
       new LinkedHashMap<>();
+
+  private static final KeyPair UNTRUSTED_KEY_PAIR;
+  private static final X509Certificate UNTRUSTED_CERT;
+
+  static {
+    try {
+      UNTRUSTED_KEY_PAIR = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      UNTRUSTED_CERT =
+          new SelfSignedCertificateBuilder(UNTRUSTED_KEY_PAIR)
+              .setCommonName("UntrustedUser")
+              .setApplicationUri("urn:eclipse:milo:test:untrusted-user")
+              .build();
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
 
   @Nested
   class EndToEndLifecycle {
@@ -549,18 +568,12 @@ class ChangeIdentityIntegrationTest {
         rejectWithUserAccessDenied.set(false);
 
         // 2. Bad_IdentityTokenRejected / Bad_UserAccessDenied (untrusted X509 cert).
-        KeyPair untrustedKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-        X509Certificate untrustedCert =
-            new SelfSignedCertificateBuilder(untrustedKeyPair)
-                .setCommonName("UntrustedUser")
-                .setApplicationUri("urn:eclipse:milo:test:untrusted-user")
-                .build();
         UaException certRejected =
             assertThrows(
                 UaException.class,
                 () ->
                     client.changeIdentity(
-                        new X509IdentityProvider(untrustedCert, untrustedKeyPair.getPrivate())));
+                        new X509IdentityProvider(UNTRUSTED_CERT, UNTRUSTED_KEY_PAIR.getPrivate())));
         assertEquals(StatusCodes.Bad_IdentityTokenRejected, certRejected.getStatusCode().value());
 
         // 3. Bad_IdentityChangeNotSupported from server.

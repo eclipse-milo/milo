@@ -516,7 +516,7 @@ class FileBasedTrustListCloseTest {
       if (manager.getTrustedCertificates().isEmpty()) {
         return;
       }
-      Thread.onSpinWait();
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
     }
 
     throw new AssertionError("close() did not clear trusted certificates within 5 seconds");

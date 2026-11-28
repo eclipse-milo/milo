@@ -55,6 +55,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.SignedSoftwareCertific
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -69,6 +70,19 @@ class SessionEndpointValidationTest {
 
   private static final String EXPECTED_MISMATCH_MESSAGE =
       "endpoints returned during discovery do not match session endpoints";
+
+  private static KeyPair endpointKeyPair;
+  private static X509Certificate endpointCertificate;
+  private static KeyPair foreignKeyPair;
+  private static X509Certificate foreignCertificate;
+
+  @BeforeAll
+  static void generateCertificates() throws Exception {
+    endpointKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    endpointCertificate = eccCertificate("endpoint", endpointKeyPair);
+    foreignKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    foreignCertificate = eccCertificate("response", foreignKeyPair);
+  }
 
   @Test
   @DisplayName("Returns without validation when no discovery endpoints match the transport profile")
@@ -282,12 +296,26 @@ class SessionEndpointValidationTest {
     assertEquals(EXPECTED_MISMATCH_MESSAGE, ex.getMessage());
   }
 
-  // A caller-supplied discovery endpoint may omit its ApplicationDescription (server == null).
-  // OPC 10000-4 §5.7.2.1 comparison must treat this as a Bad_SecurityChecksFailed mismatch rather
-  // than throwing a NullPointerException.
-  @Test
-  void discoveryEndpointWithNullServerThrowsBadSecurityChecksFailed() {
-    EndpointDescription sessionEp =
+  // OPC 10000-4 §5.7.2.1 / §5.7.2.2: missing server ApplicationDescription on either or both
+  // endpoints must fail with Bad_SecurityChecksFailed rather than throwing NPE or matching null
+  // applicationUri / null server identity.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("nullServerCases")
+  void nullServerApplicationDescriptionThrowsBadSecurityChecksFailed(
+      String description, EndpointDescription discoveryEp, EndpointDescription sessionEp) {
+    SessionEndpointMismatchException ex =
+        assertThrows(
+            SessionEndpointMismatchException.class,
+            () ->
+                SessionFsmFactory.validateSessionEndpoints(
+                    TRANSPORT_OPC_TCP, List.of(discoveryEp), List.of(sessionEp)));
+
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, ex.getStatusCode().value());
+    assertEquals(EXPECTED_MISMATCH_MESSAGE, ex.getMessage());
+  }
+
+  static Stream<Arguments> nullServerCases() {
+    EndpointDescription validEp =
         endpoint(
             "urn:app",
             "opc.tcp://a:4840",
@@ -297,68 +325,18 @@ class SessionEndpointValidationTest {
             TRANSPORT_OPC_TCP,
             (short) 1);
 
-    EndpointDescription discoveryEp =
+    EndpointDescription nullServerEp =
         new EndpointDescription(
-            sessionEp.getEndpointUrl(),
+            validEp.getEndpointUrl(),
             null,
-            sessionEp.getServerCertificate(),
-            sessionEp.getSecurityMode(),
-            sessionEp.getSecurityPolicyUri(),
-            sessionEp.getUserIdentityTokens(),
-            sessionEp.getTransportProfileUri(),
-            sessionEp.getSecurityLevel());
+            validEp.getServerCertificate(),
+            validEp.getSecurityMode(),
+            validEp.getSecurityPolicyUri(),
+            validEp.getUserIdentityTokens(),
+            validEp.getTransportProfileUri(),
+            validEp.getSecurityLevel());
 
-    SessionEndpointMismatchException ex =
-        assertThrows(
-            SessionEndpointMismatchException.class,
-            () ->
-                SessionFsmFactory.validateSessionEndpoints(
-                    TRANSPORT_OPC_TCP, List.of(discoveryEp), List.of(sessionEp)));
-
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, ex.getStatusCode().value());
-    assertEquals(EXPECTED_MISMATCH_MESSAGE, ex.getMessage());
-  }
-
-  // Symmetric null-safety check when the session endpoint carries server == null.
-  @Test
-  void sessionEndpointWithNullServerThrowsBadSecurityChecksFailed() {
-    EndpointDescription discoveryEp =
-        endpoint(
-            "urn:app",
-            "opc.tcp://a:4840",
-            MessageSecurityMode.None,
-            SecurityPolicy.None.getUri(),
-            userTokens("anon"),
-            TRANSPORT_OPC_TCP,
-            (short) 1);
-
-    EndpointDescription sessionEp =
-        new EndpointDescription(
-            discoveryEp.getEndpointUrl(),
-            null,
-            discoveryEp.getServerCertificate(),
-            discoveryEp.getSecurityMode(),
-            discoveryEp.getSecurityPolicyUri(),
-            discoveryEp.getUserIdentityTokens(),
-            discoveryEp.getTransportProfileUri(),
-            discoveryEp.getSecurityLevel());
-
-    SessionEndpointMismatchException ex =
-        assertThrows(
-            SessionEndpointMismatchException.class,
-            () ->
-                SessionFsmFactory.validateSessionEndpoints(
-                    TRANSPORT_OPC_TCP, List.of(discoveryEp), List.of(sessionEp)));
-
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, ex.getStatusCode().value());
-    assertEquals(EXPECTED_MISMATCH_MESSAGE, ex.getMessage());
-  }
-
-  // OPC 10000-4 §5.7.2.2: a missing server ApplicationDescription (server == null) must never be
-  // treated as matching an ApplicationDescription whose applicationUri is null.
-  @Test
-  void nullServerDoesNotMatchApplicationDescriptionWithNullApplicationUri() {
-    EndpointDescription sessionEp =
+    EndpointDescription nullAppUriEp =
         endpoint(
             null,
             "opc.tcp://a:4840",
@@ -368,54 +346,11 @@ class SessionEndpointValidationTest {
             TRANSPORT_OPC_TCP,
             (short) 1);
 
-    EndpointDescription discoveryEp =
-        new EndpointDescription(
-            sessionEp.getEndpointUrl(),
-            null,
-            sessionEp.getServerCertificate(),
-            sessionEp.getSecurityMode(),
-            sessionEp.getSecurityPolicyUri(),
-            sessionEp.getUserIdentityTokens(),
-            sessionEp.getTransportProfileUri(),
-            sessionEp.getSecurityLevel());
-
-    SessionEndpointMismatchException ex =
-        assertThrows(
-            SessionEndpointMismatchException.class,
-            () ->
-                SessionFsmFactory.validateSessionEndpoints(
-                    TRANSPORT_OPC_TCP, List.of(discoveryEp), List.of(sessionEp)));
-
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, ex.getStatusCode().value());
-    assertEquals(EXPECTED_MISMATCH_MESSAGE, ex.getMessage());
-  }
-
-  // OPC 10000-4 §5.7.2.2: two endpoints both missing server ApplicationDescription must still fail
-  // validation rather than matching on missing server identity.
-  @Test
-  void bothEndpointsWithNullServerThrowsBadSecurityChecksFailed() {
-    EndpointDescription endpointWithoutServer =
-        new EndpointDescription(
-            "opc.tcp://a:4840",
-            null,
-            null,
-            MessageSecurityMode.None,
-            SecurityPolicy.None.getUri(),
-            userTokens("anon"),
-            TRANSPORT_OPC_TCP,
-            UByte.valueOf((short) 1));
-
-    SessionEndpointMismatchException ex =
-        assertThrows(
-            SessionEndpointMismatchException.class,
-            () ->
-                SessionFsmFactory.validateSessionEndpoints(
-                    TRANSPORT_OPC_TCP,
-                    List.of(endpointWithoutServer),
-                    List.of(endpointWithoutServer)));
-
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, ex.getStatusCode().value());
-    assertEquals(EXPECTED_MISMATCH_MESSAGE, ex.getMessage());
+    return Stream.of(
+        Arguments.of("discovery endpoint with null server", nullServerEp, validEp),
+        Arguments.of("session endpoint with null server", validEp, nullServerEp),
+        Arguments.of("null server does not match null applicationUri", nullServerEp, nullAppUriEp),
+        Arguments.of("both endpoints with null server", nullServerEp, nullServerEp));
   }
 
   // CreateSession only asks for enhanced key material when the chosen provider will use username
@@ -519,8 +454,6 @@ class SessionEndpointValidationTest {
   @Test
   void verifyCreateSessionEnhancedUserTokenKeyRejectsResponseCertificateMismatch()
       throws Exception {
-    X509Certificate endpointCertificate = eccCertificate("endpoint");
-    X509Certificate responseCertificate = eccCertificate("response");
     EndpointDescription endpoint =
         endpoint(
             "urn:app",
@@ -553,7 +486,7 @@ class SessionEndpointValidationTest {
                     new CertificateValidator.InsecureCertificateValidator(),
                     endpoint,
                     createSessionResponse(
-                        ByteString.of(responseCertificate.getEncoded()), additionalHeader),
+                        ByteString.of(foreignCertificate.getEncoded()), additionalHeader),
                     SecurityPolicy.ECC_nistP256_AesGcm));
 
     assertEquals(StatusCodes.Bad_SecurityChecksFailed, exception.getStatusCode().getValue());
@@ -569,8 +502,6 @@ class SessionEndpointValidationTest {
   @Test
   void verifyActivateSessionEnhancedUserTokenKeyAdoptsRotatedKey() throws Exception {
     SecurityPolicy tokenPolicy = SecurityPolicy.ECC_nistP256_AesGcm;
-    KeyPair endpointKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
-    X509Certificate endpointCertificate = eccCertificate("endpoint", endpointKeyPair);
 
     EndpointDescription endpoint =
         endpoint(
@@ -611,8 +542,6 @@ class SessionEndpointValidationTest {
   @Test
   void verifyActivateSessionEnhancedUserTokenKeyReturnsEmptyWhenNoKeyRotated() throws Exception {
     SecurityPolicy tokenPolicy = SecurityPolicy.ECC_nistP256_AesGcm;
-    X509Certificate endpointCertificate =
-        eccCertificate("endpoint", SelfSignedCertificateGenerator.generateNistP256KeyPair());
 
     EndpointDescription endpoint =
         endpoint(
@@ -642,9 +571,6 @@ class SessionEndpointValidationTest {
   @Test
   void verifyActivateSessionEnhancedUserTokenKeyRejectsForeignSigner() throws Exception {
     SecurityPolicy tokenPolicy = SecurityPolicy.ECC_nistP256_AesGcm;
-    X509Certificate endpointCertificate =
-        eccCertificate("endpoint", SelfSignedCertificateGenerator.generateNistP256KeyPair());
-    KeyPair foreignKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
 
     EndpointDescription endpoint =
         endpoint(
@@ -754,10 +680,6 @@ class SessionEndpointValidationTest {
         ByteString.of(new byte[32]),
         new StatusCode[0],
         new DiagnosticInfo[0]);
-  }
-
-  private static X509Certificate eccCertificate(String commonName) throws Exception {
-    return eccCertificate(commonName, SelfSignedCertificateGenerator.generateNistP256KeyPair());
   }
 
   private static X509Certificate eccCertificate(String commonName, KeyPair keyPair)

@@ -57,6 +57,17 @@ import org.junit.jupiter.api.Test;
 
 public class GdsClientTest extends AbstractGdsClientTest {
 
+  private static final KeyPair RSA_KEY_PAIR = generateRsaKeyPair();
+  private static final KeyPair OTHER_RSA_KEY_PAIR = generateRsaKeyPair();
+
+  private static KeyPair generateRsaKeyPair() {
+    try {
+      return SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
+
   @Nested
   class Creation {
 
@@ -498,7 +509,7 @@ public class GdsClientTest extends AbstractGdsClientTest {
         throws Exception {
 
       NodeId applicationId = registerTestApplication();
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
 
       UaException e =
           assertThrows(
@@ -516,7 +527,7 @@ public class GdsClientTest extends AbstractGdsClientTest {
     void finishRequestFailsWithBadNothingToDoUntilTheCertificateIsIssued() throws Exception {
       gds.setPollsBeforeIssued(2);
       NodeId applicationId = registerTestApplication();
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
 
       NodeId requestId =
           gdsClient.startSigningRequest(
@@ -553,7 +564,7 @@ public class GdsClientTest extends AbstractGdsClientTest {
     void finishRequestOfARejectedRequestFailsWithBadRequestNotAllowed() throws Exception {
       gds.setRejectRequests(true);
       NodeId applicationId = registerTestApplication();
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
       NodeId requestId =
           gdsClient.startSigningRequest(applicationId, null, null, csr(keyPair, APPLICATION_URI));
 
@@ -587,7 +598,7 @@ public class GdsClientTest extends AbstractGdsClientTest {
     @Test
     void getCertificatesListsTheCertificatesIssuedToTheApplication() throws Exception {
       NodeId applicationId = registerTestApplication();
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
       NodeId requestId =
           gdsClient.startSigningRequest(applicationId, null, null, csr(keyPair, APPLICATION_URI));
       FinishRequestResult issued = gdsClient.finishRequest(applicationId, requestId);
@@ -603,7 +614,7 @@ public class GdsClientTest extends AbstractGdsClientTest {
     @Test
     void revokeCertificateIsReflectedByCheckRevocationStatus() throws Exception {
       NodeId applicationId = registerTestApplication();
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
       NodeId requestId =
           gdsClient.startSigningRequest(applicationId, null, null, csr(keyPair, APPLICATION_URI));
       ByteString certificate = gdsClient.finishRequest(applicationId, requestId).certificate();
@@ -619,8 +630,8 @@ public class GdsClientTest extends AbstractGdsClientTest {
 
     @Test
     void verifyIssuedCertificateRejectsAKeyOrUriMismatch() throws Exception {
-      KeyPair requested = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-      KeyPair other = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair requested = RSA_KEY_PAIR;
+      KeyPair other = OTHER_RSA_KEY_PAIR;
       NodeId applicationId = registerTestApplication();
       NodeId requestId =
           gdsClient.startSigningRequest(applicationId, null, null, csr(requested, APPLICATION_URI));
@@ -661,7 +672,7 @@ public class GdsClientTest extends AbstractGdsClientTest {
                   null,
                   null));
       var trustListManager = new MemoryTrustListManager();
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
 
       ApplicationRecordDataType[] found = gdsClient.findApplications(APPLICATION_URI);
       NodeId applicationId =

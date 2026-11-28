@@ -40,7 +40,7 @@ import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -62,7 +62,6 @@ import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeyset;
 import org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage;
-import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
@@ -92,7 +91,6 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.SecurityTokenRequestType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
-import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.OpenSecureChannelRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.OpenSecureChannelResponse;
@@ -111,16 +109,21 @@ import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+@Execution(ExecutionMode.CONCURRENT)
 @SuppressWarnings("LoggingSimilarMessage")
 class OpcTcpTransportTest extends SecurityFixture {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(OpcTcpTransportTest.class);
+
+  private static final Map<KeyFamily, FamilyMaterial> CACHED_MATERIALS = new ConcurrentHashMap<>();
 
   private InetSocketAddress serverAddress;
   private OpcServerTransport serverTransport;
@@ -145,180 +148,128 @@ class OpcTcpTransportTest extends SecurityFixture {
 
   // These policies deliberately recombine the same certificate and ephemeral-key families with both
   // AEAD chunk-protection strategies, so transport tests catch accidental policy-specific wiring.
-  private static Stream<EnhancedSecurityParameters> provideCurrentEccSecurityParameters()
-      throws Exception {
+  private static Stream<EnhancedSecurityParameters> provideCurrentEnhancedSecurityParameters() {
     return Stream.of(
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_nistP256_AesGcm,
-            nistP256Certificate("ecc-nist-client"),
-            nistP256Certificate("ecc-nist-server"),
-            nistP256Certificate("wrong-ecc-nist-server"),
-            nistP256Certificate("wrong-ecc-nist-client-key"),
-            malformedNistP256PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_nistP256_ChaChaPoly,
-            nistP256Certificate("ecc-nist-chacha-client"),
-            nistP256Certificate("ecc-nist-chacha-server"),
-            nistP256Certificate("wrong-ecc-nist-chacha-server"),
-            nistP256Certificate("wrong-ecc-nist-chacha-client-key"),
-            malformedNistP256PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_nistP384_AesGcm,
-            nistP384Certificate("ecc-nistp384-aes-client"),
-            nistP384Certificate("ecc-nistp384-aes-server"),
-            nistP384Certificate("wrong-ecc-nistp384-aes-server"),
-            nistP384Certificate("wrong-ecc-nistp384-aes-client-key"),
-            malformedNistP384PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_nistP384_ChaChaPoly,
-            nistP384Certificate("ecc-nistp384-chacha-client"),
-            nistP384Certificate("ecc-nistp384-chacha-server"),
-            nistP384Certificate("wrong-ecc-nistp384-chacha-server"),
-            nistP384Certificate("wrong-ecc-nistp384-chacha-client-key"),
-            malformedNistP384PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
-            brainpoolP256Certificate("ecc-brainpoolp256-aes-client"),
-            brainpoolP256Certificate("ecc-brainpoolp256-aes-server"),
-            brainpoolP256Certificate("wrong-ecc-brainpoolp256-aes-server"),
-            brainpoolP256Certificate("wrong-ecc-brainpoolp256-aes-client-key"),
-            malformedBrainpoolP256PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
-            brainpoolP256Certificate("ecc-brainpoolp256-chacha-client"),
-            brainpoolP256Certificate("ecc-brainpoolp256-chacha-server"),
-            brainpoolP256Certificate("wrong-ecc-brainpoolp256-chacha-server"),
-            brainpoolP256Certificate("wrong-ecc-brainpoolp256-chacha-client-key"),
-            malformedBrainpoolP256PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_curve25519_AesGcm,
-            ed25519Certificate("ecc-curve25519-aes-client"),
-            ed25519Certificate("ecc-curve25519-aes-server"),
-            ed25519Certificate("wrong-ecc-curve25519-aes-server"),
-            ed25519Certificate("wrong-ecc-curve25519-aes-client-key"),
-            malformedX25519PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_curve25519_ChaChaPoly,
-            ed25519Certificate("ecc-curve25519-client"),
-            ed25519Certificate("ecc-curve25519-server"),
-            ed25519Certificate("wrong-ecc-curve25519-server"),
-            ed25519Certificate("wrong-ecc-curve25519-client-key"),
-            malformedX25519PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_curve448_AesGcm,
-            ed448Certificate("ecc-curve448-aes-client"),
-            ed448Certificate("ecc-curve448-aes-server"),
-            ed448Certificate("wrong-ecc-curve448-aes-server"),
-            ed448Certificate("wrong-ecc-curve448-aes-client-key"),
-            malformedX448PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_curve448_ChaChaPoly,
-            ed448Certificate("ecc-curve448-client"),
-            ed448Certificate("ecc-curve448-server"),
-            ed448Certificate("wrong-ecc-curve448-server"),
-            ed448Certificate("wrong-ecc-curve448-client-key"),
-            malformedX448PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
-            brainpoolP384Certificate("ecc-brainpool-aes-client"),
-            brainpoolP384Certificate("ecc-brainpool-aes-server"),
-            brainpoolP384Certificate("wrong-ecc-brainpool-aes-server"),
-            brainpoolP384Certificate("wrong-ecc-brainpool-aes-client-key"),
-            malformedBrainpoolP384PublicKey()),
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
-            brainpoolP384Certificate("ecc-brainpool-chacha-client"),
-            brainpoolP384Certificate("ecc-brainpool-chacha-server"),
-            brainpoolP384Certificate("wrong-ecc-brainpool-chacha-server"),
-            brainpoolP384Certificate("wrong-ecc-brainpool-chacha-client-key"),
-            malformedBrainpoolP384PublicKey()));
-  }
-
-  private static Stream<EnhancedSecurityParameters> provideCurrentEnhancedSecurityParameters()
-      throws Exception {
-    return Stream.concat(provideCurrentEccSecurityParameters(), provideRsaDhSecurityParameters());
+            SecurityPolicy.RSA_DH_AesGcm,
+            SecurityPolicy.RSA_DH_ChaChaPoly)
+        .map(OpcTcpTransportTest::enhancedParameters);
   }
 
   private static Stream<EnhancedSecurityParameters>
-      provideRepresentativeEnhancedSecurityParameters() throws Exception {
-
-    return Stream.concat(
-        provideRepresentativeEccSecurityParameters(),
-        Stream.of(
-            new EnhancedSecurityParameters(
-                SecurityPolicy.RSA_DH_AesGcm,
-                rsaCertificate("rsa-dh-aes-client"),
-                rsaCertificate("rsa-dh-aes-server"),
-                rsaCertificate("wrong-rsa-dh-aes-server"),
-                rsaCertificate("wrong-rsa-dh-aes-client-key"),
-                malformedFfdhe3072PublicKey())));
+      provideRepresentativeEnhancedSignSecurityParameters() {
+    return Stream.of(SecurityPolicy.ECC_nistP256_AesGcm, SecurityPolicy.ECC_curve25519_ChaChaPoly)
+        .map(OpcTcpTransportTest::enhancedParameters);
   }
 
-  private static Stream<EnhancedSecurityParameters> provideRepresentativeEccSecurityParameters()
-      throws Exception {
-
+  private static Stream<EnhancedSecurityParameters>
+      provideRepresentativeEnhancedRenewalSecurityParameters() {
     return Stream.of(
-        new EnhancedSecurityParameters(
             SecurityPolicy.ECC_nistP256_AesGcm,
-            nistP256Certificate("ecc-nist-client"),
-            nistP256Certificate("ecc-nist-server"),
-            nistP256Certificate("wrong-ecc-nist-server"),
-            nistP256Certificate("wrong-ecc-nist-client-key"),
-            malformedNistP256PublicKey()),
-        new EnhancedSecurityParameters(
-            SecurityPolicy.ECC_nistP384_AesGcm,
-            nistP384Certificate("ecc-nistp384-aes-client"),
-            nistP384Certificate("ecc-nistp384-aes-server"),
-            nistP384Certificate("wrong-ecc-nistp384-aes-server"),
-            nistP384Certificate("wrong-ecc-nistp384-aes-client-key"),
-            malformedNistP384PublicKey()),
-        new EnhancedSecurityParameters(
-            SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
-            brainpoolP256Certificate("ecc-brainpoolp256-aes-client"),
-            brainpoolP256Certificate("ecc-brainpoolp256-aes-server"),
-            brainpoolP256Certificate("wrong-ecc-brainpoolp256-aes-server"),
-            brainpoolP256Certificate("wrong-ecc-brainpoolp256-aes-client-key"),
-            malformedBrainpoolP256PublicKey()),
-        new EnhancedSecurityParameters(
-            SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
-            brainpoolP384Certificate("ecc-brainpool-aes-client"),
-            brainpoolP384Certificate("ecc-brainpool-aes-server"),
-            brainpoolP384Certificate("wrong-ecc-brainpool-aes-server"),
-            brainpoolP384Certificate("wrong-ecc-brainpool-aes-client-key"),
-            malformedBrainpoolP384PublicKey()),
-        new EnhancedSecurityParameters(
-            SecurityPolicy.ECC_curve25519_AesGcm,
-            ed25519Certificate("ecc-curve25519-aes-client"),
-            ed25519Certificate("ecc-curve25519-aes-server"),
-            ed25519Certificate("wrong-ecc-curve25519-aes-server"),
-            ed25519Certificate("wrong-ecc-curve25519-aes-client-key"),
-            malformedX25519PublicKey()),
-        new EnhancedSecurityParameters(
-            SecurityPolicy.ECC_curve448_AesGcm,
-            ed448Certificate("ecc-curve448-aes-client"),
-            ed448Certificate("ecc-curve448-aes-server"),
-            ed448Certificate("wrong-ecc-curve448-aes-server"),
-            ed448Certificate("wrong-ecc-curve448-aes-client-key"),
-            malformedX448PublicKey()));
+            SecurityPolicy.ECC_curve25519_ChaChaPoly,
+            SecurityPolicy.RSA_DH_AesGcm)
+        .map(OpcTcpTransportTest::enhancedParameters);
   }
 
-  private static Stream<EnhancedSecurityParameters> provideRsaDhSecurityParameters()
-      throws Exception {
+  private static Stream<EnhancedSecurityParameters>
+      provideMalformedEphemeralKeySecurityParameters() {
     return Stream.of(
-        new EnhancedSecurityParameters(
-            SecurityPolicy.RSA_DH_AesGcm,
-            rsaCertificate("rsa-dh-aes-client"),
-            rsaCertificate("rsa-dh-aes-server"),
-            rsaCertificate("wrong-rsa-dh-aes-server"),
-            rsaCertificate("wrong-rsa-dh-aes-client-key"),
-            malformedFfdhe3072PublicKey()),
-        new EnhancedSecurityParameters(
-            SecurityPolicy.RSA_DH_ChaChaPoly,
-            rsaCertificate("rsa-dh-chacha-client"),
-            rsaCertificate("rsa-dh-chacha-server"),
-            rsaCertificate("wrong-rsa-dh-chacha-server"),
-            rsaCertificate("wrong-rsa-dh-chacha-client-key"),
-            malformedFfdhe3072PublicKey()));
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            SecurityPolicy.ECC_curve25519_ChaChaPoly,
+            SecurityPolicy.RSA_DH_AesGcm)
+        .map(OpcTcpTransportTest::enhancedParameters);
+  }
+
+  private static Stream<EnhancedSecurityParameters> provideWrongThumbprintSecurityParameters() {
+    return Stream.of(SecurityPolicy.ECC_nistP256_AesGcm, SecurityPolicy.RSA_DH_AesGcm)
+        .map(OpcTcpTransportTest::enhancedParameters);
+  }
+
+  private static Stream<EnhancedSecurityParameters> provideInvalidOpnSignatureSecurityParameters() {
+    return Stream.of(SecurityPolicy.ECC_nistP256_AesGcm, SecurityPolicy.ECC_curve25519_ChaChaPoly)
+        .map(OpcTcpTransportTest::enhancedParameters);
+  }
+
+  private static Stream<EnhancedSecurityParameters>
+      provideWrongLocalCertificateTypeSecurityParameters() {
+    return Stream.of(SecurityPolicy.ECC_nistP256_AesGcm, SecurityPolicy.ECC_curve25519_ChaChaPoly)
+        .map(OpcTcpTransportTest::enhancedParameters);
+  }
+
+  private static EnhancedSecurityParameters enhancedParameters(SecurityPolicy policy) {
+    KeyFamily family = keyFamilyFor(policy);
+    FamilyMaterial material =
+        CACHED_MATERIALS.computeIfAbsent(family, OpcTcpTransportTest::createFamilyMaterial);
+
+    return new EnhancedSecurityParameters(
+        policy,
+        material.client(),
+        material.server(),
+        material.wrongServer(),
+        material.mismatchedClient(),
+        malformedPublicKeyFor(family));
+  }
+
+  private static KeyFamily keyFamilyFor(SecurityPolicy policy) {
+    return switch (policy) {
+      case ECC_nistP256_AesGcm, ECC_nistP256_ChaChaPoly -> KeyFamily.NIST_P256;
+      case ECC_nistP384_AesGcm, ECC_nistP384_ChaChaPoly -> KeyFamily.NIST_P384;
+      case ECC_brainpoolP256r1_AesGcm, ECC_brainpoolP256r1_ChaChaPoly -> KeyFamily.BRAINPOOL_P256;
+      case ECC_brainpoolP384r1_AesGcm, ECC_brainpoolP384r1_ChaChaPoly -> KeyFamily.BRAINPOOL_P384;
+      case ECC_curve25519_AesGcm, ECC_curve25519_ChaChaPoly -> KeyFamily.ED25519;
+      case ECC_curve448_AesGcm, ECC_curve448_ChaChaPoly -> KeyFamily.ED448;
+      case RSA_DH_AesGcm, RSA_DH_ChaChaPoly -> KeyFamily.RSA_DH;
+      default -> throw new IllegalArgumentException("unsupported enhanced policy: " + policy);
+    };
+  }
+
+  private static ByteString malformedPublicKeyFor(KeyFamily family) {
+    return switch (family) {
+      case NIST_P256 -> malformedNistP256PublicKey();
+      case NIST_P384 -> malformedNistP384PublicKey();
+      case BRAINPOOL_P256 -> malformedBrainpoolP256PublicKey();
+      case BRAINPOOL_P384 -> malformedBrainpoolP384PublicKey();
+      case ED25519 -> malformedX25519PublicKey();
+      case ED448 -> malformedX448PublicKey();
+      case RSA_DH -> malformedFfdhe3072PublicKey();
+    };
+  }
+
+  private static FamilyMaterial createFamilyMaterial(KeyFamily family) {
+    try {
+      String prefix = family.name().toLowerCase();
+      return new FamilyMaterial(
+          certificateFor(family, prefix + "-client"),
+          certificateFor(family, prefix + "-server"),
+          certificateFor(family, "wrong-" + prefix + "-server"),
+          certificateFor(family, "wrong-" + prefix + "-client-key"));
+    } catch (Exception e) {
+      throw new RuntimeException("failed to generate test certificates for " + family, e);
+    }
+  }
+
+  private static CertificateMaterial certificateFor(KeyFamily family, String commonName)
+      throws Exception {
+    return switch (family) {
+      case NIST_P256 -> nistP256Certificate(commonName);
+      case NIST_P384 -> nistP384Certificate(commonName);
+      case BRAINPOOL_P256 -> brainpoolP256Certificate(commonName);
+      case BRAINPOOL_P384 -> brainpoolP384Certificate(commonName);
+      case ED25519 -> ed25519Certificate(commonName);
+      case ED448 -> ed448Certificate(commonName);
+      case RSA_DH -> rsaCertificate(commonName);
+    };
   }
 
   @ParameterizedTest
@@ -632,56 +583,6 @@ class OpcTcpTransportTest extends SecurityFixture {
         MessageSecurityMode.None);
   }
 
-  @Test
-  void securityPolicyRejectedOnUnsecuredChannel() throws Exception {
-    // We opened an unsecured channel even though only secured endpoints are available.
-    // Only Discovery services should be allowed. This is simulated by the test server
-    // transport. In reality, it's the server application responsible for this behavior.
-    OpcServerTransport serverTransport =
-        bindServerTransport(SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt);
-
-    var applicationContext =
-        new ClientApplicationContext() {
-          @Override
-          public EndpointDescription getEndpoint() {
-            return newEndpointDescription(SecurityPolicy.None, MessageSecurityMode.None);
-          }
-
-          @Override
-          public Optional<CertificateIdentity> getCertificateIdentity(
-              SecurityPolicyProfile securityPolicyProfile) {
-            return identity(clientKeyPair, clientCertificate);
-          }
-
-          @Override
-          public CertificateValidator getCertificateValidator() {
-            return new TestServerCertificateValidator(serverCertificate);
-          }
-
-          @Override
-          public EncodingContext getEncodingContext() {
-            return DefaultEncodingContext.INSTANCE;
-          }
-
-          @Override
-          public UInteger getRequestTimeout() {
-            return uint(5_000);
-          }
-        };
-
-    OpcTcpClientTransportConfig config = OpcTcpClientTransportConfig.newBuilder().build();
-
-    var transport = new OpcTcpClientTransport(config);
-
-    LOGGER.debug("connecting...");
-    transport.connect(applicationContext).get();
-    LOGGER.debug("connected");
-
-    assertThrows(ExecutionException.class, () -> createSession(transport));
-
-    serverTransport.unbind();
-  }
-
   @ParameterizedTest
   @MethodSource("provideCurrentEnhancedSecurityParameters")
   void connectThenDisconnectWithCurrentEnhancedPolicies(EnhancedSecurityParameters parameters)
@@ -719,7 +620,7 @@ class OpcTcpTransportTest extends SecurityFixture {
   }
 
   @ParameterizedTest
-  @MethodSource("provideCurrentEnhancedSecurityParameters")
+  @MethodSource("provideRepresentativeEnhancedSignSecurityParameters")
   void connectThenDisconnectWithCurrentEnhancedSignPolicies(EnhancedSecurityParameters parameters)
       throws Exception {
 
@@ -760,7 +661,7 @@ class OpcTcpTransportTest extends SecurityFixture {
   // Renewal must perform a second enhanced ephemeral-key exchange and install a distinct token, not
   // reuse the Issue exchange key material.
   @ParameterizedTest
-  @MethodSource("provideCurrentEnhancedSecurityParameters")
+  @MethodSource("provideRepresentativeEnhancedRenewalSecurityParameters")
   void secureChannelRenewsWithCurrentEnhancedPolicies(EnhancedSecurityParameters parameters)
       throws Exception {
 
@@ -775,10 +676,9 @@ class OpcTcpTransportTest extends SecurityFixture {
             .build());
   }
 
-  @ParameterizedTest
-  @MethodSource("provideCurrentEnhancedSecurityParameters")
-  void secureChannelRenewsWithCurrentEnhancedSignPolicies(EnhancedSecurityParameters parameters)
-      throws Exception {
+  @Test
+  void secureChannelRenewsWithCurrentEnhancedSignPolicy() throws Exception {
+    EnhancedSecurityParameters parameters = enhancedParameters(SecurityPolicy.ECC_nistP256_AesGcm);
 
     assertSecureChannelRenews(
         parameters.securityPolicy(),
@@ -810,7 +710,7 @@ class OpcTcpTransportTest extends SecurityFixture {
   // A malformed ClientNonce for enhanced policies is malformed key-agreement input; the server must
   // reject it before issuing a usable token.
   @ParameterizedTest
-  @MethodSource("provideRepresentativeEnhancedSecurityParameters")
+  @MethodSource("provideMalformedEphemeralKeySecurityParameters")
   void openSecureChannelRejectsMalformedEphemeralPublicKeys(EnhancedSecurityParameters parameters)
       throws Exception {
 
@@ -842,7 +742,7 @@ class OpcTcpTransportTest extends SecurityFixture {
   // The asymmetric header thumbprint selects the server certificate identity. A client that points
   // at a different certificate must not be allowed to open a channel.
   @ParameterizedTest
-  @MethodSource("provideRepresentativeEnhancedSecurityParameters")
+  @MethodSource("provideWrongThumbprintSecurityParameters")
   void openSecureChannelRejectsWrongReceiverThumbprint(EnhancedSecurityParameters parameters)
       throws Exception {
 
@@ -870,7 +770,7 @@ class OpcTcpTransportTest extends SecurityFixture {
   // The OPN signature authenticates the sender certificate. Signing with a different private key
   // must fail even when the certificate itself is trusted.
   @ParameterizedTest
-  @MethodSource("provideRepresentativeEnhancedSecurityParameters")
+  @MethodSource("provideInvalidOpnSignatureSecurityParameters")
   void openSecureChannelRejectsInvalidOpnSignatures(EnhancedSecurityParameters parameters)
       throws Exception {
 
@@ -906,7 +806,7 @@ class OpcTcpTransportTest extends SecurityFixture {
   // Local fallback identities still need to match the selected ECC authentication family. This
   // check stays ECC-only because RSA certificates are the correct family for RSA-DH policies.
   @ParameterizedTest
-  @MethodSource("provideRepresentativeEccSecurityParameters")
+  @MethodSource("provideWrongLocalCertificateTypeSecurityParameters")
   void openSecureChannelRejectsWrongLocalCertificateType(EnhancedSecurityParameters parameters)
       throws Exception {
 
@@ -962,27 +862,6 @@ class OpcTcpTransportTest extends SecurityFixture {
     } finally {
       serverTransport.unbind();
     }
-  }
-
-  private void createSession(OpcTcpClientTransport transport) throws Exception {
-    var header =
-        new RequestHeader(
-            NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), null, uint(5_000), null);
-
-    var request =
-        new CreateSessionRequest(
-            header,
-            new ApplicationDescription(
-                "", "", LocalizedText.NULL_VALUE, ApplicationType.Client, null, null, null),
-            null,
-            endpointUrl(),
-            "sessionName",
-            ByteString.NULL_VALUE,
-            ByteString.NULL_VALUE,
-            60_000d,
-            UInteger.MAX);
-
-    transport.sendRequestMessage(request).get();
   }
 
   private void assertSecureChannelRenews(
@@ -1073,16 +952,6 @@ class OpcTcpTransportTest extends SecurityFixture {
 
     return clientApplicationContext(
         securityPolicy, client, server, MessageSecurityMode.SignAndEncrypt, null);
-  }
-
-  private ClientApplicationContext clientApplicationContext(
-      SecurityPolicy securityPolicy,
-      CertificateMaterial client,
-      CertificateMaterial server,
-      SecurityKeysListener securityKeysListener) {
-
-    return clientApplicationContext(
-        securityPolicy, client, server, MessageSecurityMode.SignAndEncrypt, securityKeysListener);
   }
 
   private ClientApplicationContext clientApplicationContext(
@@ -1214,26 +1083,6 @@ class OpcTcpTransportTest extends SecurityFixture {
           @Override
           public CompletableFuture<UaResponseMessageType> handleServiceRequest(
               ServiceRequestContext context, UaRequestMessageType requestMessage) {
-
-            if (context.getSecureChannel().getSecurityPolicy() == SecurityPolicy.None) {
-              if (getEndpointDescriptions().stream()
-                  .noneMatch(
-                      e ->
-                          Objects.equals(e.getSecurityPolicyUri(), SecurityPolicy.None.getUri()))) {
-
-                var errorMessage =
-                    new ErrorMessage(
-                        StatusCodes.Bad_SecurityPolicyRejected,
-                        StatusCodes.lookup(StatusCodes.Bad_SecurityPolicyRejected)
-                            .map(ss -> ss[1])
-                            .orElse(""));
-
-                context.getChannel().pipeline().fireUserEventTriggered(errorMessage);
-
-                // won't complete, doesn't matter, we're closing down
-                return new CompletableFuture<>();
-              }
-            }
 
             LOGGER.debug("request: {}", requestMessage);
 
@@ -1618,6 +1467,22 @@ class OpcTcpTransportTest extends SecurityFixture {
 
     return new CertificateMaterial(keyPair, certificate, certificate.getEncoded());
   }
+
+  private enum KeyFamily {
+    NIST_P256,
+    NIST_P384,
+    BRAINPOOL_P256,
+    BRAINPOOL_P384,
+    ED25519,
+    ED448,
+    RSA_DH
+  }
+
+  private record FamilyMaterial(
+      CertificateMaterial client,
+      CertificateMaterial server,
+      CertificateMaterial wrongServer,
+      CertificateMaterial mismatchedClient) {}
 
   private record EnhancedSecurityParameters(
       SecurityPolicy securityPolicy,

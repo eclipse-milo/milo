@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
-import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.ULong;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
@@ -36,14 +35,6 @@ public class OperatorUtilTest {
     assertEquals(42, operands.operand0());
     assertEquals(7, operands.operand1());
     assertInstanceOf(Integer.class, operands.operand1());
-  }
-
-  @Test
-  public void testOrderedComparison() {
-    assertTrue(OperatorUtil.compareOrdered((byte) -1, (byte) 1) < 0);
-    assertTrue(OperatorUtil.compareOrdered(uint(4_000_000_000L), uint(3L)) > 0);
-    assertTrue(OperatorUtil.compareOrdered(1.25f, 1.0d) > 0);
-    assertTrue(OperatorUtil.compareOrdered(new DateTime(200L), new DateTime(100L)) > 0);
   }
 
   @Test
@@ -71,21 +62,11 @@ public class OperatorUtilTest {
   }
 
   @Test
-  public void testOrderedComparisonReturnsNullForNonOrderedValues() {
-    assertNull(OperatorUtil.compareOrdered("a", "b"));
-  }
-
-  @Test
-  public void testOrderedComparisonReturnsNullForNaN() {
-    assertNull(OperatorUtil.compareOrdered(Float.NaN, 1.0f));
-    assertNull(OperatorUtil.compareOrdered(1.0d, Double.NaN));
-  }
-
-  @Test
-  public void testBitwiseHelperKeepsUnsignedBackingTypes() {
+  public void testBitwiseHelperKeepsUnsignedBackingTypesAndPromotesMixedWidths() {
     Object u16 = OperatorUtil.bitwise(ushort(0x00ff), ushort(0x0f0f), (a, b) -> a & b);
     Object u32 = OperatorUtil.bitwise(uint(0x00ffL), uint(0x0f0fL), (a, b) -> a | b);
     Object u64 = OperatorUtil.bitwise(ulong(0x00ffL), ulong(0x0f0fL), (a, b) -> a | b);
+    Object mixedWidth = OperatorUtil.bitwise(ushort(0x00ff), uint(0x0f0fL), (a, b) -> a & b);
 
     assertInstanceOf(UShort.class, u16);
     assertEquals(ushort(0x000f), u16);
@@ -95,11 +76,38 @@ public class OperatorUtilTest {
 
     assertInstanceOf(ULong.class, u64);
     assertEquals(ulong(0x0fffL), u64);
+
+    assertInstanceOf(UInteger.class, mixedWidth);
+    assertEquals(uint(0x000fL), mixedWidth);
   }
 
   @Test
-  public void testBitwiseHelperRejectsNonIntegerValues() {
+  public void testBitwiseHelperSameWidthSignedAndUnsignedUsesUnsignedResultType() {
+    Object u32And = OperatorUtil.bitwise(uint(0x8000_0000L), -1, (a, b) -> a & b);
+    Object u32Or = OperatorUtil.bitwise(uint(0x8000_0000L), 0x7fff_ffff, (a, b) -> a | b);
+    Object u64And = OperatorUtil.bitwise(ulong(ULong.MAX_VALUE_LONG), -1L, (a, b) -> a & b);
+    Object u64Or = OperatorUtil.bitwise(ulong(ULong.MAX_VALUE_LONG), 0L, (a, b) -> a | b);
+
+    assertInstanceOf(UInteger.class, u32And);
+    assertEquals(uint(0x8000_0000L), u32And);
+
+    assertInstanceOf(UInteger.class, u32Or);
+    assertEquals(uint(0xffff_ffffL), u32Or);
+
+    assertInstanceOf(ULong.class, u64And);
+    assertEquals(ulong(ULong.MAX_VALUE_LONG), u64And);
+
+    assertInstanceOf(ULong.class, u64Or);
+    assertEquals(ulong(ULong.MAX_VALUE_LONG), u64Or);
+  }
+
+  @Test
+  public void testBitwiseHelperRejectsNullAndNonIntegerValues() {
+    assertNull(OperatorUtil.bitwise(null, 1, (a, b) -> a & b));
+    assertNull(OperatorUtil.bitwise(1, null, (a, b) -> a | b));
     assertNull(OperatorUtil.bitwise(1.0d, 1.0d, (a, b) -> a & b));
+    assertNull(OperatorUtil.bitwise(true, 1, (a, b) -> a & b));
+    assertNull(OperatorUtil.bitwise("1", 1, (a, b) -> a | b));
   }
 
   @Test

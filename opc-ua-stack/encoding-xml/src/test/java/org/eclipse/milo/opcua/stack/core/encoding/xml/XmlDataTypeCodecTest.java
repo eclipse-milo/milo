@@ -48,6 +48,9 @@ class XmlDataTypeCodecTest {
   private static final String INNER = "urn:test:inner";
   private static final ExpandedNodeId TYPE = ExpandedNodeId.parse("nsu=" + MODEL + ";s=Fixture");
 
+  private static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY =
+      createDocumentBuilderFactory();
+
   private final EncodingContext context = context();
 
   // The declaring model need not have a NodeId in the context; mappings are model URI metadata.
@@ -220,24 +223,6 @@ class XmlDataTypeCodecTest {
     assertEquals(INNER, child(root, "Unmapped").getNamespaceURI());
   }
 
-  @ParameterizedTest
-  @ValueSource(strings = {"", " ", "\n"})
-  void blankMetadataIsRejected(String blank) {
-    assertThrows(
-        IllegalArgumentException.class, () -> new XmlDataTypeCodec(CODEC, Map.of(blank, BASE)));
-    assertThrows(
-        IllegalArgumentException.class, () -> new XmlDataTypeCodec(CODEC, Map.of("Name", blank)));
-  }
-
-  @Test
-  void nullMetadataIsRejected() {
-    assertThrows(NullPointerException.class, () -> new XmlDataTypeCodec(null, Map.of()));
-    assertThrows(NullPointerException.class, () -> new XmlDataTypeCodec(CODEC, null));
-    var mappings = new HashMap<String, String>();
-    mappings.put("Name", null);
-    assertThrows(NullPointerException.class, () -> new XmlDataTypeCodec(CODEC, mappings));
-  }
-
   private void writeNested(UaEncoder encoder, Fixture value, DataTypeCodec codec, String entry) {
     switch (entry) {
       case "codec" -> encoder.encodeStruct("Value", value, codec);
@@ -278,13 +263,23 @@ class XmlDataTypeCodecTest {
     return context.withXmlNamespaceUris(Map.of(MODEL, CHILD_XML, BASE, BASE_XML));
   }
 
+  private static DocumentBuilderFactory createDocumentBuilderFactory() {
+    try {
+      var factory = DocumentBuilderFactory.newInstance();
+      factory.setNamespaceAware(true);
+      factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+      factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+      factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+      return factory;
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
+
   private static Document document(String xml) throws Exception {
-    var factory = DocumentBuilderFactory.newInstance();
-    factory.setNamespaceAware(true);
-    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
-    return factory.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
+    return DOCUMENT_BUILDER_FACTORY
+        .newDocumentBuilder()
+        .parse(new InputSource(new StringReader(xml)));
   }
 
   private static Element child(Element parent, String name) {

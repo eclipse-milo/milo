@@ -17,13 +17,15 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
-import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
+import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -42,7 +44,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
-public class UaNodeValueConversionTest extends AbstractClientServerTest {
+public class UaNodeValueConversionTest {
+
+  private static final OpcUaClient CLIENT = mockClient();
+
+  private static OpcUaClient mockClient() {
+    OpcUaClient client = mock(OpcUaClient.class);
+    when(client.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
+    return client;
+  }
 
   private static final Argument ARGUMENT =
       new Argument("value", NodeIds.String, ValueRanks.Scalar, null, LocalizedText.english("d"));
@@ -61,7 +71,7 @@ public class UaNodeValueConversionTest extends AbstractClientServerTest {
   // so the encoded form must follow the actual value, not the declaration.
   @Test
   public void scalarOrOneDimensionEncodesByActualShape() {
-    ValueNode node = new ValueNode(client, "Flexible", ValueRanks.ScalarOrOneDimension);
+    ValueNode node = new ValueNode(CLIENT, "Flexible", ValueRanks.ScalarOrOneDimension);
 
     assertInstanceOf(ExtensionObject.class, node.encode(ARGUMENT));
     ExtensionObject[] encoded = (ExtensionObject[]) node.encode(ARGUMENTS);
@@ -75,7 +85,7 @@ public class UaNodeValueConversionTest extends AbstractClientServerTest {
   // including a typed array with its null position and a Matrix with its datatype id.
   @Test
   public void decodeRestoresTheDeclaredTypeInEveryShape() {
-    ValueNode node = new ValueNode(client, "Any", ValueRanks.Any);
+    ValueNode node = new ValueNode(CLIENT, "Any", ValueRanks.Any);
 
     assertEquals(ARGUMENT, node.decode(node.encode(ARGUMENT)));
     assertArrayEquals(ARGUMENTS, (Argument[]) node.decode(node.encode(ARGUMENTS)));
@@ -94,7 +104,7 @@ public class UaNodeValueConversionTest extends AbstractClientServerTest {
   // casts the result to the declared array type, so the node must supply that type itself.
   @Test
   public void emptyAndAllNullArraysDecodeToTheDeclaredArrayType() {
-    ValueNode node = new ValueNode(client, "Empty", ValueRanks.Any);
+    ValueNode node = new ValueNode(CLIENT, "Empty", ValueRanks.Any);
     Matrix allNull =
         new Matrix(
             new Argument[] {null, null},
@@ -136,7 +146,7 @@ public class UaNodeValueConversionTest extends AbstractClientServerTest {
   @ParameterizedTest
   @MethodSource("shapes")
   public void valueRankPermitsOnlyMatchingShapes(int valueRank, Object value, boolean permitted) {
-    ValueNode node = new ValueNode(client, "Shape", valueRank);
+    ValueNode node = new ValueNode(CLIENT, "Shape", valueRank);
 
     if (permitted) {
       node.decode(node.encode(value));
@@ -153,7 +163,7 @@ public class UaNodeValueConversionTest extends AbstractClientServerTest {
   // or decoded and fail a cast far from the node that read it.
   @Test
   public void elementsMustBeInstancesOfTheDeclaredType() {
-    ValueNode node = new ValueNode(client, "Typed", ValueRanks.ScalarOrOneDimension);
+    ValueNode node = new ValueNode(CLIENT, "Typed", ValueRanks.ScalarOrOneDimension);
     Range range = new Range(0.0, 1.0);
 
     IllegalArgumentException scalar =
@@ -166,7 +176,7 @@ public class UaNodeValueConversionTest extends AbstractClientServerTest {
         () -> node.encode(new UaStructuredType[] {ARGUMENT, range}));
     assertThrows(
         IllegalArgumentException.class,
-        () -> node.decode(ExtensionObject.encode(client.getStaticEncodingContext(), range)));
+        () -> node.decode(ExtensionObject.encode(DefaultEncodingContext.INSTANCE, range)));
   }
 
   private static class ValueNode extends UaVariableNode {

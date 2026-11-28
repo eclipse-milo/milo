@@ -75,7 +75,7 @@ public class TestNamespace extends ManagedNamespaceWithLifecycle {
   private static final Logger LOGGER = LoggerFactory.getLogger(TestNamespace.class);
 
   private volatile Thread eventThread;
-  private volatile boolean keepPostingEvents = true;
+  private volatile boolean keepPostingEvents = false;
 
   /** Widened to public so tests can wire notifier hierarchies. */
   @Override
@@ -91,18 +91,12 @@ public class TestNamespace extends ManagedNamespaceWithLifecycle {
             new Lifecycle() {
               @Override
               public void startup() {
-                startBogusEventNotifier();
+                enableServerEventNotifier();
               }
 
               @Override
               public void shutdown() {
-                try {
-                  keepPostingEvents = false;
-                  eventThread.interrupt();
-                  eventThread.join();
-                } catch (InterruptedException ignored) {
-                  // ignored
-                }
+                stopBogusEventPoster();
               }
             });
 
@@ -466,13 +460,31 @@ public class TestNamespace extends ManagedNamespaceWithLifecycle {
             });
   }
 
-  private void startBogusEventNotifier() {
+  private void enableServerEventNotifier() {
     // Set the EventNotifier bit on Server Node for Events.
     UaNode serverNode =
         getServer().getAddressSpaceManager().getManagedNode(NodeIds.Server).orElse(null);
 
     if (serverNode instanceof ServerTypeNode) {
       ((ServerTypeNode) serverNode).setEventNotifier(ubyte(1));
+    }
+  }
+
+  /**
+   * Opt-in background thread that posts a synthetic {@code BaseEventType} event to {@link
+   * NodeIds#Server} every 2 seconds. Stopped automatically on namespace shutdown.
+   */
+  public synchronized void startBogusEventPoster() {
+    if (eventThread != null) {
+      return;
+    }
+
+    UaNode serverNode =
+        getServer().getAddressSpaceManager().getManagedNode(NodeIds.Server).orElse(null);
+
+    if (serverNode instanceof ServerTypeNode) {
+      ((ServerTypeNode) serverNode).setEventNotifier(ubyte(1));
+      keepPostingEvents = true;
 
       // Post a bogus Event every couple seconds
       eventThread =
@@ -520,6 +532,20 @@ public class TestNamespace extends ManagedNamespaceWithLifecycle {
               "bogus-event-poster");
 
       eventThread.start();
+    }
+  }
+
+  private synchronized void stopBogusEventPoster() {
+    keepPostingEvents = false;
+    Thread thread = eventThread;
+    eventThread = null;
+    if (thread != null) {
+      try {
+        thread.interrupt();
+        thread.join();
+      } catch (InterruptedException ignored) {
+        Thread.currentThread().interrupt();
+      }
     }
   }
 

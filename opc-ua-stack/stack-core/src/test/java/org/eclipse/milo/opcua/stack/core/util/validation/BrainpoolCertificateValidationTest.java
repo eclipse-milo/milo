@@ -51,6 +51,7 @@ import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -63,7 +64,10 @@ import org.junit.jupiter.params.provider.ValueSource;
  * default certificate validators without requiring operators to insert BC at JCA position 1.
  */
 @NullMarked
+@Isolated
 class BrainpoolCertificateValidationTest {
+
+  private static final BouncyCastleProvider BOUNCY_CASTLE_PROVIDER = new BouncyCastleProvider();
 
   private static final SecurityPolicyProfile BRAINPOOL_P384_PROFILE =
       SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getProfile();
@@ -79,7 +83,7 @@ class BrainpoolCertificateValidationTest {
     if (registeredNow && !bcWasRegistered) {
       Security.removeProvider("BC");
     } else if (!registeredNow && bcWasRegistered) {
-      Security.addProvider(new BouncyCastleProvider());
+      Security.addProvider(BOUNCY_CASTLE_PROVIDER);
     }
   }
 
@@ -205,7 +209,7 @@ class BrainpoolCertificateValidationTest {
 
     ContentSigner signer =
         new JcaContentSignerBuilder("SHA384withECDSA")
-            .setProvider(new BouncyCastleProvider())
+            .setProvider(BOUNCY_CASTLE_PROVIDER)
             .build(chain.rootKey());
 
     // Use the same decoder as trust-list ingestion, rather than a BC CRL object.
@@ -220,7 +224,7 @@ class BrainpoolCertificateValidationTest {
   private void startWithBouncyCastleAppended() {
     bcWasRegistered = Security.getProvider("BC") != null;
     if (!bcWasRegistered) {
-      Security.addProvider(new BouncyCastleProvider());
+      Security.addProvider(BOUNCY_CASTLE_PROVIDER);
     }
   }
 

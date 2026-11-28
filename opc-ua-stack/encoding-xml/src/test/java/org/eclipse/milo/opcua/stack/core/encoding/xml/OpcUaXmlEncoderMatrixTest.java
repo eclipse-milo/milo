@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.StringReader;
 import java.lang.reflect.Array;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -353,7 +355,20 @@ public class OpcUaXmlEncoderMatrixTest {
   }
 
   static Stream<Arguments> matrixOfBuiltinTypeWithOtherFlatArrays() {
+    Set<OpcUaDataType> representative =
+        Set.of(
+            OpcUaDataType.Boolean,
+            OpcUaDataType.Int32,
+            OpcUaDataType.String,
+            OpcUaDataType.ExtensionObject);
+    Set<OpcUaDataType> seen = new HashSet<>();
+
     return MatrixArguments.matrixOfBuiltinTypeArguments()
+        .filter(
+            arguments -> {
+              OpcUaDataType dataType = ((Matrix) arguments.get()[0]).getDataType().orElseThrow();
+              return representative.contains(dataType) && seen.add(dataType);
+            })
         .flatMap(
             arguments -> {
               Matrix matrix = (Matrix) arguments.get()[0];

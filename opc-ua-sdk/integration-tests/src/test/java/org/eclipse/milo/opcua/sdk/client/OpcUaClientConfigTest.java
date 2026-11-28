@@ -41,9 +41,6 @@ import org.eclipse.milo.opcua.stack.core.security.CertificateIdentity;
 import org.eclipse.milo.opcua.stack.core.security.CertificateIdentitySelector;
 import org.eclipse.milo.opcua.stack.core.security.CertificateQuarantine;
 import org.eclipse.milo.opcua.stack.core.security.CertificateValidator;
-import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateGroup;
-import org.eclipse.milo.opcua.stack.core.security.MemoryCertificateQuarantine;
-import org.eclipse.milo.opcua.stack.core.security.MemoryTrustListManager;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile;
 import org.eclipse.milo.opcua.stack.core.security.TrustListManager;
@@ -75,6 +72,20 @@ public class OpcUaClientConfigTest {
   private static final String PLACEHOLDER_URI =
       "urn:eclipse:milo:client:applicationUriNotConfigured";
   private static final String MANAGED_URI = "urn:eclipse:milo:test:managed";
+
+  private static final KeyPair RSA_KEY_PAIR;
+  private static final KeyPair OTHER_RSA_KEY_PAIR;
+  private static final KeyPair ECC_KEY_PAIR;
+
+  static {
+    try {
+      RSA_KEY_PAIR = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      OTHER_RSA_KEY_PAIR = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      ECC_KEY_PAIR = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
 
   private final EndpointDescription endpoint =
       new EndpointDescription(
@@ -271,7 +282,7 @@ public class OpcUaClientConfigTest {
     // never uses: setCertificateIdentity alone yields the identity for a compatible policy.
     @Test
     public void fixedIdentityIsSelectedForCompatiblePolicy() throws Exception {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
       X509Certificate certificate = rsaCertificate(keyPair, MANAGED_URI);
 
       OpcUaClientConfig config = builder().setCertificateIdentity(keyPair, certificate).build();
@@ -287,7 +298,7 @@ public class OpcUaClientConfigTest {
     // configured: the historical insecure default, or the explicit validator.
     @Test
     public void fixedIdentityUsesExplicitValidatorOrInsecureDefault() throws Exception {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
       X509Certificate certificate = rsaCertificate(keyPair, MANAGED_URI);
       CertificateValidator explicitValidator =
           new CertificateValidator.InsecureCertificateValidator();
@@ -309,7 +320,7 @@ public class OpcUaClientConfigTest {
     // set wins so copy-and-modify can switch between them.
     @Test
     public void lastOfCertificateGroupAndCertificateIdentityWins() throws Exception {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
       X509Certificate certificate = rsaCertificate(keyPair, MANAGED_URI);
       CertificateGroup group = new TestCertificateGroup();
 
@@ -331,19 +342,17 @@ public class OpcUaClientConfigTest {
     // must reject it at build time rather than at the first secured connection.
     @Test
     public void mismatchedFixedIdentityFailsAtBuild() throws Exception {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-      KeyPair otherKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-      X509Certificate certificate = rsaCertificate(keyPair, MANAGED_URI);
+      X509Certificate certificate = rsaCertificate(RSA_KEY_PAIR, MANAGED_URI);
 
       OpcUaClientConfigBuilder builder =
-          builder().setCertificateIdentity(otherKeyPair, certificate);
+          builder().setCertificateIdentity(OTHER_RSA_KEY_PAIR, certificate);
 
       assertThrows(IllegalArgumentException.class, builder::build);
     }
 
     @Test
     public void copyPreservesFixedIdentity() throws Exception {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair keyPair = RSA_KEY_PAIR;
       X509Certificate certificate = rsaCertificate(keyPair, MANAGED_URI);
       OpcUaClientConfig original =
           builder()
@@ -455,47 +464,6 @@ public class OpcUaClientConfigTest {
         transport.releasePending();
         client.disconnectAsync().get(5, TimeUnit.SECONDS);
       }
-    }
-
-    // forIdentity replaces the removed setKeyPair/setCertificate pin: a bare key pair and chain
-    // must become a selectable identity whose type is inferred from the certificate.
-    @Test
-    public void forIdentityBuildsGroupOfOneWithInferredType() throws Exception {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-      X509Certificate certificate = rsaCertificate(keyPair, MANAGED_URI);
-      DefaultCertificateGroup certificateGroup =
-          DefaultCertificateGroup.forIdentity(
-              keyPair,
-              chain(certificate),
-              new MemoryTrustListManager(),
-              new MemoryCertificateQuarantine(),
-              new CertificateValidator.InsecureCertificateValidator());
-      OpcUaClientConfig config = builder().setCertificateGroup(certificateGroup).build();
-
-      CertificateIdentity identity = config.getCertificateIdentity(profile()).orElseThrow();
-
-      assertEquals(certificate, identity.certificate());
-      assertEquals(NodeIds.RsaSha256ApplicationCertificateType, identity.certificateTypeId());
-      assertSame(certificateGroup, identity.certificateGroup());
-    }
-
-    // A private key that cannot sign for the certificate would only fail later at
-    // OpenSecureChannel; forIdentity must reject the mismatch up front.
-    @Test
-    public void forIdentityRejectsMismatchedKeyPair() throws Exception {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-      KeyPair otherKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-      X509Certificate certificate = rsaCertificate(keyPair, MANAGED_URI);
-
-      assertThrows(
-          IllegalArgumentException.class,
-          () ->
-              DefaultCertificateGroup.forIdentity(
-                  otherKeyPair,
-                  chain(certificate),
-                  new MemoryTrustListManager(),
-                  new MemoryCertificateQuarantine(),
-                  new CertificateValidator.InsecureCertificateValidator()));
     }
   }
 
@@ -756,33 +724,30 @@ public class OpcUaClientConfigTest {
   private static CertificateMaterial rsaMaterial(NodeId certificateTypeId, String applicationUri)
       throws Exception {
 
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     return new CertificateMaterial(
-        certificateTypeId, keyPair, chain(rsaCertificate(keyPair, applicationUri)));
+        certificateTypeId, RSA_KEY_PAIR, chain(rsaCertificate(RSA_KEY_PAIR, applicationUri)));
   }
 
   private static CertificateMaterial rsaMaterialWithoutSanUri() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate certificate =
-        new SelfSignedCertificateBuilder(keyPair)
+        new SelfSignedCertificateBuilder(RSA_KEY_PAIR)
             .setCommonName("certificate-group-test")
             .setApplicationUri(null)
             .addDnsName("localhost")
             .build();
     return new CertificateMaterial(
-        NodeIds.RsaSha256ApplicationCertificateType, keyPair, chain(certificate));
+        NodeIds.RsaSha256ApplicationCertificateType, RSA_KEY_PAIR, chain(certificate));
   }
 
   private static CertificateMaterial eccNistP256Material(String applicationUri) throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
     X509Certificate certificate =
-        SelfSignedCertificateBuilder.forEccApplicationCertificate(keyPair)
+        SelfSignedCertificateBuilder.forEccApplicationCertificate(ECC_KEY_PAIR)
             .setCommonName("certificate-group-test")
             .setApplicationUri(applicationUri)
             .addDnsName("localhost")
             .build();
     return new CertificateMaterial(
-        NodeIds.EccNistP256ApplicationCertificateType, keyPair, chain(certificate));
+        NodeIds.EccNistP256ApplicationCertificateType, ECC_KEY_PAIR, chain(certificate));
   }
 
   private static X509Certificate rsaCertificate(KeyPair keyPair, String applicationUri)

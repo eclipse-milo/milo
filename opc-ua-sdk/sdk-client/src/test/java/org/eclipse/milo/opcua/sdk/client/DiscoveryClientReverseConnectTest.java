@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.client;
 
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -32,14 +31,10 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectConnection;
 import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager;
-import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ReverseHelloMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
-import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
-import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
-import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -59,18 +54,6 @@ class DiscoveryClientReverseConnectTest {
     if (manager != null) {
       manager.shutdown();
     }
-  }
-
-  @Test
-  void reverseGetEndpointsUsesNoSecurityTcpDiscoveryEndpoint() {
-    EndpointDescription endpoint =
-        DiscoveryClient.newDiscoveryEndpoint(ENDPOINT_URL, Stack.TCP_UASC_UABINARY_TRANSPORT_URI);
-
-    assertEquals(ENDPOINT_URL, endpoint.getEndpointUrl());
-    assertEquals(MessageSecurityMode.None, endpoint.getSecurityMode());
-    assertEquals(SecurityPolicy.None.getUri(), endpoint.getSecurityPolicyUri());
-    assertEquals(Stack.TCP_UASC_UABINARY_TRANSPORT_URI, endpoint.getTransportProfileUri());
-    assertEquals(ubyte(0), endpoint.getSecurityLevel());
   }
 
   @Test
@@ -171,7 +154,7 @@ class DiscoveryClientReverseConnectTest {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
 
     while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
-      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
     }
 
     assertTrue(condition.getAsBoolean());

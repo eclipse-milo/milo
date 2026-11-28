@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
@@ -26,213 +27,100 @@ import org.eclipse.milo.opcua.stack.core.types.structured.DataChangeFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 public class DataChangeMonitoringFilterTest {
 
-  // Test percent deadband filtering
+  // Percent deadband must exceed (not equal) the percentage of the EURange span.
+  @ParameterizedTest
+  @CsvSource({
+    "0.0, 100.0, 10.0, 50.0, 59.0, false",
+    "0.0, 100.0, 10.0, 50.0, 60.0, false",
+    "0.0, 100.0, 10.0, 50.0, 61.0, true",
+    "0.0, 1000.0, 5.0, 500.0, 549.0, false",
+    "-100.0, 100.0, 10.0, 0.0, 19.0, false",
+    "-100.0, 100.0, 10.0, 0.0, 21.0, true"
+  })
+  void percentDeadbandScalarBoundaries(
+      double low, double high, double deadband, double last, double current, boolean expectedPass) {
+    var filter =
+        new DataChangeFilter(
+            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), deadband);
+
+    assertEquals(
+        expectedPass,
+        DataChangeMonitoringFilter.filter(
+            new DataValue(new Variant(last)),
+            new DataValue(new Variant(current)),
+            filter,
+            new Range(low, high)));
+  }
 
   @Test
-  public void testPercentDeadband_WithinDeadband() {
+  public void testPercentDeadband_NullAndZeroEURange() {
     var filter =
         new DataChangeFilter(
             DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
 
-    var euRange = new Range(0.0, 100.0); // Range of 100
+    // Null EURange should fall back to value comparison.
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            new DataValue(new Variant(50.0)), new DataValue(new Variant(60.0)), filter, null),
+        "Without EURange, should fall back to valueChanged");
 
-    var lastValue = new DataValue(new Variant(50.0));
-    var currentValue = new DataValue(new Variant(59.0)); // 9% change
-
-    // 9% change is within 10% deadband, should NOT pass filter
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertFalse(result, "Value within deadband should not pass filter");
+    // Zero EURange cannot compute a percentage and must pass.
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            new DataValue(new Variant(50.0)),
+            new DataValue(new Variant(50.0)),
+            filter,
+            new Range(50.0, 50.0)));
   }
 
-  @Test
-  public void testPercentDeadband_ExceedsDeadband() {
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("nanCases")
+  void nanHandlingAcrossDeadbandTypes(
+      String name,
+      DeadbandType deadbandType,
+      double deadband,
+      double last,
+      double current,
+      boolean expectedPass) {
     var filter =
         new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
+            DataChangeTrigger.StatusValue, uint(deadbandType.getValue()), deadband);
 
-    var euRange = new Range(0.0, 100.0); // Range of 100
-
-    var lastValue = new DataValue(new Variant(50.0));
-    var currentValue = new DataValue(new Variant(61.0)); // 11% change
-
-    // 11% change exceeds 10% deadband, should pass filter
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result, "Value exceeding deadband should pass filter");
+    assertEquals(
+        expectedPass,
+        DataChangeMonitoringFilter.filter(
+            new DataValue(new Variant(last)),
+            new DataValue(new Variant(current)),
+            filter,
+            new Range(0.0, 100.0)));
   }
 
-  @Test
-  public void testPercentDeadband_ExactDeadband() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var euRange = new Range(0.0, 100.0); // Range of 100
-
-    var lastValue = new DataValue(new Variant(50.0));
-    var currentValue = new DataValue(new Variant(60.0)); // Exactly 10% change
-
-    // Exact 10% change should NOT pass filter (must exceed, not equal)
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertFalse(result, "Value at exact deadband should not pass filter");
+  static Stream<Arguments> nanCases() {
+    return Stream.of(
+        Arguments.of("NaN to value (None)", DeadbandType.None, 0.0, Double.NaN, 10.0, true),
+        Arguments.of("NaN to NaN (None)", DeadbandType.None, 0.0, Double.NaN, Double.NaN, false),
+        Arguments.of("NaN to value (Absolute)", DeadbandType.Absolute, 5.0, Double.NaN, 10.0, true),
+        Arguments.of("NaN to value (Percent)", DeadbandType.Percent, 10.0, Double.NaN, 50.0, true));
   }
 
-  @Test
-  public void testPercentDeadband_DifferentRange() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 5.0);
-
-    var euRange = new Range(0.0, 1000.0); // Range of 1000
-
-    var lastValue = new DataValue(new Variant(500.0));
-    var currentValue = new DataValue(new Variant(549.0)); // 49 units = 4.9% of the range
-
-    // 4.9% change is within 5% of deadband
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertFalse(result);
-  }
-
-  @Test
-  public void testPercentDeadband_NegativeRange() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var euRange = new Range(-100.0, 100.0); // Range of 200
-
-    var lastValue = new DataValue(new Variant(0.0));
-    var currentValue = new DataValue(new Variant(19.0)); // 19 units = 9.5% of range
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(21.0)); // 21 units = 10.5% of range
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result);
-  }
-
-  @Test
-  public void testPercentDeadband_NullEURange() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var lastValue = new DataValue(new Variant(50.0));
-    var currentValue = new DataValue(new Variant(60.0));
-
-    // Null EURange should fall back to value comparison
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, null);
-    assertTrue(result, "Without EURange, should fall back to valueChanged");
-  }
-
-  @Test
-  public void testPercentDeadband_ZeroRange() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var euRange = new Range(50.0, 50.0); // Zero range
-
-    var lastValue = new DataValue(new Variant(50.0));
-    var currentValue = new DataValue(new Variant(50.0));
-
-    // Zero ranges should return true (cannot calculate percentage)
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result);
-  }
-
-  // Test NaN handling
-
-  @Test
-  public void testNaN_InitialValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.None.getValue()), 0.0);
-
-    var lastValue = new DataValue(new Variant(Double.NaN));
-    var currentValue = new DataValue(new Variant(10.0));
-
-    // Transition from NaN to valid value should pass filter
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Transition from NaN to valid value should pass");
-  }
-
-  @Test
-  public void testNaN_BothNaN() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.None.getValue()), 0.0);
-
-    var lastValue = new DataValue(new Variant(Double.NaN));
-    var currentValue = new DataValue(new Variant(Double.NaN));
-
-    // Both NaN should not pass filter (no change)
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result, "Both NaN should not pass filter");
-  }
-
-  @Test
-  public void testNaN_WithAbsoluteDeadband() {
+  @ParameterizedTest
+  @CsvSource({"100.0, 104.0, false", "100.0, 106.0, true"})
+  void absoluteDeadbandScalarBoundaries(double last, double current, boolean expectedPass) {
     var filter =
         new DataChangeFilter(
             DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
 
-    var lastValue = new DataValue(new Variant(Double.NaN));
-    var currentValue = new DataValue(new Variant(10.0));
-
-    // Transition from NaN with absolute deadband should pass
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
+    assertEquals(
+        expectedPass,
+        DataChangeMonitoringFilter.filter(
+            new DataValue(new Variant(last)), new DataValue(new Variant(current)), filter));
   }
-
-  @Test
-  public void testNaN_WithPercentDeadband() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var euRange = new Range(0.0, 100.0);
-    var lastValue = new DataValue(new Variant(Double.NaN));
-    var currentValue = new DataValue(new Variant(50.0));
-
-    // Transition from NaN with percent deadband should pass
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result);
-  }
-
-  // Test absolute deadband
-
-  @Test
-  public void testAbsoluteDeadband_WithinDeadband() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(100.0));
-    var currentValue = new DataValue(new Variant(104.0)); // 4.0 change
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result, "Change within absolute deadband should not pass");
-  }
-
-  @Test
-  public void testAbsoluteDeadband_ExceedsDeadband() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(100.0));
-    var currentValue = new DataValue(new Variant(106.0)); // 6.0 change
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Change exceeding absolute deadband should pass");
-  }
-
-  // Test trigger types
 
   @Test
   public void testTrigger_Status() {
@@ -243,12 +131,14 @@ public class DataChangeMonitoringFilterTest {
     var currentValue = new DataValue(new Variant(200.0), StatusCode.GOOD, null, null);
 
     // Status trigger should NOT pass on value change alone
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result, "Status trigger should not fire on value change");
+    assertFalse(
+        DataChangeMonitoringFilter.filter(lastValue, currentValue, filter),
+        "Status trigger should not fire on value change");
 
     currentValue = new DataValue(new Variant(200.0), StatusCode.BAD, null, null);
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Status trigger should fire on status change");
+    assertTrue(
+        DataChangeMonitoringFilter.filter(lastValue, currentValue, filter),
+        "Status trigger should fire on status change");
   }
 
   @Test
@@ -260,54 +150,46 @@ public class DataChangeMonitoringFilterTest {
     var lastValue = new DataValue(new Variant(100.0), StatusCode.GOOD, null, null);
 
     // Value change should trigger
-    var currentValue = new DataValue(new Variant(200.0), StatusCode.GOOD, null, null);
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            lastValue, new DataValue(new Variant(200.0), StatusCode.GOOD, null, null), filter));
 
     // Status change should trigger
-    currentValue = new DataValue(new Variant(100.0), StatusCode.BAD, null, null);
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            lastValue, new DataValue(new Variant(100.0), StatusCode.BAD, null, null), filter));
   }
 
+  // StatusValueTimestamp must fire when only the source timestamp changes, with equal status and
+  // value, and suppress identical notifications.
   @Test
   public void testTrigger_StatusValueTimestamp() {
     var filter =
         new DataChangeFilter(
             DataChangeTrigger.StatusValueTimestamp, uint(DeadbandType.None.getValue()), 0.0);
 
-    var lastValue = new DataValue(new Variant(100.0), StatusCode.GOOD, DateTime.now(), null);
+    var lastValue = new DataValue(new Variant(100.0), StatusCode.GOOD, new DateTime(1_000L), null);
 
     // Value change should trigger
-    var currentValue = new DataValue(new Variant(200.0), StatusCode.GOOD, DateTime.now(), null);
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            lastValue,
+            new DataValue(new Variant(200.0), StatusCode.GOOD, new DateTime(1_000L), null),
+            filter));
 
-    // Timestamp change should trigger
-    try {
-      Thread.sleep(10);
-    } catch (InterruptedException e) {
-      // ignore
-    }
-    currentValue = new DataValue(new Variant(200.0), StatusCode.GOOD, DateTime.now(), null);
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
-  }
+    // Timestamp-only change with equal value and status should trigger
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            lastValue,
+            new DataValue(new Variant(100.0), StatusCode.GOOD, new DateTime(2_000L), null),
+            filter));
 
-  // Test first value (null lastValue)
-
-  @SuppressWarnings("ConstantValue")
-  @Test
-  public void testFirstValue_AlwaysPasses() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.None.getValue()), 0.0);
-
-    var currentValue = new DataValue(new Variant(100.0));
-
-    // The first value (null lastValue) should always pass
-    boolean result = DataChangeMonitoringFilter.filter(null, currentValue, filter);
-    assertTrue(result, "First value should always pass filter");
+    // Unchanged status, value, and timestamp should not trigger
+    assertFalse(
+        DataChangeMonitoringFilter.filter(
+            lastValue,
+            new DataValue(new Variant(100.0), StatusCode.GOOD, new DateTime(1_000L), null),
+            filter));
   }
 
   @SuppressWarnings("ConstantValue")
@@ -317,148 +199,112 @@ public class DataChangeMonitoringFilterTest {
         new DataChangeFilter(
             DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 100.0);
 
-    var currentValue = new DataValue(new Variant(1.0));
-
-    // The first value should pass even with a large deadband
-    boolean result = DataChangeMonitoringFilter.filter(null, currentValue, filter);
-    assertTrue(result);
+    assertTrue(DataChangeMonitoringFilter.filter(null, new DataValue(new Variant(1.0)), filter));
   }
 
-  // Test array values
-
-  @Test
-  public void testPercentDeadband_ArrayValue() {
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("arrayAndMatrixDeadbandCases")
+  void arrayAndMatrixDeadbandFiltering(
+      String name,
+      DeadbandType deadbandType,
+      double deadband,
+      Object last,
+      Object within,
+      Object exceeding) {
     var filter =
         new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
+            DataChangeTrigger.StatusValue, uint(deadbandType.getValue()), deadband);
     var euRange = new Range(0.0, 100.0);
+    var lastValue = new DataValue(new Variant(last));
 
-    var lastValue = new DataValue(new Variant(new Double[] {10.0, 20.0, 30.0}));
-    var currentValue =
-        new DataValue(new Variant(new Double[] {10.0, 20.0, 40.0})); // 10 change = 10%
-
-    // Exactly 10% change in one element should not pass
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(new Double[] {10.0, 20.0, 41.0})); // 11 change = 11%
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result);
+    assertFalse(
+        DataChangeMonitoringFilter.filter(
+            lastValue, new DataValue(new Variant(within)), filter, euRange));
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            lastValue, new DataValue(new Variant(exceeding)), filter, euRange));
   }
 
-  @Test
-  public void testPercentDeadband_PrimitiveDoubleArrayValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var euRange = new Range(0.0, 100.0);
-
-    var lastValue = new DataValue(new Variant(new double[] {10.0, 20.0, 30.0}));
-    var currentValue =
-        new DataValue(new Variant(new double[] {10.0, 20.0, 40.0})); // 10 change = 10%
-
-    // Exactly 10% change in one element should not pass
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(new double[] {10.0, 20.0, 41.0})); // 11 change = 11%
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result);
+  static Stream<Arguments> arrayAndMatrixDeadbandCases() {
+    return Stream.of(
+        Arguments.of(
+            "Percent boxed Double[]",
+            DeadbandType.Percent,
+            10.0,
+            new Double[] {10.0, 20.0, 30.0},
+            new Double[] {10.0, 20.0, 40.0},
+            new Double[] {10.0, 20.0, 41.0}),
+        Arguments.of(
+            "Percent primitive double[]",
+            DeadbandType.Percent,
+            10.0,
+            new double[] {10.0, 20.0, 30.0},
+            new double[] {10.0, 20.0, 40.0},
+            new double[] {10.0, 20.0, 41.0}),
+        Arguments.of(
+            "Percent primitive float[]",
+            DeadbandType.Percent,
+            10.0,
+            new float[] {10.0f, 20.0f, 30.0f},
+            new float[] {10.0f, 20.0f, 40.0f},
+            new float[] {10.0f, 20.0f, 41.0f}),
+        Arguments.of(
+            "Absolute boxed Double[]",
+            DeadbandType.Absolute,
+            5.0,
+            new Double[] {100.0, 200.0, 300.0},
+            new Double[] {100.0, 200.0, 304.0},
+            new Double[] {100.0, 200.0, 306.0}),
+        Arguments.of(
+            "Absolute primitive double[]",
+            DeadbandType.Absolute,
+            5.0,
+            new double[] {100.0, 200.0, 300.0},
+            new double[] {100.0, 200.0, 304.0},
+            new double[] {100.0, 200.0, 306.0}),
+        Arguments.of(
+            "Absolute primitive int[]",
+            DeadbandType.Absolute,
+            5.0,
+            new int[] {100, 200, 300},
+            new int[] {100, 200, 304},
+            new int[] {100, 200, 306}),
+        Arguments.of(
+            "Absolute primitive float[]",
+            DeadbandType.Absolute,
+            5.0,
+            new float[] {100.0f, 200.0f, 300.0f},
+            new float[] {100.0f, 200.0f, 304.0f},
+            new float[] {100.0f, 200.0f, 306.0f}),
+        Arguments.of(
+            "Absolute primitive double Matrix",
+            DeadbandType.Absolute,
+            5.0,
+            Matrix.ofDouble(new double[][] {{100.0, 200.0}, {300.0, 400.0}}),
+            Matrix.ofDouble(new double[][] {{100.0, 200.0}, {300.0, 404.0}}),
+            Matrix.ofDouble(new double[][] {{100.0, 200.0}, {300.0, 406.0}})),
+        Arguments.of(
+            "Percent primitive double Matrix",
+            DeadbandType.Percent,
+            10.0,
+            Matrix.ofDouble(new double[][] {{10.0, 20.0}, {30.0, 40.0}}),
+            Matrix.ofDouble(new double[][] {{10.0, 20.0}, {30.0, 50.0}}),
+            Matrix.ofDouble(new double[][] {{10.0, 20.0}, {30.0, 51.0}})),
+        Arguments.of(
+            "Absolute primitive float Matrix",
+            DeadbandType.Absolute,
+            5.0,
+            Matrix.ofFloat(new float[][] {{100.0f, 200.0f}, {300.0f, 400.0f}}),
+            Matrix.ofFloat(new float[][] {{100.0f, 200.0f}, {300.0f, 404.0f}}),
+            Matrix.ofFloat(new float[][] {{100.0f, 200.0f}, {300.0f, 406.0f}})),
+        Arguments.of(
+            "Absolute boxed Double Matrix",
+            DeadbandType.Absolute,
+            5.0,
+            Matrix.ofDouble(new Double[][] {{100.0, 200.0}, {300.0, 400.0}}),
+            Matrix.ofDouble(new Double[][] {{100.0, 200.0}, {300.0, 404.0}}),
+            Matrix.ofDouble(new Double[][] {{100.0, 200.0}, {300.0, 406.0}})));
   }
-
-  @Test
-  public void testPercentDeadband_PrimitiveFloatArrayValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var euRange = new Range(0.0, 100.0);
-
-    var lastValue = new DataValue(new Variant(new float[] {10.0f, 20.0f, 30.0f}));
-    var currentValue =
-        new DataValue(new Variant(new float[] {10.0f, 20.0f, 40.0f})); // 10 change = 10%
-
-    // Exactly 10% change in one element should not pass
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(new float[] {10.0f, 20.0f, 41.0f})); // 11 change = 11%
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result);
-  }
-
-  @Test
-  public void testAbsoluteDeadband_ArrayValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(new Double[] {100.0, 200.0, 300.0}));
-    var currentValue = new DataValue(new Variant(new Double[] {100.0, 200.0, 304.0})); // 4.0 change
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(new Double[] {100.0, 200.0, 306.0})); // 6.0 change
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
-  }
-
-  @Test
-  public void testAbsoluteDeadband_PrimitiveDoubleArrayValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(new double[] {100.0, 200.0, 300.0}));
-    var currentValue = new DataValue(new Variant(new double[] {100.0, 200.0, 304.0})); // 4.0 change
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(new double[] {100.0, 200.0, 306.0})); // 6.0 change
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
-  }
-
-  @Test
-  public void testAbsoluteDeadband_PrimitiveIntArrayValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(new int[] {100, 200, 300}));
-    var currentValue = new DataValue(new Variant(new int[] {100, 200, 304})); // 4 change
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(new int[] {100, 200, 306})); // 6 change
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
-  }
-
-  @Test
-  public void testAbsoluteDeadband_PrimitiveFloatArrayValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(new float[] {100.0f, 200.0f, 300.0f}));
-    var currentValue =
-        new DataValue(new Variant(new float[] {100.0f, 200.0f, 304.0f})); // 4.0 change
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(new float[] {100.0f, 200.0f, 306.0f})); // 6.0 change
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
-  }
-
-  // Test edge cases
 
   @Test
   public void testNullValues() {
@@ -467,16 +313,11 @@ public class DataChangeMonitoringFilterTest {
             DataChangeTrigger.StatusValue, uint(DeadbandType.None.getValue()), 0.0);
 
     var lastValue = new DataValue(Variant.NULL_VALUE);
-    var currentValue = new DataValue(Variant.NULL_VALUE);
 
-    // Null to null should not trigger
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentValue = new DataValue(new Variant(100.0));
-    // Null to value should trigger
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
+    assertFalse(
+        DataChangeMonitoringFilter.filter(lastValue, new DataValue(Variant.NULL_VALUE), filter));
+    assertTrue(
+        DataChangeMonitoringFilter.filter(lastValue, new DataValue(new Variant(100.0)), filter));
   }
 
   @Test
@@ -485,15 +326,12 @@ public class DataChangeMonitoringFilterTest {
         new DataChangeFilter(
             DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 10.0);
 
-    var lastValue = new DataValue(new Variant(Double.POSITIVE_INFINITY));
-    var currentValue = new DataValue(new Variant(1000.0));
-
-    // Infinity changes should always pass
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            new DataValue(new Variant(Double.POSITIVE_INFINITY)),
+            new DataValue(new Variant(1000.0)),
+            filter));
   }
-
-  // Test Matrix values
 
   // Part 4 §7.22.2 requires array dimension changes to be reported regardless of deadband.
   @ParameterizedTest
@@ -565,236 +403,60 @@ public class DataChangeMonitoringFilterTest {
         DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange));
   }
 
-  @Test
-  public void testAbsoluteDeadband_PrimitiveDoubleMatrixValue() {
+  // Value-shape transitions (scalar/array/matrix) must always trigger regardless of deadband.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("typeTransitionCases")
+  void typeTransitionsTriggerNotification(
+      String name, DeadbandType deadbandType, double deadband, Object last, Object current) {
     var filter =
         new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
+            DataChangeTrigger.StatusValue, uint(deadbandType.getValue()), deadband);
 
-    var lastMatrix = Matrix.ofDouble(new double[][] {{100.0, 200.0}, {300.0, 400.0}});
-    var currentMatrix =
-        Matrix.ofDouble(new double[][] {{100.0, 200.0}, {300.0, 404.0}}); // 4.0 change
-
-    var lastValue = new DataValue(new Variant(lastMatrix));
-    var currentValue = new DataValue(new Variant(currentMatrix));
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentMatrix = Matrix.ofDouble(new double[][] {{100.0, 200.0}, {300.0, 406.0}}); // 6.0 change
-    currentValue = new DataValue(new Variant(currentMatrix));
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
+    assertTrue(
+        DataChangeMonitoringFilter.filter(
+            new DataValue(new Variant(last)),
+            new DataValue(new Variant(current)),
+            filter,
+            new Range(0.0, 100.0)),
+        name + " should trigger notification");
   }
 
-  @Test
-  public void testPercentDeadband_PrimitiveDoubleMatrixValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var euRange = new Range(0.0, 100.0);
-
-    var lastMatrix = Matrix.ofDouble(new double[][] {{10.0, 20.0}, {30.0, 40.0}});
-    var currentMatrix =
-        Matrix.ofDouble(new double[][] {{10.0, 20.0}, {30.0, 50.0}}); // 10 change = 10%
-
-    var lastValue = new DataValue(new Variant(lastMatrix));
-    var currentValue = new DataValue(new Variant(currentMatrix));
-
-    // Exactly 10% change should not pass
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertFalse(result);
-
-    currentMatrix = Matrix.ofDouble(new double[][] {{10.0, 20.0}, {30.0, 51.0}}); // 11 change = 11%
-    currentValue = new DataValue(new Variant(currentMatrix));
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result);
-  }
-
-  @Test
-  public void testAbsoluteDeadband_PrimitiveFloatMatrixValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastMatrix = Matrix.ofFloat(new float[][] {{100.0f, 200.0f}, {300.0f, 400.0f}});
-    var currentMatrix =
-        Matrix.ofFloat(new float[][] {{100.0f, 200.0f}, {300.0f, 404.0f}}); // 4.0 change
-
-    var lastValue = new DataValue(new Variant(lastMatrix));
-    var currentValue = new DataValue(new Variant(currentMatrix));
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentMatrix =
-        Matrix.ofFloat(new float[][] {{100.0f, 200.0f}, {300.0f, 406.0f}}); // 6.0 change
-    currentValue = new DataValue(new Variant(currentMatrix));
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
-  }
-
-  @Test
-  public void testAbsoluteDeadband_PrimitiveIntMatrixValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastMatrix = Matrix.ofInt32(new int[][] {{100, 200}, {300, 400}});
-    var currentMatrix = Matrix.ofInt32(new int[][] {{100, 200}, {300, 404}}); // 4 change
-
-    var lastValue = new DataValue(new Variant(lastMatrix));
-    var currentValue = new DataValue(new Variant(currentMatrix));
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentMatrix = Matrix.ofInt32(new int[][] {{100, 200}, {300, 406}}); // 6 change
-    currentValue = new DataValue(new Variant(currentMatrix));
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
-  }
-
-  @Test
-  public void testAbsoluteDeadband_BoxedDoubleMatrixValue() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastMatrix = Matrix.ofDouble(new Double[][] {{100.0, 200.0}, {300.0, 400.0}});
-    var currentMatrix =
-        Matrix.ofDouble(new Double[][] {{100.0, 200.0}, {300.0, 404.0}}); // 4.0 change
-
-    var lastValue = new DataValue(new Variant(lastMatrix));
-    var currentValue = new DataValue(new Variant(currentMatrix));
-
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertFalse(result);
-
-    currentMatrix = Matrix.ofDouble(new Double[][] {{100.0, 200.0}, {300.0, 406.0}}); // 6.0 change
-    currentValue = new DataValue(new Variant(currentMatrix));
-    result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result);
-  }
-
-  // Test type transitions
-
-  @Test
-  public void testTypeTransition_ScalarToArray() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(100.0)); // Scalar
-    var currentValue = new DataValue(new Variant(new double[] {100.0, 200.0})); // Array
-
-    // Type change should always trigger notification
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Scalar to array transition should trigger notification");
-  }
-
-  @Test
-  public void testTypeTransition_ArrayToScalar() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(new double[] {100.0, 200.0})); // Array
-    var currentValue = new DataValue(new Variant(100.0)); // Scalar
-
-    // Type change should always trigger notification
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Array to scalar transition should trigger notification");
-  }
-
-  @Test
-  public void testTypeTransition_ScalarToMatrix() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(100.0)); // Scalar
-    var currentMatrix = Matrix.ofDouble(new double[][] {{100.0, 200.0}}); // Matrix
-    var currentValue = new DataValue(new Variant(currentMatrix));
-
-    // Type change should always trigger notification
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Scalar to matrix transition should trigger notification");
-  }
-
-  @Test
-  public void testTypeTransition_MatrixToScalar() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastMatrix = Matrix.ofDouble(new double[][] {{100.0, 200.0}}); // Matrix
-    var lastValue = new DataValue(new Variant(lastMatrix));
-    var currentValue = new DataValue(new Variant(100.0)); // Scalar
-
-    // Type change should always trigger notification
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Matrix to scalar transition should trigger notification");
-  }
-
-  @Test
-  public void testTypeTransition_ArrayToMatrix() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastValue = new DataValue(new Variant(new double[] {100.0, 200.0})); // Array
-    var currentMatrix = Matrix.ofDouble(new double[][] {{100.0, 200.0}}); // Matrix
-    var currentValue = new DataValue(new Variant(currentMatrix));
-
-    // Type change should always trigger notification
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Array to matrix transition should trigger notification");
-  }
-
-  @Test
-  public void testTypeTransition_MatrixToArray() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Absolute.getValue()), 5.0);
-
-    var lastMatrix = Matrix.ofDouble(new double[][] {{100.0, 200.0}}); // Matrix
-    var lastValue = new DataValue(new Variant(lastMatrix));
-    var currentValue = new DataValue(new Variant(new double[] {100.0, 200.0})); // Array
-
-    // Type change should always trigger notification
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Matrix to array transition should trigger notification");
-  }
-
-  @Test
-  public void testTypeTransition_WithPercentDeadband() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-
-    var euRange = new Range(0.0, 100.0);
-
-    var lastValue = new DataValue(new Variant(50.0)); // Scalar
-    var currentValue = new DataValue(new Variant(new double[] {50.0, 60.0})); // Array
-
-    // Type change should trigger notification even with percent deadband
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange);
-    assertTrue(result, "Type transition should trigger notification with percent deadband");
-  }
-
-  @Test
-  public void testTypeTransition_WithNoDeadband() {
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.None.getValue()), 0.0);
-
-    var lastValue = new DataValue(new Variant(100.0)); // Scalar
-    var currentValue = new DataValue(new Variant(new double[] {100.0})); // Array
-
-    // Type change should trigger notification even with no deadband
-    boolean result = DataChangeMonitoringFilter.filter(lastValue, currentValue, filter);
-    assertTrue(result, "Type transition should trigger notification with no deadband");
+  static Stream<Arguments> typeTransitionCases() {
+    Matrix matrix = Matrix.ofDouble(new double[][] {{100.0, 200.0}});
+    return Stream.of(
+        Arguments.of(
+            "Scalar to Array (Absolute)",
+            DeadbandType.Absolute,
+            5.0,
+            100.0,
+            new double[] {100.0, 200.0}),
+        Arguments.of(
+            "Array to Scalar (Absolute)",
+            DeadbandType.Absolute,
+            5.0,
+            new double[] {100.0, 200.0},
+            100.0),
+        Arguments.of("Scalar to Matrix (Absolute)", DeadbandType.Absolute, 5.0, 100.0, matrix),
+        Arguments.of("Matrix to Scalar (Absolute)", DeadbandType.Absolute, 5.0, matrix, 100.0),
+        Arguments.of(
+            "Array to Matrix (Absolute)",
+            DeadbandType.Absolute,
+            5.0,
+            new double[] {100.0, 200.0},
+            matrix),
+        Arguments.of(
+            "Matrix to Array (Absolute)",
+            DeadbandType.Absolute,
+            5.0,
+            matrix,
+            new double[] {100.0, 200.0}),
+        Arguments.of(
+            "Scalar to Array (Percent)",
+            DeadbandType.Percent,
+            10.0,
+            50.0,
+            new double[] {50.0, 60.0}),
+        Arguments.of(
+            "Scalar to Array (None)", DeadbandType.None, 0.0, 100.0, new double[] {100.0}));
   }
 }

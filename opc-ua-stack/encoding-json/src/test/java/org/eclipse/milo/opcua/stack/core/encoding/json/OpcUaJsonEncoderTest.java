@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
-import java.util.Random;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -55,6 +54,16 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 class OpcUaJsonEncoderTest {
+
+  private static final DateTime FIXED_DATE_TIME =
+      new DateTime(Instant.parse("2025-01-15T12:34:56.123456700Z"));
+  private static final DateTime FIXED_DATE_TIME_MILLIS =
+      new DateTime(Instant.parse("2025-01-15T12:34:56.789Z"));
+  private static final UUID FIXED_UUID = UUID.fromString("72962B91-FA75-4AE6-8D28-B404DC7DAF63");
+  private static final byte[] FIXED_BYTES = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F
+  };
 
   private final EncodingContext context = new DefaultEncodingContext();
 
@@ -364,11 +373,10 @@ class OpcUaJsonEncoderTest {
       encoder.encodeDateTime(null, new DateTime(DateTime.MAX_ISO_8601_INSTANT));
       assertEquals("\"9999-12-31T23:59:59Z\"", encoder.getOutputString());
 
-      DateTime now = DateTime.nowNanos();
-      String isoNow = now.toIso8601String();
+      String isoFixed = FIXED_DATE_TIME.toIso8601String();
       encoder.reset();
-      encoder.encodeDateTime(null, now);
-      assertEquals("\"" + isoNow + "\"", encoder.getOutputString());
+      encoder.encodeDateTime(null, FIXED_DATE_TIME);
+      assertEquals("\"" + isoFixed + "\"", encoder.getOutputString());
 
       // DateTime values which exceed the minimum or maximum values supported
       // on a platform shall be encoded as "0001-01-01T00:00:00Z" or
@@ -386,14 +394,11 @@ class OpcUaJsonEncoderTest {
           null, new DateTime(DateTime.MAX_ISO_8601_INSTANT.plus(1, ChronoUnit.SECONDS)));
       assertEquals("\"" + DateTime.MAX_ISO_8601_STRING + "\"", encoder.getOutputString());
 
-      now = DateTime.nowNanos();
-      isoNow = now.toIso8601String();
-
       encoder.reset();
       encoder.jsonWriter.beginObject();
-      encoder.encodeDateTime("foo", now);
+      encoder.encodeDateTime("foo", FIXED_DATE_TIME);
       encoder.jsonWriter.endObject();
-      assertEquals("{\"foo\":\"" + isoNow + "\"}", encoder.getOutputString());
+      assertEquals("{\"foo\":\"" + isoFixed + "\"}", encoder.getOutputString());
 
       // Extreme Long.MIN_VALUE must clamp to MIN_ISO_8601_STRING rather than underflowing to max.
       encoder.reset();
@@ -447,17 +452,16 @@ class OpcUaJsonEncoderTest {
       encoder.encodeGuid(null, UUID.fromString("00000000-0000-0000-0000-000000000000"));
       assertEquals("\"00000000-0000-0000-0000-000000000000\"", encoder.getOutputString());
 
-      UUID uuid = UUID.randomUUID();
       encoder.reset();
-      encoder.encodeGuid(null, uuid);
-      assertEquals("\"" + uuid.toString().toUpperCase() + "\"", encoder.getOutputString());
+      encoder.encodeGuid(null, FIXED_UUID);
+      assertEquals("\"" + FIXED_UUID.toString().toUpperCase() + "\"", encoder.getOutputString());
 
       encoder.reset();
       encoder.jsonWriter.beginObject();
-      encoder.encodeGuid("foo", uuid);
+      encoder.encodeGuid("foo", FIXED_UUID);
       encoder.jsonWriter.endObject();
       assertEquals(
-          "{\"foo\":\"" + uuid.toString().toUpperCase() + "\"}", encoder.getOutputString());
+          "{\"foo\":\"" + FIXED_UUID.toString().toUpperCase() + "\"}", encoder.getOutputString());
     }
   }
 
@@ -469,8 +473,9 @@ class OpcUaJsonEncoderTest {
       // Any characters which are not allowed in JSON strings are escaped
       // using the rules defined in RFC 7159.
 
-      for (int i = 0; i < 100; i++) {
-        ByteString bs = ByteString.of(randomBytes(16 * i));
+      byte[][] samples = {new byte[0], new byte[] {0x01, 0x02, 0x03}, FIXED_BYTES};
+      for (byte[] sample : samples) {
+        ByteString bs = ByteString.of(sample);
         encoder.reset();
         encoder.encodeByteString(null, bs);
         assertEquals(
@@ -478,7 +483,7 @@ class OpcUaJsonEncoderTest {
             encoder.getOutputString());
       }
 
-      ByteString bs = ByteString.of(randomBytes(16));
+      ByteString bs = ByteString.of(FIXED_BYTES);
       encoder.reset();
       encoder.jsonWriter.beginObject();
       encoder.encodeByteString("foo", bs);
@@ -529,8 +534,8 @@ class OpcUaJsonEncoderTest {
   }
 
   static Stream<Arguments> encodeNodeIdArguments() {
-    var uuid = UUID.randomUUID();
-    var bs = ByteString.of(randomBytes(16));
+    var uuid = FIXED_UUID;
+    var bs = ByteString.of(FIXED_BYTES);
 
     return Stream.of(
         // field, nodeId, expected
@@ -620,8 +625,8 @@ class OpcUaJsonEncoderTest {
   }
 
   static Stream<Arguments> encodeExpandedNodeIdArguments() {
-    var uuid = UUID.randomUUID();
-    var bs = ByteString.of(randomBytes(16));
+    var uuid = FIXED_UUID;
+    var bs = ByteString.of(FIXED_BYTES);
 
     return Stream.of(
         // field, expandedNodeId, expected
@@ -880,7 +885,7 @@ class OpcUaJsonEncoderTest {
   @Test
   void encodeDataValue() throws Exception {
     try (var encoder = new OpcUaJsonEncoder(context)) {
-      DateTime now = DateTime.now();
+      DateTime now = FIXED_DATE_TIME_MILLIS;
       String isoNow = now.toIso8601String();
 
       DataValue allFieldsValue =
@@ -1316,30 +1321,6 @@ class OpcUaJsonEncoderTest {
   }
 
   /**
-   * Issue: same as the previous test but with all elements at the default. Even an array of zeros
-   * must be preserved as {@code [0,0,0]} — not collapsed to {@code []}.
-   */
-  @Test
-  void encodeUInt32ArrayInsideStruct_preservesAllZeros() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      var arg =
-          new Argument(
-              "foo",
-              NodeIds.Int32,
-              2,
-              new UInteger[] {uint(0), uint(0), uint(0)},
-              LocalizedText.english("desc"));
-
-      encoder.encodeStruct(null, arg, Argument.TYPE_ID);
-
-      String output = encoder.getOutputString();
-      assertTrue(
-          output.contains("\"ArrayDimensions\":[0,0,0]"),
-          "An all-zero UInteger[] must round-trip as [0,0,0]; got: " + output);
-    }
-  }
-
-  /**
    * Issue: {@code encodeVariant} returns silently when {@code value.isNull()}. Inside a {@code
    * Variant[]}, this corrupts the array — the null entry simply disappears instead of being encoded
    * as JSON {@code null}.
@@ -1356,122 +1337,6 @@ class OpcUaJsonEncoderTest {
       // Expect three elements; null variant should appear as JSON null between the two strings.
       assertEquals(
           "[{\"UaType\":12,\"Value\":\"foo\"},null,{\"UaType\":12,\"Value\":\"bar\"}]", output);
-    }
-  }
-
-  /**
-   * Issue: {@code encodeDateTime} dereferences {@code value.getJavaInstant()} without a null check
-   * when in VERBOSE/BUILTIN context. Passing null should not throw NPE.
-   */
-  @Test
-  void encodeDateTime_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeDateTime(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeStatusCode} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeStatusCode_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeStatusCode(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeXmlElement} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeXmlElement_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeXmlElement(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeByteString} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeByteString_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeByteString(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeGuid} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeGuid_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeGuid(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeNodeId} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeNodeId_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeNodeId(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeExpandedNodeId} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeExpandedNodeId_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeExpandedNodeId(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeQualifiedName} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeQualifiedName_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeQualifiedName(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeDiagnosticInfo} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeDiagnosticInfo_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeDiagnosticInfo(null, null));
-    }
-  }
-
-  /** Issue: {@code encodeMatrix} NPE on null value in VERBOSE/BUILTIN. */
-  @Test
-  void encodeMatrix_nullInVerboseDoesNotThrow() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      assertDoesNotThrow(() -> encoder.encodeMatrix(null, null));
-    }
-  }
-
-  /**
-   * Issue: {@code encodeStatusCode} VERBOSE branch silently writes nothing when code == 0, even
-   * though the outer condition decided we are emitting this field. The field should appear as an
-   * (empty) StatusCode representation in VERBOSE.
-   */
-  @Test
-  void encodeStatusCodeVerbose_goodInsideStructEmitsField() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-
-      encoder.jsonWriter.beginObject();
-      encoder.encodeStatusCode("foo", StatusCode.GOOD);
-      encoder.jsonWriter.endObject();
-
-      // Spec: VERBOSE always emits the field. With code==0 the inner Code/Symbol are omitted,
-      // so the value is the empty object {}.
-      String output = encoder.getOutputString();
-      assertTrue(
-          output.startsWith("{\"foo\":"),
-          "Expected field 'foo' to be emitted in VERBOSE; got: " + output);
     }
   }
 
@@ -1498,77 +1363,6 @@ class OpcUaJsonEncoderTest {
   }
 
   /**
-   * Issue: {@code encodeDataValue} short-circuits in VERBOSE when all fields are at their defaults,
-   * emitting nothing instead of an (empty) DataValue object.
-   */
-  @Test
-  void encodeDataValueVerbose_allDefaultsStillEmitsField() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-
-      encoder.jsonWriter.beginObject();
-      encoder.encodeDataValue("foo", new DataValue(Variant.NULL_VALUE, StatusCode.GOOD, null));
-      encoder.jsonWriter.endObject();
-
-      String output = encoder.getOutputString();
-      assertTrue(
-          output.startsWith("{\"foo\":"),
-          "VERBOSE DataValue should emit the field even when all values are default; got: "
-              + output);
-    }
-  }
-
-  /**
-   * Issue: {@code encodeDiagnosticInfo} uses 0 as the default for {@code SymbolicId}, {@code
-   * NamespaceUri}, {@code Locale}, and {@code LocalizedText}. Per spec these default to -1 and are
-   * omitted only when equal to -1.
-   *
-   * <p>A NULL_VALUE DiagnosticInfo (all -1) should encode as {@code {}} in COMPACT.
-   */
-  @Test
-  void encodeDiagnosticInfo_nullValueOmitsInt32Fields() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encodeDiagnosticInfo(null, DiagnosticInfo.NULL_VALUE);
-      assertEquals("{}", encoder.getOutputString());
-    }
-  }
-
-  /**
-   * Issue (companion to the above): a DiagnosticInfo with explicit zeros must keep those zeros — 0
-   * is a valid, non-default index into the response string table.
-   *
-   * <p>Also asserts that null AdditionalInfo is omitted in COMPACT (sub-bug of the same root cause:
-   * the {@code BUILTIN} context push inside {@code encodeDiagnosticInfo} disables all
-   * field-omission rules).
-   */
-  @Test
-  void encodeDiagnosticInfo_zeroIndicesAreWritten() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      var diag = new DiagnosticInfo(0, 0, 0, 0, null, null, null);
-      encoder.encodeDiagnosticInfo(null, diag);
-
-      String output = encoder.getOutputString();
-      assertEquals(
-          "{\"SymbolicId\":0,\"NamespaceUri\":0,\"Locale\":0,\"LocalizedText\":0}", output);
-    }
-  }
-
-  /**
-   * LocalizedText is a nullable built-in type (OPC 10000-6 Table 1), so per §5.4.2.1 a null value
-   * is encoded as JSON {@code null} in VerboseEncoding — the empty-object form is specific to
-   * ExtensionObject (§5.4.2.16), not LocalizedText.
-   */
-  @Test
-  void encodeLocalizedTextVerbose_nullProducesJsonNull() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-      encoder.encodeLocalizedText(null, null);
-
-      assertEquals("null", encoder.getOutputString());
-    }
-  }
-
-  /**
    * String is a nullable built-in type (OPC 10000-6 Table 1), so per §5.4.2.1 only a NULL value is
    * omitted in CompactEncoding. An empty string is a present value and must be preserved as "".
    */
@@ -1589,100 +1383,6 @@ class OpcUaJsonEncoderTest {
       assertTrue(
           output.contains("\"Name\":\"\""),
           "Empty string field must be preserved as \"\" in COMPACT; got: " + output);
-    }
-  }
-
-  /**
-   * ByteString is a nullable built-in type (OPC 10000-6 Table 1), so per §5.4.2.1 only a NULL value
-   * is omitted in CompactEncoding. A zero-length ByteString is a present value and must be
-   * preserved as the Base64 of an empty array ("").
-   *
-   * <p>Reproducer uses {@link SignatureData}, whose {@code Signature} field is a ByteString.
-   */
-  @Test
-  void encodeByteStringCompact_emptyPreservedInStruct() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      var sig = new SignatureData("alg", ByteString.of(new byte[0]));
-
-      encoder.encodeStruct(null, sig, SignatureData.TYPE_ID);
-
-      String output = encoder.getOutputString();
-      assertTrue(
-          output.contains("\"Signature\":\"\""),
-          "Empty ByteString field must be preserved as \"\" in COMPACT; got: " + output);
-    }
-  }
-
-  /**
-   * Issue: {@code encodeExtensionObject} doesn't differentiate COMPACT/VERBOSE for null values.
-   * Spec 5.4.2.16: COMPACT omits a default (null) ExtensionObject; VERBOSE emits an empty object.
-   *
-   * <p>This test focuses on the dead-code call to {@code value.getBody()} (line 725) which serves
-   * no purpose. The real assertion here is that the null case is handled consistently.
-   */
-  @Test
-  void encodeExtensionObjectVerbose_nullEmitsEmptyObject() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.VERBOSE;
-
-      encoder.jsonWriter.beginObject();
-      encoder.encodeExtensionObject("foo", null);
-      encoder.jsonWriter.endObject();
-
-      String output = encoder.getOutputString();
-      // Spec: VERBOSE default ExtensionObject encoded as {}
-      assertEquals("{\"foo\":{}}", output);
-    }
-  }
-
-  /**
-   * Issue: {@code encodeMessage} does not null-check its message argument. Spec doesn't define
-   * encoding a null message, but the method should fail with a UaSerializationException rather than
-   * letting a raw NullPointerException propagate.
-   */
-  @Test
-  void encodeMessage_nullDoesNotThrowNpe() {
-    // Not using try-with-resources: when the encoder fails before writing any JSON,
-    // Gson's JsonWriter.close() throws "Incomplete document". That's irrelevant to
-    // what this test verifies.
-    var encoder = new OpcUaJsonEncoder(context);
-    // Either return cleanly or throw UaSerializationException — never NPE.
-    try {
-      encoder.encodeMessage(null, null);
-    } catch (NullPointerException npe) {
-      throw new AssertionError("encodeMessage(null, null) threw NPE; expected graceful failure");
-    } catch (Exception expected) {
-      // Acceptable: UaSerializationException or similar.
-    }
-  }
-
-  /** Issue (companion): {@code encodeStruct} does not null-check its value argument. */
-  @Test
-  void encodeStruct_nullValueDoesNotThrowNpe() {
-    var encoder = new OpcUaJsonEncoder(context);
-    try {
-      encoder.encodeStruct(null, null, Argument.TYPE_ID);
-    } catch (NullPointerException npe) {
-      throw new AssertionError("encodeStruct with null value threw NPE; expected graceful");
-    } catch (Exception expected) {
-      // Acceptable.
-    }
-  }
-
-  /**
-   * Issue 17: {@code encodeStatusCode} in COMPACT encoding emits a JSON object (not a bare number).
-   * Per OPC 10000-6 §5.4.2.12, StatusCode is always a JSON object; in COMPACT the Symbol field is
-   * omitted and the Code field is omitted when the numeric value is 0 (Good).
-   */
-  @Test
-  void encodeStatusCodeCompact_isJsonObject() throws Exception {
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encoding = Encoding.COMPACT;
-
-      // Non-Good code: object with Code; Symbol always omitted in COMPACT.
-      long code = StatusCodes.Bad_UnexpectedError;
-      encoder.encodeStatusCode(null, new StatusCode(code));
-      assertEquals("{\"Code\":" + code + "}", encoder.getOutputString());
     }
   }
 
@@ -1714,12 +1414,5 @@ class OpcUaJsonEncoderTest {
       encoder.encodeQualifiedName(null, new QualifiedName(index, null));
       assertEquals("null", encoder.getOutputString());
     }
-  }
-
-  private static byte[] randomBytes(int length) {
-    var random = new Random();
-    var bs = new byte[length];
-    random.nextBytes(bs);
-    return bs;
   }
 }

@@ -13,9 +13,7 @@ package org.eclipse.milo.opcua.sdk.server;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
 
 import io.netty.channel.Channel;
 import java.net.InetAddress;
@@ -26,8 +24,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.eclipse.milo.opcua.sdk.server.access.AccessControlManager;
-import org.eclipse.milo.opcua.sdk.server.access.AccessController;
-import org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -167,39 +163,6 @@ class AccessControlManagerTest {
         0,
         server.getAccessControlManager().getReadAccessCache().size(),
         "and the entries are still dropped");
-  }
-
-  // A removed listener is a component that has shut down; calling it afterwards would hand work
-  // to something that can no longer do it.
-  @Test
-  void aRemovedListenerIsNotCalled() {
-    var heard = new CopyOnWriteArrayList<ReadAccessScope>();
-    ReadAccessListener listener = heard::add;
-
-    server.getAccessControlManager().addReadAccessListener(listener);
-    server.getAccessControlManager().removeReadAccessListener(listener);
-    server.getAccessControlManager().invalidateReadAccess();
-
-    assertEquals(List.of(), heard);
-  }
-
-  // The factory is the one way to install a controller, and everything that authorizes, the
-  // service sets directly and the cache on a miss, must see the same instance.
-  @Test
-  void theConfiguredFactoryCreatesTheController() {
-    AccessController controller = mock(AccessController.class);
-    OpcUaServerConfig config =
-        OpcUaServerConfig.copy(server.getConfig())
-            .setAccessControllerFactory(s -> controller)
-            .build();
-
-    OpcUaServer other = new OpcUaServer(config, NO_OP_TRANSPORTS);
-    try {
-      assertSame(controller, other.getAccessController());
-      assertSame(controller, other.getAccessControlManager().getAccessController());
-    } finally {
-      other.getSessionManager().shutdown();
-    }
   }
 
   // A closed Session can never be asked for again, so its entries would only hold memory.

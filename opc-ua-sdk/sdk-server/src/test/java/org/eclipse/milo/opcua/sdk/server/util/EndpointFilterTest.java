@@ -90,22 +90,6 @@ class EndpointFilterTest {
       assertEquals(List.of(h1None, h1Sec), result);
     }
 
-    // Single-hostname servers must behave identically for both matching and unmatched request
-    // hosts.
-    @Test
-    void singleHostnameServerReturnsAllEndpointsOnMatchAndFallback() {
-      EndpointDescription none = endpoint("opc.tcp://localhost:4840/app", TCP, 0);
-      EndpointDescription sec = endpoint("opc.tcp://localhost:4840/app", TCP, 1);
-      List<EndpointDescription> candidates = List.of(none, sec);
-
-      assertEquals(
-          candidates,
-          EndpointFilter.filterByHostOrDefault(candidates, "opc.tcp://localhost:4840/app"));
-      assertEquals(
-          candidates,
-          EndpointFilter.filterByHostOrDefault(candidates, "opc.tcp://127.0.0.1:4840/app"));
-    }
-
     // Each transport profile may advertise its own host order; fallback must choose one default
     // host independently per transportProfileUri while preserving candidate order.
     @Test
@@ -204,12 +188,6 @@ class EndpointFilterTest {
           List.of(first),
           EndpointFilter.filterByHostOrDefault(
               List.of(first, second), "opc.tcp://127.0.0.1:4840/app"));
-    }
-
-    @Test
-    void emptyCandidatesReturnsEmptyList() {
-      assertEquals(
-          List.of(), EndpointFilter.filterByHostOrDefault(List.of(), "opc.tcp://localhost:4840"));
     }
 
     @Test

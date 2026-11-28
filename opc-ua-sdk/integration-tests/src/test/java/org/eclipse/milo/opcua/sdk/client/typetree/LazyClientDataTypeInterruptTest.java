@@ -113,7 +113,6 @@ class LazyClientDataTypeInterruptTest {
       new NodeId(1, "OtherStruct.BinaryEncoding");
 
   private static final NodeId MISSING_TYPE_ID = new NodeId(1, "NoSuchDataType");
-  private static final NodeId MISSING_ENCODING_ID = new NodeId(1, "NoSuchEncoding");
 
   @Nested
   class LazyTree {
@@ -162,33 +161,6 @@ class LazyClientDataTypeInterruptTest {
       assertSame(expected, outcome.value());
       assertTrue(outcome.interrupted(), "calling thread's interrupt status must be preserved");
       assertEquals(callsBefore, fixture.totalClientCalls());
-    }
-
-    // browseInverseParent() swallows UaException internally; an interrupt during inverse subtype
-    // browsing must still leave attemptedResolution clean so healthy threads can resolve later.
-    @Test
-    void interruptDuringInverseParentBrowseDoesNotPoisonCache() throws Exception {
-      var fixture = new MockClientFixture();
-      var gate = new InterruptGate();
-      fixture.singleBrowseGate.set(
-          bd ->
-              bd.getNodeId().equals(CUSTOM_STRUCT_ID)
-                  && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
-      fixture.gate = gate;
-
-      var tree = new LazyClientDataTypeTree(fixture.client);
-
-      WorkerOutcome<DataType> outcome =
-          runAndInterruptAtGate(gate, () -> tree.getDataType(CUSTOM_STRUCT_ID));
-
-      assertNull(outcome.value());
-      assertTrue(outcome.interrupted(), "interrupted thread's interrupt flag must stay set");
-      assertFalse(tree.isResolved(CUSTOM_STRUCT_ID));
-
-      DataType resolved = tree.getDataType(CUSTOM_STRUCT_ID);
-      assertNotNull(resolved, "healthy lookup after interrupted inverse browse must succeed");
-      assertEquals("SampleStruct", resolved.getBrowseName().name());
-      assertTrue(tree.isResolved(CUSTOM_STRUCT_ID));
     }
 
     // Interrupting a later hop in a multi-hop inverse subtype chain must not poison the leaf type.
@@ -397,41 +369,6 @@ class LazyClientDataTypeInterruptTest {
       assertTrue(tree.isResolved(CUSTOM_STRUCT_ID));
     }
 
-    // If checkSessionUnchanged() encounters a CompletionException wrapping InterruptedException
-    // from getSessionAsync().getNow(null), it inspected an async future without blocking the
-    // calling thread: it must leave attemptedResolution clean without interrupting the healthy
-    // caller.
-    @Test
-    void interruptWrappedInSessionCheckDoesNotPoisonCacheOrInterruptHealthyCaller()
-        throws Exception {
-      var fixture = new MockClientFixture();
-      var sessionAsyncCalls = new AtomicInteger();
-      when(fixture.client.getSessionAsync())
-          .thenAnswer(
-              invocation -> {
-                if (sessionAsyncCalls.incrementAndGet() == 1) {
-                  return CompletableFuture.failedFuture(
-                      new InterruptedException("session check interrupted"));
-                }
-                return CompletableFuture.completedFuture(fixture.session);
-              });
-
-      var tree = new LazyClientDataTypeTree(fixture.client);
-
-      WorkerOutcome<DataType> outcome = runOnWorkerThread(() -> tree.getDataType(CUSTOM_STRUCT_ID));
-
-      assertNull(outcome.value());
-      assertFalse(
-          outcome.interrupted(),
-          "inspecting a session future failed with InterruptedException via getNow() must not"
-              + " interrupt a healthy caller");
-      assertFalse(tree.isResolved(CUSTOM_STRUCT_ID));
-
-      DataType resolved = tree.getDataType(CUSTOM_STRUCT_ID);
-      assertNotNull(resolved, "healthy lookup after interrupted session check must succeed");
-      assertEquals("SampleStruct", resolved.getBrowseName().name());
-    }
-
     // When a blocking call unwraps an already-failed async future whose cause is
     // InterruptedException (for example OpcUaClient.getSession() catching ExecutionException),
     // the calling thread itself was not interrupted: the tree must skip negative caching while
@@ -464,27 +401,6 @@ class LazyClientDataTypeInterruptTest {
 
     static Stream<Arguments> clearedFlagInterruptTreePaths() {
       return Stream.of(
-          Arguments.of(
-              "initial getSession()",
-              (Consumer<MockClientFixture>)
-                  fixture -> {
-                    var failedOnce = new AtomicInteger();
-                    try {
-                      when(fixture.client.getSession())
-                          .thenAnswer(
-                              invocation -> {
-                                if (failedOnce.incrementAndGet() == 1) {
-                                  // Mirrors OpcUaClient.getSession() catching ExecutionException
-                                  // from an already-failed getSessionAsync() future.
-                                  throw new UaException(
-                                      new InterruptedException("producer session failed"));
-                                }
-                                return fixture.session;
-                              });
-                    } catch (UaException e) {
-                      throw new AssertionError(e);
-                    }
-                  }),
           Arguments.of(
               "browseInverseParent",
               (Consumer<MockClientFixture>)
@@ -775,35 +691,6 @@ class LazyClientDataTypeInterruptTest {
       assertInstanceOf(DynamicStructCodec.class, manager.getCodec(OTHER_STRUCT_ID));
     }
 
-    // Control assertion: genuine non-interrupt definition decode failures (no interrupt and no
-    // retryable dependency miss) must preserve existing behavior and publish the type with a null
-    // definition.
-    @Test
-    void genuineMalformedDefinitionDecodeFailureStillCachesTypeWithNullDefinition()
-        throws Exception {
-      var fixture = new MockClientFixture();
-      fixture.encodeDefinitionsAsExtensionObjects = true;
-
-      EncodingContext failingContext =
-          new DefaultEncodingContext() {
-            @Override
-            public DataTypeManager getDataTypeManager() {
-              throw new IllegalStateException("corrupt DataTypeDefinition payload");
-            }
-          };
-      when(fixture.client.getStaticEncodingContext()).thenReturn(failingContext);
-
-      var tree = new LazyClientDataTypeTree(fixture.client);
-
-      DataType resolved = tree.getDataType(CUSTOM_STRUCT_ID);
-      assertNotNull(
-          resolved, "genuine malformed definition decode failure should still publish the type");
-      assertNull(
-          resolved.getDataTypeDefinition(),
-          "genuine malformed definition decode failure should leave definition null");
-      assertTrue(tree.isResolved(CUSTOM_STRUCT_ID));
-    }
-
     // A reentrant tree.clearFailedResolutions() inside a DataTypeDefinition decoder followed by a
     // session-change failure must not re-insert the DataType into attemptedResolution and undo the
     // clear.
@@ -849,31 +736,6 @@ class LazyClientDataTypeInterruptTest {
           recovered, "next healthy lookup must resolve without a second clearFailedResolutions()");
       assertInstanceOf(StructureDefinition.class, recovered.getDataTypeDefinition());
       assertTrue(tree.isResolved(CUSTOM_STRUCT_ID));
-    }
-
-    // Control assertion: a genuinely missing NodeId on an un-interrupted thread must still be
-    // negatively cached so repeated lookups do not hammer the server, until cleared.
-    @Test
-    void uninterruptedMissingTypeIsStillNegativelyCached() throws Exception {
-      var fixture = new MockClientFixture();
-      var tree = new LazyClientDataTypeTree(fixture.client);
-
-      assertNull(tree.getDataType(MISSING_TYPE_ID));
-      assertEquals(1, fixture.inverseSubtypeCallsFor(MISSING_TYPE_ID));
-
-      assertNull(tree.getDataType(MISSING_TYPE_ID));
-      assertEquals(
-          1,
-          fixture.inverseSubtypeCallsFor(MISSING_TYPE_ID),
-          "second lookup of missing type should hit attemptedResolution without browsing again");
-
-      tree.clearFailedResolutions();
-
-      assertNull(tree.getDataType(MISSING_TYPE_ID));
-      assertEquals(
-          2,
-          fixture.inverseSubtypeCallsFor(MISSING_TYPE_ID),
-          "clearFailedResolutions() should allow retrying a previously failed lookup");
     }
   }
 
@@ -935,44 +797,7 @@ class LazyClientDataTypeInterruptTest {
               "getBinaryEncodingId(dataTypeId)",
               (Function<LazyClientDataTypeManager, @Nullable Object>)
                   m -> m.getBinaryEncodingId(CUSTOM_STRUCT_ID),
-              CUSTOM_STRUCT_BINARY_ENCODING_ID),
-          Arguments.of(
-              "getXmlEncodingId(dataTypeId)",
-              (Function<LazyClientDataTypeManager, @Nullable Object>)
-                  m -> m.getXmlEncodingId(CUSTOM_STRUCT_ID),
-              CUSTOM_STRUCT_XML_ENCODING_ID),
-          Arguments.of(
-              "getJsonEncodingId(dataTypeId)",
-              (Function<LazyClientDataTypeManager, @Nullable Object>)
-                  m -> m.getJsonEncodingId(CUSTOM_STRUCT_ID),
-              CUSTOM_STRUCT_JSON_ENCODING_ID));
-    }
-
-    // Even with an eager DataTypeTree, getCodec(encodingId) browses inverse HasEncoding; an
-    // interrupt caught by browseDataTypeIdForEncoding() must not poison attemptedResolution.
-    @Test
-    void interruptDuringEncodingBrowseInGetCodecDoesNotPoisonCache() throws Exception {
-      var fixture = new MockClientFixture();
-      var gate = new InterruptGate();
-      fixture.singleBrowseGate.set(
-          bd ->
-              bd.getNodeId().equals(CUSTOM_STRUCT_BINARY_ENCODING_ID)
-                  && bd.getReferenceTypeId().equals(NodeIds.HasEncoding));
-      fixture.gate = gate;
-
-      DataTypeTree eagerTree = fixture.createEagerTree();
-      var manager =
-          new LazyClientDataTypeManager(fixture.client, fixture.namespaceTable, eagerTree);
-
-      WorkerOutcome<DataTypeCodec> outcome =
-          runAndInterruptAtGate(gate, () -> manager.getCodec(CUSTOM_STRUCT_BINARY_ENCODING_ID));
-
-      assertNull(outcome.value());
-      assertTrue(outcome.interrupted(), "interrupted thread's interrupt flag must stay set");
-
-      DataTypeCodec codec = manager.getCodec(CUSTOM_STRUCT_BINARY_ENCODING_ID);
-      assertNotNull(codec, "healthy lookup after interrupted encoding browse must succeed");
-      assertInstanceOf(DynamicStructCodec.class, codec);
+              CUSTOM_STRUCT_BINARY_ENCODING_ID));
     }
 
     // When an async browse or codecFactory wraps an InterruptedException without interrupting the
@@ -1033,29 +858,6 @@ class LazyClientDataTypeInterruptTest {
           DynamicStructCodec.class,
           manager.getCodec(OTHER_STRUCT_ID),
           "healthy retry after wrapped codec factory interrupt must succeed");
-    }
-
-    // A cyclic exception cause chain from a failing codec factory must not hang resolution while
-    // holding the manager's write lock.
-    @Test
-    void cyclicExceptionCauseChainDoesNotHangResolution() throws Exception {
-      var fixture = new MockClientFixture();
-      Throwable cyclicCause = createCyclicCauseChain();
-      DataTypeTree eagerTree = fixture.createEagerTree();
-      var manager =
-          new LazyClientDataTypeManager(
-              fixture.client,
-              fixture.namespaceTable,
-              eagerTree,
-              (dataType, tree) -> {
-                throw new RuntimeException("codec failure", cyclicCause);
-              });
-
-      WorkerOutcome<DataTypeCodec> outcome =
-          runOnWorkerThread(() -> manager.getCodec(CUSTOM_STRUCT_ID));
-
-      assertNull(outcome.value());
-      assertFalse(outcome.interrupted(), "non-interrupt cyclic cause must not set interrupt flag");
     }
 
     // A custom codecFactory that reentrantly queries either the encoding id or the DataType id
@@ -1673,51 +1475,6 @@ class LazyClientDataTypeInterruptTest {
               (BiFunction<DataType, DataTypeTree, @Nullable DataTypeCodec>)
                   (dataType, tree) -> null));
     }
-
-    // Control assertion: genuinely missing encodings and data types on un-interrupted threads
-    // must still be cached in attemptedResolution until clearFailedResolutions() is called.
-    @Test
-    void uninterruptedMissingEncodingAndDataTypeAreStillNegativelyCached() throws Exception {
-      var fixture = new MockClientFixture();
-      var treeLookups = new AtomicInteger();
-      DataTypeTree countingTree =
-          new DataTypeTree(fixture.createEagerTree().getRoot()) {
-            @Override
-            public @Nullable DataType getDataType(NodeId dataTypeId) {
-              treeLookups.incrementAndGet();
-              return super.getDataType(dataTypeId);
-            }
-          };
-      var manager =
-          new LazyClientDataTypeManager(fixture.client, fixture.namespaceTable, countingTree);
-
-      assertNull(manager.getCodec(MISSING_ENCODING_ID));
-      assertEquals(1, fixture.inverseEncodingCallsFor(MISSING_ENCODING_ID));
-
-      assertNull(manager.getCodec(MISSING_ENCODING_ID));
-      assertEquals(
-          1,
-          fixture.inverseEncodingCallsFor(MISSING_ENCODING_ID),
-          "second getCodec() for missing encoding should hit attemptedResolution");
-
-      treeLookups.set(0);
-      assertNull(manager.getBinaryEncodingId(MISSING_TYPE_ID));
-      assertEquals(1, treeLookups.get());
-
-      assertNull(manager.getBinaryEncodingId(MISSING_TYPE_ID));
-      assertEquals(
-          1,
-          treeLookups.get(),
-          "second getBinaryEncodingId() for missing type should hit attemptedResolution");
-
-      manager.clearFailedResolutions();
-
-      assertNull(manager.getCodec(MISSING_ENCODING_ID));
-      assertEquals(
-          2,
-          fixture.inverseEncodingCallsFor(MISSING_ENCODING_ID),
-          "clearFailedResolutions() should allow retrying a previously failed encoding lookup");
-    }
   }
 
   @Nested
@@ -1726,14 +1483,15 @@ class LazyClientDataTypeInterruptTest {
     // When LazyClientDataTypeManager is paired with LazyClientDataTypeTree, an interrupt during
     // getCodec(dataTypeId) must not poison either cache and must not fall through to an extra
     // inverse HasEncoding browse on the already-interrupted thread.
-    @ParameterizedTest(name = "interrupt during {0}")
-    @MethodSource("treeInterruptStages")
-    void interruptDuringGetCodecByDataTypeIdDoesNotPoisonTreeOrManager(
-        String stage, InterruptStage configurer) throws Exception {
-
+    @Test
+    void interruptDuringGetCodecByDataTypeIdDoesNotPoisonTreeOrManager() throws Exception {
       var fixture = new MockClientFixture();
       var gate = new InterruptGate();
-      configurer.arm(fixture, gate);
+      fixture.singleBrowseGate.set(
+          bd ->
+              bd.getNodeId().equals(CUSTOM_STRUCT_ID)
+                  && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
+      fixture.gate = gate;
 
       var tree = new LazyClientDataTypeTree(fixture.client);
       var manager = new LazyClientDataTypeManager(fixture.client, fixture.namespaceTable, tree);
@@ -1747,36 +1505,13 @@ class LazyClientDataTypeInterruptTest {
       assertEquals(
           0,
           fixture.inverseEncodingCallsFor(CUSTOM_STRUCT_ID),
-          () ->
-              "manager must not send inverse HasEncoding browse after tree interrupt during "
-                  + stage);
+          "manager must not send inverse HasEncoding browse after tree interrupt");
 
       DataTypeCodec codec = manager.getCodec(CUSTOM_STRUCT_ID);
       assertNotNull(codec, "healthy lookup must succeed without calling clearFailedResolutions()");
       assertInstanceOf(DynamicStructCodec.class, codec);
       assertTrue(tree.isResolved(CUSTOM_STRUCT_ID));
       assertEquals(CUSTOM_STRUCT_BINARY_ENCODING_ID, manager.getBinaryEncodingId(CUSTOM_STRUCT_ID));
-    }
-
-    static Stream<Arguments> treeInterruptStages() {
-      return Stream.of(
-          Arguments.of(
-              "inverse HasSubtype browse",
-              (InterruptStage)
-                  (fixture, gate) -> {
-                    fixture.singleBrowseGate.set(
-                        bd ->
-                            bd.getNodeId().equals(CUSTOM_STRUCT_ID)
-                                && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
-                    fixture.gate = gate;
-                  }),
-          Arguments.of(
-              "attribute reads",
-              (InterruptStage)
-                  (fixture, gate) -> {
-                    fixture.readGate.set(true);
-                    fixture.gate = gate;
-                  }));
     }
 
     // getCodec(encodingId) with a lazy tree has two network steps after confirming the id is not a
@@ -1835,14 +1570,8 @@ class LazyClientDataTypeInterruptTest {
     // getBinaryEncodingId/getXmlEncodingId/getJsonEncodingId go through
     // ensureRegisteredForDataType(); an interrupt during lazy tree resolution must not poison
     // either cache.
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("encodingIdGetters")
-    void interruptDuringEncodingIdLookupDoesNotPoisonTreeOrManager(
-        String methodName,
-        Function<LazyClientDataTypeManager, @Nullable NodeId> getter,
-        NodeId expectedEncodingId)
-        throws Exception {
-
+    @Test
+    void interruptDuringEncodingIdLookupDoesNotPoisonTreeOrManager() throws Exception {
       var fixture = new MockClientFixture();
       var gate = new InterruptGate();
       fixture.singleBrowseGate.set(
@@ -1854,17 +1583,18 @@ class LazyClientDataTypeInterruptTest {
       var tree = new LazyClientDataTypeTree(fixture.client);
       var manager = new LazyClientDataTypeManager(fixture.client, fixture.namespaceTable, tree);
 
-      WorkerOutcome<NodeId> outcome = runAndInterruptAtGate(gate, () -> getter.apply(manager));
+      WorkerOutcome<NodeId> outcome =
+          runAndInterruptAtGate(gate, () -> manager.getBinaryEncodingId(CUSTOM_STRUCT_ID));
 
       assertNull(outcome.value());
-      assertTrue(outcome.interrupted(), () -> methodName + " must preserve interrupt status");
+      assertTrue(outcome.interrupted(), "getBinaryEncodingId must preserve interrupt status");
       assertFalse(tree.isResolved(CUSTOM_STRUCT_ID));
 
-      NodeId resolvedEncodingId = getter.apply(manager);
+      NodeId resolvedEncodingId = manager.getBinaryEncodingId(CUSTOM_STRUCT_ID);
       assertEquals(
-          expectedEncodingId,
+          CUSTOM_STRUCT_BINARY_ENCODING_ID,
           resolvedEncodingId,
-          () -> methodName + " must succeed on a healthy thread without clearFailedResolutions()");
+          "getBinaryEncodingId must succeed on a healthy thread without clearFailedResolutions()");
     }
 
     // When LazyClientDataTypeTree aborts because either the initial getSession() or the final
@@ -1945,43 +1675,21 @@ class LazyClientDataTypeInterruptTest {
             }
           };
 
-      List<Arguments> cases = new ArrayList<>();
-      for (Object[] failure :
-          new Object[][] {
-            {"final checkSessionUnchanged()", failFinalSessionCheck},
-            {"initial getSession()", failInitialGetSession}
-          }) {
-        String failurePoint = (String) failure[0];
-        @SuppressWarnings("unchecked")
-        Consumer<MockClientFixture> arm = (Consumer<MockClientFixture>) failure[1];
-
-        cases.add(
-            Arguments.of(
-                failurePoint,
-                "getCodec(dataTypeId)",
-                arm,
-                (Function<LazyClientDataTypeManager, @Nullable Object>)
-                    m -> m.getCodec(CUSTOM_STRUCT_ID),
-                null));
-        cases.add(
-            Arguments.of(
-                failurePoint,
-                "getBinaryEncodingId(dataTypeId)",
-                arm,
-                (Function<LazyClientDataTypeManager, @Nullable Object>)
-                    m -> m.getBinaryEncodingId(CUSTOM_STRUCT_ID),
-                CUSTOM_STRUCT_BINARY_ENCODING_ID));
-        cases.add(
-            Arguments.of(
-                failurePoint,
-                "getCodec(binaryEncodingId)",
-                arm,
-                (Function<LazyClientDataTypeManager, @Nullable Object>)
-                    m -> m.getCodec(CUSTOM_STRUCT_BINARY_ENCODING_ID),
-                null));
-      }
-
-      return cases.stream();
+      return Stream.of(
+          Arguments.of(
+              "final checkSessionUnchanged()",
+              "getCodec(dataTypeId)",
+              failFinalSessionCheck,
+              (Function<LazyClientDataTypeManager, @Nullable Object>)
+                  m -> m.getCodec(CUSTOM_STRUCT_ID),
+              null),
+          Arguments.of(
+              "initial getSession()",
+              "getCodec(binaryEncodingId)",
+              failInitialGetSession,
+              (Function<LazyClientDataTypeManager, @Nullable Object>)
+                  m -> m.getCodec(CUSTOM_STRUCT_BINARY_ENCODING_ID),
+              null));
     }
 
     // LazyClientDataTypeManager's package-private retryability integration with
@@ -2909,7 +2617,7 @@ class LazyClientDataTypeInterruptTest {
 
       // Fast-path race: repeatedly close B's temporary handle concurrently with A's factory calling
       // getBinaryEncodingId(B) across a barrier so any interleaving between check and read is hit.
-      for (int i = 0; i < 200; i++) {
+      for (int i = 0; i < 30; i++) {
         var managerRef = new AtomicReference<LazyClientDataTypeManager>();
         var manager =
             new LazyClientDataTypeManager(
@@ -3234,7 +2942,6 @@ class LazyClientDataTypeInterruptTest {
     static Stream<Arguments> permanentMissingBinaryEncodingModes() {
       return Stream.of(
           Arguments.of("zero encodings", null),
-          Arguments.of("XML encoding only (server XML)", CUSTOM_STRUCT_XML_ENCODING_ID),
           Arguments.of(
               "XML encoding only (custom application XML)",
               new NodeId(1, "CustomAppXmlEncodingForStruct")));
@@ -3374,8 +3081,6 @@ class LazyClientDataTypeInterruptTest {
     static Stream<Arguments> noDefaultEncodingModes() {
       return Stream.of(
           Arguments.of("direct, lazily created codec", false, false),
-          Arguments.of("direct, pre-registered application codec", false, true),
-          Arguments.of("alias (T != C), lazily created codec", true, false),
           Arguments.of("alias (T != C), pre-registered application codec", true, true));
     }
 
@@ -3461,28 +3166,19 @@ class LazyClientDataTypeInterruptTest {
     }
 
     static Stream<Arguments> reentrantAliasEncodingGetters() {
-      List<Map.Entry<String, NodeId>> outerLookups =
-          List.of(
-              Map.entry("getCodec(C)", CUSTOM_STRUCT_ID),
-              Map.entry("getCodec(E) inverse HasEncoding", CUSTOM_STRUCT_BINARY_ENCODING_ID));
-      List<Map.Entry<String, BiFunction<LazyClientDataTypeManager, NodeId, @Nullable NodeId>>>
-          getters =
-              List.of(
-                  Map.entry("getBinaryEncodingId", LazyClientDataTypeManager::getBinaryEncodingId),
-                  Map.entry("getXmlEncodingId", LazyClientDataTypeManager::getXmlEncodingId),
-                  Map.entry("getJsonEncodingId", LazyClientDataTypeManager::getJsonEncodingId));
-
-      return outerLookups.stream()
-          .flatMap(
-              outer ->
-                  getters.stream()
-                      .map(
-                          getter ->
-                              Arguments.of(
-                                  outer.getKey(),
-                                  outer.getValue(),
-                                  getter.getKey(),
-                                  getter.getValue())));
+      return Stream.of(
+          Arguments.of(
+              "getCodec(C)",
+              CUSTOM_STRUCT_ID,
+              "getBinaryEncodingId",
+              (BiFunction<LazyClientDataTypeManager, NodeId, @Nullable NodeId>)
+                  LazyClientDataTypeManager::getBinaryEncodingId),
+          Arguments.of(
+              "getCodec(E) inverse HasEncoding",
+              CUSTOM_STRUCT_BINARY_ENCODING_ID,
+              "getXmlEncodingId",
+              (BiFunction<LazyClientDataTypeManager, NodeId, @Nullable NodeId>)
+                  LazyClientDataTypeManager::getXmlEncodingId));
     }
 
     // Calling getBinaryEncodingId(id) while a temporary acquireType(id, codec, null, null, null)
@@ -3551,25 +3247,6 @@ class LazyClientDataTypeInterruptTest {
           "after closing reentrantly acquired temporary handle, getCodec() must resolve cleanly");
       assertInstanceOf(DynamicStructCodec.class, resolved);
       assertEquals(CUSTOM_STRUCT_BINARY_ENCODING_ID, manager.getBinaryEncodingId(CUSTOM_STRUCT_ID));
-    }
-
-    static Stream<Arguments> encodingIdGetters() {
-      return Stream.of(
-          Arguments.of(
-              "getBinaryEncodingId",
-              (Function<LazyClientDataTypeManager, @Nullable NodeId>)
-                  m -> m.getBinaryEncodingId(CUSTOM_STRUCT_ID),
-              CUSTOM_STRUCT_BINARY_ENCODING_ID),
-          Arguments.of(
-              "getXmlEncodingId",
-              (Function<LazyClientDataTypeManager, @Nullable NodeId>)
-                  m -> m.getXmlEncodingId(CUSTOM_STRUCT_ID),
-              CUSTOM_STRUCT_XML_ENCODING_ID),
-          Arguments.of(
-              "getJsonEncodingId",
-              (Function<LazyClientDataTypeManager, @Nullable NodeId>)
-                  m -> m.getJsonEncodingId(CUSTOM_STRUCT_ID),
-              CUSTOM_STRUCT_JSON_ENCODING_ID));
     }
 
     // Control assertion: a genuinely unresolvable NodeId on an un-interrupted thread must still

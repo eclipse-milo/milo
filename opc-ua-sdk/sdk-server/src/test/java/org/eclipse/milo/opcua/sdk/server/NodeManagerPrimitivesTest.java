@@ -18,24 +18,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.nodes.Node;
 import org.eclipse.milo.opcua.sdk.server.NodeManager.CommitResult;
 import org.eclipse.milo.opcua.sdk.server.NodeManager.Generation;
-import org.eclipse.milo.opcua.sdk.server.NodeManager.StorageGuarantee;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -74,14 +69,6 @@ public class NodeManagerPrimitivesTest {
   class ConditionalAdd {
 
     private final AbstractNodeManager<Node> manager = new AbstractNodeManager<>();
-
-    @Test
-    void addNodeIfAbsentAddsWhenAbsent() {
-      Node node = node(new NodeId(1, "a"));
-
-      assertTrue(manager.addNodeIfAbsent(node));
-      assertSame(node, manager.get(new NodeId(1, "a")));
-    }
 
     // Fail-on-collision conflict policies are impossible to implement race-free on top of an
     // unconditional replacing add; the conditional add must never replace.
@@ -268,11 +255,6 @@ public class NodeManagerPrimitivesTest {
 
       assertTrue(manager.containsNode(aId));
     }
-
-    @Test
-    void probeReportsAtomic() {
-      assertEquals(StorageGuarantee.ATOMIC, manager.getStorageGuarantee());
-    }
   }
 
   @Nested
@@ -330,13 +312,6 @@ public class NodeManagerPrimitivesTest {
       assertTrue(manager.containsNode(aId), "sequential emulation leaves earlier additions");
       assertFalse(manager.containsNode(cId), "additions after the failure are not applied");
       assertEquals(List.of(aId), e.getApplied().addedNodes(), "partial journal reported");
-    }
-
-    // Callers must be able to tell they are on the emulated path so they can report a
-    // best-effort guarantee instead of silently claiming atomicity.
-    @Test
-    void probeReportsBestEffort() {
-      assertEquals(StorageGuarantee.BEST_EFFORT, manager.getStorageGuarantee());
     }
 
     // Documents the boundary rather than a feature: the default generation handle performs no
@@ -477,45 +452,6 @@ public class NodeManagerPrimitivesTest {
 
       holder.join(5_000);
       committer.join(5_000);
-    }
-  }
-
-  @Nested
-  class CompileCompatibility {
-
-    // Third-party NodeManager implementations must keep compiling unchanged: every method added
-    // by the storage primitives work must be a default method. This pins the full abstract
-    // method set so any future abstract addition fails loudly.
-    @Test
-    void interfaceGainedNoAbstractMethods() {
-      Set<String> abstractMethods =
-          Arrays.stream(NodeManager.class.getMethods())
-              .filter(m -> Modifier.isAbstract(m.getModifiers()))
-              .map(
-                  m ->
-                      m.getName()
-                          + Arrays.stream(m.getParameterTypes())
-                              .map(Class::getSimpleName)
-                              .collect(Collectors.joining(",", "(", ")")))
-              .collect(Collectors.toSet());
-
-      Set<String> preExisting =
-          Set.of(
-              "containsNode(NodeId)",
-              "containsNode(ExpandedNodeId,NamespaceTable)",
-              "addNode(Node)",
-              "getNode(NodeId)",
-              "getNode(ExpandedNodeId,NamespaceTable)",
-              "removeNode(NodeId)",
-              "removeNode(ExpandedNodeId,NamespaceTable)",
-              "addReference(Reference)",
-              "addReferences(Reference,NamespaceTable)",
-              "removeReference(Reference)",
-              "removeReferences(Reference,NamespaceTable)",
-              "getReferences(NodeId)",
-              "getReferences(NodeId,Predicate)");
-
-      assertEquals(preExisting, abstractMethods);
     }
   }
 

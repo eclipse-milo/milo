@@ -19,11 +19,17 @@ import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class DataTypeTreeFactoryTest extends AbstractClientServerTest {
+
+  @AfterEach
+  void resetDataTypeTreeFactory() {
+    client.setDataTypeTreeFactory(DataTypeTreeFactory.eager());
+  }
 
   @Test
   void defaultFactoryCreatesEagerTree() throws Exception {

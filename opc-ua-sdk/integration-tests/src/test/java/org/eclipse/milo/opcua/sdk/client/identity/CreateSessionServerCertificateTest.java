@@ -57,9 +57,11 @@ import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfig;
-import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
 /**
  * Part 4 (5.7.3.1): a user identity token's secret is encrypted to, and its signature covers, the
@@ -70,31 +72,46 @@ import org.junit.jupiter.api.Test;
  * certificate with a new key the two differ. Each test discovers the endpoint, renews the server's
  * certificate in place, and then signs in with the endpoint it discovered before the renewal.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CreateSessionServerCertificateTest {
 
   private static final String SERVER_URI = "urn:eclipse:milo:test:certificate-renewal";
+
+  private static final KeyPair IDENTITY_KEY_PAIR;
+  private static final X509Certificate IDENTITY_CERTIFICATE;
+  private static final KeyPair ORIGINAL_KEY_PAIR;
+  private static final X509Certificate ORIGINAL_CERTIFICATE;
+  private static final KeyPair RENEWED_KEY_PAIR;
+  private static final X509Certificate RENEWED_CERTIFICATE;
+
+  static {
+    try {
+      IDENTITY_KEY_PAIR = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      IDENTITY_CERTIFICATE =
+          SelfSignedCertificateBuilder.forRsaApplicationCertificate(IDENTITY_KEY_PAIR)
+              .setCommonName("user identity")
+              .setApplicationUri("urn:eclipse:milo:test:user")
+              .build();
+
+      ORIGINAL_KEY_PAIR = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      ORIGINAL_CERTIFICATE = buildServerCertificate(ORIGINAL_KEY_PAIR);
+
+      RENEWED_KEY_PAIR = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      RENEWED_CERTIFICATE = buildServerCertificate(RENEWED_KEY_PAIR);
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
 
   private final List<String> usernamesAccepted = new CopyOnWriteArrayList<>();
 
   private DefaultCertificateGroup certificateGroup;
   private OpcUaServer server;
 
-  private X509Certificate identityCertificate;
-  private KeyPair identityKeyPair;
-
-  private X509Certificate originalCertificate;
-  private X509Certificate renewedCertificate;
   private EndpointDescription cachedEndpoint;
 
-  @BeforeEach
+  @BeforeAll
   void startServerAndRenewItsCertificate() throws Exception {
-    identityKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    identityCertificate =
-        SelfSignedCertificateBuilder.forRsaApplicationCertificate(identityKeyPair)
-            .setCommonName("user identity")
-            .setApplicationUri("urn:eclipse:milo:test:user")
-            .build();
-
     var trustListManager = new MemoryTrustListManager();
     var quarantine = new MemoryCertificateQuarantine();
     certificateGroup =
@@ -104,7 +121,10 @@ class CreateSessionServerCertificateTest {
             quarantine,
             new DefaultServerCertificateValidator(trustListManager, quarantine));
 
-    originalCertificate = installNewServerCertificate();
+    certificateGroup.updateCertificate(
+        NodeIds.RsaSha256ApplicationCertificateType,
+        ORIGINAL_KEY_PAIR,
+        new X509Certificate[] {ORIGINAL_CERTIFICATE});
 
     server = new OpcUaServer(serverConfig(TestPortAllocator.allocatePort()), this::transport);
     server.startup().get(10, TimeUnit.SECONDS);
@@ -112,7 +132,10 @@ class CreateSessionServerCertificateTest {
     EndpointConfig endpointConfig = server.getConfig().getEndpoints().iterator().next();
     cachedEndpoint = discoverEndpoint(endpointConfig.getEndpointUrl());
 
-    renewedCertificate = installNewServerCertificate();
+    certificateGroup.updateCertificate(
+        NodeIds.RsaSha256ApplicationCertificateType,
+        RENEWED_KEY_PAIR,
+        new X509Certificate[] {RENEWED_CERTIFICATE});
     server.resetEndpointDescriptionCache();
 
     // The tests are only meaningful if the cached endpoint now names a certificate the server no
@@ -120,16 +143,21 @@ class CreateSessionServerCertificateTest {
     assertAll(
         () ->
             assertEquals(
-                ByteString.of(originalCertificate.getEncoded()),
+                ByteString.of(ORIGINAL_CERTIFICATE.getEncoded()),
                 cachedEndpoint.getServerCertificate()),
         () ->
             assertEquals(
-                ByteString.of(renewedCertificate.getEncoded()),
+                ByteString.of(RENEWED_CERTIFICATE.getEncoded()),
                 discoverEndpoint(endpointConfig.getEndpointUrl()).getServerCertificate()),
-        () -> assertNotEquals(originalCertificate, renewedCertificate));
+        () -> assertNotEquals(ORIGINAL_CERTIFICATE, RENEWED_CERTIFICATE));
   }
 
-  @AfterEach
+  @BeforeEach
+  void clearUsernamesAccepted() {
+    usernamesAccepted.clear();
+  }
+
+  @AfterAll
   void stopServer() throws Exception {
     if (server != null) {
       server.shutdown().get(10, TimeUnit.SECONDS);
@@ -144,7 +172,7 @@ class CreateSessionServerCertificateTest {
     OpcUaClient client =
         createClient(
             new UsernameProvider("user1", "password"),
-            validatorTrusting(originalCertificate, renewedCertificate));
+            validatorTrusting(ORIGINAL_CERTIFICATE, RENEWED_CERTIFICATE));
 
     try {
       client.connect();
@@ -161,8 +189,8 @@ class CreateSessionServerCertificateTest {
   void certificateTokenSignsInWithEndpointCachedBeforeRenewal() throws Exception {
     OpcUaClient client =
         createClient(
-            new X509IdentityProvider(identityCertificate, identityKeyPair.getPrivate()),
-            validatorTrusting(originalCertificate, renewedCertificate));
+            new X509IdentityProvider(IDENTITY_CERTIFICATE, IDENTITY_KEY_PAIR.getPrivate()),
+            validatorTrusting(ORIGINAL_CERTIFICATE, RENEWED_CERTIFICATE));
 
     try {
       assertDoesNotThrow(client::connect, "the server must accept the user-token signature");
@@ -178,7 +206,7 @@ class CreateSessionServerCertificateTest {
   void usernameTokenRefusesRenewedCertificateTheClientDoesNotTrust() throws Exception {
     OpcUaClient client =
         createClient(
-            new UsernameProvider("user1", "password"), validatorTrusting(originalCertificate));
+            new UsernameProvider("user1", "password"), validatorTrusting(ORIGINAL_CERTIFICATE));
 
     long rejectedSessionsBefore = rejectedSessionCount();
 
@@ -236,7 +264,7 @@ class CreateSessionServerCertificateTest {
         .setEndpoints(Set.of(endpoint))
         .setIdentityValidator(
             new CompositeValidator(
-                usernameValidator, new X509IdentityValidator(identityCertificate::equals)))
+                usernameValidator, new X509IdentityValidator(IDENTITY_CERTIFICATE::equals)))
         .build();
   }
 
@@ -244,24 +272,12 @@ class CreateSessionServerCertificateTest {
     return new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build());
   }
 
-  /**
-   * Give the server a new key pair and a certificate for it, as a renewal with a new key does.
-   *
-   * @return the server's new certificate.
-   */
-  private X509Certificate installNewServerCertificate() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate certificate =
-        SelfSignedCertificateBuilder.forRsaApplicationCertificate(keyPair)
-            .setCommonName("certificate renewal test server")
-            .setApplicationUri(SERVER_URI)
-            .addDnsName("localhost")
-            .build();
-
-    certificateGroup.updateCertificate(
-        NodeIds.RsaSha256ApplicationCertificateType, keyPair, new X509Certificate[] {certificate});
-
-    return certificate;
+  private static X509Certificate buildServerCertificate(KeyPair keyPair) throws Exception {
+    return SelfSignedCertificateBuilder.forRsaApplicationCertificate(keyPair)
+        .setCommonName("certificate renewal test server")
+        .setApplicationUri(SERVER_URI)
+        .addDnsName("localhost")
+        .build();
   }
 
   private static EndpointDescription discoverEndpoint(String endpointUrl) throws Exception {

@@ -44,7 +44,9 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -987,8 +989,12 @@ class FileBasedTrustListPersistenceFailureTest {
   }
 
   private static void awaitClockTickAfter(DateTime time) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     while (DateTime.now().getUtcTime() <= time.getUtcTime()) {
-      Thread.onSpinWait();
+      if (System.nanoTime() >= deadline) {
+        throw new AssertionError("system clock did not advance past " + time + " within 5 seconds");
+      }
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
     }
   }
 

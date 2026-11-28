@@ -57,7 +57,9 @@ import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
 
+@Isolated
 class FileBasedCertificateQuarantineTest extends CertificateQuarantineTest {
 
   @TempDir Path directory;

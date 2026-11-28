@@ -59,6 +59,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 @NullMarked
 class UntrustedServerCertificateStatusTest {
 
+  private static final BouncyCastleProvider BOUNCY_CASTLE_PROVIDER = new BouncyCastleProvider();
+
   private static X509Certificate selfSigned;
   private static X509Certificate otherSelfSigned;
   private static X509Certificate tamperedSelfSigned;
@@ -78,9 +80,12 @@ class UntrustedServerCertificateStatusTest {
 
   @BeforeAll
   static void generateCertificates() throws Exception {
-    KeyPair selfSignedKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    KeyPair rootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    KeyPair intermediateKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    KeyPair leafKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+
     selfSigned =
-        new SelfSignedCertificateBuilder(selfSignedKeyPair)
+        new SelfSignedCertificateBuilder(leafKeyPair)
             .setCommonName("Self-Signed Server")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:self-signed")
@@ -88,17 +93,15 @@ class UntrustedServerCertificateStatusTest {
     tamperedSelfSigned = corruptSignature(selfSigned);
 
     otherSelfSigned =
-        new SelfSignedCertificateBuilder(SelfSignedCertificateGenerator.generateRsaKeyPair(2048))
+        new SelfSignedCertificateBuilder(intermediateKeyPair)
             .setCommonName("Other Self-Signed")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:other")
             .build();
 
-    KeyPair rootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     caRoot = buildCaRoot(rootKeyPair, "Test Root CA");
     tamperedCaRoot = corruptSignature(caRoot);
 
-    KeyPair intermediateKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     caIntermediate =
         new CaSignedCertificateBuilder(intermediateKeyPair, caRoot, rootKeyPair.getPrivate())
             .setCommonName("Test Intermediate CA")
@@ -109,9 +112,7 @@ class UntrustedServerCertificateStatusTest {
 
     caSignedLeaf =
         new CaSignedCertificateBuilder(
-                SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
-                caIntermediate,
-                intermediateKeyPair.getPrivate())
+                leafKeyPair, caIntermediate, intermediateKeyPair.getPrivate())
             .setCommonName("CA-Signed Server")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:ca-signed")
@@ -125,9 +126,8 @@ class UntrustedServerCertificateStatusTest {
     tamperedCaSignedLeaf = corruptSignature(caSignedLeaf);
 
     Instant now = Instant.now();
-    KeyPair expiredIntKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     expiredIntermediate =
-        new CaSignedCertificateBuilder(expiredIntKeyPair, caRoot, rootKeyPair.getPrivate())
+        new CaSignedCertificateBuilder(intermediateKeyPair, caRoot, rootKeyPair.getPrivate())
             .setCommonName("Expired Intermediate CA")
             .setOrganization("Eclipse Milo")
             .setIsCa(true)
@@ -138,9 +138,7 @@ class UntrustedServerCertificateStatusTest {
 
     leafUnderExpiredIntermediate =
         new CaSignedCertificateBuilder(
-                SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
-                expiredIntermediate,
-                expiredIntKeyPair.getPrivate())
+                leafKeyPair, expiredIntermediate, intermediateKeyPair.getPrivate())
             .setCommonName("Leaf Under Expired Intermediate")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:expired-intermediate-leaf")
@@ -149,10 +147,7 @@ class UntrustedServerCertificateStatusTest {
             .build();
 
     leafUnderNonCaRoot =
-        new CaSignedCertificateBuilder(
-                SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
-                selfSigned,
-                selfSignedKeyPair.getPrivate())
+        new CaSignedCertificateBuilder(intermediateKeyPair, selfSigned, leafKeyPair.getPrivate())
             .setCommonName("Leaf Under Non-CA Root")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:non-ca-root-leaf")
@@ -162,22 +157,19 @@ class UntrustedServerCertificateStatusTest {
 
     // Brainpool P-256r1 certificates exercise the Bouncy Castle fallback in certificateIsSelfSigned
     // and buildCertPath when evaluating untrusted chains.
-    KeyPair bpSelfSignedKeyPair = generateBrainpoolKeyPair("brainpoolP256r1");
+    KeyPair bpRootKeyPair = generateBrainpoolKeyPair("brainpoolP256r1");
+    KeyPair bpLeafKeyPair = generateBrainpoolKeyPair("brainpoolP256r1");
     brainpoolSelfSigned =
-        new SelfSignedCertificateBuilder(bpSelfSignedKeyPair)
+        new SelfSignedCertificateBuilder(bpLeafKeyPair)
             .setCommonName("Brainpool Self-Signed")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:bp-self-signed")
             .setSignatureAlgorithm("SHA256withECDSA")
             .build();
 
-    KeyPair bpRootKeyPair = generateBrainpoolKeyPair("brainpoolP256r1");
     brainpoolRoot = buildEcCaRoot(bpRootKeyPair, "Brainpool Root CA");
     brainpoolLeaf =
-        new CaSignedCertificateBuilder(
-                generateBrainpoolKeyPair("brainpoolP256r1"),
-                brainpoolRoot,
-                bpRootKeyPair.getPrivate())
+        new CaSignedCertificateBuilder(bpLeafKeyPair, brainpoolRoot, bpRootKeyPair.getPrivate())
             .setCommonName("Brainpool CA-Signed Leaf")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:bp-leaf")
@@ -342,7 +334,7 @@ class UntrustedServerCertificateStatusTest {
   }
 
   private static KeyPair generateBrainpoolKeyPair(String curveName) throws Exception {
-    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", new BouncyCastleProvider());
+    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", BOUNCY_CASTLE_PROVIDER);
     generator.initialize(new ECGenParameterSpec(curveName));
     return generator.generateKeyPair();
   }

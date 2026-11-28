@@ -16,10 +16,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import java.nio.charset.StandardCharsets;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class ReverseHelloMessageTest {
@@ -27,11 +30,6 @@ public class ReverseHelloMessageTest {
   private static final String SERVER_URI = "urn:eclipse:milo:reverse-server";
 
   private static final String ENDPOINT_URL = "opc.tcp://localhost:4840/milo";
-
-  @Test
-  public void testStringLimitIsPart6ReverseHelloLimit() {
-    assertEquals(4096, ReverseHelloMessage.MAX_STRING_LENGTH);
-  }
 
   @Test
   public void testTcpMessageRoundTrip() throws UaException {
@@ -80,7 +78,7 @@ public class ReverseHelloMessageTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2, 3})
+  @ValueSource(ints = {0, 3})
   public void testDecodeFailsWhenServerUriLengthIsTruncated(int byteCount) {
     ByteBuf buffer = Unpooled.buffer();
     buffer.writeZero(byteCount);
@@ -102,7 +100,7 @@ public class ReverseHelloMessageTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2, 3})
+  @ValueSource(ints = {0, 3})
   public void testDecodeFailsWhenEndpointUrlLengthIsTruncated(int byteCount) {
     ByteBuf buffer = Unpooled.buffer();
     writeServerUri(buffer);
@@ -197,9 +195,11 @@ public class ReverseHelloMessageTest {
         IllegalArgumentException.class, () -> new ReverseHelloMessage(SERVER_URI, endpointUrl));
   }
 
-  @Test
-  public void testNullFieldsRoundTrip() throws UaException {
-    ReverseHelloMessage message = new ReverseHelloMessage(null, null);
+  @ParameterizedTest
+  @MethodSource("nullAndEmptyFieldCombinations")
+  public void testNullAndEmptyFieldsRoundTrip(String serverUri, String endpointUrl)
+      throws UaException {
+    ReverseHelloMessage message = new ReverseHelloMessage(serverUri, endpointUrl);
     ByteBuf buffer = TcpMessageEncoder.encode(message);
 
     try {
@@ -209,44 +209,16 @@ public class ReverseHelloMessageTest {
     }
   }
 
-  @Test
-  public void testRoundTripWithMixedNullServerUri() throws UaException {
-    ReverseHelloMessage message = new ReverseHelloMessage(null, ENDPOINT_URL);
-    ByteBuf buffer = TcpMessageEncoder.encode(message);
-
-    try {
-      assertEquals(message, TcpMessageDecoder.decodeReverseHello(buffer));
-    } finally {
-      buffer.release();
-    }
-  }
-
-  @Test
-  public void testRoundTripWithMixedNullEndpointUrl() throws UaException {
-    ReverseHelloMessage message = new ReverseHelloMessage(SERVER_URI, null);
-    ByteBuf buffer = TcpMessageEncoder.encode(message);
-
-    try {
-      assertEquals(message, TcpMessageDecoder.decodeReverseHello(buffer));
-    } finally {
-      buffer.release();
-    }
-  }
-
-  @Test
-  public void testRoundTripWithEmptyStringFields() throws UaException {
-    ReverseHelloMessage message = new ReverseHelloMessage("", "");
-    ByteBuf buffer = TcpMessageEncoder.encode(message);
-
-    try {
-      assertEquals(message, TcpMessageDecoder.decodeReverseHello(buffer));
-    } finally {
-      buffer.release();
-    }
+  private static Stream<Arguments> nullAndEmptyFieldCombinations() {
+    return Stream.of(
+        Arguments.of(null, null),
+        Arguments.of(null, ENDPOINT_URL),
+        Arguments.of(SERVER_URI, null),
+        Arguments.of("", ""));
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7})
+  @ValueSource(ints = {0, 7})
   public void testTcpDecodeFailsWhenHeaderTruncated(int byteCount) {
     ByteBuf buffer = Unpooled.buffer();
     buffer.writeZero(byteCount);

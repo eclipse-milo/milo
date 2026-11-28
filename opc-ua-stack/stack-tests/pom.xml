@@ -26,6 +26,8 @@
 
   <properties>
     <javaModuleName>org.eclipse.milo.opcua.stack.tests</javaModuleName>
+    <maven.javadoc.skip>true</maven.javadoc.skip>
+    <gpg.skip>true</gpg.skip>
   </properties>
 
   <dependencies>

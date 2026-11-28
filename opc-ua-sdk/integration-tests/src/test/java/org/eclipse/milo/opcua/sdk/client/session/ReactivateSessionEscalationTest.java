@@ -37,6 +37,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 /**
  * Reactivation abandoned in favor of a new Session when ActivateSession tells the Client the
@@ -61,6 +63,7 @@ import org.junit.jupiter.api.Test;
  * ServiceFault and cannot be made to emit a channel-level Error through a {@code
  * SessionServiceSet}.
  */
+@Execution(ExecutionMode.CONCURRENT)
 public class ReactivateSessionEscalationTest {
 
   /**

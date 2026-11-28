@@ -31,6 +31,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -46,6 +47,7 @@ import org.slf4j.LoggerFactory;
  * <p>The WARN is the provider's only signal, so these tests read what slf4j-simple, this module's
  * SLF4J binding, writes to {@link System#err}.
  */
+@Isolated
 class UsernameProviderUnencryptedPasswordWarningTest {
 
   private static final String PASSWORD = "unencrypted-password-canary";

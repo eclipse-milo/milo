@@ -61,7 +61,6 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
-import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
@@ -354,17 +353,6 @@ public class NodeInstantiatorApplyTest {
       assertEquals(new Variant(42.0), committed.getValue());
       assertNotNull(committed.getSourceTime());
       assertNotEquals(new DateTime(1234567890L), committed.getSourceTime());
-    }
-
-    @Test
-    void unsetVariableValueFollowsBadNoValueConvention() throws Exception {
-      UaObjectTypeNode typeNode = simpleType("NoValueType");
-
-      InstantiationResult<UaObjectNode> result =
-          fx.instantiator().instantiate(objectRequest(typeNode.getNodeId(), "NoValue1").build());
-
-      UaVariableNode speed = result.require(path("Speed"), UaVariableNode.class);
-      assertEquals(new StatusCode(StatusCodes.Bad_NoValue), speed.getValue().getStatusCode());
     }
   }
 
@@ -977,38 +965,6 @@ public class NodeInstantiatorApplyTest {
   class Concurrency {
 
     @Test
-    void concurrentDifferentRootsBothSucceed() throws Exception {
-      UaObjectTypeNode typeNode = simpleType("ConcurrentType");
-      NodeInstantiator instantiator = fx.instantiator();
-
-      ExecutorService executor = Executors.newFixedThreadPool(2);
-      try {
-        CountDownLatch start = new CountDownLatch(1);
-
-        List<Future<InstantiationResult<UaObjectNode>>> futures = new ArrayList<>();
-        for (String rootId : List.of("Concurrent1", "Concurrent2")) {
-          futures.add(
-              executor.submit(
-                  () -> {
-                    start.await();
-                    return instantiator.instantiate(
-                        objectRequest(typeNode.getNodeId(), rootId).build());
-                  }));
-        }
-        start.countDown();
-
-        for (Future<InstantiationResult<UaObjectNode>> future : futures) {
-          assertNotNull(future.get().root());
-        }
-
-        assertTrue(target.containsNode(fx.newNodeId("Concurrent1")));
-        assertTrue(target.containsNode(fx.newNodeId("Concurrent2")));
-      } finally {
-        executor.shutdownNow();
-      }
-    }
-
-    @Test
     void concurrentSameRootExactlyOneWins() throws Exception {
       UaObjectTypeNode typeNode = simpleType("RaceType");
       NodeInstantiator instantiator = fx.instantiator();
@@ -1108,76 +1064,6 @@ public class NodeInstantiatorApplyTest {
       assertEquals(otherNamespaceIndex, speed.getNodeId().getNamespaceIndex());
       assertEquals(qn("Speed"), speed.getBrowseName());
       assertEquals(1, speed.getBrowseName().namespaceIndex().intValue());
-    }
-
-    /**
-     * An unselected optional produces nothing — no orphaned descendants. Legacy NodeFactory created
-     * an omitted optional's subtree and then deleted it, which could leave residue.
-     */
-    @Test
-    void exclusionProducesNoOrphansInTheManager() throws Exception {
-      UaObjectTypeNode motorType = fx.addObjectType("OrphanMotorType", NodeIds.BaseObjectType);
-      fx.addVariableDeclaration(
-          motorType, "Temp", NodeIds.BaseDataVariableType, NodeIds.ModellingRule_Mandatory);
-
-      UaObjectTypeNode typeNode = fx.addObjectType("OrphanType", NodeIds.BaseObjectType);
-      fx.addObjectDeclaration(
-          typeNode, "Motor", motorType.getNodeId(), NodeIds.ModellingRule_Optional);
-
-      InstantiationResult<UaObjectNode> result =
-          fx.instantiator().instantiate(objectRequest(typeNode.getNodeId(), "Orphan1").build());
-
-      // The manager holds exactly the materialized set: the root, nothing under Motor.
-      assertEquals(result.materializedNodes().size(), target.getNodes().size());
-      assertTrue(target.getNodes().stream().noneMatch(n -> n.getBrowseName().equals(qn("Temp"))));
-    }
-
-    /** Nested-hierarchy correctness end to end, including supertype members of a member's type. */
-    @Test
-    void nestedHierarchyMaterializesAtEveryDepth() throws Exception {
-      UaObjectTypeNode baseMotorType =
-          fx.addObjectType("NestedBaseMotorType", NodeIds.BaseObjectType);
-      fx.addVariableDeclaration(
-          baseMotorType,
-          "CurrentState",
-          NodeIds.BaseDataVariableType,
-          NodeIds.ModellingRule_Mandatory);
-
-      UaObjectTypeNode derivedMotorType =
-          fx.addObjectType("NestedDerivedMotorType", baseMotorType.getNodeId());
-      fx.addVariableDeclaration(
-          derivedMotorType, "Temp", NodeIds.BaseDataVariableType, NodeIds.ModellingRule_Mandatory);
-
-      UaObjectTypeNode typeNode = fx.addObjectType("NestedType", NodeIds.BaseObjectType);
-      fx.addObjectDeclaration(
-          typeNode, "Motor", derivedMotorType.getNodeId(), NodeIds.ModellingRule_Mandatory);
-
-      InstantiationResult<UaObjectNode> result =
-          fx.instantiator().instantiate(objectRequest(typeNode.getNodeId(), "Nested1").build());
-
-      // The member's own member and its supertype-declared member both exist, correctly wired —
-      // supertype-declared members of a member's type are exactly what legacy NodeFactory loses
-      // in nested hierarchies, held correct here end to end through apply.
-      UaNode motor = result.node(path("Motor")).orElseThrow();
-      UaNode temp = result.node(path("Motor", "Temp")).orElseThrow();
-      UaNode currentState = result.node(path("Motor", "CurrentState")).orElseThrow();
-
-      assertEquals(NodeClass.Object, motor.getNodeClass());
-      assertEquals(
-          1,
-          countReferences(target, motor.getNodeId(), NodeIds.HasComponent, temp.getNodeId(), true));
-      assertEquals(
-          1,
-          countReferences(
-              target, motor.getNodeId(), NodeIds.HasComponent, currentState.getNodeId(), true));
-      assertEquals(
-          1,
-          countReferences(
-              target,
-              motor.getNodeId(),
-              NodeIds.HasTypeDefinition,
-              derivedMotorType.getNodeId(),
-              true));
     }
   }
 

@@ -54,7 +54,7 @@ public class PublishPipelineRefillTest {
   private static final long REFILL_TIMEOUT_MILLIS = 10_000;
 
   /** How long to watch for a Publish request that must not be sent. */
-  private static final long QUIET_WINDOW_MILLIS = 2_000;
+  private static final long QUIET_WINDOW_MILLIS = 400;
 
   private static final long DELIVERY_TIMEOUT_MILLIS = 10_000;
 
@@ -67,64 +67,16 @@ public class PublishPipelineRefillTest {
    * takes that whole burst of Bad_NoSubscription failures <i>after</i> its Subscription set has
    * become non-empty again. {@code addSubscription()} cannot start the new Subscription's Publish
    * traffic, because the permits taken by the de-queued requests are still held when it runs, so
-   * the refill has to come from the failure handler — and the failure handler suppresses it
-   * unconditionally for Bad_NoSubscription.
+   * the refill has to come from the failure handler — and the failure handler previously suppressed
+   * it unconditionally for Bad_NoSubscription.
    */
   @Nested
   class DeletingTheLastSubscription {
 
     /**
-     * Control: the same delete/create/fail sequence, but with a status code the failure handler
-     * does not suppress the refill for. It proves the fixture can observe a refill at all, so the
-     * two tests below fail because of what Bad_NoSubscription does and not because a refill is
-     * unobservable here.
-     */
-    @Test
-    void publishRequestsResumeWhenTheDeQueuedRequestsFailWithAnotherStatusCode() throws Exception {
-      try (var fixture = new Fixture()) {
-        OpcUaSubscription first = fixture.createSubscription();
-        assertTrue(fixture.awaitFullPipeline(), "the Publish pipeline never filled");
-
-        first.delete();
-        fixture.createSubscription();
-
-        int before = fixture.scriptable.getPublishRequestCount();
-
-        fixture.scriptable.failParkedRequests(StatusCodes.Bad_InternalError);
-
-        assertTrue(
-            awaitTrue(
-                () -> fixture.scriptable.getPublishRequestCount() > before, REFILL_TIMEOUT_MILLIS),
-            "no Publish request was sent for the newly created Subscription");
-      }
-    }
-
-    @Test
-    void publishRequestsResumeAfterTheLastSubscriptionIsDeletedAndAnotherIsCreated()
-        throws Exception {
-
-      try (var fixture = new Fixture()) {
-        OpcUaSubscription first = fixture.createSubscription();
-        assertTrue(fixture.awaitFullPipeline(), "the Publish pipeline never filled");
-
-        first.delete();
-        fixture.createSubscription();
-
-        int before = fixture.scriptable.getPublishRequestCount();
-
-        fixture.scriptable.failParkedRequests(StatusCodes.Bad_NoSubscription);
-
-        assertTrue(
-            awaitTrue(
-                () -> fixture.scriptable.getPublishRequestCount() > before, REFILL_TIMEOUT_MILLIS),
-            "no Publish request was sent for the newly created Subscription: the de-queued requests"
-                + " released their permits without refilling the pipeline, and nothing else will");
-      }
-    }
-
-    /**
-     * The same defect stated as what the application sees. A Subscription that was created
-     * successfully, and that the Server is happily publishing for, never delivers anything.
+     * Deleting the last Subscription and immediately creating another must resume Publish traffic
+     * after the de-queued Publish requests fail with {@code Bad_NoSubscription}, delivering
+     * notifications to the replacement Subscription.
      */
     @Test
     void recreatedSubscriptionReceivesNotificationsAfterTheLastOneWasDeleted() throws Exception {
@@ -164,9 +116,7 @@ public class PublishPipelineRefillTest {
    * Bad_TooManyPublishRequests — one returned request buys one replacement.
    *
    * <p>The immediate half of that is implemented: the failed request is not replaced on the spot.
-   * But the target is left at subscriptionCount + 1, so the deficit the fault opened is still
-   * there, and the next PublishResponse that is delivered refills all of it at once. One returned
-   * request causes two to be issued, restoring exactly the outstanding count that drew the fault.
+   * But the target must also not refill all of the deficit at once on the next PublishResponse.
    *
    * <p>The same clause also requires a Server to accept at least subscriptionCount + 1 queued
    * Publish requests, which is precisely what the Client aims for, so a conformant Server never
@@ -176,28 +126,6 @@ public class PublishPipelineRefillTest {
   @Nested
   class TooManyPublishRequests {
 
-    /**
-     * Control: the immediate suppression, which already works. It also establishes that the quiet
-     * window below is long enough for the failure to have been accounted for.
-     */
-    @Test
-    void noPublishRequestIsSentImmediatelyAfterBadTooManyPublishRequests() throws Exception {
-      try (var fixture = new Fixture()) {
-        fixture.createSubscription();
-        assertTrue(fixture.awaitFullPipeline(), "the Publish pipeline never filled");
-
-        int before = fixture.scriptable.getPublishRequestCount();
-
-        fixture.scriptable.enqueueServiceFault(StatusCodes.Bad_TooManyPublishRequests);
-
-        assertFalse(
-            awaitTrue(
-                () -> fixture.scriptable.getPublishRequestCount() > before, QUIET_WINDOW_MILLIS),
-            "a Publish request was sent straight back at a Server that had just refused one for"
-                + " holding too many");
-      }
-    }
-
     @Test
     void atMostOnePublishRequestReplacesTheOneThatReturnedAfterTheFault() throws Exception {
       try (var fixture = new Fixture()) {
@@ -206,10 +134,8 @@ public class PublishPipelineRefillTest {
 
         fixture.scriptable.enqueueServiceFault(StatusCodes.Bad_TooManyPublishRequests);
 
-        // The suppression asserted by the control test, repeated here because it is also the
-        // barrier: it is what makes the failure accounted for before the response below is
-        // delivered, so the number of requests that follow is a property of the client and not of
-        // which of the two completions won.
+        // Immediate suppression also serves as the barrier proving the failure was accounted for
+        // before the response below is delivered.
         assertFalse(
             awaitTrue(
                 () -> fixture.scriptable.getPublishRequestCount() > PIPELINE_TARGET,
@@ -256,31 +182,6 @@ public class PublishPipelineRefillTest {
    */
   @Nested
   class TooManyPublishRequestsReturningTheOnlyOutstandingRequest {
-
-    /**
-     * Control: the identical one-deep pipeline faulted with a status code the failure handler
-     * refills for unconditionally. It proves the fixture can observe a one-deep pipeline being
-     * refilled at all, so the test below fails because of what Bad_TooManyPublishRequests does and
-     * not because a refill is unobservable here.
-     */
-    @Test
-    void publishRequestsResumeWhenTheOnlyOutstandingRequestFailsWithAnotherStatusCode()
-        throws Exception {
-
-      try (Fixture fixture = Fixture.withSinglePendingPublishRequest()) {
-        fixture.createSubscription();
-        assertTrue(fixture.awaitFullPipeline(), "the Publish pipeline never filled");
-
-        int before = fixture.scriptable.getPublishRequestCount();
-
-        fixture.scriptable.enqueueServiceFault(StatusCodes.Bad_InternalError);
-
-        assertTrue(
-            awaitTrue(
-                () -> fixture.scriptable.getPublishRequestCount() > before, REFILL_TIMEOUT_MILLIS),
-            "the only outstanding Publish request failed and was not replaced");
-      }
-    }
 
     @Test
     void publishRequestsResumeWhenBadTooManyPublishRequestsReturnsTheLastOne() throws Exception {

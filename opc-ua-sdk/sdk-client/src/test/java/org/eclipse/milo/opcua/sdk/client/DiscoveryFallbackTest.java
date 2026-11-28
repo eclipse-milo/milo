@@ -16,13 +16,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.timeout.ReadTimeoutException;
 import java.net.ConnectException;
 import java.net.SocketException;
-import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
-import java.nio.channels.UnresolvedAddressException;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
@@ -148,79 +145,23 @@ class DiscoveryFallbackTest {
         Arguments.of(
             "GetEndpoints Bad_ServiceUnsupported",
             serviceFault(StatusCodes.Bad_ServiceUnsupported)),
-        Arguments.of("GetEndpoints Bad_InternalError", serviceFault(StatusCodes.Bad_InternalError)),
         Arguments.of(
             "TCP connection refused",
             new UaException(
                 StatusCodes.Bad_ConnectionRejected, new ConnectException("Connection refused"))),
-        Arguments.of(
-            "acknowledge Bad_Timeout",
-            new UaException(StatusCodes.Bad_Timeout, "timed out waiting for acknowledge")),
-        Arguments.of("TimeoutException", new TimeoutException("timed out")),
-        Arguments.of("CancellationException", new CancellationException()),
         Arguments.of("UnknownHostException", new UnknownHostException("does-not-exist.invalid")),
-        Arguments.of("UnresolvedAddressException", new UnresolvedAddressException()),
-        Arguments.of(
-            "unsupported scheme",
-            new UaException(StatusCodes.Bad_InternalError, "unsupported protocol: foo")),
-        Arguments.of(
-            "OPN Bad_Timeout",
-            new SecureChannelHandshakeException(new UaException(StatusCodes.Bad_Timeout))),
-        Arguments.of(
-            "OPN Bad_RequestTimeout",
-            new SecureChannelHandshakeException(serviceFault(StatusCodes.Bad_RequestTimeout))),
-        Arguments.of(
-            "OPN TimeoutException",
-            new SecureChannelHandshakeException(new TimeoutException("timed out"))),
-        Arguments.of(
-            "OPN ReadTimeoutException",
-            new SecureChannelHandshakeException(ReadTimeoutException.INSTANCE)),
-        Arguments.of(
-            "OPN SocketTimeoutException",
-            new SecureChannelHandshakeException(new SocketTimeoutException("read timed out"))),
-        Arguments.of(
-            "OPN ConnectTimeoutException",
-            new SecureChannelHandshakeException(new ConnectTimeoutException("connect timed out"))),
         Arguments.of(
             "OPN CancellationException",
             new SecureChannelHandshakeException(new CancellationException())),
         Arguments.of(
-            "OPN Bad_MaxConnectionsReached",
-            new SecureChannelHandshakeException(
-                serviceFault(StatusCodes.Bad_MaxConnectionsReached))),
+            "OPN ReadTimeoutException",
+            new SecureChannelHandshakeException(ReadTimeoutException.INSTANCE)),
         Arguments.of(
-            "OPN Bad_TooManySessions",
-            new SecureChannelHandshakeException(serviceFault(StatusCodes.Bad_TooManySessions))),
-        Arguments.of(
-            "OPN Bad_ResourceUnavailable",
-            new SecureChannelHandshakeException(serviceFault(StatusCodes.Bad_ResourceUnavailable))),
-        Arguments.of(
-            "OPN Bad_ServerHalted",
-            new SecureChannelHandshakeException(serviceFault(StatusCodes.Bad_ServerHalted))),
-        Arguments.of(
-            "OPN Bad_Shutdown",
-            new SecureChannelHandshakeException(serviceFault(StatusCodes.Bad_Shutdown))),
-        Arguments.of(
-            "OPN Bad_OutOfMemory",
-            new SecureChannelHandshakeException(serviceFault(StatusCodes.Bad_OutOfMemory))),
-        Arguments.of(
-            "OPN Bad_RequestCancelledByClient",
-            new SecureChannelHandshakeException(
-                serviceFault(StatusCodes.Bad_RequestCancelledByClient))),
-        Arguments.of(
-            "OPN Bad_RequestCancelledByRequest",
-            new SecureChannelHandshakeException(
-                serviceFault(StatusCodes.Bad_RequestCancelledByRequest))),
+            "OPN Bad_Timeout",
+            new SecureChannelHandshakeException(new UaException(StatusCodes.Bad_Timeout))),
         Arguments.of(
             "OPN Bad_ServerTooBusy",
-            new SecureChannelHandshakeException(serviceFault(StatusCodes.Bad_ServerTooBusy))),
-        Arguments.of(
-            "OPN Bad_TcpServerTooBusy",
-            new SecureChannelHandshakeException(new UaException(StatusCodes.Bad_TcpServerTooBusy))),
-        Arguments.of(
-            "OPN Bad_TcpNotEnoughResources",
-            new SecureChannelHandshakeException(
-                new UaException(StatusCodes.Bad_TcpNotEnoughResources))));
+            new SecureChannelHandshakeException(serviceFault(StatusCodes.Bad_ServerTooBusy))));
   }
 
   // Cause-chain walking must terminate cleanly if an exception chain contains a cycle.

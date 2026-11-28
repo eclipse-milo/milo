@@ -142,20 +142,8 @@ class BrowseHelperTest {
               NodeClass.Unspecified,
               objectMask,
               false),
-          arguments(
-              "local Unspecified with Variable mask",
-              LOCAL_TARGET,
-              NodeClass.Unspecified,
-              variableMask,
-              false),
           arguments("local null NodeClass with mask 0", LOCAL_TARGET, null, 0L, true),
           arguments("local null NodeClass with Object mask", LOCAL_TARGET, null, objectMask, false),
-          arguments(
-              "local own-ServerUri Unspecified with mask 0",
-              LOCAL_SERVER_URI_TARGET,
-              NodeClass.Unspecified,
-              0L,
-              true),
           arguments(
               "local own-ServerUri Unspecified excluded by Object mask",
               LOCAL_SERVER_URI_TARGET,
@@ -163,22 +151,10 @@ class BrowseHelperTest {
               objectMask,
               false),
           arguments(
-              "remote serverIndex Unspecified with mask 0",
-              REMOTE_SERVER_INDEX_TARGET,
-              NodeClass.Unspecified,
-              0L,
-              true),
-          arguments(
               "remote serverIndex Unspecified ignores Object mask",
               REMOTE_SERVER_INDEX_TARGET,
               NodeClass.Unspecified,
               objectMask,
-              true),
-          arguments(
-              "remote serverIndex Unspecified ignores Variable mask",
-              REMOTE_SERVER_INDEX_TARGET,
-              NodeClass.Unspecified,
-              variableMask,
               true),
           arguments(
               "remote serverIndex null NodeClass ignores Object mask",

@@ -117,7 +117,7 @@ public class AlarmConditionTest extends AbstractClientServerTest {
 
   @Test
   void fullLifecycleActivateAcknowledgeDeactivateReactivate() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {

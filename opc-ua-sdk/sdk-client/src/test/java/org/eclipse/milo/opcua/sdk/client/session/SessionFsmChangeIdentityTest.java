@@ -19,18 +19,27 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfig;
@@ -87,6 +96,8 @@ import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransportConfig;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -98,24 +109,30 @@ class SessionFsmChangeIdentityTest {
 
   private static final long TIMEOUT_SECONDS = 5L;
 
+  private final List<ScriptedTransport> transports = new ArrayList<>();
+
+  @AfterEach
+  void tearDown() {
+    for (ScriptedTransport transport : transports) {
+      transport.close();
+    }
+    transports.clear();
+  }
+
+  private ScriptedTransport newTransport() {
+    var transport = new ScriptedTransport();
+    transports.add(transport);
+    return transport;
+  }
+
   @Nested
   class FailFastOutsideActive {
-
-    @Test
-    void nullIdentityProviderThrowsNullPointerException() {
-      var transport = new ScriptedTransport();
-      OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
-
-      assertThrows(NullPointerException.class, () -> client.changeIdentity(null));
-      assertThrows(NullPointerException.class, () -> client.changeIdentityAsync(null));
-      assertThrows(NullPointerException.class, () -> client.getSessionFsm().changeIdentity(null));
-    }
 
     // Calling changeIdentity before connect() must fail immediately with Bad_SessionClosed rather
     // than blocking or opening a Session.
     @Test
     void inactiveStateFailsFastWithBadSessionClosed() {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
 
       assertEquals(State.Inactive, client.getSessionFsm().getState());
@@ -129,7 +146,7 @@ class SessionFsmChangeIdentityTest {
     // Bad_SessionClosed instead of being shelved behind CloseSession.
     @Test
     void closingStateFailsFastWithBadSessionClosedWithoutShelving() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       try {
         connectToActive(client, transport);
@@ -155,7 +172,7 @@ class SessionFsmChangeIdentityTest {
     // (CreatingWait) must fail fast with Bad_SessionNotActivated.
     @Test
     void creatingAndCreatingWaitFailFastWithBadSessionNotActivated() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       try {
         transport.parkNextCreateSession();
@@ -167,7 +184,9 @@ class SessionFsmChangeIdentityTest {
             client.changeIdentityAsync(new UsernameProvider("user1", "password")),
             StatusCodes.Bad_SessionNotActivated);
 
-        // Fail CreateSession so the FSM moves to CreatingWait and assert fail-fast there too.
+        // Hold the backoff timer while asserting fail-fast in CreatingWait so it cannot race
+        // into Creating before the assertion runs.
+        transport.holdBackoff();
         createReq.fail(new UaException(StatusCodes.Bad_CommunicationError));
         awaitState(client, State.CreatingWait);
 
@@ -187,7 +206,7 @@ class SessionFsmChangeIdentityTest {
     // Bad_SessionNotActivated.
     @Test
     void activatingAndInitializingFailFastWithBadSessionNotActivated() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var initializerEntered = new CountDownLatch(1);
       var releaseInitializer = new CompletableFuture<Unit>();
@@ -232,11 +251,12 @@ class SessionFsmChangeIdentityTest {
     // Bad_SessionNotActivated.
     @Test
     void reactivatingWaitAndReactivatingFailFastWithBadSessionNotActivated() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       try {
         connectToActive(client, transport);
 
+        transport.holdBackoff();
         transport.parkNextActivateSession();
         transport.fireConnectionLost();
         awaitState(client, State.ReactivatingWait);
@@ -245,7 +265,8 @@ class SessionFsmChangeIdentityTest {
             client.changeIdentityAsync(new UsernameProvider("user1", "password")),
             StatusCodes.Bad_SessionNotActivated);
 
-        // Wait for the 1s backoff timer to move the FSM into Reactivating.
+        // Release the backoff timer to move the FSM into Reactivating.
+        transport.releaseBackoff();
         PendingRequest reactivateReq = transport.awaitRequest(ActivateSessionRequest.class);
         awaitState(client, State.Reactivating);
 
@@ -271,7 +292,7 @@ class SessionFsmChangeIdentityTest {
     // onSessionInactive / onSessionActive callbacks or transport-listener removals occur.
     @Test
     void concurrentCallFailsWithBadInvalidStateAndActiveHooksStayIntact() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -344,7 +365,7 @@ class SessionFsmChangeIdentityTest {
     @Test
     void refusedActivateSessionReturnsToActiveWithoutFiringLifecycleFailureHooks()
         throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -398,7 +419,7 @@ class SessionFsmChangeIdentityTest {
     void closeSessionDuringChangingIdentityFailsFutureAndPreservesPreviousIdentity()
         throws Exception {
 
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -450,7 +471,7 @@ class SessionFsmChangeIdentityTest {
     @Test
     void closeSessionDuringChangingIdentitySkipsCloseSessionWhenChannelNotConnected()
         throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -491,7 +512,7 @@ class SessionFsmChangeIdentityTest {
     // changeIdentity call.
     @Test
     void connectionLostDuringChangingIdentityAbortsAndIgnoresStaleCompletion() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -507,6 +528,7 @@ class SessionFsmChangeIdentityTest {
         PendingRequest attempt1Req = transport.awaitRequest(ActivateSessionRequest.class);
         awaitState(client, State.ChangingIdentity);
 
+        transport.holdBackoff();
         transport.recordedActivateRequests.clear();
         transport.fireConnectionLost();
 
@@ -517,6 +539,7 @@ class SessionFsmChangeIdentityTest {
 
         // Simulate the transport reconnecting before reactivation completes.
         transport.reconnect();
+        transport.releaseBackoff();
 
         // Reactivation succeeds automatically after backoff and must use the previous Anonymous
         // identity, NOT user1.
@@ -578,7 +601,7 @@ class SessionFsmChangeIdentityTest {
     @Test
     void ambiguousTimeoutDuringChangingIdentityRecoversFreshSessionUnderRetainedProvider()
         throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -635,7 +658,7 @@ class SessionFsmChangeIdentityTest {
     @Test
     void lateStep1PreNegotiationResponseAfterAbortDoesNotOverwriteRecoveredSessionState()
         throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -655,12 +678,14 @@ class SessionFsmChangeIdentityTest {
 
         // Abort ChangingIdentity via ConnectionLost and let Reactivating complete on the same
         // OpcUaSession with a fresh nonce.
+        transport.holdBackoff();
         ByteString recoveredNonce = ByteString.of(new byte[] {7, 7, 7, 7});
         transport.nextActivateNonce = recoveredNonce;
         transport.fireConnectionLost();
 
         assertFailedWithStatus(changeFuture, StatusCodes.Bad_ConnectionClosed);
         transport.reconnect();
+        transport.releaseBackoff();
         assertTrue(listener.awaitActiveCount(2, TIMEOUT_SECONDS));
         awaitState(client, State.Active);
         assertEquals(recoveredNonce, session.getServerNonce());
@@ -707,7 +732,7 @@ class SessionFsmChangeIdentityTest {
     // empty rather than re-caching the consumed key.
     @Test
     void successfulEnhancedChangeWithoutReplacementKeyDoesNotRecacheConsumedKey() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -742,7 +767,7 @@ class SessionFsmChangeIdentityTest {
     // retained provider rather than returning straight to Active on the same Session.
     @Test
     void responseEncodingFaultDuringChangingIdentityRecoversFreshSession() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -785,7 +810,7 @@ class SessionFsmChangeIdentityTest {
     // FSM in ChangingIdentity; it must fail the pending future and trigger recovery.
     @Test
     void synchronousTransportSendExceptionDoesNotStrandChangingIdentity() throws Exception {
-      var transport = new ScriptedTransport();
+      var transport = newTransport();
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var listener = new RecordingActivityListener();
       client.addSessionActivityListener(listener);
@@ -868,7 +893,7 @@ class SessionFsmChangeIdentityTest {
       if (client.getSessionFsm().getState() == expected) {
         return;
       }
-      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
     }
     assertEquals(expected, client.getSessionFsm().getState());
   }
@@ -980,17 +1005,170 @@ class SessionFsmChangeIdentityTest {
         if (counter.get() >= expected) {
           return true;
         }
-        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
       }
       return counter.get() >= expected;
+    }
+  }
+
+  private static final class FastBackoffScheduledExecutor extends AbstractExecutorService
+      implements ScheduledExecutorService {
+
+    private static final long FAST_BACKOFF_MILLIS = 5L;
+
+    private final ScheduledExecutorService delegate =
+        Executors.newSingleThreadScheduledExecutor(
+            r -> {
+              Thread thread = new Thread(r, "session-fsm-change-identity-test-scheduler");
+              thread.setDaemon(true);
+              return thread;
+            });
+    private final AtomicReference<@Nullable CompletableFuture<Void>> backoffGate =
+        new AtomicReference<>();
+
+    void holdBackoff() {
+      backoffGate.set(new CompletableFuture<>());
+    }
+
+    void releaseBackoff() {
+      CompletableFuture<Void> gate = backoffGate.getAndSet(null);
+      if (gate != null) {
+        gate.complete(null);
+      }
+    }
+
+    @Override
+    public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+      if (unit == TimeUnit.SECONDS && delay >= 1L) {
+        CompletableFuture<Void> gate = backoffGate.get();
+        if (gate != null) {
+          var triggeredOrCancelled = new AtomicBoolean(false);
+          ScheduledFuture<?> placeholder = delegate.schedule(() -> {}, 60, TimeUnit.SECONDS);
+          gate.thenRun(
+              () -> {
+                if (triggeredOrCancelled.compareAndSet(false, true)) {
+                  placeholder.cancel(false);
+                  if (!delegate.isShutdown()) {
+                    delegate.execute(command);
+                  }
+                }
+              });
+          return new CancellableBackoffFuture<>(placeholder, triggeredOrCancelled);
+        }
+        return delegate.schedule(command, FAST_BACKOFF_MILLIS, TimeUnit.MILLISECONDS);
+      }
+      return delegate.schedule(command, delay, unit);
+    }
+
+    @Override
+    public <V> ScheduledFuture<V> schedule(Callable<V> callable, long delay, TimeUnit unit) {
+      if (unit == TimeUnit.SECONDS && delay >= 1L) {
+        return delegate.schedule(callable, FAST_BACKOFF_MILLIS, TimeUnit.MILLISECONDS);
+      }
+      return delegate.schedule(callable, delay, unit);
+    }
+
+    @Override
+    public ScheduledFuture<?> scheduleAtFixedRate(
+        Runnable command, long initialDelay, long period, TimeUnit unit) {
+      return delegate.scheduleAtFixedRate(command, initialDelay, period, unit);
+    }
+
+    @Override
+    public ScheduledFuture<?> scheduleWithFixedDelay(
+        Runnable command, long initialDelay, long delay, TimeUnit unit) {
+      return delegate.scheduleWithFixedDelay(command, initialDelay, delay, unit);
+    }
+
+    @Override
+    public void shutdown() {
+      backoffGate.set(null);
+      delegate.shutdown();
+    }
+
+    @Override
+    public List<Runnable> shutdownNow() {
+      backoffGate.set(null);
+      return delegate.shutdownNow();
+    }
+
+    @Override
+    public boolean isShutdown() {
+      return delegate.isShutdown();
+    }
+
+    @Override
+    public boolean isTerminated() {
+      return delegate.isTerminated();
+    }
+
+    @Override
+    public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
+      return delegate.awaitTermination(timeout, unit);
+    }
+
+    @Override
+    public void execute(Runnable command) {
+      delegate.execute(command);
+    }
+  }
+
+  private static final class CancellableBackoffFuture<V> implements ScheduledFuture<V> {
+
+    private final ScheduledFuture<V> delegate;
+    private final AtomicBoolean triggeredOrCancelled;
+
+    CancellableBackoffFuture(ScheduledFuture<V> delegate, AtomicBoolean triggeredOrCancelled) {
+      this.delegate = delegate;
+      this.triggeredOrCancelled = triggeredOrCancelled;
+    }
+
+    @Override
+    public long getDelay(TimeUnit unit) {
+      return delegate.getDelay(unit);
+    }
+
+    @Override
+    public int compareTo(Delayed other) {
+      return delegate.compareTo(other);
+    }
+
+    @Override
+    public boolean cancel(boolean mayInterruptIfRunning) {
+      if (triggeredOrCancelled.compareAndSet(false, true)) {
+        return delegate.cancel(mayInterruptIfRunning);
+      }
+      return false;
+    }
+
+    @Override
+    public boolean isCancelled() {
+      return delegate.isCancelled();
+    }
+
+    @Override
+    public boolean isDone() {
+      return delegate.isDone();
+    }
+
+    @Override
+    public V get() throws InterruptedException, ExecutionException {
+      return delegate.get();
+    }
+
+    @Override
+    public V get(long timeout, TimeUnit unit)
+        throws InterruptedException, ExecutionException, TimeoutException {
+      return delegate.get(timeout, unit);
     }
   }
 
   private static final class ScriptedTransport
       implements OpcClientTransport, ChannelStateObservable {
 
+    private final FastBackoffScheduledExecutor scheduler = new FastBackoffScheduledExecutor();
     private final OpcClientTransportConfig config =
-        OpcTcpClientTransportConfig.newBuilder().build();
+        OpcTcpClientTransportConfig.newBuilder().setScheduledExecutor(scheduler).build();
     private final List<TransitionListener> listeners = new CopyOnWriteArrayList<>();
     private final AtomicBoolean parkNextCreate = new AtomicBoolean();
     private final AtomicBoolean parkNextActivate = new AtomicBoolean();
@@ -1005,6 +1183,19 @@ class SessionFsmChangeIdentityTest {
     private final AtomicInteger createdSessions = new AtomicInteger();
     volatile ByteString nextActivateNonce = ByteString.of(new byte[32]);
     private volatile ChannelState channelState = ChannelState.DISCONNECTED;
+
+    void holdBackoff() {
+      scheduler.holdBackoff();
+    }
+
+    void releaseBackoff() {
+      scheduler.releaseBackoff();
+    }
+
+    void close() {
+      releaseAll();
+      scheduler.shutdownNow();
+    }
 
     void parkNextCreateSession() {
       parkNextCreate.set(true);

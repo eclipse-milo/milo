@@ -17,8 +17,10 @@ import java.security.Security;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 @NullMarked
+@Isolated
 public class SecurityProviderSupportTest {
 
   // Milo never registers Bouncy Castle with java.security.Security, so every enhanced crypto

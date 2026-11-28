@@ -25,6 +25,11 @@
   <artifactId>milo-examples</artifactId>
   <packaging>pom</packaging>
 
+  <properties>
+    <maven.javadoc.skip>true</maven.javadoc.skip>
+    <gpg.skip>true</gpg.skip>
+  </properties>
+
   <modules>
     <module>client-examples</module>
     <module>server-examples</module>

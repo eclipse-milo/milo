@@ -21,7 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.core.Reference;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.model.objects.SystemDiagnosticAlarmTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
@@ -29,21 +32,59 @@ import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.InstantiationDiagnostic;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.InstantiationException;
-import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
+import org.eclipse.milo.opcua.sdk.test.TestNamespace;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
+import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
 /** Coverage for creating, attaching, and adopting custom Condition types and behaviors. */
-public class CustomConditionInstanceTest extends AbstractClientServerTest {
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+public class CustomConditionInstanceTest {
+
+  private OpcUaServer server;
+  private TestNamespace testNamespace;
+
+  @BeforeAll
+  void startServer() {
+    OpcUaServerConfig config =
+        OpcUaServerConfig.builder().setCertificateManager(new DefaultCertificateManager()).build();
+    server = new OpcUaServer(config, transportProfile -> null);
+    testNamespace = new TestNamespace(server);
+    testNamespace.startup();
+  }
+
+  @AfterAll
+  void stopServer() throws Exception {
+    try {
+      if (testNamespace != null) {
+        testNamespace.shutdown();
+      }
+    } finally {
+      if (server != null) {
+        server.shutdown().get(10, TimeUnit.SECONDS);
+      }
+    }
+  }
+
+  private NodeId newNodeId(String id) {
+    return new NodeId(testNamespace.getNamespaceIndex(), id);
+  }
+
+  private QualifiedName newQualifiedName(String name) {
+    return new QualifiedName(testNamespace.getNamespaceIndex(), name);
+  }
 
   // A registered generated node class and behavior factory must survive the complete create
   // lifecycle; a post-creation cast would fail too late and leave an unusable instance behind.

@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.*;
@@ -27,12 +28,61 @@ import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
 import org.eclipse.milo.opcua.stack.core.types.builtin.*;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 class MethodBindingsTest {
+
+  private static final AtomicInteger FIXTURE_SEQ = new AtomicInteger();
+
+  private static ExecutorService sharedExecutor;
+  private static ScheduledExecutorService sharedScheduler;
+  private static OpcUaServer sharedServer;
+  private static int sharedNamespace;
+
+  @BeforeAll
+  static void setUpSharedServer() {
+    sharedExecutor = Executors.newSingleThreadExecutor();
+    sharedScheduler = Executors.newSingleThreadScheduledExecutor();
+    sharedServer = newServer(sharedExecutor, sharedScheduler);
+    sharedNamespace =
+        sharedServer.getNamespaceTable().add("urn:milo:test:method-bindings").intValue();
+  }
+
+  @AfterAll
+  static void tearDownSharedServer() {
+    if (sharedServer != null) {
+      sharedServer.shutdown().join();
+    }
+    if (sharedExecutor != null) {
+      sharedExecutor.shutdownNow();
+    }
+    if (sharedScheduler != null) {
+      sharedScheduler.shutdownNow();
+    }
+  }
+
+  private static OpcUaServer newServer(
+      ExecutorService executor, ScheduledExecutorService scheduler) {
+    OpcUaServer server =
+        new OpcUaServer(
+            OpcUaServerConfig.builder()
+                .setApplicationUri("urn:milo:test:method-bindings")
+                .setCertificateManager(new DefaultCertificateManager())
+                .setExecutor(executor)
+                .setScheduledExecutor(scheduler)
+                .build(),
+            profile -> {
+              throw new AssertionError("No transport should start");
+            });
+    server.getEventFactory().startup();
+    return server;
+  }
+
   private static MethodInvocationHandler reply(String value) {
     return (context, request) ->
         new CallMethodResult(StatusCode.GOOD, null, null, new Variant[] {new Variant(value)});
@@ -200,7 +250,7 @@ class MethodBindingsTest {
   @Test
   void crossServerOwnerAndMethodAreRejected() throws Exception {
     try (Fixture f = new Fixture();
-        Fixture other = new Fixture();
+        Fixture other = Fixture.withDedicatedServer();
         MethodBindings bindings = new MethodBindings()) {
       assertThrows(
           IllegalArgumentException.class,
@@ -216,50 +266,18 @@ class MethodBindingsTest {
         MethodBindings bindings = new MethodBindings()) {
       UaObjectNode untyped =
           UaObjectNode.builder(f.space.getNodeContext())
-              .setNodeId(new NodeId(f.namespace, "untyped"))
+              .setNodeId(f.nodeId("untyped"))
               .setBrowseName(new QualifiedName(f.namespace, "untyped"))
               .setDisplayName(LocalizedText.english("untyped"))
-              .setTypeDefinition(new NodeId(f.namespace, "NoSuchType"))
+              .setTypeDefinition(f.nodeId("NoSuchType"))
               .buildAndAdd();
       assertNull(untyped.getTypeDefinitionNode());
       UaMethodNode other = f.method("other");
       untyped.addComponent(other);
       untyped.addComponent(f.method);
-      assertNull(untyped.findMethodNode(new NodeId(f.namespace, "missing")));
+      assertNull(untyped.findMethodNode(f.nodeId("missing")));
       bindings.bind(untyped, f.method, reply("untyped"));
       assertEquals("untyped", value(f.call(untyped)));
-    }
-  }
-
-  @Test
-  void incompatibleTypedMetadataIsRejectedWithoutRewritingProperties() throws Exception {
-    try (Fixture f = new Fixture();
-        MethodBindings bindings = new MethodBindings()) {
-      Argument[] declared = {
-        new Argument("Value", NodeIds.String, -1, null, LocalizedText.NULL_VALUE)
-      };
-      f.method.setInputArguments(declared);
-      AbstractMethodInvocationHandler handler =
-          new AbstractMethodInvocationHandler(f.method) {
-            public Argument[] getInputArguments() {
-              return new Argument[] {
-                new Argument("Value", NodeIds.Int32, -1, null, LocalizedText.NULL_VALUE)
-              };
-            }
-
-            public Argument[] getOutputArguments() {
-              return f.method.getOutputArguments();
-            }
-
-            protected Variant[] invoke(InvocationContext context, Variant[] values) {
-              return values;
-            }
-          };
-      assertEquals(
-          new StatusCode(StatusCodes.Bad_TypeMismatch),
-          assertThrows(UaException.class, () -> bindings.bind(f.first, f.method, handler))
-              .getStatusCode());
-      assertArrayEquals(declared, f.method.getInputArguments());
     }
   }
 
@@ -313,6 +331,10 @@ class MethodBindingsTest {
   static Stream<Arguments> incompatibleInputMetadata() {
     return Stream.of(
         Arguments.of("null argument", (Argument) null),
+        Arguments.of(
+            "data type",
+            new Argument(
+                "Value", NodeIds.Int32, 1, new UInteger[] {uint(2)}, LocalizedText.NULL_VALUE)),
         Arguments.of(
             "null data type",
             new Argument("Value", null, 1, new UInteger[] {uint(2)}, LocalizedText.NULL_VALUE)),
@@ -426,7 +448,7 @@ class MethodBindingsTest {
   void componentReferenceSubtypesSupportBindingAndActualOwnershipDispatch() throws Exception {
     try (Fixture f = new Fixture();
         MethodBindings bindings = new MethodBindings()) {
-      NodeId referenceId = new NodeId(f.namespace, "CustomComponent");
+      NodeId referenceId = f.nodeId("CustomComponent");
       UaReferenceTypeNode referenceType =
           new UaReferenceTypeNode(
               f.space.getNodeContext(),
@@ -462,8 +484,10 @@ class MethodBindingsTest {
   }
 
   private static final class Fixture implements AutoCloseable {
-    final ExecutorService executor = Executors.newSingleThreadExecutor();
-    final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    final ExecutorService executor;
+    final ScheduledExecutorService scheduler;
+    final boolean ownsServer;
+    final String prefix;
     final OpcUaServer server;
     final ManagedAddressSpace space;
     final int namespace;
@@ -472,19 +496,29 @@ class MethodBindingsTest {
     final UaMethodNode method;
 
     Fixture() {
-      server =
-          new OpcUaServer(
-              OpcUaServerConfig.builder()
-                  .setApplicationUri("urn:milo:test:method-bindings")
-                  .setCertificateManager(new DefaultCertificateManager())
-                  .setExecutor(executor)
-                  .setScheduledExecutor(scheduler)
-                  .build(),
-              profile -> {
-                throw new AssertionError("No transport should start");
-              });
-      server.getEventFactory().startup();
-      namespace = server.getNamespaceTable().add("urn:milo:test:method-bindings").intValue();
+      this(sharedServer, sharedNamespace, null, null, false);
+    }
+
+    static Fixture withDedicatedServer() {
+      ExecutorService executor = Executors.newSingleThreadExecutor();
+      ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+      OpcUaServer server = newServer(executor, scheduler);
+      int namespace = server.getNamespaceTable().add("urn:milo:test:method-bindings").intValue();
+      return new Fixture(server, namespace, executor, scheduler, true);
+    }
+
+    private Fixture(
+        OpcUaServer server,
+        int namespace,
+        ExecutorService executor,
+        ScheduledExecutorService scheduler,
+        boolean ownsServer) {
+      this.server = server;
+      this.namespace = namespace;
+      this.executor = executor;
+      this.scheduler = scheduler;
+      this.ownsServer = ownsServer;
+      this.prefix = "f" + FIXTURE_SEQ.incrementAndGet() + ".";
       space =
           new ManagedAddressSpace(server) {
             public void onDataItemsCreated(List<DataItem> items) {}
@@ -503,10 +537,14 @@ class MethodBindingsTest {
       second.addComponent(method);
     }
 
+    NodeId nodeId(String name) {
+      return new NodeId(namespace, prefix + name);
+    }
+
     UaMethodNode method(String name) {
       UaMethodNode result =
           UaMethodNode.builder(space.getNodeContext())
-              .setNodeId(new NodeId(namespace, name))
+              .setNodeId(nodeId(name))
               .setBrowseName(new QualifiedName(namespace, name))
               .setDisplayName(LocalizedText.english(name))
               .buildAndAdd();
@@ -519,7 +557,7 @@ class MethodBindingsTest {
 
     UaObjectNode object(String name) {
       return UaObjectNode.builder(space.getNodeContext())
-          .setNodeId(new NodeId(namespace, name))
+          .setNodeId(nodeId(name))
           .setBrowseName(new QualifiedName(namespace, name))
           .setDisplayName(LocalizedText.english(name))
           .setTypeDefinition(NodeIds.BaseObjectType)
@@ -536,9 +574,11 @@ class MethodBindingsTest {
 
     public void close() {
       server.getAddressSpaceManager().unregister(space.getNodeManager());
-      server.shutdown().join();
-      executor.shutdownNow();
-      scheduler.shutdownNow();
+      if (ownsServer) {
+        server.shutdown().join();
+        executor.shutdownNow();
+        scheduler.shutdownNow();
+      }
     }
   }
 }

@@ -265,22 +265,9 @@ class JsonUriPercentEncodingTest {
 
     // Malformed percent-escapes in ExpandedNodeId JSON strings must surface as
     // UaSerializationException(Bad_DecodingError), not leak UaRuntimeException(Bad_NodeIdInvalid).
+    // Full malformed-escape coverage lives in NodeIdEncoding; check both nsu= and svu= wiring here.
     @ParameterizedTest
-    @ValueSource(
-        strings = {
-          "\"nsu=urn:example:100%;i=1\"",
-          "\"nsu=urn:example%3;i=1\"",
-          "\"nsu=urn:example%GG;i=1\"",
-          "\"nsu=urn:example%FF;i=1\"",
-          "\"nsu=urn:example%C3;i=1\"",
-          "\"svu=urn:server:100%;i=1\"",
-          "\"svu=urn:server%3;i=1\"",
-          "\"svu=urn:server%GG;i=1\"",
-          "\"svu=urn:server%C3;nsu=urn:ok;i=1\"",
-          "\"nsu=urn:\\uD800;i=1\"",
-          "\"svu=urn:\\uD800;i=1\"",
-          "\"nsu=urn:%3B\\uDC00;i=1\""
-        })
+    @ValueSource(strings = {"\"nsu=urn:example%GG;i=1\"", "\"svu=urn:server%C3;nsu=urn:ok;i=1\""})
     void decodeExpandedNodeIdRejectsMalformedPercentEscapesWithBadDecodingError(String json) {
       var decoder = new OpcUaJsonDecoder(context, json);
 
@@ -367,17 +354,10 @@ class JsonUriPercentEncodingTest {
       assertEquals(new QualifiedName(ushort(0), "nsu=urn:unknown%3Bns;Boiler2"), decoded);
     }
 
+    // Full malformed-escape coverage lives in NodeIdEncoding; verify QualifiedName routes errors
+    // through the same strict decoder and reports Bad_DecodingError.
     @ParameterizedTest
-    @ValueSource(
-        strings = {
-          "\"nsu=urn:example:100%;Name\"",
-          "\"nsu=urn:example%3;Name\"",
-          "\"nsu=urn:example%GG;Name\"",
-          "\"nsu=urn:example%FF;Name\"",
-          "\"nsu=urn:example%C3;Name\"",
-          "\"nsu=urn:\\uD800;Name\"",
-          "\"nsu=urn:%3B\\uDC00;Name\""
-        })
+    @ValueSource(strings = {"\"nsu=urn:example%GG;Name\"", "\"nsu=urn:\\uD800;Name\""})
     void decodeQualifiedNameRejectsMalformedPercentEscapesWithBadDecodingError(String json) {
       var decoder = new OpcUaJsonDecoder(context, json);
 

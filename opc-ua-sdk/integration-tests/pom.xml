@@ -26,6 +26,9 @@
 
   <properties>
     <javaModuleName>org.eclipse.milo.opcua.sdk.tests.integration</javaModuleName>
+    <integrationTests.forkCount>4</integrationTests.forkCount>
+    <maven.javadoc.skip>true</maven.javadoc.skip>
+    <gpg.skip>true</gpg.skip>
   </properties>
 
   <dependencies>
@@ -126,9 +129,9 @@
         <configuration>
           <!--
             The integration tests own isolated servers and coordinate their loopback ports across
-            JVMs, so two reusable forks reduce wall-clock time without sharing mutable test state.
+            JVMs, so reusable parallel forks reduce wall-clock time without sharing mutable state.
           -->
-          <forkCount>2</forkCount>
+          <forkCount>${integrationTests.forkCount}</forkCount>
           <reuseForks>true</reuseForks>
         </configuration>
       </plugin>

@@ -36,7 +36,9 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -108,6 +110,10 @@ class AbstractUsernameIdentityValidatorTest {
 
   private static KeyPair rsaKeyPair;
   private static X509Certificate rsaCertificate;
+  private static final Map<SecurityPolicyProfile, ApplicationIdentity> PRIMARY_IDENTITIES =
+      new HashMap<>();
+  private static final Map<SecurityPolicyProfile, ApplicationIdentity> SECONDARY_IDENTITIES =
+      new HashMap<>();
 
   @BeforeAll
   static void setUpCryptography() throws Exception {
@@ -116,6 +122,16 @@ class AbstractUsernameIdentityValidatorTest {
         new SelfSignedCertificateBuilder(rsaKeyPair)
             .setApplicationUri("urn:eclipse:milo:test")
             .build();
+
+    List<SecurityPolicyProfile> profiles =
+        List.of(
+            SecurityPolicy.ECC_nistP256_AesGcm.getProfile(),
+            SecurityPolicy.ECC_curve25519_ChaChaPoly.getProfile(),
+            SecurityPolicy.RSA_DH_AesGcm.getProfile());
+    for (SecurityPolicyProfile profile : profiles) {
+      PRIMARY_IDENTITIES.put(profile, generateApplicationIdentity(profile, "client"));
+      SECONDARY_IDENTITIES.put(profile, generateApplicationIdentity(profile, "other-client"));
+    }
   }
 
   @Test
@@ -148,15 +164,18 @@ class AbstractUsernameIdentityValidatorTest {
 
   @Test
   void shortEncryptedTokenDataReturnsIdentityTokenInvalid() {
-    TestUsernameIdentityValidator validator = new TestUsernameIdentityValidator(new byte[0], true);
+    for (byte[] shortPlaintext : List.of(new byte[0], new byte[] {0x01, 0x02, 0x03})) {
+      TestUsernameIdentityValidator validator =
+          new TestUsernameIdentityValidator(shortPlaintext, true);
 
-    UaException exception =
-        assertThrows(
-            UaException.class, () -> validator.validate(encryptedSession(), encryptedToken()));
+      UaException exception =
+          assertThrows(
+              UaException.class, () -> validator.validate(encryptedSession(), encryptedToken()));
 
-    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().value());
-    assertNull(exception.getCause());
-    assertEquals(0, validator.authenticateCount);
+      assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().value());
+      assertNull(exception.getCause());
+      assertEquals(0, validator.authenticateCount);
+    }
   }
 
   @Test
@@ -532,33 +551,6 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().getValue());
   }
 
-  // The password secret is bound to the exact public key returned to the client.
-  @ParameterizedTest
-  @MethodSource("representativeEnhancedProfiles")
-  void rejectsWrongReceiverKey(SecurityPolicyProfile profile) throws Exception {
-    TokenFixture fixture = tokenFixture(profile);
-    KeyPair wrongReceiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
-    ByteString wrongReceiverPublicKey =
-        EccEncryptedSecret.encodeEphemeralPublicKey(
-            profile, wrongReceiverEphemeralKeyPair.getPublic());
-    Session session = session(fixture, SERVER_NONCE);
-    when(session.getUserTokenEphemeralPublicKey()).thenReturn(Optional.of(wrongReceiverPublicKey));
-    TestUsernameValidator validator = new TestUsernameValidator("password");
-
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                validator.validateIdentityToken(
-                    session,
-                    fixture.token(),
-                    policy(profile.securityPolicy()),
-                    new SignatureData(null, null)));
-
-    assertUniformEncryptedTokenFailure(exception);
-    assertEquals(0, validator.authenticateCount);
-  }
-
   // Part 6 6.8.2 makes the receiver key single-use: once a token consumes it, a replay without
   // rotation must fail because the session no longer retains that key material.
   @Test
@@ -611,55 +603,6 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals("user", ((Identity.UsernameIdentity) identity).getUsername());
   }
 
-  // Malformed enhanced token-secret bytes should fail token validation, not reach authentication.
-  @ParameterizedTest
-  @MethodSource("representativeEnhancedProfiles")
-  void rejectsMalformedEnhancedPayload(SecurityPolicyProfile profile) throws Exception {
-    TokenFixture fixture = tokenFixture(profile);
-    UserNameIdentityToken malformedToken =
-        new UserNameIdentityToken(
-            "username",
-            "user",
-            ByteString.of(new byte[] {0x01, 0x02, 0x03}),
-            profile.securityPolicy().getUri());
-    TestUsernameValidator validator = new TestUsernameValidator("password");
-
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                validator.validateIdentityToken(
-                    session(fixture, SERVER_NONCE),
-                    malformedToken,
-                    policy(profile.securityPolicy()),
-                    new SignatureData(null, null)));
-
-    assertUniformEncryptedTokenFailure(exception);
-    assertEquals(0, validator.authenticateCount);
-  }
-
-  // Enhanced token-secret nonce mismatches should map to the same service result as the legacy RSA
-  // username-token path.
-  @ParameterizedTest
-  @MethodSource("representativeEnhancedProfiles")
-  void mapsEnhancedNonceMismatchLikeRsaPath(SecurityPolicyProfile profile) throws Exception {
-    TokenFixture fixture = tokenFixture(profile);
-    TestUsernameValidator validator = new TestUsernameValidator("password");
-
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                validator.validateIdentityToken(
-                    session(fixture, ByteString.of(new byte[] {0x01})),
-                    fixture.token(),
-                    policy(profile.securityPolicy()),
-                    new SignatureData(null, null)));
-
-    assertUniformEncryptedTokenFailure(exception);
-    assertEquals(0, validator.authenticateCount);
-  }
-
   // Part 4 §7.40.2.1 and §7.40.2.3: every EncryptedSecret validation, decryption, padding, nonce,
   // and credential failure on the enhanced path must collapse to Bad_IdentityTokenInvalid with no
   // cause, clearing the session's ephemeral key pair each time, and only a valid token with a wrong
@@ -669,7 +612,7 @@ class AbstractUsernameIdentityValidatorTest {
   void enhancedEncryptedSecretFailuresHaveUniformStatusAndNoCause(SecurityPolicyProfile profile)
       throws Exception {
     ApplicationIdentity clientIdentity = applicationIdentity(profile);
-    ApplicationIdentity otherClientIdentity = applicationIdentity(profile);
+    ApplicationIdentity otherClientIdentity = secondaryApplicationIdentity(profile);
     TokenFixture validFixture = tokenFixture(profile, PASSWORD, clientIdentity);
 
     ByteString validSecret = validFixture.token().getPassword();
@@ -937,113 +880,6 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals("user", ((Identity.UsernameIdentity) identity).getUsername());
   }
 
-  // Malformed RSA ciphertext can decrypt to zero plaintext blocks; token validation must fail with
-  // a controlled service error before reading the four-byte length prefix.
-  @Test
-  void rejectsZeroLengthLegacyPlaintext() {
-    assertMalformedLegacyPlaintextRejected(new byte[0]);
-  }
-
-  // A partial length prefix is equally malformed and must not reach unchecked byte indexing.
-  @Test
-  void rejectsTooShortLegacyPlaintext() {
-    assertMalformedLegacyPlaintextRejected(new byte[] {0x01, 0x02, 0x03});
-  }
-
-  // The new length guard still allows well-formed legacy username plaintext to authenticate.
-  @Test
-  void acceptsValidLegacyPlaintext() throws Exception {
-    FixedPlaintextUsernameValidator validator =
-        new FixedPlaintextUsernameValidator("password", legacyPlaintext("password", SERVER_NONCE));
-
-    Identity identity =
-        validator.validateIdentityToken(
-            legacyEncryptedSession(),
-            legacyEncryptedToken(),
-            policy(SecurityPolicy.Basic256Sha256),
-            new SignatureData(null, null));
-
-    assertEquals("user", ((Identity.UsernameIdentity) identity).getUsername());
-  }
-
-  @Test
-  void emptyLegacyPasswordWithoutNonceReturnsIdentityTokenInvalid() {
-    RecordingPlaintextUsernameValidator validator =
-        new RecordingPlaintextUsernameValidator(legacyPlaintext("", ByteString.NULL_VALUE), true);
-
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                validator.validateIdentityToken(
-                    legacyEncryptedSession(),
-                    legacyEncryptedToken(),
-                    policy(SecurityPolicy.Basic256Sha256),
-                    new SignatureData(null, null)));
-
-    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().getValue());
-    assertEquals(0, validator.authenticateCount);
-  }
-
-  @Test
-  void emptyLegacyPasswordWithWrongNonceReturnsIdentityTokenInvalid() {
-    RecordingPlaintextUsernameValidator validator =
-        new RecordingPlaintextUsernameValidator(
-            legacyPlaintext("", ByteString.of(new byte[SERVER_NONCE.length()])), true);
-
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                validator.validateIdentityToken(
-                    legacyEncryptedSession(),
-                    legacyEncryptedToken(),
-                    policy(SecurityPolicy.Basic256Sha256),
-                    new SignatureData(null, null)));
-
-    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().getValue());
-    assertEquals(0, validator.authenticateCount);
-  }
-
-  @Test
-  void wrongLegacyPasswordWithValidNonceReturnsIdentityTokenInvalid() {
-    RecordingPlaintextUsernameValidator validator =
-        new RecordingPlaintextUsernameValidator(legacyPlaintext("wrong", SERVER_NONCE), false);
-
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                validator.validateIdentityToken(
-                    legacyEncryptedSession(),
-                    legacyEncryptedToken(),
-                    policy(SecurityPolicy.Basic256Sha256),
-                    new SignatureData(null, null)));
-
-    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().getValue());
-    assertEquals("user", validator.username);
-    assertEquals("wrong", validator.password);
-    assertEquals(1, validator.authenticateCount);
-  }
-
-  @Test
-  void legacyPasswordWithValidNonceAuthenticates() throws Exception {
-    RecordingPlaintextUsernameValidator validator =
-        new RecordingPlaintextUsernameValidator(legacyPlaintext("password", SERVER_NONCE), true);
-
-    Identity identity =
-        validator.validateIdentityToken(
-            legacyEncryptedSession(),
-            legacyEncryptedToken(),
-            policy(SecurityPolicy.Basic256Sha256),
-            new SignatureData(null, null));
-
-    assertEquals("user", ((Identity.UsernameIdentity) identity).getUsername());
-    assertEquals("user", validator.username);
-    assertEquals("password", validator.password);
-    assertEquals(1, validator.authenticateCount);
-  }
-
   @Test
   void unencryptedEmptyPasswordStillUsesAuthenticationResult() {
     RecordingPlaintextUsernameValidator validator =
@@ -1148,28 +984,6 @@ class AbstractUsernameIdentityValidatorTest {
             })
         .when(session)
         .clearUserTokenEphemeralKeyPair();
-
-    return session;
-  }
-
-  private static Session legacyEncryptedSession() {
-    Session session = mock(Session.class);
-    OpcUaServer server = mock(OpcUaServer.class);
-    OpcUaServerConfig config = mock(OpcUaServerConfig.class);
-    when(config.getLimits()).thenReturn(new OpcUaServerConfigLimits() {});
-    when(server.getConfig()).thenReturn(config);
-    when(session.getServer()).thenReturn(server);
-    when(session.getLastNonce()).thenReturn(SERVER_NONCE);
-    when(session.getSecurityConfiguration())
-        .thenReturn(
-            new SecurityConfiguration(
-                SecurityPolicy.Basic256Sha256,
-                MessageSecurityMode.SignAndEncrypt,
-                null,
-                null,
-                null,
-                null,
-                null));
 
     return session;
   }
@@ -1306,44 +1120,6 @@ class AbstractUsernameIdentityValidatorTest {
     };
   }
 
-  private static void assertMalformedLegacyPlaintextRejected(byte[] plaintext) {
-    FixedPlaintextUsernameValidator validator =
-        new FixedPlaintextUsernameValidator("password", plaintext);
-
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                validator.validateIdentityToken(
-                    legacyEncryptedSession(),
-                    legacyEncryptedToken(),
-                    policy(SecurityPolicy.Basic256Sha256),
-                    new SignatureData(null, null)));
-
-    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().getValue());
-  }
-
-  private static UserNameIdentityToken legacyEncryptedToken() {
-    return new UserNameIdentityToken("username", "user", ByteString.of(new byte[] {0x01}), null);
-  }
-
-  private static byte[] legacyPlaintext(String password, ByteString nonce) {
-    byte[] passwordBytes = password.getBytes(StandardCharsets.UTF_8);
-    byte[] nonceBytes = nonce.bytesOrEmpty();
-    int length = passwordBytes.length + nonceBytes.length;
-    byte[] plainText = new byte[Integer.BYTES + length];
-
-    plainText[0] = (byte) length;
-    plainText[1] = (byte) (length >>> 8);
-    plainText[2] = (byte) (length >>> 16);
-    plainText[3] = (byte) (length >>> 24);
-    System.arraycopy(passwordBytes, 0, plainText, Integer.BYTES, passwordBytes.length);
-    System.arraycopy(
-        nonceBytes, 0, plainText, Integer.BYTES + passwordBytes.length, nonceBytes.length);
-
-    return plainText;
-  }
-
   private static MutableSessionKey mutableSessionKey(TokenFixture fixture) {
     return new MutableSessionKey(
         new AtomicReference<>(fixture.receiverEphemeralKeyPair()),
@@ -1364,6 +1140,18 @@ class AbstractUsernameIdentityValidatorTest {
 
   private static ApplicationIdentity applicationIdentity(SecurityPolicyProfile profile)
       throws Exception {
+    ApplicationIdentity cached = PRIMARY_IDENTITIES.get(profile);
+    return cached != null ? cached : generateApplicationIdentity(profile, "client");
+  }
+
+  private static ApplicationIdentity secondaryApplicationIdentity(SecurityPolicyProfile profile)
+      throws Exception {
+    ApplicationIdentity cached = SECONDARY_IDENTITIES.get(profile);
+    return cached != null ? cached : generateApplicationIdentity(profile, "other-client");
+  }
+
+  private static ApplicationIdentity generateApplicationIdentity(
+      SecurityPolicyProfile profile, String role) throws Exception {
 
     KeyPair keyPair =
         switch (profile.authAxis()) {
@@ -1375,15 +1163,18 @@ class AbstractUsernameIdentityValidatorTest {
               SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair();
           case ED25519 -> SelfSignedCertificateGenerator.generateEd25519KeyPair();
           case ED448 -> SelfSignedCertificateGenerator.generateEd448KeyPair();
-          case RSA_PKCS1_SHA256 -> SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+          case RSA_PKCS1_SHA256 ->
+              "client".equals(role)
+                  ? rsaKeyPair
+                  : SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
           default ->
               throw new IllegalArgumentException("unsupported auth axis: " + profile.authAxis());
         };
 
     X509Certificate certificate =
         certificateBuilder(profile, keyPair)
-            .setCommonName("client-" + profile.securityPolicy().name())
-            .setApplicationUri("urn:eclipse:milo:test:client")
+            .setCommonName(role + "-" + profile.securityPolicy().name())
+            .setApplicationUri("urn:eclipse:milo:test:" + role)
             .addDnsName("localhost")
             .build();
 
@@ -1421,23 +1212,6 @@ class AbstractUsernameIdentityValidatorTest {
 
       authenticateCount++;
       return expectedPassword.equals(password) ? new DefaultUsernameIdentity(username) : null;
-    }
-  }
-
-  private static final class FixedPlaintextUsernameValidator extends TestUsernameValidator {
-
-    private final byte[] plaintext;
-
-    private FixedPlaintextUsernameValidator(String expectedPassword, byte[] plaintext) {
-      super(expectedPassword);
-      this.plaintext = plaintext;
-    }
-
-    @Override
-    protected byte[] decryptTokenData(
-        Session session, SecurityAlgorithm algorithm, byte[] dataBytes) {
-
-      return plaintext;
     }
   }
 

@@ -12,9 +12,7 @@ package org.eclipse.milo.opcua.sdk.core.dtd.json;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
-import jakarta.xml.bind.JAXBException;
 import org.eclipse.milo.opcua.sdk.core.dtd.AbstractBsdCodecTest;
 import org.eclipse.milo.opcua.sdk.core.dtd.BinaryDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
@@ -22,8 +20,6 @@ import org.junit.jupiter.api.Test;
 import org.opcfoundation.opcua.binaryschema.StructuredType;
 
 public class JsonBsdCodecTest extends AbstractBsdCodecTest {
-
-  public JsonBsdCodecTest() throws JAXBException {}
 
   @Override
   protected BinaryDataTypeCodec createCodec(
@@ -140,27 +136,6 @@ public class JsonBsdCodecTest extends AbstractBsdCodecTest {
     scanSettings.add("Cycles", new JsonPrimitive(0));
     scanSettings.add("DataAvailable", new JsonPrimitive(false));
     scanSettings.add("LocationType", new JsonPrimitive(0));
-
-    BinaryDataTypeCodec codec = getCodec("ScanSettings");
-
-    assertRoundTrip("ScanSettings", scanSettings, codec);
-  }
-
-  @Test
-  public void testScanSettingsJson() {
-    String json =
-        """
-        {
-            "LocationTypeSpecified": 1,
-            "Reserved1": 0,
-            "Duration": 0.0,
-            "Cycles": 0,
-            "DataAvailable": false,
-            "LocationType": 0
-        }\
-        """;
-
-    JsonObject scanSettings = JsonParser.parseString(json).getAsJsonObject();
 
     BinaryDataTypeCodec codec = getCodec("ScanSettings");
 

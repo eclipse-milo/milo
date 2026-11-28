@@ -71,6 +71,7 @@ import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransportConfig;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 /**
  * Integration tests verifying that {@link OpcUaClient#disconnectAsync()} called while a real
@@ -78,6 +79,7 @@ import org.junit.jupiter.api.Test;
  * {@code SessionFsm} {@link State#Inactive}, and permits a subsequent {@link
  * OpcUaClient#connectAsync()} to establish a usable Session.
  */
+@Isolated
 class OpcUaClientDisconnectReconnectTest {
 
   // Regression test for #2213 over OpcTcpClientTransport: disconnecting while the TCP transport is

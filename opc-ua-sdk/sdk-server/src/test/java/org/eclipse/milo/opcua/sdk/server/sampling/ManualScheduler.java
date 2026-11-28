@@ -44,6 +44,22 @@ public final class ManualScheduler {
     return scheduled.stream().filter(Scheduled::isPending).map(Scheduled::delayMillis).toList();
   }
 
+  /** Wait until at least one pending task matches {@code delay}. */
+  public synchronized boolean awaitPending(Predicate<Long> delay, long timeout, TimeUnit unit)
+      throws InterruptedException {
+    long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
+    while (scheduled.stream().noneMatch(s -> s.isPending() && delay.test(s.delayMillis()))) {
+      long remainingNanos = deadlineNanos - System.nanoTime();
+      if (remainingNanos <= 0L) {
+        return false;
+      }
+      long millis = remainingNanos / 1_000_000L;
+      int nanos = (int) (remainingNanos % 1_000_000L);
+      wait(millis, nanos);
+    }
+    return true;
+  }
+
   /** Run and remove every pending task whose delay matches {@code delay}. */
   public void run(Predicate<Long> delay) {
     List<Scheduled> due;
@@ -62,6 +78,7 @@ public final class ManualScheduler {
       var cancelled = new AtomicBoolean(false);
       synchronized (ManualScheduler.this) {
         scheduled.add(new Scheduled(command, unit.toMillis(delay), cancelled));
+        ManualScheduler.this.notifyAll();
       }
       return new Future<>(cancelled);
     }

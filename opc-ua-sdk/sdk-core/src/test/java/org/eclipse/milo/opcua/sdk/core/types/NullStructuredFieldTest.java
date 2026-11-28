@@ -19,7 +19,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Stream;
+import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 import org.eclipse.milo.opcua.sdk.core.types.codec.DynamicCodecFactory;
 import org.eclipse.milo.opcua.sdk.core.types.codec.DynamicStructCodec;
 import org.eclipse.milo.opcua.sdk.core.types.util.AbstractDataType;
@@ -46,6 +48,21 @@ import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 
 class NullStructuredFieldTest {
+
+  private static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY =
+      createDocumentBuilderFactory();
+
+  private static DocumentBuilderFactory createDocumentBuilderFactory() {
+    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+    factory.setNamespaceAware(true);
+    return factory;
+  }
+
+  private static synchronized DocumentBuilder newDocumentBuilder()
+      throws ParserConfigurationException {
+    return DOCUMENT_BUILDER_FACTORY.newDocumentBuilder();
+  }
+
   // Empty XML subtype fields occur in published companion Nodesets and must remain null.
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
@@ -65,16 +82,18 @@ class NullStructuredFieldTest {
   void structuredNullsSurviveDecodeAndReencode(
       NodeId fieldType, int rank, boolean dynamic, String shape) throws Exception {
     var fixture = new Fixture(fieldType, rank, dynamic);
-    ExtensionObject xo = ExtensionObject.encode(fixture.context, fixture.range());
     ExtensionObject nil = ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
     Object wireValue =
         switch (shape) {
           case "null", "nullArray" -> null;
           case "scalarNull" -> nil;
-          case "scalar" -> xo;
+          case "scalar" -> ExtensionObject.encode(fixture.context, fixture.range());
           case "empty" -> new ExtensionObject[0];
           case "allNull" -> new ExtensionObject[] {nil, nil};
-          case "mixed" -> new ExtensionObject[] {nil, xo, nil};
+          case "mixed" ->
+              new ExtensionObject[] {
+                nil, ExtensionObject.encode(fixture.context, fixture.range()), nil
+              };
           case "nullMatrix" -> Matrix.ofNull();
           case "emptyMatrix" ->
               new Matrix(new ExtensionObject[0], new int[] {0, 0}, OpcUaDataType.ExtensionObject);
@@ -85,7 +104,9 @@ class NullStructuredFieldTest {
                   OpcUaDataType.ExtensionObject);
           case "matrix" ->
               new Matrix(
-                  new ExtensionObject[] {nil, xo, nil},
+                  new ExtensionObject[] {
+                    nil, ExtensionObject.encode(fixture.context, fixture.range()), nil
+                  },
                   new int[] {1, 3},
                   OpcUaDataType.ExtensionObject);
           default -> throw new IllegalArgumentException(shape);
@@ -175,9 +196,7 @@ class NullStructuredFieldTest {
       encoder.encodeStruct("T", decoded, fixture.codec);
       xml = encoder.getOutputString();
     }
-    var factory = DocumentBuilderFactory.newInstance();
-    factory.setNamespaceAware(true);
-    Document document = factory.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
+    Document document = newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
     NodeList dimensions = document.getElementsByTagNameNS("*", "Dimensions");
     NodeList elements = document.getElementsByTagNameNS("*", "ExtensionObject");
     // A zero-length matrix has no XML Matrix form (OPC 10000-6, 5.3.1.17). In a Variant it is an
@@ -225,50 +244,47 @@ class NullStructuredFieldTest {
     return Stream.of(NodeIds.Range, NodeIds.Structure, NodeIds.BaseDataType)
         .flatMap(
             type ->
-                Stream.of(false, true)
+                Stream.of("null", "empty", "allNull", "mixed")
                     .flatMap(
-                        dynamic ->
-                            Stream.of("null", "empty", "allNull", "mixed")
-                                .map(shape -> Arguments.of(type, dynamic, shape))));
+                        shape ->
+                            (shape.equals("mixed") ? Stream.of(false, true) : Stream.of(false))
+                                .map(dynamic -> Arguments.of(type, dynamic, shape))));
   }
 
   static Stream<Arguments> cases() {
-    return Stream.of(false, true)
+    return Stream.of(NodeIds.Range, NodeIds.Structure, NodeIds.BaseDataType)
         .flatMap(
-            dynamic ->
-                Stream.of(NodeIds.Range, NodeIds.Structure, NodeIds.BaseDataType)
+            type ->
+                Stream.of(
+                        "null",
+                        "nullArray",
+                        "scalarNull",
+                        "scalar",
+                        "empty",
+                        "allNull",
+                        "mixed",
+                        "nullMatrix",
+                        "emptyMatrix",
+                        "allNullMatrix",
+                        "matrix")
                     .flatMap(
-                        type ->
-                            Stream.of(
-                                    "null",
-                                    "nullArray",
-                                    "scalarNull",
-                                    "scalar",
-                                    "empty",
-                                    "allNull",
-                                    "mixed",
-                                    "nullMatrix",
-                                    "emptyMatrix",
-                                    "allNullMatrix",
-                                    "matrix")
-                                .map(
-                                    shape ->
-                                        Arguments.of(
-                                            type,
-                                            type.equals(NodeIds.BaseDataType)
-                                                ? -1
-                                                : switch (shape) {
-                                                  case "nullArray", "empty", "allNull", "mixed" ->
-                                                      1;
-                                                  case "nullMatrix",
-                                                      "emptyMatrix",
-                                                      "allNullMatrix",
-                                                      "matrix" ->
-                                                      2;
-                                                  default -> -1;
-                                                },
-                                            dynamic,
-                                            shape))));
+                        shape -> {
+                          boolean hasRangeValue =
+                              shape.equals("scalar")
+                                  || shape.equals("mixed")
+                                  || shape.equals("matrix");
+                          int rank =
+                              type.equals(NodeIds.BaseDataType)
+                                  ? -1
+                                  : switch (shape) {
+                                    case "nullArray", "empty", "allNull", "mixed" -> 1;
+                                    case "nullMatrix", "emptyMatrix", "allNullMatrix", "matrix" ->
+                                        2;
+                                    default -> -1;
+                                  };
+                          return (hasRangeValue ? Stream.of(false, true) : Stream.of(false))
+                              .map(dynamic -> Arguments.of(type, rank, dynamic, shape));
+                        }));
   }
 
   private static class Fixture {

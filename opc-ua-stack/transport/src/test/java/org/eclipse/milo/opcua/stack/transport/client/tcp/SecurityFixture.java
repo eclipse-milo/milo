@@ -18,9 +18,7 @@ import java.security.PublicKey;
 import java.security.cert.X509Certificate;
 import org.eclipse.milo.opcua.stack.core.security.CertificateManager;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.TestInstance;
 
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public abstract class SecurityFixture {
 
   private static final String CLIENT_ALIAS = "client-test-certificate";
@@ -29,29 +27,30 @@ public abstract class SecurityFixture {
   private static final String SERVER_ALIAS_4096 = "server-4096";
   private static final char[] PASSWORD = "test".toCharArray();
 
-  protected volatile X509Certificate clientCertificate;
-  protected volatile byte[] clientCertificateBytes;
-  protected volatile KeyPair clientKeyPair;
+  protected static X509Certificate clientCertificate;
+  protected static byte[] clientCertificateBytes;
+  protected static KeyPair clientKeyPair;
 
-  protected volatile X509Certificate clientCertificate4096;
-  protected volatile byte[] clientCertificateBytes4096;
-  protected volatile KeyPair clientKeyPair4096;
+  protected static X509Certificate clientCertificate4096;
+  protected static byte[] clientCertificateBytes4096;
+  protected static KeyPair clientKeyPair4096;
 
-  protected volatile X509Certificate serverCertificate;
-  protected volatile byte[] serverCertificateBytes;
-  protected volatile KeyPair serverKeyPair;
+  protected static X509Certificate serverCertificate;
+  protected static byte[] serverCertificateBytes;
+  protected static KeyPair serverKeyPair;
 
-  protected volatile X509Certificate serverCertificate4096;
-  protected volatile byte[] serverCertificateBytes4096;
-  protected volatile KeyPair serverKeyPair4096;
+  protected static X509Certificate serverCertificate4096;
+  protected static byte[] serverCertificateBytes4096;
+  protected static KeyPair serverKeyPair4096;
 
-  protected volatile CertificateManager serverCertificateManager;
+  protected static CertificateManager serverCertificateManager;
 
   @BeforeAll
-  public void setUp() throws Exception {
+  public static void setUp() throws Exception {
     KeyStore keyStore = KeyStore.getInstance("PKCS12");
 
-    keyStore.load(getClass().getClassLoader().getResourceAsStream("test-keystore.pfx"), PASSWORD);
+    keyStore.load(
+        SecurityFixture.class.getClassLoader().getResourceAsStream("test-keystore.pfx"), PASSWORD);
 
     {
       Key clientPrivateKey = keyStore.getKey(CLIENT_ALIAS, PASSWORD);

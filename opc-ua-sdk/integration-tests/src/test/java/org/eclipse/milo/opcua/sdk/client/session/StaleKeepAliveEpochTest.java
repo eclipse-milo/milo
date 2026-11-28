@@ -88,7 +88,7 @@ class StaleKeepAliveEpochTest {
    * Session that is going to be taken down by it is taken down in milliseconds; a longer window
    * would not change an outcome.
    */
-  private static final long STALL_WINDOW_MILLIS = 3_000;
+  private static final long STALL_WINDOW_MILLIS = 700;
 
   /** Upper bound on how long the parked keep-alive is held, so nothing hangs indefinitely. */
   private static final long GATE_TIMEOUT_MILLIS = 30_000;

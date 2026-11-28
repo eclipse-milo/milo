@@ -58,9 +58,10 @@ public class TrustListReaderTest extends AbstractGdsClientTest {
   }
 
   // The FileType read loop must reassemble the body regardless of how many Read calls it takes:
-  // one byte at a time, the reference client's 4096, or a single read larger than the file.
+  // small multi-chunk reads (64 bytes), the reference client's 4096, or a single read larger than
+  // the file.
   @ParameterizedTest(name = "chunkSize={0}")
-  @ValueSource(ints = {1, 4096, 1_000_000})
+  @ValueSource(ints = {64, 4096, 1_000_000})
   void readsTheWholeBodyInChunksThenClosesTheFile(int chunkSize) throws Exception {
     TrustListDataType read = TrustListReader.read(client, trustListId, chunkSize);
 

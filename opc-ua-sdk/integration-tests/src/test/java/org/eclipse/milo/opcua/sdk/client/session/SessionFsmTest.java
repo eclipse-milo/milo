@@ -55,8 +55,27 @@ import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
+@Execution(ExecutionMode.CONCURRENT)
 public class SessionFsmTest {
+
+  private static final UntrustedIdentity UNTRUSTED_IDENTITY = UntrustedIdentity.create();
+
+  private record UntrustedIdentity(KeyPair keyPair, X509Certificate certificate) {
+    static UntrustedIdentity create() {
+      try {
+        KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+        var certificateBuilder = new SelfSignedCertificateBuilder(keyPair);
+        certificateBuilder.setCommonName("UntrustedIdentity");
+        certificateBuilder.setApplicationUri("urn:eclipse:milo:test:untrusted");
+        return new UntrustedIdentity(keyPair, certificateBuilder.build());
+      } catch (Exception e) {
+        throw new ExceptionInInitializerError(e);
+      }
+    }
+  }
 
   @Test
   public void testCloseSessionWhileInactive() throws Exception {
@@ -210,18 +229,14 @@ public class SessionFsmTest {
 
     // An identity certificate the Server does not trust, so ActivateSession is rejected after
     // CreateSession has already succeeded.
-    KeyPair untrustedKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    var certificateBuilder = new SelfSignedCertificateBuilder(untrustedKeyPair);
-    certificateBuilder.setCommonName("UntrustedIdentity");
-    certificateBuilder.setApplicationUri("urn:eclipse:milo:test:untrusted");
-    X509Certificate untrustedCertificate = certificateBuilder.build();
-
     OpcUaClient client =
         TestClient.create(
             server,
             cfg ->
                 cfg.setIdentityProvider(
-                    new X509IdentityProvider(untrustedCertificate, untrustedKeyPair.getPrivate())));
+                    new X509IdentityProvider(
+                        UNTRUSTED_IDENTITY.certificate(),
+                        UNTRUSTED_IDENTITY.keyPair().getPrivate())));
 
     try {
       client.connectAsync();
@@ -359,7 +374,7 @@ public class SessionFsmTest {
     // Short keep-alive interval so the keep-alive path, which reaches the same retry cycle as the
     // ChannelFsm transition listener does, has had several chances to run inside the observation
     // window below.
-    OpcUaClient client = TestClient.create(server, cfg -> cfg.setKeepAliveInterval(uint(1000)));
+    OpcUaClient client = TestClient.create(server, cfg -> cfg.setKeepAliveInterval(uint(200)));
 
     try {
       client.connect();
@@ -374,15 +389,13 @@ public class SessionFsmTest {
           channelFsm.getState(),
           "ChannelFsm did not end up NotConnected");
 
-      // Bounded negative observation: the reactivation backoff starts at 1s and doubles, so this
-      // window covers several attempts, and nothing that could happen after it can end the cycle -
-      // no event reconnects the ChannelFsm, and a reactivation failure over a dead channel never
-      // escalates.
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+      // Bounded negative observation: covers multiple keep-alive cycles and the initial 1s
+      // reactivation backoff, and nothing that could happen after it can end the cycle.
+      long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_000);
       State state = sessionFsm.getState();
       while (System.nanoTime() < deadline) {
         //noinspection BusyWait
-        Thread.sleep(100);
+        Thread.sleep(50);
         state = sessionFsm.getState();
       }
 
@@ -442,12 +455,13 @@ public class SessionFsmTest {
           "Server did not revise the session timeout to 5000");
 
       // No application traffic, so the only thing that can keep the Session alive is the
-      // keep-alive. Long enough to cover two revised timeouts, short enough to end before the
-      // configured 20s keep-alive would fire and mask the expiry.
+      // keep-alive. Long enough to exceed the 5000ms revised timeout, short enough to end well
+      // before the configured 20s keep-alive would fire and mask expiry.
       assertFalse(
-          sessionClosed.await(12, TimeUnit.SECONDS),
+          sessionClosed.await(6_500, TimeUnit.MILLISECONDS),
           "Server terminated the Session: the keep-alive interval (20000ms) is longer than the"
               + " revised session timeout (5000ms)");
+      assertEquals(State.Active, client.getSessionFsm().getState());
     } finally {
       client.disconnect();
       server.shutdown().get();

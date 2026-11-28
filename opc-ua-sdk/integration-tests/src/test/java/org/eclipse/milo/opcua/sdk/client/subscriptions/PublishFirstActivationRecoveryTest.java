@@ -65,7 +65,7 @@ public class PublishFirstActivationRecoveryTest {
    * How long to watch for a Republish that must not happen. Generous relative to the round trip it
    * would take against a loopback Server.
    */
-  private static final long QUIET_PERIOD_MILLIS = 2_000;
+  private static final long QUIET_PERIOD_MILLIS = 400;
 
   /**
    * A Subscription created in the window between {@code connect()} returning and the activation

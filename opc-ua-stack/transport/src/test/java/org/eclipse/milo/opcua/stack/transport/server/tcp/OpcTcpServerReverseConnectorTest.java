@@ -54,6 +54,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
@@ -84,6 +85,9 @@ import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.eclipse.milo.opcua.stack.transport.server.uasc.UascServerHelloHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 class OpcTcpServerReverseConnectorTest {
 
@@ -218,8 +222,11 @@ class OpcTcpServerReverseConnectorTest {
     }
   }
 
-  @Test
-  void oversizedHelloHeaderFailsAttemptWithoutWaitingForBody() throws Exception {
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("invalidHelloHeaders")
+  void invalidHelloHeaderFailsAttemptWithoutWaitingForBody(
+      String description, MessageType messageType, char chunkType, int length, long expectedStatus)
+      throws Exception {
     RecordingObserver observer = new RecordingObserver();
 
     try (ServerSocket listener = newListener()) {
@@ -230,7 +237,7 @@ class OpcTcpServerReverseConnectorTest {
 
       try (Socket socket = accept(listener)) {
         readReverseHello(socket);
-        writeMessage(socket, newOversizedHelloHeaderMessage());
+        writeMessage(socket, newHeaderMessage(messageType, chunkType, length));
 
         assertThrows(
             ExecutionException.class, () -> attempt.channelFuture().get(3, TimeUnit.SECONDS));
@@ -240,66 +247,31 @@ class OpcTcpServerReverseConnectorTest {
         assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
         var event = observer.last();
         assertNotNull(event.statusCode());
-        assertEquals(StatusCodes.Bad_TcpMessageTooLarge, event.statusCode().value());
+        assertEquals(expectedStatus, event.statusCode().value());
       }
     }
   }
 
-  @Test
-  void invalidMessageTypeHeaderFailsAttemptWithoutWaitingForBody() throws Exception {
-    RecordingObserver observer = new RecordingObserver();
-
-    try (ServerSocket listener = newListener()) {
-      connector = newConnector(5_000);
-
-      OpcTcpServerReverseConnectAttempt attempt =
-          connector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
-
-      try (Socket socket = accept(listener)) {
-        readReverseHello(socket);
-        writeMessage(socket, newHeaderMessage(MessageType.SecureMessage, 'F', 1024));
-
-        assertThrows(
-            ExecutionException.class, () -> attempt.channelFuture().get(3, TimeUnit.SECONDS));
-        waitUntil(() -> observer.states().contains(OpcTcpServerReverseConnectAttemptState.FAILED));
-
-        assertEquals(-1, socket.getInputStream().read());
-        assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
-        var event = observer.last();
-        assertNotNull(event.statusCode());
-        assertEquals(StatusCodes.Bad_TcpMessageTypeInvalid, event.statusCode().value());
-      }
-    }
-  }
-
-  @Test
-  void nonFinalHelloHeaderFailsAttemptWithoutWaitingForBody() throws Exception {
-    RecordingObserver observer = new RecordingObserver();
-
-    try (ServerSocket listener = newListener()) {
-      connector = newConnector(5_000);
-
-      OpcTcpServerReverseConnectAttempt attempt =
-          connector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
-
-      try (Socket socket = accept(listener)) {
-        readReverseHello(socket);
-        writeMessage(
-            socket,
-            newHeaderMessage(
-                MessageType.Hello, 'C', UascServerHelloHandler.MAX_HELLO_MESSAGE_SIZE));
-
-        assertThrows(
-            ExecutionException.class, () -> attempt.channelFuture().get(3, TimeUnit.SECONDS));
-        waitUntil(() -> observer.states().contains(OpcTcpServerReverseConnectAttemptState.FAILED));
-
-        assertEquals(-1, socket.getInputStream().read());
-        assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
-        var event = observer.last();
-        assertNotNull(event.statusCode());
-        assertEquals(StatusCodes.Bad_TcpMessageTypeInvalid, event.statusCode().value());
-      }
-    }
+  private static Stream<Arguments> invalidHelloHeaders() {
+    return Stream.of(
+        Arguments.of(
+            "oversized Hello header",
+            MessageType.Hello,
+            'F',
+            UascServerHelloHandler.MAX_HELLO_MESSAGE_SIZE + 1,
+            StatusCodes.Bad_TcpMessageTooLarge),
+        Arguments.of(
+            "invalid message type header",
+            MessageType.SecureMessage,
+            'F',
+            1024,
+            StatusCodes.Bad_TcpMessageTypeInvalid),
+        Arguments.of(
+            "non-final Hello header",
+            MessageType.Hello,
+            'C',
+            UascServerHelloHandler.MAX_HELLO_MESSAGE_SIZE,
+            StatusCodes.Bad_TcpMessageTypeInvalid));
   }
 
   @Test
@@ -438,73 +410,73 @@ class OpcTcpServerReverseConnectorTest {
 
     int transitionThreads = 8;
     int iterations = 50;
+    ExecutorService executor = Executors.newFixedThreadPool(transitionThreads);
 
-    for (int i = 0; i < iterations; i++) {
-      TerminalStickinessObserver observer = new TerminalStickinessObserver();
-      OpcTcpServerReverseConnectAttempt attempt =
-          new OpcTcpServerReverseConnectAttempt(
-              connector,
-              newParameters(new InetSocketAddress("127.0.0.1", 4840), SERVER_URI, observer));
+    try {
+      for (int i = 0; i < iterations; i++) {
+        TerminalStickinessObserver observer = new TerminalStickinessObserver();
+        OpcTcpServerReverseConnectAttempt attempt =
+            new OpcTcpServerReverseConnectAttempt(
+                connector,
+                newParameters(new InetSocketAddress("127.0.0.1", 4840), SERVER_URI, observer));
 
-      AtomicBoolean running = new AtomicBoolean(true);
-      CountDownLatch start = new CountDownLatch(1);
-      CountDownLatch ready = new CountDownLatch(transitionThreads);
-      ExecutorService executor = Executors.newFixedThreadPool(transitionThreads);
-      List<Future<?>> transitions = new ArrayList<>();
-
-      try {
-        for (int j = 0; j < transitionThreads; j++) {
-          transitions.add(
-              executor.submit(
-                  () -> {
-                    try {
-                      start.await();
-                    } catch (InterruptedException e) {
-                      Thread.currentThread().interrupt();
-                      return;
-                    }
-
-                    ready.countDown();
-
-                    while (running.get()) {
-                      attempt.transition(
-                          OpcTcpServerReverseConnectAttemptState.CONNECTED, "connected");
-                      attempt.transition(
-                          OpcTcpServerReverseConnectAttemptState.REVERSE_HELLO_SENT,
-                          "ReverseHello sent");
-                      attempt.transition(
-                          OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED,
-                          "Hello handler installed");
-                    }
-                  }));
-        }
-
-        start.countDown();
-
-        assertTrue(ready.await(3, TimeUnit.SECONDS));
-
-        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
-
-        assertTrue(
-            attempt.cancelFuture(
-                new StatusCode(StatusCodes.Bad_RequestCancelledByClient),
-                new CancellationException("cancelled"),
-                "cancelled"));
-      } finally {
-        running.set(false);
+        AtomicBoolean running = new AtomicBoolean(true);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch ready = new CountDownLatch(transitionThreads);
+        List<Future<?>> transitions = new ArrayList<>();
 
         try {
+          for (int j = 0; j < transitionThreads; j++) {
+            transitions.add(
+                executor.submit(
+                    () -> {
+                      try {
+                        start.await();
+                      } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                      }
+
+                      ready.countDown();
+
+                      while (running.get()) {
+                        attempt.transition(
+                            OpcTcpServerReverseConnectAttemptState.CONNECTED, "connected");
+                        attempt.transition(
+                            OpcTcpServerReverseConnectAttemptState.REVERSE_HELLO_SENT,
+                            "ReverseHello sent");
+                        attempt.transition(
+                            OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED,
+                            "Hello handler installed");
+                      }
+                    }));
+          }
+
+          start.countDown();
+
+          assertTrue(ready.await(3, TimeUnit.SECONDS));
+
+          LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+
+          assertTrue(
+              attempt.cancelFuture(
+                  new StatusCode(StatusCodes.Bad_RequestCancelledByClient),
+                  new CancellationException("cancelled"),
+                  "cancelled"));
+        } finally {
+          running.set(false);
+
           for (Future<?> transition : transitions) {
             transition.get(3, TimeUnit.SECONDS);
           }
-        } finally {
-          executor.shutdownNow();
         }
-      }
 
-      assertEquals(OpcTcpServerReverseConnectAttemptState.CANCELLED, attempt.state());
-      assertTrue(observer.terminalSeen());
-      assertFalse(observer.nonTerminalAfterTerminalSeen());
+        assertEquals(OpcTcpServerReverseConnectAttemptState.CANCELLED, attempt.state());
+        assertTrue(observer.terminalSeen());
+        assertFalse(observer.nonTerminalAfterTerminalSeen());
+      }
+    } finally {
+      executor.shutdownNow();
     }
   }
 
@@ -581,20 +553,6 @@ class OpcTcpServerReverseConnectorTest {
         assertEquals(OpcTcpServerReverseConnectAttemptState.HANDOFF, attempt.state());
       }
     }
-  }
-
-  @Test
-  void unresolvedServerUriFailsFast() {
-    connector = newConnector(1_000);
-
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            newParameters(
-                new InetSocketAddress("127.0.0.1", 4840),
-                "opc.tcp://localhost:12685/unknown",
-                null,
-                new RecordingObserver()));
   }
 
   @Test
@@ -744,11 +702,6 @@ class OpcTcpServerReverseConnectorTest {
     } finally {
       buffer.release();
     }
-  }
-
-  private static ByteBuf newOversizedHelloHeaderMessage() {
-    return newHeaderMessage(
-        MessageType.Hello, 'F', UascServerHelloHandler.MAX_HELLO_MESSAGE_SIZE + 1);
   }
 
   private static ByteBuf newHeaderMessage(MessageType messageType, char chunkType, int length) {

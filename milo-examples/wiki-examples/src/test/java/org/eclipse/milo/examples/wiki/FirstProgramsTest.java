@@ -28,7 +28,6 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.stack.core.Diagnostic;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.ResponseDiagnostics;
-import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
@@ -96,12 +95,8 @@ class FirstProgramsTest {
         client.disconnect();
       }
     } finally {
-      try {
-        if (server != null) {
-          server.shutdown().get(10, TimeUnit.SECONDS);
-        }
-      } finally {
-        Stack.releaseSharedResources();
+      if (server != null) {
+        server.shutdown().get(10, TimeUnit.SECONDS);
       }
     }
   }

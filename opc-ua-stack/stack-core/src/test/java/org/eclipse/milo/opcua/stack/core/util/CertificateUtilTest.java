@@ -34,14 +34,16 @@ import org.bouncycastle.openssl.PEMParser;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 public class CertificateUtilTest {
 
-  private final KeyPair keyPair;
-  private final X509Certificate certificate;
+  private static KeyPair keyPair;
+  private static X509Certificate certificate;
 
-  public CertificateUtilTest() throws Exception {
+  @BeforeAll
+  public static void setUp() throws Exception {
     keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
 
     SelfSignedCertificateBuilder builder =

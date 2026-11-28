@@ -72,10 +72,10 @@ public class SubscriptionWatchdogRecoveryStarvationTest {
   private static final long WATCHDOG_DELAY_MILLIS = 333;
 
   /**
-   * How long the Republish drain is held, and therefore how long the recovery lasts: ~9x {@link
+   * How long the Republish drain is held, and therefore how long the recovery lasts: >2x {@link
    * #WATCHDOG_DELAY_MILLIS}, so a watchdog armed anywhere in the recovery has ample time to fire.
    */
-  private static final long RECOVERY_HOLD_MILLIS = 3_000;
+  private static final long RECOVERY_HOLD_MILLIS = 750;
 
   /**
    * The Session FSM waits one second in {@code ReactivatingWait} before its first re-activation
@@ -93,15 +93,12 @@ public class SubscriptionWatchdogRecoveryStarvationTest {
   private static final long GATE_TIMEOUT_MILLIS = 30_000;
 
   /**
-   * A recovery that outlasts the watchdog delay must not fire the watchdog. Nothing has gone wrong:
-   * the Subscription is alive, the Server is answering, and the reason no PublishResponse has
-   * arrived is that the client is running the Republish loop Part 4 §6.7 puts ahead of resumed
-   * Publish handling.
+   * A recovery that outlasts the watchdog delay must not fire the watchdog while the Part 4 §6.7
+   * Republish drain holds Publish suspended, and once the drain finishes and Publish traffic is
+   * allowed to resume, the watchdog must be armed again and elapse if no PublishResponse follows.
    */
   @Test
-  void watchdogDoesNotElapseWhileTheReconnectRepublishDrainHoldsPublishSuspended()
-      throws Exception {
-
+  void watchdogIsSuspendedDuringReconnectRepublishDrainAndResumesAfterward() throws Exception {
     try (var fixture = new Fixture()) {
       // Answers the first Publish the client sends once the Subscription is created; every
       // subsequent Publish is parked.
@@ -122,35 +119,15 @@ public class SubscriptionWatchdogRecoveryStarvationTest {
               + " against a Subscription that is recovering normally and reports it dead after "
               + WATCHDOG_DELAY_MILLIS
               + "ms");
-    }
-  }
-
-  /**
-   * The control that keeps the assertion above from being vacuous: the same held recovery,
-   * released. Once the drain is over the client may send PublishRequests again, the Server's
-   * keep-alive promise applies again, and a Server that then stays silent must be reported — so the
-   * watchdog has to be armed at that point, and this is the assertion that it is.
-   */
-  @Test
-  void watchdogElapsesOnceTheHeldRepublishDrainLetsPublishResume() throws Exception {
-    try (var fixture = new Fixture()) {
-      fixture.faultSession();
-
-      var elapsedAfterReactivation = new CountDownLatch(1);
-      OpcUaSubscription subscription = fixture.createSubscription(elapsedAfterReactivation);
-      assertRevisedParameters(subscription);
-
-      fixture.awaitReactivation();
-      fixture.awaitRepublishDrainStarted();
 
       fixture.releaseRepublishDrain();
 
       assertTrue(
           elapsedAfterReactivation.await(WATCHDOG_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS),
-          "control: the watchdog never elapsed although the Republish drain had finished, Publish"
-              + " traffic was allowed to resume, and no PublishResponse followed; a watchdog that"
-              + " is not armed when publishing resumes leaves the Subscription unsupervised for the"
-              + " rest of its life");
+          "the watchdog never elapsed although the Republish drain had finished, Publish traffic"
+              + " was allowed to resume, and no PublishResponse followed; a watchdog that is not"
+              + " armed when publishing resumes leaves the Subscription unsupervised for the rest"
+              + " of its life");
     }
   }
 

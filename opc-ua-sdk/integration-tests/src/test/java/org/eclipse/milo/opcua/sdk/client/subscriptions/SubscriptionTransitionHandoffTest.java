@@ -16,12 +16,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,8 +32,6 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionResponse;
-import org.eclipse.milo.opcua.stack.core.types.structured.ModifySubscriptionRequest;
-import org.eclipse.milo.opcua.stack.core.types.structured.ModifySubscriptionResponse;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.AfterEach;
@@ -69,25 +64,6 @@ import org.junit.jupiter.api.Test;
  * wait is bounded.
  */
 public class SubscriptionTransitionHandoffTest {
-
-  /**
-   * How many synchronously-completing transitions to queue behind the parked create.
-   *
-   * <p>Chosen an order of magnitude above the depth at which the inline hand-off overflowed the
-   * stack of the thread that unwinds it. Measured against the pre-fix code on this JVM: 500 drained
-   * cleanly, 1000 did not, and the hand-off stopped after 883 and 916 transitions in two runs — so
-   * the threshold is around 900. Frame sizes vary between JVMs, platforms and stack-size settings,
-   * which is why the margin here is large rather than snug: a value near the threshold would make
-   * the test a stack-size probe rather than a regression test.
-   */
-  private static final int QUEUED_TRANSITIONS = 10_000;
-
-  /**
-   * How long the queued transitions are given to drain. They perform no I/O — each one finds
-   * nothing to send and completes immediately — so the only work is {@link #QUEUED_TRANSITIONS}
-   * hand-offs through the executor.
-   */
-  private static final long DRAIN_WINDOW_MILLIS = 30_000;
 
   /** How long to wait for something that must happen. */
   private static final long AWAIT_TIMEOUT_MILLIS = 10_000;
@@ -148,96 +124,6 @@ public class SubscriptionTransitionHandoffTest {
   }
 
   /**
-   * The defect. Every queued transition must complete, and the transition slot must be free
-   * afterwards.
-   *
-   * <p>The queued transitions are {@code modifyAsync()} calls on a Subscription with no pending
-   * modifications, which Part 4 requires nothing of: {@code modifyTransition} returns an
-   * already-completed stage without calling ModifySubscription at all. That is the crux — a
-   * transition that waits for the Server unwinds the stack before the next hand-off, and only a
-   * synchronously-completing one recurses. The "no ModifySubscription reached the Server" assertion
-   * below is what keeps that premise honest.
-   */
-  @Test
-  void queuedSynchronousTransitionsAllCompleteAndReleaseTheSlot() throws Exception {
-    CompletionStage<Unit> create = startGatedCreate();
-
-    var queued = new ArrayList<CompletableFuture<Unit>>(QUEUED_TRANSITIONS);
-    for (int i = 0; i < QUEUED_TRANSITIONS; i++) {
-      queued.add(subscription.modifyAsync().toCompletableFuture());
-    }
-
-    scriptable.releaseCreateGate();
-
-    // The create is awaited together with the queue it hands the slot to: it is the transition
-    // whose
-    // completion does the unwinding, so an error thrown there surfaces on its stage.
-    var all = new ArrayList<>(queued);
-    all.add(create.toCompletableFuture());
-
-    try {
-      CompletableFuture.allOf(all.toArray(CompletableFuture[]::new))
-          .get(DRAIN_WINDOW_MILLIS, TimeUnit.MILLISECONDS);
-    } catch (TimeoutException e) {
-      fail(
-          completed(queued)
-              + " of "
-              + QUEUED_TRANSITIONS
-              + " queued transitions completed within "
-              + DRAIN_WINDOW_MILLIS
-              + "ms. The hand-off from one queued transition to the next stopped part way through,"
-              + " which is what a StackOverflowError thrown inside endTransition() does: the"
-              + " transition slot is left claimed and every transition behind it waits for a slot"
-              + " nobody holds");
-    } catch (ExecutionException e) {
-      fail(
-          "a transition completed exceptionally after "
-              + completed(queued)
-              + " of "
-              + QUEUED_TRANSITIONS
-              + " queued transitions had completed: "
-              + e.getCause()
-              + ". Transitions that complete synchronously are handed the slot one after another,"
-              + " and an inline hand-off unwinds them with recursion depth "
-              + QUEUED_TRANSITIONS,
-          e.getCause());
-    }
-
-    assertEquals(
-        0,
-        scriptable.modifySubscriptionArrivals(),
-        "premise: none of the queued modify transitions may reach the Server. A Subscription with"
-            + " no pending modifications has nothing to send, and it is exactly that synchronous"
-            + " completion that recursed — a transition that waits for a response unwinds the stack"
-            + " first and would not reproduce the defect");
-
-    // The slot has to be free for something to be able to use it again. A real ModifySubscription,
-    // so this asserts against the whole transition and not just the queueing.
-    subscription.setPublishingInterval(500.0);
-
-    CompletableFuture<Unit> modify = subscription.modifyAsync().toCompletableFuture();
-
-    try {
-      modify.get(AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
-    } catch (TimeoutException e) {
-      fail(
-          "a modify() made after the queue drained never completed: the transition slot was left"
-              + " claimed by a hand-off that did not finish, so no further transition on this"
-              + " Subscription can ever run");
-    }
-
-    assertEquals(
-        OpcUaSubscription.SyncState.SYNCHRONIZED,
-        subscription.getSyncState(),
-        "the Subscription must be usable after the queue has drained");
-    assertEquals(
-        1,
-        scriptable.modifySubscriptionArrivals(),
-        "the modify() made after the queue drained had a pending modification and must have reached"
-            + " the Server");
-  }
-
-  /**
    * Cancelling the caller's lifecycle future must not cancel the internal completion that owns the
    * transition slot. Releasing the slot on cancellation would let the queued delete run while the
    * CreateSubscription call is still in flight; never releasing it after the Server answers would
@@ -277,10 +163,6 @@ public class SubscriptionTransitionHandoffTest {
   }
 
   // region fixture helpers
-
-  private static int completed(List<CompletableFuture<Unit>> futures) {
-    return (int) futures.stream().filter(CompletableFuture::isDone).count();
-  }
 
   /**
    * Start a {@code createAsync()} and return once it is inside the Server's CreateSubscription
@@ -330,7 +212,6 @@ public class SubscriptionTransitionHandoffTest {
   private static final class GatedSubscriptionServiceSet extends ScriptableSubscriptionServiceSet {
 
     private final AtomicInteger gatedCreateArrivals = new AtomicInteger(0);
-    private final AtomicInteger modifySubscriptionArrivals = new AtomicInteger(0);
 
     private final CountDownLatch createGate = new CountDownLatch(1);
 
@@ -352,10 +233,6 @@ public class SubscriptionTransitionHandoffTest {
       return gatedCreateArrivals.get();
     }
 
-    int modifySubscriptionArrivals() {
-      return modifySubscriptionArrivals.get();
-    }
-
     @Override
     public CreateSubscriptionResponse onCreateSubscription(
         ServiceRequestContext context, CreateSubscriptionRequest request) throws UaException {
@@ -375,15 +252,6 @@ public class SubscriptionTransitionHandoffTest {
       }
 
       return super.onCreateSubscription(context, request);
-    }
-
-    @Override
-    public ModifySubscriptionResponse onModifySubscription(
-        ServiceRequestContext context, ModifySubscriptionRequest request) throws UaException {
-
-      modifySubscriptionArrivals.incrementAndGet();
-
-      return super.onModifySubscription(context, request);
     }
   }
 

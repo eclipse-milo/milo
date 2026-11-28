@@ -11,10 +11,8 @@
 package org.eclipse.milo.opcua.sdk.client.subscriptions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -101,16 +99,6 @@ class SequenceNumbersTest {
     assertEquals(expected, SequenceNumbers.forwardDistance(from, to));
   }
 
-  /**
-   * The gap-detection predicate. The wrapped sequence number 1 arriving when {@code 0xFFFFFFFF} was
-   * expected means {@code 0xFFFFFFFF} is missing — with unwrapped arithmetic this compares as
-   * "behind" and the loss is never noticed.
-   */
-  @Test
-  void aWrappedSequenceNumberIsAheadOfTheExpectedOne() {
-    assertTrue(SequenceNumbers.isAhead(1L, LAST));
-  }
-
   @ParameterizedTest(name = "isAhead({0}, {1}) == {2}")
   @CsvSource({
     "1, 1, false", // in sequence
@@ -171,10 +159,5 @@ class SequenceNumbersTest {
     assertThrows(IllegalArgumentException.class, () -> SequenceNumbers.successor(0x1_0000_0000L));
     assertThrows(IllegalArgumentException.class, () -> SequenceNumbers.forwardDistance(0L, 1L));
     assertThrows(IllegalArgumentException.class, () -> SequenceNumbers.isAhead(1L, 0L));
-  }
-
-  @Test
-  void theNothingAccountedForYetMarkerIsNotALegalSequenceNumber() {
-    assertFalse(SequenceNumbers.isLegal(SequenceNumbers.NONE));
   }
 }

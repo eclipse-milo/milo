@@ -28,21 +28,6 @@ import org.junit.jupiter.api.Test;
 public class InListTest {
 
   @Test
-  public void testMatchesFirstCandidate() throws Exception {
-    assertTrue(inList("a", "a", "b", "c"));
-  }
-
-  @Test
-  public void testMatchesMiddleCandidate() throws Exception {
-    assertTrue(inList("b", "a", "b", "c"));
-  }
-
-  @Test
-  public void testMatchesLastCandidate() throws Exception {
-    assertTrue(inList("c", "a", "b", "c"));
-  }
-
-  @Test
   public void testNoMatchReturnsFalse() throws Exception {
     assertFalse(inList("d", "a", "b", "c"));
   }

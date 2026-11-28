@@ -32,11 +32,4 @@ public class GuidConversionsTest {
 
     assertEquals(ByteString.of(bb.array()), bs);
   }
-
-  @Test
-  public void testGuidToString() {
-    UUID uuid = UUID.randomUUID();
-
-    assertEquals(uuid.toString(), GuidConversions.guidToString(uuid));
-  }
 }

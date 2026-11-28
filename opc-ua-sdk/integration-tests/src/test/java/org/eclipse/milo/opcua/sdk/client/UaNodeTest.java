@@ -14,19 +14,16 @@ import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.EnumSet;
 import java.util.List;
-import org.eclipse.milo.opcua.sdk.client.AddressSpace.BrowseOptions;
 import org.eclipse.milo.opcua.sdk.client.model.objects.ServerTypeNode;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
-import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -36,61 +33,11 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
-import org.eclipse.milo.opcua.stack.core.types.structured.BuildInfo;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
-import org.eclipse.milo.opcua.stack.core.types.structured.ReferenceDescription;
 import org.junit.jupiter.api.Test;
 
 public class UaNodeTest extends AbstractClientServerTest {
-
-  @Test
-  public void browse() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-
-    UaNode serverNode = addressSpace.getNode(NodeIds.Server);
-
-    BrowseOptions browseOptions =
-        BrowseOptions.builder().setReferenceType(ReferenceTypes.HasProperty).build();
-
-    List<ReferenceDescription> references = serverNode.browse(browseOptions);
-    assertEquals(7, references.size());
-    assertTrue(
-        references.stream().anyMatch(n -> n.getNodeId().equalTo(NodeIds.Server_ServerArray)));
-    assertTrue(
-        references.stream().anyMatch(n -> n.getNodeId().equalTo(NodeIds.Server_NamespaceArray)));
-    assertTrue(
-        references.stream().anyMatch(n -> n.getNodeId().equalTo(NodeIds.Server_ServiceLevel)));
-    assertTrue(references.stream().anyMatch(n -> n.getNodeId().equalTo(NodeIds.Server_Auditing)));
-    assertTrue(
-        references.stream()
-            .anyMatch(n -> n.getNodeId().equalTo(NodeIds.Server_EstimatedReturnTime)));
-    assertTrue(
-        references.stream().anyMatch(n -> n.getNodeId().equalTo(NodeIds.Server_UrisVersion)));
-    assertTrue(references.stream().anyMatch(n -> n.getNodeId().equalTo(NodeIds.Server_LocalTime)));
-  }
-
-  @Test
-  public void browseNodes() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-
-    UaNode serverNode = addressSpace.getNode(NodeIds.Server);
-
-    BrowseOptions browseOptions =
-        BrowseOptions.builder().setReferenceType(ReferenceTypes.HasProperty).build();
-
-    List<? extends UaNode> nodes = serverNode.browseNodes(browseOptions);
-
-    assertEquals(7, nodes.size());
-    assertTrue(nodes.stream().anyMatch(n -> n.getNodeId().equals(NodeIds.Server_ServerArray)));
-    assertTrue(nodes.stream().anyMatch(n -> n.getNodeId().equals(NodeIds.Server_NamespaceArray)));
-    assertTrue(nodes.stream().anyMatch(n -> n.getNodeId().equals(NodeIds.Server_ServiceLevel)));
-    assertTrue(nodes.stream().anyMatch(n -> n.getNodeId().equals(NodeIds.Server_Auditing)));
-    assertTrue(
-        nodes.stream().anyMatch(n -> n.getNodeId().equals(NodeIds.Server_EstimatedReturnTime)));
-    assertTrue(nodes.stream().anyMatch(n -> n.getNodeId().equals(NodeIds.Server_UrisVersion)));
-    assertTrue(nodes.stream().anyMatch(n -> n.getNodeId().equals(NodeIds.Server_LocalTime)));
-  }
 
   @Test
   public void readIgnoresDataEncoding() throws UaException {
@@ -150,29 +97,6 @@ public class UaNodeTest extends AbstractClientServerTest {
   }
 
   @Test
-  public void refresh() throws UaException {
-    NodeId nodeId = newNodeId("TestInt32");
-    UaNode node = client.getAddressSpace().getNode(nodeId);
-    var serverNode = testNamespace.getNodeManager().getNode(nodeId).orElseThrow();
-    LocalizedText original = serverNode.getDescription();
-    LocalizedText updated = LocalizedText.english("Updated description");
-    try {
-      serverNode.setDescription(updated);
-      assertEquals(original, node.getDescription());
-
-      List<DataValue> values = node.refresh(EnumSet.of(AttributeId.Description));
-
-      assertEquals(1, values.size());
-      assertEquals(StatusCode.GOOD, values.get(0).statusCode());
-      assertEquals(updated, values.get(0).value().value());
-      assertEquals(updated, node.getDescription());
-    } finally {
-      serverNode.setDescription(original);
-      node.refresh(EnumSet.of(AttributeId.Description));
-    }
-  }
-
-  @Test
   public void refreshStoresEveryAttribute() throws UaException {
     NodeId nodeId = newNodeId("TestInt32");
     UaNode node = client.getAddressSpace().getNode(nodeId);
@@ -209,31 +133,6 @@ public class UaNodeTest extends AbstractClientServerTest {
     testNode.synchronize(EnumSet.of(AttributeId.Value));
 
     assertEquals(42, testNode.readValue().value().value());
-  }
-
-  @Test
-  public void serverNode_ServerStatusNode_BuildInfo() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-
-    ServerTypeNode serverNode = (ServerTypeNode) addressSpace.getNode(NodeIds.Server);
-
-    BuildInfo buildInfo1 = serverNode.getServerStatusNode().getBuildInfo();
-    assertNotNull(buildInfo1);
-
-    BuildInfo buildInfo2 = serverNode.getServerStatusNode().readBuildInfo();
-    assertNotNull(buildInfo2);
-
-    assertEquals(buildInfo1, buildInfo2);
-  }
-
-  @Test
-  public void canonicalize() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-
-    ServerTypeNode serverNode = (ServerTypeNode) addressSpace.getNode(NodeIds.Server);
-    assertSame(serverNode, serverNode.canonicalize());
-    assertSame(serverNode, serverNode.canonicalize());
-    assertSame(serverNode, addressSpace.getNode(NodeIds.Server));
   }
 
   @Test

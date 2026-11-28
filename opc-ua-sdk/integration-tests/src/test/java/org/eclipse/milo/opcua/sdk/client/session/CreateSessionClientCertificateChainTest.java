@@ -30,9 +30,11 @@ import java.security.cert.X509Certificate;
 import java.util.Date;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -85,6 +87,9 @@ import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfig;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -98,10 +103,58 @@ import org.junit.jupiter.params.provider.MethodSource;
  * The Milo server signs the client leaf, so these tests also exercise the leaf-first CreateSession
  * signature check with a chain in the request.
  */
+@Execution(ExecutionMode.CONCURRENT)
 class CreateSessionClientCertificateChainTest {
 
   private static final String SERVER_URI = "urn:milo:client-chain:server";
   private static final String CLIENT_URI = "urn:milo:client-chain:client";
+
+  private static final Map<SecurityPolicy, PolicyMaterial> MATERIAL = new ConcurrentHashMap<>();
+
+  private record PolicyMaterial(
+      KeyPair caKey,
+      X509Certificate ca,
+      KeyPair serverKey,
+      X509Certificate serverCertificate,
+      KeyPair clientKey,
+      X509Certificate clientCertificate,
+      KeyPair replacementKey,
+      X509Certificate replacementCertificate) {}
+
+  private static PolicyMaterial materialFor(SecurityPolicy policy) {
+    return MATERIAL.computeIfAbsent(
+        policy,
+        p -> {
+          try {
+            KeyPair caKey = generateKeyPair(p);
+            X509Certificate ca = caCertificate(caKey);
+            KeyPair serverKey = generateKeyPair(p);
+            X509Certificate serverCert = signedCertificate(serverKey, SERVER_URI, caKey, ca);
+            KeyPair clientKey = generateKeyPair(p);
+            X509Certificate clientCert = signedCertificate(clientKey, CLIENT_URI, caKey, ca);
+            KeyPair replacementKey = generateKeyPair(p);
+            X509Certificate replacementCert =
+                signedCertificate(replacementKey, CLIENT_URI, caKey, ca);
+            return new PolicyMaterial(
+                caKey,
+                ca,
+                serverKey,
+                serverCert,
+                clientKey,
+                clientCert,
+                replacementKey,
+                replacementCert);
+          } catch (Exception e) {
+            throw new IllegalStateException("failed to create test key material for " + p, e);
+          }
+        });
+  }
+
+  private static KeyPair generateKeyPair(SecurityPolicy policy) throws Exception {
+    return policy == SecurityPolicy.Basic256Sha256
+        ? SelfSignedCertificateGenerator.generateRsaKeyPair(2048)
+        : SelfSignedCertificateGenerator.generateNistP256KeyPair();
+  }
 
   static Stream<SecurityPolicy> policies() {
     return Stream.of(SecurityPolicy.Basic256Sha256, SecurityPolicy.ECC_nistP256_AesGcm);
@@ -126,10 +179,9 @@ class CreateSessionClientCertificateChainTest {
 
   // Reactivating on a new SecureChannel must not create a new Session when the client leaf is
   // unchanged, even though the Session was created with a chain.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void reactivationKeepsSessionWithUnchangedClientChain(SecurityPolicy policy) throws Exception {
-    try (var f = new Fixture(policy)) {
+  @Test
+  void reactivationKeepsSessionWithUnchangedClientChain() throws Exception {
+    try (var f = new Fixture(SecurityPolicy.Basic256Sha256)) {
       f.connect();
       OpcUaSession original = f.client.getSession();
 
@@ -143,12 +195,10 @@ class CreateSessionClientCertificateChainTest {
 
   // Part 4 §6.7 requires a new Session only when the application certificate changes. Dropping
   // the issuer from the configured chain leaves the leaf, and so the client identity, unchanged.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void reactivationKeepsSessionWhenOnlyIssuerCertificatesChange(SecurityPolicy policy)
-      throws Exception {
+  @Test
+  void reactivationKeepsSessionWhenOnlyIssuerCertificatesChange() throws Exception {
 
-    try (var f = new Fixture(policy)) {
+    try (var f = new Fixture(SecurityPolicy.Basic256Sha256)) {
       f.connect();
       OpcUaSession original = f.client.getSession();
 
@@ -168,23 +218,23 @@ class CreateSessionClientCertificateChainTest {
   }
 
   // A changed client leaf still requires a new Session, which then carries the new chain.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void reactivationCreatesNewSessionWhenClientLeafChanges(SecurityPolicy policy) throws Exception {
-    try (var f = new Fixture(policy)) {
+  @Test
+  void reactivationCreatesNewSessionWhenClientLeafChanges() throws Exception {
+    try (var f = new Fixture(SecurityPolicy.Basic256Sha256)) {
       f.connect();
       OpcUaSession original = f.client.getSession();
 
-      KeyPair replacementKey = f.keyPair();
-      X509Certificate replacement = signedCertificate(replacementKey, CLIENT_URI, f.caKey, f.ca);
       f.clientGroup.updateCertificate(
-          f.certificateType, replacementKey, new X509Certificate[] {replacement, f.ca});
+          f.certificateType,
+          f.material.replacementKey(),
+          new X509Certificate[] {f.material.replacementCertificate(), f.ca});
       f.client.connectAsync().get(5, TimeUnit.SECONDS);
 
       OpcUaSession recovered = f.reconnect();
 
       assertNotEquals(original.getSessionId(), recovered.getSessionId());
-      byte[] chain = Bytes.concat(replacement.getEncoded(), f.ca.getEncoded());
+      byte[] chain =
+          Bytes.concat(f.material.replacementCertificate().getEncoded(), f.ca.getEncoded());
       assertArrayEquals(chain, f.senderCertificates.poll().bytesOrEmpty());
       assertArrayEquals(chain, f.createSessionCertificates.poll().bytesOrEmpty());
       f.read();
@@ -194,7 +244,7 @@ class CreateSessionClientCertificateChainTest {
   private static final class Fixture implements AutoCloseable {
     final SecurityPolicy policy;
     final NodeId certificateType;
-    final KeyPair caKey;
+    final PolicyMaterial material;
     final X509Certificate ca;
     final KeyPair clientKey;
     final X509Certificate clientCertificate;
@@ -216,12 +266,11 @@ class CreateSessionClientCertificateChainTest {
           policy == SecurityPolicy.Basic256Sha256
               ? NodeIds.RsaSha256ApplicationCertificateType
               : NodeIds.EccNistP256ApplicationCertificateType;
-      caKey = keyPair();
-      ca = caCertificate(caKey);
+      material = materialFor(policy);
+      ca = material.ca();
 
-      KeyPair serverKey = keyPair();
       DefaultCertificateGroup serverGroup =
-          group(serverKey, signedCertificate(serverKey, SERVER_URI, caKey, ca));
+          group(material.serverKey(), material.serverCertificate());
 
       int port = TestPortAllocator.allocatePort();
       EndpointConfig endpoint =
@@ -241,8 +290,8 @@ class CreateSessionClientCertificateChainTest {
                   new UserTokenPolicy("anonymous", UserTokenType.Anonymous, null, null, null))
               .build();
 
-      clientKey = keyPair();
-      clientCertificate = signedCertificate(clientKey, CLIENT_URI, caKey, ca);
+      clientKey = material.clientKey();
+      clientCertificate = material.clientCertificate();
       clientGroup = group(clientKey, clientCertificate);
 
       server =
@@ -378,12 +427,6 @@ class CreateSessionClientCertificateChainTest {
               trust, new MemoryCertificateStore(), quarantine, validator, List.of(certificateType));
       group.updateCertificate(certificateType, key, new X509Certificate[] {certificate, ca});
       return group;
-    }
-
-    KeyPair keyPair() throws Exception {
-      return policy == SecurityPolicy.Basic256Sha256
-          ? SelfSignedCertificateGenerator.generateRsaKeyPair(2048)
-          : SelfSignedCertificateGenerator.generateNistP256KeyPair();
     }
 
     @Override

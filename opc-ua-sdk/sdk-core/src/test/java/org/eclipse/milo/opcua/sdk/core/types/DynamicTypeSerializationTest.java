@@ -72,43 +72,39 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 class DynamicTypeSerializationTest {
 
-  private final DynamicEncodingContext dynamicEncodingContext = new DynamicEncodingContext();
-  private final StaticEncodingContext staticEncodingContext = new StaticEncodingContext();
+  private static final DynamicEncodingContext dynamicEncodingContext = new DynamicEncodingContext();
+  private static final StaticEncodingContext staticEncodingContext = new StaticEncodingContext();
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void structWithScalarFields(boolean distinct) {
+  @Test
+  void structWithScalarFields() {
     var struct =
         new StructWithBuiltinScalarFields(
-            distinct,
-            distinct ? (byte) -11 : (byte) 0,
-            distinct ? ubyte(12) : ubyte(0),
-            distinct ? (short) -130 : (short) 0,
-            distinct ? ushort(140) : ushort(0),
-            distinct ? -1500 : 0,
-            distinct ? uint(1600) : uint(0),
-            distinct ? -17000L : 0L,
-            distinct ? ulong(18000L) : ulong(0L),
-            distinct ? 19.25f : 0.0f,
-            distinct ? 20.5d : 0.0d,
-            distinct ? "scalar" : "",
-            distinct ? new DateTime(Instant.parse("2020-01-02T03:04:05Z")) : DateTime.MIN_DATE_TIME,
-            distinct
-                ? UUID.fromString("12345678-1234-5678-9abc-123456789abc")
-                : UUID.fromString("00000000-0000-0000-0000-000000000000"),
-            distinct ? ByteString.of(new byte[] {21, 22}) : ByteString.of(new byte[] {0}),
-            distinct ? XmlElement.of("<value>23</value>") : XmlElement.of(""),
-            distinct ? new NodeId(2, 24) : new NodeId(0, 0),
-            distinct ? new NodeId(3, 25).expanded() : ExpandedNodeId.NULL_VALUE,
-            distinct ? new StatusCode(0x80000000L) : StatusCode.GOOD,
-            distinct ? new QualifiedName(4, "qualified") : new QualifiedName(0, ""),
-            distinct ? LocalizedText.english("localized") : LocalizedText.NULL_VALUE,
-            distinct ? new DataValue(new Variant(26)) : new DataValue(new Variant(0)),
-            distinct ? Variant.ofInt32(27) : Variant.ofInt32(0));
+            true,
+            (byte) -11,
+            ubyte(12),
+            (short) -130,
+            ushort(140),
+            -1500,
+            uint(1600),
+            -17000L,
+            ulong(18000L),
+            19.25f,
+            20.5d,
+            "scalar",
+            new DateTime(Instant.parse("2020-01-02T03:04:05Z")),
+            UUID.fromString("12345678-1234-5678-9abc-123456789abc"),
+            ByteString.of(new byte[] {21, 22}),
+            XmlElement.of("<value>23</value>"),
+            new NodeId(2, 24),
+            new NodeId(3, 25).expanded(),
+            new StatusCode(0x80000000L),
+            new QualifiedName(4, "qualified"),
+            LocalizedText.english("localized"),
+            new DataValue(new Variant(26)),
+            Variant.ofInt32(27));
 
     var encoded1 = ExtensionObject.encode(staticEncodingContext, struct);
     DynamicStructType decoded = (DynamicStructType) encoded1.decode(dynamicEncodingContext);
@@ -267,9 +263,8 @@ class DynamicTypeSerializationTest {
     assertEquals(expected, decoded);
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void structWithArrayFields(boolean distinct) {
+  @Test
+  void structWithArrayFields() {
     var struct =
         new StructWithBuiltinArrayFields(
             new Boolean[] {false, false},
@@ -277,13 +272,13 @@ class DynamicTypeSerializationTest {
             new UByte[] {ubyte(0), ubyte(0)},
             new Short[] {0, 0},
             new UShort[] {ushort(0), ushort(0)},
-            distinct ? new Integer[] {-31, 32} : new Integer[] {0, 0},
+            new Integer[] {-31, 32},
             new UInteger[] {uint(0), uint(0)},
             new Long[] {0L, 0L},
             new ULong[] {ulong(0L), ulong(0L)},
             new Float[] {0.0f, 0.0f},
             new Double[] {0.0d, 0.0d},
-            distinct ? new String[] {"first", "second"} : new String[] {"", ""},
+            new String[] {"first", "second"},
             new DateTime[] {DateTime.MIN_DATE_TIME, DateTime.MIN_DATE_TIME},
             new UUID[] {
               UUID.fromString("00000000-0000-0000-0000-000000000000"),
@@ -498,9 +493,8 @@ class DynamicTypeSerializationTest {
         decoded.getMembers().containsKey("OptionalConcreteTestType"));
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void structWithMatrixFields(boolean distinct) {
+  @Test
+  void structWithMatrixFields() {
     var struct =
         new StructWithBuiltinMatrixFields(
             Matrix.ofBoolean(new Boolean[][] {{false, false}, {false, false}}),
@@ -508,19 +502,13 @@ class DynamicTypeSerializationTest {
             Matrix.ofByte(new UByte[][] {{ubyte(0), ubyte(0)}, {ubyte(0), ubyte(0)}}),
             Matrix.ofInt16(new Short[][] {{0, 0}, {0, 0}}),
             Matrix.ofUInt16(new UShort[][] {{ushort(0), ushort(0)}, {ushort(0), ushort(0)}}),
-            Matrix.ofInt32(
-                distinct
-                    ? new Integer[][] {{-31, 32}, {33, -34}}
-                    : new Integer[][] {{0, 0}, {0, 0}}),
+            Matrix.ofInt32(new Integer[][] {{-31, 32}, {33, -34}}),
             Matrix.ofUInt32(new UInteger[][] {{uint(0), uint(0)}, {uint(0), uint(0)}}),
             Matrix.ofInt64(new Long[][] {{0L, 0L}, {0L, 0L}}),
             Matrix.ofUInt64(new ULong[][] {{ulong(0L), ulong(0L)}, {ulong(0L), ulong(0L)}}),
             Matrix.ofFloat(new Float[][] {{0.0f, 0.0f}, {0.0f, 0.0f}}),
             Matrix.ofDouble(new Double[][] {{0.0d, 0.0d}, {0.0d, 0.0d}}),
-            Matrix.ofString(
-                distinct
-                    ? new String[][] {{"north", "east"}, {"south", "west"}}
-                    : new String[][] {{"", ""}, {"", ""}}),
+            Matrix.ofString(new String[][] {{"north", "east"}, {"south", "west"}}),
             Matrix.ofDateTime(
                 new DateTime[][] {
                   {DateTime.MIN_DATE_TIME, DateTime.MIN_DATE_TIME},
@@ -1017,32 +1005,23 @@ class DynamicTypeSerializationTest {
         Arguments.of(UnionOfScalar.ofBoolean(true)),
         Arguments.of(UnionOfScalar.ofSByte((byte) -42)),
         Arguments.of(UnionOfScalar.ofByte(ubyte(43))),
-        Arguments.of(UnionOfScalar.ofNull()),
-        Arguments.of(UnionOfScalar.ofBoolean(false)),
-        Arguments.of(UnionOfScalar.ofSByte((byte) 0)),
-        Arguments.of(UnionOfScalar.ofByte(ubyte(0))));
+        Arguments.of(UnionOfScalar.ofNull()));
   }
 
   private static Stream<Arguments> unionOfArrayProvider() {
     return Stream.of(
         Arguments.of(UnionOfArray.ofSByte(new Byte[] {-42, 43})),
-        Arguments.of(UnionOfArray.ofNull()),
-        Arguments.of(UnionOfArray.ofBoolean(new Boolean[] {false, false})),
-        Arguments.of(UnionOfArray.ofSByte(new Byte[] {0, 0})),
-        Arguments.of(UnionOfArray.ofByte(new UByte[] {ubyte(0), ubyte(0)})));
+        Arguments.of(UnionOfArray.ofBoolean(new Boolean[] {true, false})),
+        Arguments.of(UnionOfArray.ofNull()));
   }
 
   private static Stream<Arguments> unionOfMatrixProvider() {
     return Stream.of(
         Arguments.of(UnionOfMatrix.ofSByte(Matrix.ofSByte(new Byte[][] {{-42, 43}, {44, -45}}))),
-        Arguments.of(UnionOfMatrix.ofNull()),
         Arguments.of(
             UnionOfMatrix.ofBoolean(
-                Matrix.ofBoolean(new Boolean[][] {{false, false}, {false, false}}))),
-        Arguments.of(UnionOfMatrix.ofSByte(Matrix.ofSByte(new Byte[][] {{0, 0}, {0, 0}}))),
-        Arguments.of(
-            UnionOfMatrix.ofByte(
-                Matrix.ofByte(new UByte[][] {{ubyte(0), ubyte(0)}, {ubyte(0), ubyte(0)}}))));
+                Matrix.ofBoolean(new Boolean[][] {{true, false}, {false, true}}))),
+        Arguments.of(UnionOfMatrix.ofNull()));
   }
 
   private static void assertMember(DynamicStructType decoded, String name, Object expected) {

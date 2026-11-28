@@ -25,6 +25,8 @@ import io.netty.util.ReferenceCountUtil;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.security.KeyPair;
+import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -69,6 +71,22 @@ class UascClientChunkLifecycleTest {
 
   private static final ChannelParameters CHANNEL_PARAMETERS =
       new ChannelParameters(65535, 65535, 8196, 0, 65535, 65535, 8196, 0);
+
+  private static final KeyPair ECC_KEY_PAIR;
+  private static final X509Certificate ECC_CERTIFICATE;
+
+  static {
+    try {
+      ECC_KEY_PAIR = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+      ECC_CERTIFICATE =
+          new SelfSignedCertificateBuilder(ECC_KEY_PAIR)
+              .setCommonName("abort-test")
+              .setApplicationUri("urn:test:client")
+              .build();
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
 
   @ParameterizedTest
   @EnumSource(Cleanup.class)
@@ -142,23 +160,17 @@ class UascClientChunkLifecycleTest {
         ReferenceCountUtil.release(outbound);
       }
 
-      var keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
-      var certificate =
-          new SelfSignedCertificateBuilder(keyPair)
-              .setCommonName("abort-test")
-              .setApplicationUri("urn:test:client")
-              .build();
       var secureChannel =
-          new ClientSecureChannel(
-              keyPair,
-              certificate,
-              List.of(certificate),
-              certificate,
-              List.of(certificate),
-              policy,
-              policy == SecurityPolicy.None
-                  ? MessageSecurityMode.None
-                  : MessageSecurityMode.SignAndEncrypt);
+          policy == SecurityPolicy.None
+              ? new ClientSecureChannel(SecurityPolicy.None, MessageSecurityMode.None)
+              : new ClientSecureChannel(
+                  ECC_KEY_PAIR,
+                  ECC_CERTIFICATE,
+                  List.of(ECC_CERTIFICATE),
+                  ECC_CERTIFICATE,
+                  List.of(ECC_CERTIFICATE),
+                  policy,
+                  MessageSecurityMode.SignAndEncrypt);
       secureChannel.setChannelId(1);
       secureChannel.setChannelSecurity(
           new ChannelSecurity(

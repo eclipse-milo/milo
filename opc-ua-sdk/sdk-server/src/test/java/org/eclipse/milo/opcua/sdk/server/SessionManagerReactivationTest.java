@@ -74,7 +74,9 @@ import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -107,16 +109,16 @@ class SessionManagerReactivationTest {
             public void unbind() {}
           };
 
+  private static OpcUaServer server;
+  private static SessionManager sessions;
+
   private final RecordingListener listener = new RecordingListener();
   private final RecordingInvalidations invalidations = new RecordingInvalidations();
   private final ServiceRequestContext channel = new TestServiceRequestContext(1L);
   private final ServiceRequestContext replacementChannel = new TestServiceRequestContext(2L);
 
-  private OpcUaServer server;
-  private SessionManager sessions;
-
-  @BeforeEach
-  void setUp() {
+  @BeforeAll
+  static void setUpSharedServer() {
     EndpointConfig endpoint =
         EndpointConfig.newBuilder()
             .setBindAddress("localhost")
@@ -144,13 +146,29 @@ class SessionManagerReactivationTest {
 
     server = new OpcUaServer(config, NO_OP_TRANSPORTS);
     sessions = server.getSessionManager();
+  }
+
+  @AfterAll
+  static void tearDownSharedServer() {
+    if (sessions != null) {
+      sessions.shutdown();
+    }
+  }
+
+  @BeforeEach
+  void setUp() {
     sessions.addSessionListener(listener);
     server.getAccessControlManager().addReadAccessListener(invalidations);
   }
 
   @AfterEach
-  void tearDown() {
-    sessions.shutdown();
+  void tearDown() throws Exception {
+    if (!sessions.getAllSessions().isEmpty()) {
+      closeSession();
+      listener.closed.get(10, SECONDS);
+    }
+    sessions.removeSessionListener(listener);
+    server.getAccessControlManager().removeReadAccessListener(invalidations);
   }
 
   /**

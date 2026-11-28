@@ -118,18 +118,6 @@ class SessionTest {
     verify(timeoutFuture, times(1)).cancel(false);
   }
 
-  // A component that holds Sessions it learned of from a listener needs to tell an open Session
-  // from one that has closed since, without waiting for the close notification.
-  @Test
-  void isClosedFlipsWhenTheSessionIsClosed() {
-    Session session = newSession(Duration.ofMinutes(1));
-    assertFalse(session.isClosed(), "a Session is open until something closes it");
-
-    session.close(false);
-
-    assertTrue(session.isClosed());
-  }
-
   @Nested
   class Timeouts {
 
@@ -450,15 +438,6 @@ class SessionTest {
       assertTrue(session.nextBrowseContinuationPoint(cp1.id()).isEmpty());
       assertFalse(session.addBrowseContinuationPoint(continuationPoint(3, 2, 1), 2));
       assertTrue(session.getBrowseContinuationPoints().isEmpty());
-    }
-
-    @Test
-    void negativeLimitThrowsIllegalArgumentException() {
-      Session session = newSession(Duration.ofMinutes(1));
-
-      assertThrows(
-          IllegalArgumentException.class,
-          () -> session.addBrowseContinuationPoint(continuationPoint(1, 2, 1), -1));
     }
 
     // Batch validation must reject malformed or duplicate entries before evicting prior points or

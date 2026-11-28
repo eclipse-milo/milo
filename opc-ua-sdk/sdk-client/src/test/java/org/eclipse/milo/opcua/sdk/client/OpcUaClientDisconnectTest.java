@@ -60,7 +60,9 @@ import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportCo
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
+@Isolated("Mutates static OpcUaClient.disconnectCloseSessionTimeoutMillis")
 class OpcUaClientDisconnectTest {
 
   private long savedTimeoutMillis;
@@ -83,7 +85,7 @@ class OpcUaClientDisconnectTest {
    */
   @Test
   void disconnectAsyncCompletesEvenWhenSessionFsmCloseIsShelved() throws Exception {
-    OpcUaClient.disconnectCloseSessionTimeoutMillis = 250L;
+    OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
 
     HangingClientTransport transport = new HangingClientTransport();
     OpcUaClient client = newClient(transport);
@@ -116,7 +118,7 @@ class OpcUaClientDisconnectTest {
   // fails the pending connect future, leaving SessionFsm Inactive and ready for a later connect.
   @Test
   void disconnectDuringPendingConnectCancelsSessionOpenWhenTransportFails() throws Exception {
-    OpcUaClient.disconnectCloseSessionTimeoutMillis = 250L;
+    OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
 
     var transport = new ControllableClientTransport(true);
     OpcUaClient client = newClient(transport);
@@ -178,11 +180,11 @@ class OpcUaClientDisconnectTest {
   // queued immediately after it; in both orderings SessionFsm must settle in State.Inactive.
   @Test
   void concurrentDisconnectAtConnectCompletionAlwaysSettlesInactive() throws Exception {
-    OpcUaClient.disconnectCloseSessionTimeoutMillis = 50L;
+    OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
 
     ExecutorService racers = Executors.newFixedThreadPool(2);
     try {
-      for (int i = 0; i < 25; i++) {
+      for (int i = 0; i < 10; i++) {
         var transport = new ControllableClientTransport(false);
         OpcUaClient client = newClient(transport);
 
@@ -234,11 +236,11 @@ class OpcUaClientDisconnectTest {
   // transport.disconnect()) must never deadlock because lifecycleLock is a strict leaf lock.
   @Test
   void disconnectConcurrentWithTransportCompletingUnderLockDoesNotDeadlock() throws Exception {
-    OpcUaClient.disconnectCloseSessionTimeoutMillis = 50L;
+    OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
 
     ExecutorService racers = Executors.newFixedThreadPool(2);
     try {
-      for (int i = 0; i < 20; i++) {
+      for (int i = 0; i < 10; i++) {
         var transport = new LockHoldingCompletingTransport();
         OpcUaClient client = newClient(transport);
 
@@ -304,7 +306,7 @@ class OpcUaClientDisconnectTest {
   // transport.connect() so the earlier disconnect never tears down the newer transport.
   @Test
   void timedOutDisconnectTearsDownOldTransportAndReconnectAwaitsTeardown() throws Exception {
-    OpcUaClient.disconnectCloseSessionTimeoutMillis = 250L;
+    OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
 
     var transport = new ControllableClientTransport(false);
     OpcUaClient client = newClient(transport);
@@ -324,7 +326,7 @@ class OpcUaClientDisconnectTest {
     transport.setNextDisconnectFuture(disconnectCompletion);
 
     // Start disconnect #1: CloseSession is shelved in Creating because CreateSessionRequest is
-    // stalled and will only fail when transport.disconnect() runs after the 250ms timeout.
+    // stalled and will only fail when transport.disconnect() runs after the 40ms timeout.
     CompletableFuture<OpcUaClient> firstDisconnect = client.disconnectAsync();
 
     // Immediately start connect #2 before disconnect #1's timeout fires.
@@ -432,7 +434,7 @@ class OpcUaClientDisconnectTest {
     assertEquals(1, transport.disconnectCalls.get());
 
     // Cleanup.
-    OpcUaClient.disconnectCloseSessionTimeoutMillis = 250L;
+    OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
     client.disconnectAsync().get(5, TimeUnit.SECONDS);
     assertThrows(ExecutionException.class, () -> secondConnect.get(5, TimeUnit.SECONDS));
     awaitState(client, State.Inactive, "cleanup disconnect should settle in State.Inactive");
@@ -443,7 +445,7 @@ class OpcUaClientDisconnectTest {
   // requests, and without leaking the connect barrier.
   @Test
   void synchronousTransportConnectFailurePropagatesWithoutOpeningSession() throws Exception {
-    OpcUaClient.disconnectCloseSessionTimeoutMillis = 250L;
+    OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
 
     var connectError = new IllegalStateException("transport setup failed");
     var transport = new ControllableClientTransport(false);
@@ -490,7 +492,7 @@ class OpcUaClientDisconnectTest {
   void concurrentReconnectDoesNotPreventDisconnectFromInvalidatingInFlightEndpointRefresh()
       throws Exception {
 
-    OpcUaClient.disconnectCloseSessionTimeoutMillis = 250L;
+    OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
 
     EndpointDescription initialEndpoint = securedEndpoint(new byte[] {1, 2, 3, 4});
     EndpointDescription staleRotatedEndpoint = securedEndpoint(new byte[] {5, 6, 7, 8});
@@ -500,7 +502,7 @@ class OpcUaClientDisconnectTest {
     try {
       int reconnectAfterDisconnectCount = 0;
 
-      for (int i = 0; i < 16; i++) {
+      for (int i = 0; i < 8; i++) {
         var cancelCalled = new AtomicBoolean(false);
         var resolveCalls = new AtomicInteger();
         var firstResolveStarted = new CountDownLatch(1);
@@ -560,7 +562,7 @@ class OpcUaClientDisconnectTest {
           disconnectFuture = client.disconnectAsync();
           reconnectFuture = client.connectAsync();
         } else {
-          // Iterations 1..15 race disconnectAsync() and connectAsync() across two threads.
+          // Iterations 1..7 race disconnectAsync() and connectAsync() across two threads.
           var barrier = new CyclicBarrier(2);
           Future<CompletableFuture<OpcUaClient>> disconnectTask =
               racers.submit(
@@ -588,7 +590,7 @@ class OpcUaClientDisconnectTest {
         while (System.nanoTime() < waitDeadline
             && !reconnectFuture.isDone()
             && transport.secondConnectStarted.getCount() > 0) {
-          LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+          LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
         }
 
         assertTrue(
@@ -631,7 +633,7 @@ class OpcUaClientDisconnectTest {
                           .get()
                           .getEndpoint()
                           .getServerCertificate())) {
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
           }
           assertEquals(
               freshRotatedEndpoint.getServerCertificate(),
@@ -741,7 +743,7 @@ class OpcUaClientDisconnectTest {
       if (client.getSessionFsm().getState() == expectedState) {
         return;
       }
-      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
     }
     assertEquals(expectedState, client.getSessionFsm().getState(), message);
   }

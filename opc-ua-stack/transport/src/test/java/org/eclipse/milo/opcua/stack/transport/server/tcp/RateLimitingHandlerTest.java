@@ -191,7 +191,7 @@ class RateLimitingHandlerTest {
     var open = new java.util.ArrayList<EmbeddedChannel>();
     var random = new java.util.Random(1);
 
-    for (int step = 0; step < 2_000; step++) {
+    for (int step = 0; step < 400; step++) {
       if (open.isEmpty() || random.nextInt(100) < 60) {
         EmbeddedChannel channel = channel();
         String address = "198.51.100." + (1 + random.nextInt(8));

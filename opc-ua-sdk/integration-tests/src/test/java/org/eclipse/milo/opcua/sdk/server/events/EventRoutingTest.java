@@ -14,6 +14,7 @@ import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,6 +26,7 @@ import org.eclipse.milo.opcua.sdk.client.subscriptions.MonitoredItemServiceOpera
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.sdk.core.Reference;
+import org.eclipse.milo.opcua.sdk.server.EventListener;
 import org.eclipse.milo.opcua.sdk.server.UaNodeManager;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
@@ -40,7 +42,6 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -60,7 +61,7 @@ public class EventRoutingTest extends AbstractClientServerTest {
   private @Nullable UaObjectNode machineA;
   private @Nullable UaObjectNode machineB;
 
-  private OpcUaSubscription subscription;
+  private @Nullable OpcUaSubscription subscription;
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
@@ -113,25 +114,20 @@ public class EventRoutingTest extends AbstractClientServerTest {
     return node;
   }
 
-  @BeforeEach
-  void setUp() throws Exception {
-    subscription = new OpcUaSubscription(client);
-    subscription.create();
-  }
-
   @AfterEach
   void tearDown() throws Exception {
-    subscription.delete();
+    if (subscription != null) {
+      subscription.delete();
+      subscription = null;
+    }
   }
 
-  @Test
-  void eventItemOnManagedNamespaceAreaReceivesSubtreeEvents() throws Exception {
-    List<Variant[]> areaEvents = monitorEvents(requireNonNull(areaA).getNodeId());
-
-    fireEvent(requireNonNull(machineA).getNodeId(), "subtree-delivery");
-
-    Variant[] eventFields = awaitEvent(areaEvents, "subtree-delivery");
-    assertEquals(ushort(TEST_SEVERITY), eventFields[1].value());
+  private OpcUaSubscription ensureSubscription() throws Exception {
+    if (subscription == null) {
+      subscription = EventTestSupport.newFastSubscription(client);
+      subscription.create();
+    }
+    return subscription;
   }
 
   @Test
@@ -143,13 +139,34 @@ public class EventRoutingTest extends AbstractClientServerTest {
     fireEvent(requireNonNull(machineA).getNodeId(), "scoped-to-a");
     fireEvent(requireNonNull(machineB).getNodeId(), "scoped-to-b");
 
-    awaitEvent(areaAEvents, "scoped-to-a");
+    Variant[] areaAEvent = awaitEvent(areaAEvents, "scoped-to-a");
+    assertEquals(ushort(TEST_SEVERITY), areaAEvent[1].value());
     awaitEvent(areaBEvents, "scoped-to-b");
     awaitEvent(serverEvents, "scoped-to-a");
     awaitEvent(serverEvents, "scoped-to-b");
 
     assertNoEvent(areaAEvents, "scoped-to-b");
     assertNoEvent(areaBEvents, "scoped-to-a");
+  }
+
+  @Test
+  void eventIsDeliveredToItemRegisteredAfterAThrowingListener() throws Exception {
+    EventListener throwingListener =
+        event -> {
+          throw new IllegalStateException("listener failure");
+        };
+
+    // Registered before the monitored item so it is notified first.
+    server.getEventNotifier().register(throwingListener);
+    try {
+      List<Variant[]> events = monitorEvents(NodeIds.Server);
+
+      assertDoesNotThrow(() -> fireEvent(NodeIds.Server, "after throwing listener"));
+
+      awaitEvent(events, "after throwing listener");
+    } finally {
+      server.getEventNotifier().unregister(throwingListener);
+    }
   }
 
   @Test
@@ -180,7 +197,9 @@ public class EventRoutingTest extends AbstractClientServerTest {
 
     fireEvent(machineA.getNodeId(), "after-enable");
     awaitEvent(events, "after-enable");
-    assertNoEvent(events, "while-disabled");
+    assertTrue(
+        events.stream().noneMatch(fields -> messageMatches(fields, "while-disabled")),
+        "disabled event must not be queued and delivered after re-enabling");
   }
 
   @Test
@@ -216,17 +235,17 @@ public class EventRoutingTest extends AbstractClientServerTest {
   }
 
   private List<Variant[]> monitorEvents(NodeId nodeId) throws Exception {
-    return EventTestSupport.monitorEvents(subscription, nodeId, eventFilter());
+    return EventTestSupport.monitorEvents(ensureSubscription(), nodeId, eventFilter());
   }
 
   private OpcUaMonitoredItem createEventItem(NodeId nodeId, List<Variant[]> events)
       throws Exception {
-    return EventTestSupport.createEventItem(subscription, nodeId, eventFilter(), events);
+    return EventTestSupport.createEventItem(ensureSubscription(), nodeId, eventFilter(), events);
   }
 
   private void setMonitoringMode(OpcUaMonitoredItem item, MonitoringMode monitoringMode) {
     List<MonitoredItemServiceOperationResult> results =
-        subscription.setMonitoringMode(monitoringMode, List.of(item));
+        requireNonNull(subscription).setMonitoringMode(monitoringMode, List.of(item));
 
     assertTrue(results.get(0).isGood());
   }

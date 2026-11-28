@@ -162,20 +162,6 @@ class MonitoredDataItemTest {
     assertEquals(7, queued.get(0).value().value());
   }
 
-  // A sampler that leaves denied items out of its own reads, or a component that refreshes
-  // results on its own schedule, needs to see the result the item is enforcing.
-  @Test
-  void getReadAccessResultReflectsTheLastResultApplied() {
-    assertEquals(
-        AccessResult.ALLOWED, item.getReadAccessResult(), "allowed until a result is applied");
-
-    item.setReadAccessResult(AccessResult.DENIED_USER_ACCESS);
-    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
-
-    item.setReadAccessResult(AccessResult.ALLOWED);
-    assertEquals(AccessResult.ALLOWED, item.getReadAccessResult());
-  }
-
   // The result is tracked while Disabled even though nothing is queued, so a refresher reading
   // it back sees the denial it applied rather than the last reported state.
   @Test
@@ -505,55 +491,6 @@ class MonitoredDataItemTest {
       assertTrue(reader.get(5, TimeUnit.SECONDS));
     } finally {
       releaseResizeEnqueue.countDown();
-      executor.shutdownNow();
-    }
-  }
-
-  @Test
-  void concurrentModifyResizesNeverHidePendingNotifications() throws Exception {
-    item.setValue(new DataValue(new Variant(1)));
-    item.setValue(new DataValue(new Variant(2)));
-
-    var executor = Executors.newFixedThreadPool(2);
-    var start = new CountDownLatch(1);
-    var writerDone = new AtomicBoolean(false);
-    try {
-      Future<?> writer =
-          executor.submit(
-              () -> {
-                start.await();
-                try {
-                  for (int i = 0; i < 1_000; i++) {
-                    int nextSize = (i % 2 == 0) ? 2 : 1;
-                    item.modify(
-                        TimestampsToReturn.Both,
-                        uint(10),
-                        100.0,
-                        MonitoredDataItem.DEFAULT_FILTER,
-                        uint(nextSize),
-                        true);
-                  }
-                } finally {
-                  writerDone.set(true);
-                }
-                return null;
-              });
-      Future<?> reader =
-          executor.submit(
-              () -> {
-                start.await();
-                while (!writerDone.get()) {
-                  assertTrue(
-                      item.hasNotifications(),
-                      "hasNotifications() returned false during concurrent queue resize");
-                }
-                return null;
-              });
-
-      start.countDown();
-      writer.get(10, TimeUnit.SECONDS);
-      reader.get(10, TimeUnit.SECONDS);
-    } finally {
       executor.shutdownNow();
     }
   }

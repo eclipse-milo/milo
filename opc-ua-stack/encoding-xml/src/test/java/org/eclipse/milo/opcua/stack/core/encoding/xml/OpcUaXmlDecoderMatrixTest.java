@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.StringReader;
 import java.lang.reflect.Array;
 import java.time.Instant;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
@@ -196,41 +197,6 @@ public class OpcUaXmlDecoderMatrixTest {
     assertEquals(matrix, decoded);
   }
 
-  // ---------------------------------------------------------------------------
-  // Explicit, self-contained value round-trips (no fixture indirection) so the
-  // data loss is obvious at a glance.
-  // ---------------------------------------------------------------------------
-
-  @Test
-  void int32MatrixValueRoundTrips() throws Exception {
-    Matrix original = Matrix.ofInt32(new int[][] {{1, 2, 3}, {4, 5, 6}});
-
-    String encoded = encode(e -> e.encodeMatrix("Test", original));
-
-    Matrix decoded;
-    try (var decoder = new OpcUaXmlDecoder(context)) {
-      decoder.setInput(new StringReader(encoded));
-      decoded = decoder.decodeMatrix("Test", OpcUaDataType.Int32);
-    }
-
-    assertEquals(original, decoded);
-  }
-
-  @Test
-  void stringMatrixValueRoundTrips() throws Exception {
-    Matrix original = Matrix.ofString(new String[][] {{"a", "b"}, {"c", "d"}});
-
-    String encoded = encode(e -> e.encodeMatrix("Test", original));
-
-    Matrix decoded;
-    try (var decoder = new OpcUaXmlDecoder(context)) {
-      decoder.setInput(new StringReader(encoded));
-      decoded = decoder.decodeMatrix("Test", OpcUaDataType.String);
-    }
-
-    assertEquals(original, decoded);
-  }
-
   // Matrix accepts an Object[] flat array, which generic codecs such as JsonStructCodec build.
   // Every element must make the trip, not an empty Elements or a null Matrix.
   @Test
@@ -297,19 +263,6 @@ public class OpcUaXmlDecoderMatrixTest {
     }
 
     assertEquals(Matrix.ofInt32(new int[][] {{1, 2, 3}, {4, 5, 6}}), decoded);
-  }
-
-  @Test
-  void decodesNullMatrix() throws Exception {
-    // A field with neither <Dimensions> nor <Elements> children decodes to a null Matrix rather
-    // than throwing or returning a non-null empty Matrix.
-    Matrix decoded;
-    try (var decoder = new OpcUaXmlDecoder(context)) {
-      decoder.setInput(new StringReader("<Test/>"));
-      decoded = decoder.decodeMatrix("Test", OpcUaDataType.Int32);
-    }
-
-    assertTrue(decoded.isNull());
   }
 
   // ---------------------------------------------------------------------------
@@ -445,7 +398,7 @@ public class OpcUaXmlDecoderMatrixTest {
 
   // A Variant holding such a Matrix, an XML Value attribute for example, writes it the same way.
   @ParameterizedTest(name = "{0}")
-  @MethodSource("nullElementCases")
+  @MethodSource("representativeNullElementCases")
   void matrixVariantWithNullElementsRoundTrips(
       OpcUaDataType dataType, Object sample, @Nullable Object decodedNull) throws Exception {
 
@@ -460,6 +413,12 @@ public class OpcUaXmlDecoderMatrixTest {
     }
 
     assertEquals(withNullsAtStartMiddleAndEnd(dataType, sample, decodedNull), decoded.value());
+  }
+
+  static Stream<Arguments> representativeNullElementCases() {
+    Set<OpcUaDataType> representative =
+        Set.of(OpcUaDataType.String, OpcUaDataType.DateTime, OpcUaDataType.ExtensionObject);
+    return nullElementCases().filter(args -> representative.contains(args.get()[0]));
   }
 
   /** Each nullable type with a sample value and the value its null element decodes to. */

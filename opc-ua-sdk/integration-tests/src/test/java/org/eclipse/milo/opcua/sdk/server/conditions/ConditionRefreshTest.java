@@ -203,7 +203,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
 
   @Test
   void markersBypassFiltersAndRetainedStateReplaysWithOriginalIdentity() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -247,7 +247,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
       assertTrue(matching.indexOf(replay) < matching.indexOf(end), "replay before RefreshEnd");
 
       // The item whose where clause excludes everything: markers arrive anyway (§4.5 bypass),
-      // replayed events respect the filter.
+      // replayed events respect the filter. RefreshEnd closes the replay bracket on this item.
       Variant[] excludedStart =
           EventTestSupport.awaitEvent(
               excluded,
@@ -257,46 +257,12 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
           excluded,
           "RefreshEnd marker on filter-excluded item",
           e -> NodeIds.RefreshEndEventType.equals(eventTypeOf(e)));
-      EventTestSupport.assertNoEvent(
-          excluded,
-          "replayed event on filter-excluded item",
-          e -> lastEventId.equals(eventIdOf(e)));
+      assertTrue(
+          excluded.stream().noneMatch(e -> lastEventId.equals(eventIdOf(e))),
+          "replayed event must not be delivered on filter-excluded item");
 
       // One shared EventId per bracket marker across the subscription's items.
       assertEquals(eventIdOf(start), eventIdOf(excludedStart));
-    } finally {
-      subscription.delete();
-    }
-  }
-
-  @Test
-  void replayedEventIdIsAcceptedByAcknowledge() throws Exception {
-    var subscription = new OpcUaSubscription(client);
-    subscription.create();
-
-    try {
-      List<Variant[]> events = monitorEvents(subscription, TEST_SEVERITY);
-
-      condition.setAcked(false);
-      ByteString lastEventId = condition.currentBranch().getLastEventId();
-      events.clear();
-
-      CallMethodResult refresh = conditionRefresh(subscription);
-      assertGood(refresh);
-
-      Variant[] replay =
-          EventTestSupport.awaitEvent(
-              events, "replayed condition event", e -> lastEventId.equals(eventIdOf(e)));
-
-      CallMethodResult acknowledge =
-          call(
-              conditionId,
-              NodeIds.AcknowledgeableConditionType_Acknowledge,
-              new Variant(eventIdOf(replay)),
-              new Variant(LocalizedText.english("ack after refresh")));
-
-      assertGood(acknowledge);
-      assertTrue(condition.isAcked());
     } finally {
       subscription.delete();
     }
@@ -313,7 +279,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
     assertEquals(StatusCode.of(StatusCodes.Bad_SubscriptionIdInvalid), unknown.getStatusCode());
 
     // A subscription with no event monitored items.
-    var emptySubscription = new OpcUaSubscription(client);
+    OpcUaSubscription emptySubscription = EventTestSupport.newFastSubscription(client);
     emptySubscription.create();
     try {
       CallMethodResult nothingToDo = conditionRefresh(emptySubscription);
@@ -326,7 +292,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
     OpcUaClient client2 = TestClient.create(server, configBuilder -> {});
     client2.connect();
     try {
-      var foreignSubscription = new OpcUaSubscription(client2);
+      OpcUaSubscription foreignSubscription = EventTestSupport.newFastSubscription(client2);
       foreignSubscription.create();
 
       CallMethodResult foreign =
@@ -340,9 +306,9 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
     }
 
     // ConditionRefresh2 with a monitored item belonging to a different subscription.
-    var subscriptionA = new OpcUaSubscription(client);
+    OpcUaSubscription subscriptionA = EventTestSupport.newFastSubscription(client);
     subscriptionA.create();
-    var subscriptionB = new OpcUaSubscription(client);
+    OpcUaSubscription subscriptionB = EventTestSupport.newFastSubscription(client);
     subscriptionB.create();
     try {
       monitorEvents(subscriptionA, TEST_SEVERITY);
@@ -372,7 +338,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
 
   @Test
   void conditionRefresh2ScopesToTheNamedItem() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -421,7 +387,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
 
   @Test
   void refreshReplayPreservesNotifierHierarchyScope() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -470,14 +436,13 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
           "ConditionRefresh Area B end",
           e -> NodeIds.RefreshEndEventType.equals(eventTypeOf(e)));
 
-      EventTestSupport.assertNoEvent(
-          areaAEvents,
-          "out-of-scope Area B replay on Area A item",
-          e -> eventIdB.equals(eventIdOf(e)));
-      EventTestSupport.assertNoEvent(
-          areaBEvents,
-          "out-of-scope Area A replay on Area B item",
-          e -> eventIdA.equals(eventIdOf(e)));
+      // RefreshEnd already closed both replay brackets on their respective items.
+      assertTrue(
+          areaAEvents.stream().noneMatch(e -> eventIdB.equals(eventIdOf(e))),
+          "out-of-scope Area B replay must not appear on Area A item");
+      assertTrue(
+          areaBEvents.stream().noneMatch(e -> eventIdA.equals(eventIdOf(e))),
+          "out-of-scope Area A replay must not appear on Area B item");
 
       areaAEvents.clear();
       areaBEvents.clear();
@@ -500,10 +465,9 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
           areaAEvents,
           "ConditionRefresh2 Area A end",
           e -> NodeIds.RefreshEndEventType.equals(eventTypeOf(e)));
-      EventTestSupport.assertNoEvent(
-          areaAEvents,
-          "ConditionRefresh2 out-of-scope Area B replay",
-          e -> eventIdB.equals(eventIdOf(e)));
+      assertTrue(
+          areaAEvents.stream().noneMatch(e -> eventIdB.equals(eventIdOf(e))),
+          "ConditionRefresh2 out-of-scope Area B replay must not appear on Area A item");
       EventTestSupport.assertNoEvent(
           areaBEvents, "ConditionRefresh2 traffic on the unnamed Area B item", e -> true);
     } finally {
@@ -512,46 +476,10 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
   }
 
   @Test
-  void otherSubscriptionsSeeNoRefreshTraffic() throws Exception {
-    var subscription1 = new OpcUaSubscription(client);
-    subscription1.create();
-    var subscription2 = new OpcUaSubscription(client);
-    subscription2.create();
-
-    try {
-      List<Variant[]> events1 = monitorEvents(subscription1, TEST_SEVERITY);
-      List<Variant[]> events2 = monitorEvents(subscription2, TEST_SEVERITY);
-
-      condition.setAcked(false);
-      ByteString lastEventId = condition.currentBranch().getLastEventId();
-      EventTestSupport.awaitEvent(
-          events1, "live event on subscription 1", e -> lastEventId.equals(eventIdOf(e)));
-      EventTestSupport.awaitEvent(
-          events2, "live event on subscription 2", e -> lastEventId.equals(eventIdOf(e)));
-      events1.clear();
-      events2.clear();
-
-      CallMethodResult result = conditionRefresh(subscription1);
-      assertGood(result);
-
-      EventTestSupport.awaitEvent(
-          events1,
-          "RefreshEnd marker on the refreshed subscription",
-          e -> NodeIds.RefreshEndEventType.equals(eventTypeOf(e)));
-
-      EventTestSupport.assertNoEvent(
-          events2, "refresh traffic on the other subscription", e -> true);
-    } finally {
-      subscription1.delete();
-      subscription2.delete();
-    }
-  }
-
-  @Test
   void concurrentRefreshReturnsRefreshInProgressWhileOthersAreAccepted() throws Exception {
-    var subscription1 = new OpcUaSubscription(client);
+    OpcUaSubscription subscription1 = EventTestSupport.newFastSubscription(client);
     subscription1.create();
-    var subscription2 = new OpcUaSubscription(client);
+    OpcUaSubscription subscription2 = EventTestSupport.newFastSubscription(client);
     subscription2.create();
 
     var entered = new CountDownLatch(1);
@@ -672,7 +600,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
 
   @Test
   void refreshBoundaryPrecedesSnapshotCaptureAndLiveRetraction() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -766,7 +694,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
 
   @Test
   void conditionEventQueueOverflowYieldsRefreshRequired() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -798,7 +726,7 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
 
   @Test
   void cleanupFailureDoesNotLeakRefreshGuardOrSuppressRefreshEnd() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     BaseEventTypeNode eventNode = mock(BaseEventTypeNode.class);

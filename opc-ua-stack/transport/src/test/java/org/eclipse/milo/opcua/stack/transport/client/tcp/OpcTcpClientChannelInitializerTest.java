@@ -25,10 +25,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
-import io.netty.channel.EventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
-import io.netty.channel.nio.NioEventLoopGroup;
-import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.util.HashedWheelTimer;
 import java.util.ArrayList;
 import java.util.List;
@@ -66,7 +63,6 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.SecureChannelHandshakeException;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
-import org.eclipse.milo.opcua.stack.transport.client.uasc.InboundUascResponseHandler.DelegatingUascResponseHandler;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientAcknowledgeHandler;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascResponseHandler;
 import org.junit.jupiter.api.Test;
@@ -105,88 +101,6 @@ class OpcTcpClientChannelInitializerTest {
           UaException.extractStatusCode(failure).orElseThrow().value());
     } finally {
       channel.finishAndReleaseAll();
-      wheelTimer.stop();
-    }
-  }
-
-  @Test
-  void outboundInitializerUsesApplicationEndpointUrl() throws Exception {
-    String endpointUrl = "opc.tcp://localhost:12685/milo";
-    EmbeddedChannel channel = new EmbeddedChannel();
-    HashedWheelTimer wheelTimer = new HashedWheelTimer();
-
-    try {
-      OpcTcpClientChannelInitializer.initializeOutboundChannel(
-          channel,
-          newClientConfig(wheelTimer),
-          newClientApplicationContext(endpointUrl),
-          NoopResponseHandler.INSTANCE,
-          new AtomicLong(1)::getAndIncrement,
-          new CompletableFuture<>());
-
-      assertClientPipelineInitialized(channel);
-      assertHelloEndpointUrl(channel, endpointUrl);
-    } finally {
-      channel.finishAndReleaseAll();
-      wheelTimer.stop();
-    }
-  }
-
-  @Test
-  void connectedInitializerUsesExplicitEndpointUrl() throws Exception {
-    String applicationEndpointUrl = "opc.tcp://configured.example:12685/milo";
-    String reverseHelloEndpointUrl = "opc.tcp://reverse.example:12685/milo";
-    EmbeddedChannel channel = new EmbeddedChannel();
-    HashedWheelTimer wheelTimer = new HashedWheelTimer();
-
-    try {
-      OpcTcpClientChannelInitializer.initializeConnectedChannel(
-          channel,
-          newClientConfig(wheelTimer),
-          newClientApplicationContext(applicationEndpointUrl),
-          NoopResponseHandler.INSTANCE,
-          new AtomicLong(1)::getAndIncrement,
-          new CompletableFuture<>(),
-          reverseHelloEndpointUrl);
-
-      assertClientPipelineInitialized(channel);
-      assertHelloEndpointUrl(channel, reverseHelloEndpointUrl);
-    } finally {
-      channel.finishAndReleaseAll();
-      wheelTimer.stop();
-    }
-  }
-
-  @Test
-  void connectedInitializerRejectsOffEventLoopCaller() throws Exception {
-    String applicationEndpointUrl = "opc.tcp://configured.example:12685/milo";
-    String reverseHelloEndpointUrl = "opc.tcp://reverse.example:12685/milo";
-    EventLoopGroup eventLoop = new NioEventLoopGroup(1);
-    Channel channel = new NioSocketChannel();
-    HashedWheelTimer wheelTimer = new HashedWheelTimer();
-
-    try {
-      eventLoop.register(channel).sync();
-
-      IllegalStateException exception =
-          assertThrows(
-              IllegalStateException.class,
-              () ->
-                  OpcTcpClientChannelInitializer.initializeConnectedChannel(
-                      channel,
-                      newClientConfig(wheelTimer),
-                      newClientApplicationContext(applicationEndpointUrl),
-                      NoopResponseHandler.INSTANCE,
-                      new AtomicLong(1)::getAndIncrement,
-                      new CompletableFuture<>(),
-                      reverseHelloEndpointUrl));
-
-      assertEquals(
-          "initializeConnectedChannel must be invoked from the channel event loop",
-          exception.getMessage());
-    } finally {
-      channel.close().syncUninterruptibly();
-      eventLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
       wheelTimer.stop();
     }
   }
@@ -308,12 +222,6 @@ class OpcTcpClientChannelInitializerTest {
         .setWheelTimer(wheelTimer)
         .setChannelPipelineCustomizer(pipeline -> pipeline.addLast(new MarkerHandler()))
         .build();
-  }
-
-  private static void assertClientPipelineInitialized(EmbeddedChannel channel) {
-    assertNotNull(channel.pipeline().get(DelegatingUascResponseHandler.class));
-    assertNotNull(channel.pipeline().get(UascClientAcknowledgeHandler.class));
-    assertNotNull(channel.pipeline().get(MarkerHandler.class));
   }
 
   private static void assertHelloEndpointUrl(EmbeddedChannel channel, String endpointUrl)

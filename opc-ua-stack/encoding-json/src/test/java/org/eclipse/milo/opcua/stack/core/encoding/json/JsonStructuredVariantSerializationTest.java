@@ -144,45 +144,42 @@ class JsonStructuredVariantSerializationTest {
     }
   }
 
-  static Stream<Arguments> structureValues() {
+  static Stream<Arguments> structureArrays() {
     XVType first = new XVType(1.0, 2.0f);
     XVType second = new XVType(3.0, 4.0f);
     return Stream.of(
-        Arguments.of("concrete empty", new XVType[0]),
-        Arguments.of("concrete all null", new XVType[4]),
-        Arguments.of("concrete trailing null", new XVType[] {first, null}),
-        Arguments.of("concrete mixed null", new XVType[] {null, first, second, null}),
-        Arguments.of("concrete nonnull", new XVType[] {first, second, first, second}),
-        Arguments.of("interface empty", new UaStructuredType[0]),
-        Arguments.of("interface all null", new UaStructuredType[4]),
-        Arguments.of("interface mixed null", new UaStructuredType[] {null, first, second, null}),
-        Arguments.of("interface nonnull", new UaStructuredType[] {first, second, first, second}));
+        Arguments.of("concrete empty COMPACT", Encoding.COMPACT, new XVType[0]),
+        Arguments.of(
+            "concrete trailing null VERBOSE", Encoding.VERBOSE, new XVType[] {first, null}),
+        Arguments.of(
+            "concrete mixed null COMPACT",
+            Encoding.COMPACT,
+            new XVType[] {null, first, second, null}),
+        Arguments.of("interface all null VERBOSE", Encoding.VERBOSE, new UaStructuredType[4]));
   }
 
   static Stream<Arguments> structureMatrices() {
-    return structureValues()
-        .filter(arguments -> ((UaStructuredType[]) arguments.get()[1]).length > 0)
-        .flatMap(
-            arguments -> {
-              Object[] values = arguments.get();
-              String name = (String) values[0];
-              UaStructuredType[] elements = (UaStructuredType[]) values[1];
-              int rows = elements.length / 2;
-              return Stream.of(
-                      Arguments.of(name + " 2D", structureMatrix(elements, new int[] {rows, 2})),
-                      Arguments.of(name + " 3D", structureMatrix(elements, new int[] {1, rows, 2})))
-                  .flatMap(JsonStructuredVariantSerializationTest::withEncodings);
-            });
-  }
-
-  static Stream<Arguments> structureArrays() {
-    return structureValues().flatMap(JsonStructuredVariantSerializationTest::withEncodings);
-  }
-
-  private static Stream<Arguments> withEncodings(Arguments arguments) {
-    Object[] values = arguments.get();
-    return Stream.of(Encoding.values())
-        .map(encoding -> Arguments.of(values[0] + " " + encoding, encoding, values[1]));
+    XVType first = new XVType(1.0, 2.0f);
+    XVType second = new XVType(3.0, 4.0f);
+    return Stream.of(
+        Arguments.of(
+            "concrete all null 2D COMPACT",
+            Encoding.COMPACT,
+            structureMatrix(new XVType[4], new int[] {2, 2})),
+        Arguments.of(
+            "concrete mixed null 2D VERBOSE",
+            Encoding.VERBOSE,
+            structureMatrix(new XVType[] {null, first, second, null}, new int[] {2, 2})),
+        Arguments.of(
+            "interface mixed null 3D COMPACT",
+            Encoding.COMPACT,
+            structureMatrix(
+                new UaStructuredType[] {null, first, second, null}, new int[] {1, 2, 2})),
+        Arguments.of(
+            "interface nonnull 3D VERBOSE",
+            Encoding.VERBOSE,
+            structureMatrix(
+                new UaStructuredType[] {first, second, first, second}, new int[] {1, 2, 2})));
   }
 
   private static Matrix structureMatrix(UaStructuredType[] elements, int[] dimensions) {

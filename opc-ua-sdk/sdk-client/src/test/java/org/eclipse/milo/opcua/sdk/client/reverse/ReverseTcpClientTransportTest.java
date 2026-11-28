@@ -492,6 +492,60 @@ class ReverseTcpClientTransportTest {
     }
   }
 
+  // Channel close triggered by a handshake timeout or error must not race ahead of the async
+  // handshake completion callback and overwrite the specific failure with Bad_ConnectionClosed.
+  @Test
+  @SuppressWarnings("unchecked")
+  void channelCloseDuringHandshakeFailureDispatchPreservesOriginalCause() throws Exception {
+    QueuingExecutorService queuedExecutor = new QueuingExecutorService();
+    executor = queuedExecutor;
+    var channel = new EmbeddedChannel();
+    var timer = new HashedWheelTimer();
+    var transport =
+        new ReverseTcpClientTransport(
+            OpcTcpClientTransportConfig.newBuilder()
+                .setExecutor(queuedExecutor)
+                .setScheduledExecutor(scheduledExecutor())
+                .setWheelTimer(timer)
+                .build(),
+            newConnection(channel));
+    var client = new OpcUaClient(clientConfig(), transport);
+
+    try {
+      CompletableFuture<?> connected =
+          transport.connect(
+              (ClientApplicationContext)
+                  declaredField(OpcUaClient.class, "applicationContext").get(client));
+      channel.runPendingTasks();
+
+      UascClientAcknowledgeHandler acknowledge =
+          channel.pipeline().get(UascClientAcknowledgeHandler.class);
+      CompletableFuture<ClientSecureChannel> handshake =
+          (CompletableFuture<ClientSecureChannel>)
+              declaredField(UascClientAcknowledgeHandler.class, "handshakeFuture").get(acknowledge);
+
+      handshake.completeExceptionally(
+          new UaException(StatusCodes.Bad_Timeout, "timed out waiting for acknowledge"));
+      channel.pipeline().close();
+      channel.runPendingTasks();
+
+      assertFalse(
+          connected.isDone(),
+          "channel close must not complete connect before handshake failure dispatch");
+
+      queuedExecutor.drain();
+
+      ExecutionException exception =
+          assertThrows(ExecutionException.class, () -> connected.get(5, TimeUnit.SECONDS));
+      UaException cause = assertInstanceOf(UaException.class, unwrap(exception.getCause()));
+      assertEquals(StatusCodes.Bad_Timeout, cause.getStatusCode().value());
+    } finally {
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      channel.finishAndReleaseAll();
+      timer.stop();
+    }
+  }
+
   enum HandshakeClosePhase {
     BEFORE_INITIALIZATION,
     WAITING_FOR_ACKNOWLEDGE,
@@ -732,6 +786,19 @@ class ReverseTcpClientTransportTest {
 
     int pendingTaskCount() {
       return tasks.size();
+    }
+
+    void drain() {
+      while (true) {
+        Runnable next;
+        synchronized (tasks) {
+          if (tasks.isEmpty()) {
+            return;
+          }
+          next = tasks.remove(0);
+        }
+        next.run();
+      }
     }
   }
 }

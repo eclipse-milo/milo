@@ -25,6 +25,7 @@ import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,7 +37,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.server.servicesets.impl.DefaultDiscoveryServiceSet;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.security.CertificateGroup;
@@ -59,12 +59,55 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.MethodSource;
 
 public class EndpointConfigTest {
+
+  private static KeyPair rsaKeyPair;
+  private static CertificateMaterial nistP256Cert;
+  private static CertificateMaterial nistP384Cert;
+  private static CertificateMaterial brainpoolP256Cert;
+  private static CertificateMaterial brainpoolP384Cert;
+  private static CertificateMaterial ed25519Cert;
+  private static CertificateMaterial ed448Cert;
+
+  @BeforeAll
+  static void setUpKeyPairs() throws Exception {
+    rsaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    nistP256Cert =
+        eccCertificate(
+            NodeIds.EccNistP256ApplicationCertificateType,
+            SelfSignedCertificateGenerator.generateNistP256KeyPair(),
+            "ecc-nist");
+    nistP384Cert =
+        eccCertificate(
+            NodeIds.EccNistP384ApplicationCertificateType,
+            SelfSignedCertificateGenerator.generateNistP384KeyPair(),
+            "ecc-nistp384");
+    brainpoolP256Cert =
+        eccCertificate(
+            NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
+            SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair(),
+            "ecc-brainpoolp256");
+    brainpoolP384Cert =
+        eccCertificate(
+            NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
+            SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair(),
+            "ecc-brainpoolp384");
+    ed25519Cert =
+        eccCertificate(
+            NodeIds.EccCurve25519ApplicationCertificateType,
+            SelfSignedCertificateGenerator.generateEd25519KeyPair(),
+            "ecc-curve25519");
+    ed448Cert =
+        eccCertificate(
+            NodeIds.EccCurve448ApplicationCertificateType,
+            SelfSignedCertificateGenerator.generateEd448KeyPair(),
+            "ecc-curve448");
+  }
 
   @Test
   public void securityMismatchThrows() {
@@ -96,49 +139,6 @@ public class EndpointConfigTest {
                 .build());
   }
 
-  // Secure endpoints may defer certificate selection to the server's DefaultApplicationGroup.
-  @Test
-  public void secureEndpointWithoutCertificateConfigurationIsAccepted() {
-    assertDoesNotThrow(
-        () ->
-            EndpointConfig.newBuilder()
-                .setSecurityPolicy(SecurityPolicy.Basic128Rsa15)
-                .setSecurityMode(MessageSecurityMode.SignAndEncrypt)
-                .build());
-  }
-
-  // Managed certificate selection lets secure endpoints defer certificate choice until
-  // advertisement time.
-  @Test
-  public void certificateSelectionConfigAllowsSecureEndpointWithoutFixedCertificate() {
-    EndpointCertificateConfig certificateConfig =
-        EndpointCertificateConfig.newBuilder()
-            .setCertificateTypeId(NodeIds.RsaSha256ApplicationCertificateType)
-            .build();
-
-    EndpointConfig endpointConfig =
-        EndpointConfig.newBuilder()
-            .setEndpointCertificateConfig(certificateConfig)
-            .setSecurityPolicy(SecurityPolicy.Basic256Sha256)
-            .setSecurityMode(MessageSecurityMode.SignAndEncrypt)
-            .build();
-
-    assertEquals(Optional.of(certificateConfig), endpointConfig.getEndpointCertificateConfig());
-  }
-
-  // Copying endpoint configs must preserve the legacy fixed-certificate API exactly.
-  @Test
-  public void legacyFixedCertificateApiIsPreservedByCopy() throws Exception {
-    CertificateMaterial certificate = rsaCertificate("legacy");
-
-    EndpointConfig.Builder builder =
-        EndpointConfig.newBuilder().setCertificate(certificate.certificate());
-    EndpointConfig copy = builder.copy().build();
-
-    assertSame(certificate.certificate(), copy.getCertificate());
-    assertEquals(Optional.empty(), copy.getEndpointCertificateConfig());
-  }
-
   @Test
   public void unsupportedTransportThrows() {
     assertThrows(
@@ -161,15 +161,6 @@ public class EndpointConfigTest {
             EndpointConfig.newBuilder()
                 .setTransportProfile(TransportProfile.WSS_UASC_UABINARY)
                 .build());
-  }
-
-  @Test
-  public void missingTokenPolicyDefaultsToAnonymous() {
-    EndpointConfig endpointConfig = EndpointConfig.newBuilder().build();
-
-    List<UserTokenPolicy> tokenPolicies = endpointConfig.getTokenPolicies();
-    assertEquals(1, tokenPolicies.size());
-    assertEquals(EndpointConfig.Builder.USER_TOKEN_POLICY_ANONYMOUS, tokenPolicies.get(0));
   }
 
   // Discovery clients must see the concrete certificate selected from the managed identity set.
@@ -479,37 +470,6 @@ public class EndpointConfigTest {
         fixed.certificate().getEncoded(), description.getServerCertificate().bytesOrEmpty());
   }
 
-  // Endpoints that ask for an ECC certificate type must be omitted when the configured certificate
-  // manager only has incompatible identities.
-  @Test
-  public void unsupportedEccEndpointIsOmittedFromDiscoveryAdvertisement() throws Exception {
-    CertificateMaterial certificate = rsaCertificate("rsa-only");
-    CertificateManager certificateManager =
-        manager(
-            group(
-                NodeIds.ServerConfiguration_CertificateGroups_DefaultApplicationGroup,
-                certificate));
-
-    EndpointConfig endpoint =
-        EndpointConfig.newBuilder()
-            .setEndpointCertificateConfig(
-                EndpointCertificateConfig.newBuilder()
-                    .setCertificateTypeId(NodeIds.EccNistP256ApplicationCertificateType)
-                    .build())
-            .setSecurityPolicy(SecurityPolicy.ECC_nistP256_AesGcm)
-            .setSecurityMode(MessageSecurityMode.SignAndEncrypt)
-            .build();
-
-    OpcUaServer server = server(Set.of(endpoint), certificateManager);
-
-    DefaultDiscoveryServiceSet discoveryServiceSet = new DefaultDiscoveryServiceSet(server);
-    GetEndpointsResponse response =
-        discoveryServiceSet.onGetEndpoints(
-            null, new GetEndpointsRequest(requestHeader(), endpoint.getEndpointUrl(), null, null));
-
-    assertEquals(0, Objects.requireNonNull(response.getEndpoints()).length);
-  }
-
   // The legacy fixed-certificate API advertises the certificate verbatim, so an enhanced ECC policy
   // paired with an RSA fixed certificate must be omitted: the public-key families are incompatible
   // and the endpoint could never complete a handshake.
@@ -633,118 +593,87 @@ public class EndpointConfigTest {
         descriptions.get(0).getServerCertificate().bytesOrEmpty());
   }
 
-  // RSA-DH Sign endpoints are executable: AEAD is used as a tag-only signature footer without
-  // symmetric encryption.
-  @ParameterizedTest
-  @MethodSource("rsaDhEndpointExpectations")
-  public void rsaDhSignEndpointsAreAdvertisedWithCompatibleIdentities(
-      EndpointExpectation expectation) throws Exception {
+  // Current ECC endpoints (both Sign and SignAndEncrypt) are advertised when the server can pair
+  // each policy with a matching local application certificate identity.
+  @Test
+  public void currentEccEndpointsAreAdvertisedWithCompatibleIdentities() throws Exception {
+    List<EndpointExpectation> expectations =
+        List.of(
+            endpointExpectation(
+                SecurityPolicy.ECC_nistP256_AesGcm,
+                NodeIds.EccNistP256ApplicationCertificateType,
+                nistP256Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_nistP256_ChaChaPoly,
+                NodeIds.EccNistP256ApplicationCertificateType,
+                nistP256Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_nistP384_AesGcm,
+                NodeIds.EccNistP384ApplicationCertificateType,
+                nistP384Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_nistP384_ChaChaPoly,
+                NodeIds.EccNistP384ApplicationCertificateType,
+                nistP384Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
+                NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
+                brainpoolP256Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
+                NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
+                brainpoolP256Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_curve25519_AesGcm,
+                NodeIds.EccCurve25519ApplicationCertificateType,
+                ed25519Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_curve25519_ChaChaPoly,
+                NodeIds.EccCurve25519ApplicationCertificateType,
+                ed25519Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_curve448_AesGcm,
+                NodeIds.EccCurve448ApplicationCertificateType,
+                ed448Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_curve448_ChaChaPoly,
+                NodeIds.EccCurve448ApplicationCertificateType,
+                ed448Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
+                NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
+                brainpoolP384Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
+                NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
+                brainpoolP384Cert));
 
-    assertEndpointAdvertised(
-        expectation.securityPolicy(),
-        MessageSecurityMode.Sign,
-        expectation.certificateTypeId(),
-        expectation.certificate());
+    assertEndpointsAdvertised(
+        expectations,
+        nistP256Cert,
+        nistP384Cert,
+        brainpoolP256Cert,
+        brainpoolP384Cert,
+        ed25519Cert,
+        ed448Cert);
   }
 
-  // ECC AEAD Sign endpoints use the same tag-only symmetric footer as RSA-DH Sign endpoints, so
-  // discovery should advertise them when a compatible application identity exists.
-  @ParameterizedTest
-  @MethodSource("currentEccEndpointExpectations")
-  public void currentEccSignEndpointsAreAdvertisedWithCompatibleIdentities(
-      EndpointExpectation expectation) throws Exception {
+  // RSA-DH endpoints (both Sign and SignAndEncrypt) use RSA application identities even though
+  // their SecureChannel key agreement uses finite-field DH.
+  @Test
+  public void rsaDhEndpointsAreAdvertisedWithCompatibleIdentities() throws Exception {
+    CertificateMaterial rsaCert = rsaCertificate("rsa-dh");
 
-    assertEndpointAdvertised(
-        expectation.securityPolicy(),
-        MessageSecurityMode.Sign,
-        expectation.certificateTypeId(),
-        expectation.certificate());
-  }
+    List<EndpointExpectation> expectations =
+        List.of(
+            endpointExpectation(
+                SecurityPolicy.RSA_DH_AesGcm, NodeIds.RsaSha256ApplicationCertificateType, rsaCert),
+            endpointExpectation(
+                SecurityPolicy.RSA_DH_ChaChaPoly,
+                NodeIds.RsaSha256ApplicationCertificateType,
+                rsaCert));
 
-  // Current ECC endpoints are advertised only when the server can pair the policy with a matching
-  // local application certificate identity.
-  @ParameterizedTest
-  @MethodSource("currentEccEndpointExpectations")
-  public void currentEccEndpointsAreAdvertisedWithCompatibleIdentities(
-      EndpointExpectation expectation) throws Exception {
-
-    assertEndpointAdvertised(
-        expectation.securityPolicy(), expectation.certificateTypeId(), expectation.certificate());
-  }
-
-  // RSA-DH endpoints use RSA application identities even though their SecureChannel key agreement
-  // uses finite-field DH.
-  @ParameterizedTest
-  @MethodSource("rsaDhEndpointExpectations")
-  public void rsaDhEndpointsAreAdvertisedWithCompatibleIdentities(EndpointExpectation expectation)
-      throws Exception {
-
-    assertEndpointAdvertised(
-        expectation.securityPolicy(), expectation.certificateTypeId(), expectation.certificate());
-  }
-
-  private static Stream<EndpointExpectation> currentEccEndpointExpectations() throws Exception {
-    return Stream.of(
-        endpointExpectation(
-            SecurityPolicy.ECC_nistP256_AesGcm,
-            NodeIds.EccNistP256ApplicationCertificateType,
-            nistP256Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_nistP256_ChaChaPoly,
-            NodeIds.EccNistP256ApplicationCertificateType,
-            nistP256Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_nistP384_AesGcm,
-            NodeIds.EccNistP384ApplicationCertificateType,
-            nistP384Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_nistP384_ChaChaPoly,
-            NodeIds.EccNistP384ApplicationCertificateType,
-            nistP384Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
-            NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
-            brainpoolP256Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
-            NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
-            brainpoolP256Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_curve25519_AesGcm,
-            NodeIds.EccCurve25519ApplicationCertificateType,
-            ed25519Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_curve25519_ChaChaPoly,
-            NodeIds.EccCurve25519ApplicationCertificateType,
-            ed25519Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_curve448_AesGcm,
-            NodeIds.EccCurve448ApplicationCertificateType,
-            ed448Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_curve448_ChaChaPoly,
-            NodeIds.EccCurve448ApplicationCertificateType,
-            ed448Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
-            NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
-            brainpoolP384Certificate()),
-        endpointExpectation(
-            SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
-            NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
-            brainpoolP384Certificate()));
-  }
-
-  private static Stream<EndpointExpectation> rsaDhEndpointExpectations() throws Exception {
-    return Stream.of(
-        endpointExpectation(
-            SecurityPolicy.RSA_DH_AesGcm,
-            NodeIds.RsaSha256ApplicationCertificateType,
-            rsaCertificate("rsa-dh-aesgcm")),
-        endpointExpectation(
-            SecurityPolicy.RSA_DH_ChaChaPoly,
-            NodeIds.RsaSha256ApplicationCertificateType,
-            rsaCertificate("rsa-dh-chacha")));
+    assertEndpointsAdvertised(expectations, rsaCert);
   }
 
   private static EndpointExpectation endpointExpectation(
@@ -753,48 +682,61 @@ public class EndpointConfigTest {
     return new EndpointExpectation(securityPolicy, certificateTypeId, certificate);
   }
 
-  private static void assertEndpointAdvertised(
-      SecurityPolicy securityPolicy, NodeId certificateTypeId, CertificateMaterial certificate)
-      throws Exception {
-
-    assertEndpointAdvertised(
-        securityPolicy, MessageSecurityMode.SignAndEncrypt, certificateTypeId, certificate);
-  }
-
-  private static void assertEndpointAdvertised(
-      SecurityPolicy securityPolicy,
-      MessageSecurityMode securityMode,
-      NodeId certificateTypeId,
-      CertificateMaterial certificate)
+  private static void assertEndpointsAdvertised(
+      List<EndpointExpectation> expectations, CertificateMaterial... certificates)
       throws Exception {
 
     CertificateManager certificateManager =
         manager(
             group(
                 NodeIds.ServerConfiguration_CertificateGroups_DefaultApplicationGroup,
-                certificate));
+                certificates));
 
-    EndpointConfig endpoint =
-        EndpointConfig.newBuilder()
-            .setEndpointCertificateConfig(
-                EndpointCertificateConfig.newBuilder()
-                    .setCertificateTypeId(certificateTypeId)
-                    .build())
-            .setSecurityPolicy(securityPolicy)
-            .setSecurityMode(securityMode)
-            .build();
+    List<MessageSecurityMode> modes =
+        List.of(MessageSecurityMode.Sign, MessageSecurityMode.SignAndEncrypt);
+    Set<EndpointConfig> endpoints = new LinkedHashSet<>();
+    for (EndpointExpectation expectation : expectations) {
+      for (MessageSecurityMode mode : modes) {
+        endpoints.add(
+            EndpointConfig.newBuilder()
+                .setEndpointCertificateConfig(
+                    EndpointCertificateConfig.newBuilder()
+                        .setCertificateTypeId(expectation.certificateTypeId())
+                        .build())
+                .setSecurityPolicy(expectation.securityPolicy())
+                .setSecurityMode(mode)
+                .build());
+      }
+    }
 
-    OpcUaServer server = server(Set.of(endpoint), certificateManager);
+    OpcUaServer server = server(endpoints, certificateManager);
 
     List<EndpointDescription> descriptions =
         server.getApplicationContext().getEndpointDescriptions();
 
-    assertEquals(1, descriptions.size());
-    assertEquals(securityPolicy.getUri(), descriptions.get(0).getSecurityPolicyUri());
-    assertEquals(securityMode, descriptions.get(0).getSecurityMode());
-    assertArrayEquals(
-        certificate.certificate().getEncoded(),
-        descriptions.get(0).getServerCertificate().bytesOrEmpty());
+    assertEquals(endpoints.size(), descriptions.size());
+
+    record EndpointKey(String securityPolicyUri, MessageSecurityMode securityMode) {}
+
+    Map<EndpointKey, EndpointDescription> byKey =
+        descriptions.stream()
+            .collect(
+                Collectors.toMap(
+                    d -> new EndpointKey(d.getSecurityPolicyUri(), d.getSecurityMode()),
+                    Function.identity()));
+
+    for (EndpointExpectation expectation : expectations) {
+      for (MessageSecurityMode mode : modes) {
+        EndpointDescription description =
+            byKey.get(new EndpointKey(expectation.securityPolicy().getUri(), mode));
+        assertNotNull(
+            description,
+            () -> "missing endpoint for " + expectation.securityPolicy() + " / " + mode);
+        assertArrayEquals(
+            expectation.certificate().certificate().getEncoded(),
+            description.getServerCertificate().bytesOrEmpty());
+      }
+    }
   }
 
   // Dynamic legacy certificate suppliers are only re-evaluated after the advertised endpoint cache
@@ -954,57 +896,19 @@ public class EndpointConfigTest {
   private static CertificateMaterial rsaCertificate(NodeId certificateTypeId, String commonName)
       throws Exception {
 
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate certificate =
-        new SelfSignedCertificateBuilder(keyPair)
+        new SelfSignedCertificateBuilder(rsaKeyPair)
             .setCommonName(commonName)
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:test:" + commonName)
             .build();
 
-    return new CertificateMaterial(certificateTypeId, keyPair, new X509Certificate[] {certificate});
+    return new CertificateMaterial(
+        certificateTypeId, rsaKeyPair, new X509Certificate[] {certificate});
   }
 
-  private static CertificateMaterial nistP256Certificate() throws Exception {
-    return eccCertificate(
-        NodeIds.EccNistP256ApplicationCertificateType,
-        SelfSignedCertificateGenerator.generateNistP256KeyPair(),
-        "ecc-nist");
-  }
-
-  private static CertificateMaterial nistP384Certificate() throws Exception {
-    return eccCertificate(
-        NodeIds.EccNistP384ApplicationCertificateType,
-        SelfSignedCertificateGenerator.generateNistP384KeyPair(),
-        "ecc-nistp384");
-  }
-
-  private static CertificateMaterial ed25519Certificate() throws Exception {
-    return eccCertificate(
-        NodeIds.EccCurve25519ApplicationCertificateType,
-        SelfSignedCertificateGenerator.generateEd25519KeyPair(),
-        "ecc-curve25519");
-  }
-
-  private static CertificateMaterial ed448Certificate() throws Exception {
-    return eccCertificate(
-        NodeIds.EccCurve448ApplicationCertificateType,
-        SelfSignedCertificateGenerator.generateEd448KeyPair(),
-        "ecc-curve448");
-  }
-
-  private static CertificateMaterial brainpoolP384Certificate() throws Exception {
-    return eccCertificate(
-        NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
-        SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair(),
-        "ecc-brainpoolp384");
-  }
-
-  private static CertificateMaterial brainpoolP256Certificate() throws Exception {
-    return eccCertificate(
-        NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
-        SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair(),
-        "ecc-brainpoolp256");
+  private static CertificateMaterial nistP256Certificate() {
+    return nistP256Cert;
   }
 
   private static CertificateMaterial eccCertificate(

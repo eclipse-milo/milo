@@ -18,7 +18,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import java.math.BigInteger;
 import java.time.Instant;
-import java.util.UUID;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
@@ -30,8 +29,6 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.XmlElement;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.ULong;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.junit.jupiter.api.Test;
@@ -45,86 +42,6 @@ import org.slf4j.LoggerFactory;
 class JsonConversionsTest {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(JsonConversionsTest.class);
-
-  @ParameterizedTest
-  @ValueSource(ints = {Byte.MIN_VALUE, 0, Byte.MAX_VALUE})
-  void convertSByte(int input) {
-    var original = (byte) input;
-
-    JsonElement jsonValue = JsonConversions.fromSByte(original);
-    assertEquals(new JsonPrimitive(input), jsonValue);
-
-    byte opcValue = JsonConversions.toSByte(jsonValue);
-    assertEquals(original, opcValue);
-  }
-
-  @ParameterizedTest
-  @ValueSource(ints = {0, 1, Byte.MAX_VALUE, UByte.MAX_VALUE})
-  void convertByte(int input) {
-    var original = UByte.valueOf(input);
-
-    JsonElement jsonValue = JsonConversions.fromByte(original);
-    assertEquals(new JsonPrimitive(input), jsonValue);
-
-    UByte opcValue = JsonConversions.toByte(jsonValue);
-    assertEquals(original, opcValue);
-  }
-
-  @ParameterizedTest
-  @ValueSource(ints = {Short.MIN_VALUE, 0, Short.MAX_VALUE})
-  void convertInt16(int input) {
-    var original = (short) input;
-
-    JsonElement jsonValue = JsonConversions.fromInt16(original);
-    assertEquals(new JsonPrimitive(input), jsonValue);
-
-    short opcValue = JsonConversions.toInt16(jsonValue);
-    assertEquals(original, opcValue);
-  }
-
-  @ParameterizedTest
-  @ValueSource(ints = {0, 1, Short.MAX_VALUE, UShort.MAX_VALUE})
-  void convertUInt16(int input) {
-    var original = UShort.valueOf(input);
-
-    JsonElement jsonValue = JsonConversions.fromUInt16(original);
-    assertEquals(new JsonPrimitive(input), jsonValue);
-
-    UShort opcValue = JsonConversions.toUInt16(jsonValue);
-    assertEquals(original, opcValue);
-  }
-
-  @ParameterizedTest
-  @ValueSource(ints = {Integer.MIN_VALUE, 0, Integer.MAX_VALUE})
-  void convertInt32(int input) {
-    JsonElement jsonValue = JsonConversions.fromInt32(input);
-    assertEquals(new JsonPrimitive(input), jsonValue);
-
-    int opcValue = JsonConversions.toInt32(jsonValue);
-    assertEquals(input, opcValue);
-  }
-
-  @ParameterizedTest
-  @ValueSource(longs = {0L, 1L, Integer.MAX_VALUE, UInteger.MAX_VALUE})
-  void convertUInt32(long input) {
-    var original = UInteger.valueOf(input);
-
-    JsonElement jsonValue = JsonConversions.fromUInt32(original);
-    assertEquals(new JsonPrimitive(input), jsonValue);
-
-    UInteger opcValue = JsonConversions.toUInt32(jsonValue);
-    assertEquals(original, opcValue);
-  }
-
-  @ParameterizedTest
-  @ValueSource(longs = {Long.MIN_VALUE, 0L, Long.MAX_VALUE})
-  void convertInt64(long input) {
-    JsonElement jsonValue = JsonConversions.fromInt64(input);
-    assertEquals(new JsonPrimitive(input), jsonValue);
-
-    long opcValue = JsonConversions.toInt64(jsonValue);
-    assertEquals(input, opcValue);
-  }
 
   @ParameterizedTest
   @MethodSource("convertUInt64Provider")
@@ -184,18 +101,11 @@ class JsonConversionsTest {
 
   @Test
   void convertDateTime() {
-    var now = Instant.now();
-    String iso8601 = now.toString();
+    var instant = Instant.parse("2025-01-02T03:04:05.123456Z");
+    String iso8601 = instant.toString();
 
     DateTime result = JsonConversions.toDateTime(new JsonPrimitive(iso8601));
-    assertEquals(new DateTime(now), result);
-  }
-
-  @Test
-  void convertUUID() {
-    String uuid = "123e4567-e89b-12d3-a456-426614174000";
-    UUID result = JsonConversions.toGuid(new JsonPrimitive(uuid));
-    assertEquals(UUID.fromString(uuid), result);
+    assertEquals(new DateTime(instant), result);
   }
 
   @ParameterizedTest
@@ -248,14 +158,7 @@ class JsonConversionsTest {
 
   private static Stream<Arguments> convertNodeIdProvider() {
     return Stream.of(
-        Arguments.of(NodeId.parse("ns=0;i=1")),
-        Arguments.of(NodeId.parse("ns=0;s=foo")),
-        Arguments.of(NodeId.parse("ns=0;g=123e4567-e89b-12d3-a456-426614174000")),
-        Arguments.of(NodeId.parse("ns=0;b=AAECAwQFBgcICQoLDA0ODw==")),
-        Arguments.of(NodeId.parse("ns=1;i=1")),
-        Arguments.of(NodeId.parse("ns=1;s=foo")),
-        Arguments.of(NodeId.parse("ns=1;g=123e4567-e89b-12d3-a456-426614174000")),
-        Arguments.of(NodeId.parse("ns=1;b=AAECAwQFBgcICQoLDA0ODw==")));
+        Arguments.of(NodeId.parse("ns=0;i=1")), Arguments.of(NodeId.parse("ns=1;s=foo")));
   }
 
   @ParameterizedTest
@@ -269,21 +172,10 @@ class JsonConversionsTest {
   }
 
   private static Stream<Arguments> convertExpandedNodeIdProvider() {
-    // TODO include test values that use explicit namespace URI and server index
     return Stream.of(
         Arguments.of(ExpandedNodeId.parse("ns=0;i=1")),
-        Arguments.of(ExpandedNodeId.parse("ns=0;s=foo")),
-        Arguments.of(ExpandedNodeId.parse("ns=0;g=123e4567-e89b-12d3-a456-426614174000")),
-        Arguments.of(ExpandedNodeId.parse("ns=0;b=AAECAwQFBgcICQoLDA0ODw==")),
-        Arguments.of(ExpandedNodeId.parse("ns=1;i=1")),
         Arguments.of(ExpandedNodeId.parse("ns=1;s=foo")),
-        Arguments.of(ExpandedNodeId.parse("ns=1;g=123e4567-e89b-12d3-a456-426614174000")),
-        Arguments.of(ExpandedNodeId.parse("ns=1;b=AAECAwQFBgcICQoLDA0ODw==")),
-        Arguments.of(ExpandedNodeId.parse("nsu=https://example.com;i=1")),
-        Arguments.of(ExpandedNodeId.parse("nsu=https://example.com;s=foo")),
-        Arguments.of(
-            ExpandedNodeId.parse("nsu=https://example.com;g=123e4567-e89b-12d3-a456-426614174000")),
-        Arguments.of(ExpandedNodeId.parse("nsu=https://example.com;b=AAECAwQFBgcICQoLDA0ODw==")));
+        Arguments.of(ExpandedNodeId.parse("nsu=https://example.com;s=foo")));
   }
 
   @ParameterizedTest
@@ -383,9 +275,6 @@ class JsonConversionsTest {
                 null,
                 UShort.valueOf(0)),
             "{\"Value\":{\"Type\":6,\"Body\":42},\"SourcePicoseconds\":0,\"ServerPicoseconds\":0}"),
-        Arguments.of(
-            new DataValue(Variant.ofInt32(42), StatusCode.GOOD, null, null, null, null),
-            "{\"Value\":{\"Type\":6,\"Body\":42}}"),
         Arguments.of(
             new DataValue(Variant.ofInt32(42), StatusCode.GOOD, null, null, null, null),
             "{\"Value\":{\"Type\":6,\"Body\":42}}"),

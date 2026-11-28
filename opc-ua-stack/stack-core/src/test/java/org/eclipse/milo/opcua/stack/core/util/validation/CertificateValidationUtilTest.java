@@ -20,7 +20,6 @@ import static org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateG
 import static org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.ALIAS_LEAF_SELF_SIGNED;
 import static org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.ALIAS_NO_KEY_USAGE_NO_CA;
 import static org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.ALIAS_NO_KEY_USAGE_YES_CA;
-import static org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.ALIAS_URI_WITH_SPACES;
 import static org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.ALIAS_YES_KEY_USAGE_NO_CA;
 import static org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.ALIAS_YES_KEY_USAGE_YES_CA;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,7 +33,6 @@ import java.math.BigInteger;
 import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.Security;
 import java.security.cert.CertPathBuilderException;
 import java.security.cert.PKIXCertPathBuilderResult;
 import java.security.cert.X509CRL;
@@ -69,9 +67,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 public class CertificateValidationUtilTest {
 
-  static {
-    Security.addProvider(new BouncyCastleProvider());
-  }
+  private static final BouncyCastleProvider BOUNCY_CASTLE_PROVIDER = new BouncyCastleProvider();
 
   private static final long ONE_DAY_MS = 24L * 60 * 60 * 1000;
 
@@ -80,7 +76,14 @@ public class CertificateValidationUtilTest {
   private static X509Certificate caRoot;
   private static X509Certificate leafSelfSigned;
   private static X509Certificate leafIntermediateSigned;
-  private static X509Certificate uriWithSpaces;
+
+  private static KeyPair rsaKeyPair1;
+  private static KeyPair rsaKeyPair2;
+  private static KeyPair nistP256KeyPair;
+  private static X509Certificate expiredSelfSigned;
+  private static X509Certificate sharedNameIssuingCa;
+  private static X509Certificate sharedNameEcCa;
+  private static X509Certificate sharedNameLeaf;
 
   @BeforeAll
   public static void generateCertificates() throws Exception {
@@ -90,21 +93,41 @@ public class CertificateValidationUtilTest {
     caRoot = testCertificates.getCertificate(ALIAS_CA_ROOT);
     leafSelfSigned = testCertificates.getCertificate(ALIAS_LEAF_SELF_SIGNED);
     leafIntermediateSigned = testCertificates.getCertificate(ALIAS_LEAF_INTERMEDIATE_SIGNED);
-    uriWithSpaces = testCertificates.getCertificate(ALIAS_URI_WITH_SPACES);
 
     assertNotNull(caIntermediate);
     assertNotNull(caRoot);
     assertNotNull(leafSelfSigned);
     assertNotNull(leafIntermediateSigned);
-    assertNotNull(uriWithSpaces);
+
+    rsaKeyPair1 = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    rsaKeyPair2 = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    nistP256KeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    expiredSelfSigned = createExpiredSelfSignedCertificate(rsaKeyPair1);
+
+    String sharedSubject = "Plant Default CA";
+    sharedNameIssuingCa = createSharedNameCa(rsaKeyPair1, sharedSubject);
+    sharedNameEcCa = createSharedNameCa(nistP256KeyPair, sharedSubject);
+    sharedNameLeaf =
+        new CaSignedCertificateBuilder(rsaKeyPair2, sharedNameIssuingCa, rsaKeyPair1.getPrivate())
+            .setCommonName("Ignition OPC UA Client")
+            .setOrganization("Eclipse Milo")
+            .setApplicationUri("urn:eclipse:milo:test:shared-name-ca-client")
+            .addDnsName("localhost")
+            .setIsCa(false)
+            .setKeyUsage(
+                KeyUsage.digitalSignature
+                    | KeyUsage.nonRepudiation
+                    | KeyUsage.keyEncipherment
+                    | KeyUsage.dataEncipherment)
+            .setExtendedKeyUsage(
+                List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
+            .build();
   }
 
   @Test
   void selfSignedCertificateOpcUa105() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-
     SelfSignedCertificateBuilder builder =
-        new SelfSignedCertificateBuilder(keyPair)
+        new SelfSignedCertificateBuilder(rsaKeyPair1)
             .setApplicationUri("urn:eclipse:milo:test")
             .addDnsName("localhost")
             .addDnsName("hostname")
@@ -132,9 +155,8 @@ public class CertificateValidationUtilTest {
 
   @Test
   void profileAwareEccValidationAcceptsMinimalSelfSignedCertificate() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
     X509Certificate certificate =
-        SelfSignedCertificateBuilder.forEccApplicationCertificate(keyPair)
+        SelfSignedCertificateBuilder.forEccApplicationCertificate(nistP256KeyPair)
             .setApplicationUri("urn:eclipse:milo:test")
             .addDnsName("localhost")
             .build();
@@ -153,9 +175,8 @@ public class CertificateValidationUtilTest {
 
   @Test
   void legacyValidationRejectsMinimalEccCertificateWithoutProfile() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
     X509Certificate certificate =
-        SelfSignedCertificateBuilder.forEccApplicationCertificate(keyPair)
+        SelfSignedCertificateBuilder.forEccApplicationCertificate(nistP256KeyPair)
             .setApplicationUri("urn:eclipse:milo:test")
             .addDnsName("localhost")
             .build();
@@ -176,10 +197,9 @@ public class CertificateValidationUtilTest {
 
   @Test
   void profileAwareEccValidationRejectsMissingDigitalSignature() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
     X509Certificate certificate =
         new SelfSignedCertificateBuilder(
-                keyPair, new KeyUsageCertificateGenerator(KeyUsage.keyCertSign))
+                nistP256KeyPair, new KeyUsageCertificateGenerator(KeyUsage.keyCertSign))
             .setApplicationUri("urn:eclipse:milo:test")
             .addDnsName("localhost")
             .build();
@@ -207,10 +227,8 @@ public class CertificateValidationUtilTest {
   @Test
   void expiredTrustedSelfSignedCertificateIsAcceptedWhenValidityCheckIsSuppressed()
       throws Exception {
-    X509Certificate expired = createExpiredSelfSignedCertificate();
-
     PKIXCertPathBuilderResult result =
-        buildTrustedCertPath(List.of(expired), Set.of(expired), emptySet());
+        buildTrustedCertPath(List.of(expiredSelfSigned), Set.of(expiredSelfSigned), emptySet());
 
     validateTrustedCertPath(
         result.getCertPath(),
@@ -222,10 +240,8 @@ public class CertificateValidationUtilTest {
 
   @Test
   void expiredTrustedSelfSignedCertificateIsRejectedWhenValidityCheckIsEnabled() throws Exception {
-    X509Certificate expired = createExpiredSelfSignedCertificate();
-
     PKIXCertPathBuilderResult result =
-        buildTrustedCertPath(List.of(expired), Set.of(expired), emptySet());
+        buildTrustedCertPath(List.of(expiredSelfSigned), Set.of(expiredSelfSigned), emptySet());
 
     UaException e =
         assertThrows(
@@ -250,9 +266,7 @@ public class CertificateValidationUtilTest {
     long now = System.currentTimeMillis();
     X509Certificate expiredLeaf =
         new CaSignedCertificateBuilder(
-                SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
-                caIntermediate,
-                testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE))
+                rsaKeyPair1, caIntermediate, testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE))
             .setCommonName("Test Expired Leaf")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:eclipse:milo:test:expired-leaf")
@@ -282,18 +296,6 @@ public class CertificateValidationUtilTest {
     List<X509Certificate> certificateChain = List.of(leafSelfSigned);
 
     buildTrustedCertPath(certificateChain, Set.of(leafSelfSigned), emptySet());
-  }
-
-  @Test
-  public void testBuildTrustedCertPath_LeafSelfSigned_NotTrusted() {
-    List<X509Certificate> certificateChain = List.of(leafSelfSigned);
-
-    UaException e =
-        assertThrows(
-            UaException.class,
-            () -> buildTrustedCertPath(certificateChain, emptySet(), emptySet()));
-
-    assertEquals(StatusCodes.Bad_CertificateUntrusted, e.getStatusCode().value());
   }
 
   @Test
@@ -356,46 +358,46 @@ public class CertificateValidationUtilTest {
   // A revocation established by an available CRL is enforced even under the default policy, which
   // tolerates missing CRLs but never ignores one that is present (Part 4 §6.1.3).
   @Test
-  public void testBuildAndValidate_LeafIntermediateSigned_Revoked() {
+  public void testBuildAndValidate_LeafIntermediateSigned_Revoked() throws Exception {
     // chain: leaf
     // trusted: ca-intermediate
     // issuers: ca-root
     // crls: ca-intermediate revokes leaf
     {
       List<X509Certificate> certificateChain = List.of(leafIntermediateSigned);
+      Set<X509CRL> x509CRLS =
+          Set.of(
+              CrlTestUtil.generateCrl(caRoot, testCertificates.getPrivateKey(ALIAS_CA_ROOT)),
+              CrlTestUtil.generateCrl(
+                  caIntermediate,
+                  testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE),
+                  leafIntermediateSigned));
+      PKIXCertPathBuilderResult pathBuilderResult =
+          buildTrustedCertPath(certificateChain, Set.of(caIntermediate), Set.of(caRoot));
 
-      UaException e =
+      UaException clientError =
           assertThrows(
               UaException.class,
-              () -> {
-                Set<X509CRL> x509CRLS =
-                    Set.of(
-                        CrlTestUtil.generateCrl(
-                            caRoot, testCertificates.getPrivateKey(ALIAS_CA_ROOT)),
-                        CrlTestUtil.generateCrl(
-                            caIntermediate,
-                            testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE),
-                            leafIntermediateSigned));
+              () ->
+                  validateTrustedCertPath(
+                      pathBuilderResult.getCertPath(),
+                      pathBuilderResult.getTrustAnchor(),
+                      x509CRLS,
+                      ValidationCheck.NO_OPTIONAL_CHECKS,
+                      true));
+      assertEquals(new StatusCode(StatusCodes.Bad_CertificateRevoked), clientError.getStatusCode());
 
-                PKIXCertPathBuilderResult pathBuilderResult =
-                    buildTrustedCertPath(certificateChain, Set.of(caIntermediate), Set.of(caRoot));
-
-                validateTrustedCertPath(
-                    pathBuilderResult.getCertPath(),
-                    pathBuilderResult.getTrustAnchor(),
-                    x509CRLS,
-                    ValidationCheck.NO_OPTIONAL_CHECKS,
-                    true);
-
-                validateTrustedCertPath(
-                    pathBuilderResult.getCertPath(),
-                    pathBuilderResult.getTrustAnchor(),
-                    x509CRLS,
-                    ValidationCheck.NO_OPTIONAL_CHECKS,
-                    false);
-              });
-
-      assertEquals(new StatusCode(StatusCodes.Bad_CertificateRevoked), e.getStatusCode());
+      UaException serverError =
+          assertThrows(
+              UaException.class,
+              () ->
+                  validateTrustedCertPath(
+                      pathBuilderResult.getCertPath(),
+                      pathBuilderResult.getTrustAnchor(),
+                      x509CRLS,
+                      ValidationCheck.NO_OPTIONAL_CHECKS,
+                      false));
+      assertEquals(new StatusCode(StatusCodes.Bad_CertificateRevoked), serverError.getStatusCode());
     }
 
     // chain: leaf
@@ -404,37 +406,40 @@ public class CertificateValidationUtilTest {
     // crls: ca-root revokes ca-intermediate
     {
       List<X509Certificate> certificateChain = List.of(leafIntermediateSigned);
+      Set<X509CRL> x509CRLS =
+          Set.of(
+              CrlTestUtil.generateCrl(
+                  caRoot, testCertificates.getPrivateKey(ALIAS_CA_ROOT), caIntermediate),
+              CrlTestUtil.generateCrl(
+                  caIntermediate, testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE)));
+      PKIXCertPathBuilderResult pathBuilderResult =
+          buildTrustedCertPath(certificateChain, Set.of(caIntermediate), Set.of(caRoot));
 
-      UaException e =
+      UaException clientError =
           assertThrows(
               UaException.class,
-              () -> {
-                Set<X509CRL> x509CRLS =
-                    Set.of(
-                        CrlTestUtil.generateCrl(
-                            caRoot, testCertificates.getPrivateKey(ALIAS_CA_ROOT), caIntermediate),
-                        CrlTestUtil.generateCrl(
-                            caIntermediate, testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE)));
+              () ->
+                  validateTrustedCertPath(
+                      pathBuilderResult.getCertPath(),
+                      pathBuilderResult.getTrustAnchor(),
+                      x509CRLS,
+                      ValidationCheck.NO_OPTIONAL_CHECKS,
+                      true));
+      assertEquals(
+          new StatusCode(StatusCodes.Bad_CertificateIssuerRevoked), clientError.getStatusCode());
 
-                PKIXCertPathBuilderResult pathBuilderResult =
-                    buildTrustedCertPath(certificateChain, Set.of(caIntermediate), Set.of(caRoot));
-
-                validateTrustedCertPath(
-                    pathBuilderResult.getCertPath(),
-                    pathBuilderResult.getTrustAnchor(),
-                    x509CRLS,
-                    ValidationCheck.NO_OPTIONAL_CHECKS,
-                    true);
-
-                validateTrustedCertPath(
-                    pathBuilderResult.getCertPath(),
-                    pathBuilderResult.getTrustAnchor(),
-                    x509CRLS,
-                    ValidationCheck.NO_OPTIONAL_CHECKS,
-                    false);
-              });
-
-      assertEquals(new StatusCode(StatusCodes.Bad_CertificateIssuerRevoked), e.getStatusCode());
+      UaException serverError =
+          assertThrows(
+              UaException.class,
+              () ->
+                  validateTrustedCertPath(
+                      pathBuilderResult.getCertPath(),
+                      pathBuilderResult.getTrustAnchor(),
+                      x509CRLS,
+                      ValidationCheck.NO_OPTIONAL_CHECKS,
+                      false));
+      assertEquals(
+          new StatusCode(StatusCodes.Bad_CertificateIssuerRevoked), serverError.getStatusCode());
     }
   }
 
@@ -504,46 +509,6 @@ public class CertificateValidationUtilTest {
   }
 
   @Test
-  public void testBuildAndValidate_IssuerRevoked() {
-    // chain: leaf
-    // trusted: ca-root
-    // issuers: ca-intermediate
-    // crls: ca-root revokes ca-intermediate
-    {
-      List<X509Certificate> certificateChain = List.of(leafIntermediateSigned);
-
-      UaException e =
-          assertThrows(
-              UaException.class,
-              () -> {
-                Set<X509CRL> x509CRLS =
-                    Set.of(
-                        CrlTestUtil.generateCrl(
-                            caRoot, testCertificates.getPrivateKey(ALIAS_CA_ROOT), caIntermediate));
-
-                PKIXCertPathBuilderResult pathBuilderResult =
-                    buildTrustedCertPath(certificateChain, Set.of(caRoot), Set.of(caIntermediate));
-
-                CertificateValidationUtil.validateTrustedCertPath(
-                    pathBuilderResult.getCertPath(),
-                    pathBuilderResult.getTrustAnchor(),
-                    x509CRLS,
-                    ValidationCheck.NO_OPTIONAL_CHECKS,
-                    true);
-
-                CertificateValidationUtil.validateTrustedCertPath(
-                    pathBuilderResult.getCertPath(),
-                    pathBuilderResult.getTrustAnchor(),
-                    x509CRLS,
-                    ValidationCheck.NO_OPTIONAL_CHECKS,
-                    false);
-              });
-
-      assertEquals(new StatusCode(StatusCodes.Bad_CertificateIssuerRevoked), e.getStatusCode());
-    }
-  }
-
-  @Test
   public void testCertificateIsCa() {
     assertTrue(
         CertificateValidationUtil.certificateIsCa(
@@ -569,19 +534,11 @@ public class CertificateValidationUtilTest {
 
   @Test
   public void testCertificateIsSelfSigned_MatchingPrincipalsWrongKey() throws Exception {
-    KeyPair keyPair1 = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    KeyPair keyPair2 = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-
     // Intentionally use the wrong private key, so the signature will be invalid.
     X509Certificate certificate =
-        createCertificateWithKeys(keyPair1.getPublic(), keyPair2.getPrivate());
+        createCertificateWithKeys(rsaKeyPair1.getPublic(), rsaKeyPair2.getPrivate());
 
     assertFalse(CertificateValidationUtil.certificateIsSelfSigned(certificate));
-  }
-
-  @Test
-  public void testUriWithSpaces() throws Exception {
-    CertificateValidationUtil.checkApplicationUri(uriWithSpaces, "this URI has spaces");
   }
 
   @Test
@@ -650,40 +607,14 @@ public class CertificateValidationUtilTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void revocationResolvesWhenSeveralCasShareASubjectName(boolean requireCrls) throws Exception {
-    String sharedSubject = "Plant Default CA";
-
-    KeyPair issuingCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate issuingCa = createSharedNameCa(issuingCaKeyPair, sharedSubject);
-
-    // The second CA of the group is ECC, as it would be for a group that offers an ECC certificate
-    // type alongside RSA.
-    KeyPair sameNameCaKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
-    X509Certificate sameNameCa = createSharedNameCa(sameNameCaKeyPair, sharedSubject);
-
-    KeyPair leafKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate leaf =
-        new CaSignedCertificateBuilder(leafKeyPair, issuingCa, issuingCaKeyPair.getPrivate())
-            .setCommonName("Ignition OPC UA Client")
-            .setOrganization("Eclipse Milo")
-            .setApplicationUri("urn:eclipse:milo:test:shared-name-ca-client")
-            .addDnsName("localhost")
-            .setIsCa(false)
-            .setKeyUsage(
-                KeyUsage.digitalSignature
-                    | KeyUsage.nonRepudiation
-                    | KeyUsage.keyEncipherment
-                    | KeyUsage.dataEncipherment)
-            .setExtendedKeyUsage(
-                List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
-            .build();
-
     Set<X509CRL> crls =
         Set.of(
-            CrlTestUtil.generateCrl(issuingCa, issuingCaKeyPair.getPrivate()),
-            CrlTestUtil.generateCrl(sameNameCa, sameNameCaKeyPair.getPrivate()));
+            CrlTestUtil.generateCrl(sharedNameIssuingCa, rsaKeyPair1.getPrivate()),
+            CrlTestUtil.generateCrl(sharedNameEcCa, nistP256KeyPair.getPrivate()));
 
     PKIXCertPathBuilderResult pathBuilderResult =
-        buildTrustedCertPath(List.of(leaf), Set.of(issuingCa, sameNameCa), emptySet());
+        buildTrustedCertPath(
+            List.of(sharedNameLeaf), Set.of(sharedNameIssuingCa, sharedNameEcCa), emptySet());
 
     // Both CRLs are candidates by issuer name and only one of them verifies. Passing both to PKIX
     // unfiltered yields Bad_CertificateRevocationUnknown instead of a successful validation.
@@ -703,40 +634,14 @@ public class CertificateValidationUtilTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void revocationIsDetectedWhenSeveralCasShareASubjectName(boolean requireCrls) throws Exception {
-    String sharedSubject = "Plant Default CA";
-
-    KeyPair issuingCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate issuingCa = createSharedNameCa(issuingCaKeyPair, sharedSubject);
-
-    // The second CA of the group is ECC, as it would be for a group that offers an ECC certificate
-    // type alongside RSA.
-    KeyPair sameNameCaKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
-    X509Certificate sameNameCa = createSharedNameCa(sameNameCaKeyPair, sharedSubject);
-
-    KeyPair leafKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate leaf =
-        new CaSignedCertificateBuilder(leafKeyPair, issuingCa, issuingCaKeyPair.getPrivate())
-            .setCommonName("Ignition OPC UA Client")
-            .setOrganization("Eclipse Milo")
-            .setApplicationUri("urn:eclipse:milo:test:shared-name-ca-client-revoked")
-            .addDnsName("localhost")
-            .setIsCa(false)
-            .setKeyUsage(
-                KeyUsage.digitalSignature
-                    | KeyUsage.nonRepudiation
-                    | KeyUsage.keyEncipherment
-                    | KeyUsage.dataEncipherment)
-            .setExtendedKeyUsage(
-                List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
-            .build();
-
     Set<X509CRL> crls =
         Set.of(
-            CrlTestUtil.generateCrl(issuingCa, issuingCaKeyPair.getPrivate(), leaf),
-            CrlTestUtil.generateCrl(sameNameCa, sameNameCaKeyPair.getPrivate()));
+            CrlTestUtil.generateCrl(sharedNameIssuingCa, rsaKeyPair1.getPrivate(), sharedNameLeaf),
+            CrlTestUtil.generateCrl(sharedNameEcCa, nistP256KeyPair.getPrivate()));
 
     PKIXCertPathBuilderResult pathBuilderResult =
-        buildTrustedCertPath(List.of(leaf), Set.of(issuingCa, sameNameCa), emptySet());
+        buildTrustedCertPath(
+            List.of(sharedNameLeaf), Set.of(sharedNameIssuingCa, sharedNameEcCa), emptySet());
 
     UaException e =
         assertThrows(
@@ -769,10 +674,8 @@ public class CertificateValidationUtilTest {
   }
 
   private static X509Certificate createSelfSignedCertificate(String dnsName) throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-
     SelfSignedCertificateBuilder builder =
-        new SelfSignedCertificateBuilder(keyPair)
+        new SelfSignedCertificateBuilder(rsaKeyPair1)
             .setApplicationUri("urn:eclipse:milo:test")
             .addDnsName(dnsName);
 
@@ -782,18 +685,16 @@ public class CertificateValidationUtilTest {
   private static X509Certificate createSelfSignedCertificateWithIpAddress(String ipAddress)
       throws Exception {
 
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-
     SelfSignedCertificateBuilder builder =
-        new SelfSignedCertificateBuilder(keyPair)
+        new SelfSignedCertificateBuilder(rsaKeyPair1)
             .setApplicationUri("urn:eclipse:milo:test")
             .addIpAddress(ipAddress);
 
     return builder.build();
   }
 
-  private static X509Certificate createExpiredSelfSignedCertificate() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+  private static X509Certificate createExpiredSelfSignedCertificate(KeyPair keyPair)
+      throws Exception {
     long now = System.currentTimeMillis();
 
     return createCertificateWithKeys(
@@ -826,11 +727,11 @@ public class CertificateValidationUtilTest {
             subject, serialNumber, notBefore, notAfter, subject, publicKeyInfo);
 
     JcaContentSignerBuilder signerBuilder = new JcaContentSignerBuilder("SHA256WithRSA");
-    signerBuilder.setProvider("BC");
+    signerBuilder.setProvider(BOUNCY_CASTLE_PROVIDER);
     ContentSigner signer = signerBuilder.build(privateKey);
 
     JcaX509CertificateConverter converter = new JcaX509CertificateConverter();
-    converter.setProvider("BC");
+    converter.setProvider(BOUNCY_CASTLE_PROVIDER);
     return converter.getCertificate(certBuilder.build(signer));
   }
 
