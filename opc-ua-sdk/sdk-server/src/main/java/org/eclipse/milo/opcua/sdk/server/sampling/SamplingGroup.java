@@ -762,11 +762,6 @@ public abstract class SamplingGroup {
         TimeUnit.MILLISECONDS);
   }
 
-  /** The delay before the next cycle, so that cycles keep a fixed rate while they keep up. */
-  static long nextDelayMillis(long intervalMillis, long elapsedMillis) {
-    return Math.max(1, intervalMillis - elapsedMillis);
-  }
-
   /**
    * Run the refresh-and-sample step for {@code toSample}, telling the subclass about a changed item
    * set first. Caller holds the turn.
