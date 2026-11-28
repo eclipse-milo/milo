@@ -178,13 +178,13 @@ public class DefaultAccessController implements AccessController {
             nodeAttributes, nodeAttributes.accessLevelStatus())) {
           p.result = failedLookupAccessResult(nodeAttributes.accessLevelStatus());
         } else if (accessLevel != null
-            && !AccessLevel.fromValue(accessLevel).contains(AccessLevel.CurrentRead)) {
+            && !AccessLevel.isSet(accessLevel, AccessLevel.CurrentRead)) {
           p.result = AccessResult.DENIED_NOT_READABLE;
         } else if (hasFailedVariableAccessLevelLookup(
             nodeAttributes, nodeAttributes.userAccessLevelStatus())) {
           p.result = failedLookupAccessResult(nodeAttributes.userAccessLevelStatus());
         } else if (userAccessLevel != null
-            && !AccessLevel.fromValue(userAccessLevel).contains(AccessLevel.CurrentRead)) {
+            && !AccessLevel.isSet(userAccessLevel, AccessLevel.CurrentRead)) {
           p.result = AccessResult.DENIED_USER_ACCESS;
         }
       } else if (AttributeId.RolePermissions.uid().equals(attributeId)) {
@@ -371,14 +371,13 @@ public class DefaultAccessController implements AccessController {
 
       if (hasFailedVariableAccessLevelLookup(attributes, attributes.accessLevelStatus())) {
         return failedLookupAccessResult(attributes.accessLevelStatus());
-      } else if (accessLevel != null
-          && !AccessLevel.fromValue(accessLevel).contains(AccessLevel.HistoryRead)) {
+      } else if (accessLevel != null && !AccessLevel.isSet(accessLevel, AccessLevel.HistoryRead)) {
         return AccessResult.DENIED_HISTORY_NOT_READABLE;
       } else if (hasFailedVariableAccessLevelLookup(
           attributes, attributes.userAccessLevelStatus())) {
         return failedLookupAccessResult(attributes.userAccessLevelStatus());
       } else if (userAccessLevel != null
-          && !AccessLevel.fromValue(userAccessLevel).contains(AccessLevel.HistoryRead)) {
+          && !AccessLevel.isSet(userAccessLevel, AccessLevel.HistoryRead)) {
         return AccessResult.DENIED_USER_ACCESS;
       }
     } else if (nodeClass == NodeClass.Object || nodeClass == NodeClass.View) {
@@ -450,13 +449,13 @@ public class DefaultAccessController implements AccessController {
             nodeAttributes, nodeAttributes.accessLevelStatus())) {
           p.result = failedLookupAccessResult(nodeAttributes.accessLevelStatus());
         } else if (accessLevel != null
-            && !AccessLevel.fromValue(accessLevel).contains(AccessLevel.CurrentWrite)) {
+            && !AccessLevel.isSet(accessLevel, AccessLevel.CurrentWrite)) {
           p.result = AccessResult.DENIED_NOT_WRITABLE;
         } else if (hasFailedVariableAccessLevelLookup(
             nodeAttributes, nodeAttributes.userAccessLevelStatus())) {
           p.result = failedLookupAccessResult(nodeAttributes.userAccessLevelStatus());
         } else if (userAccessLevel != null
-            && !AccessLevel.fromValue(userAccessLevel).contains(AccessLevel.CurrentWrite)) {
+            && !AccessLevel.isSet(userAccessLevel, AccessLevel.CurrentWrite)) {
           p.result = AccessResult.DENIED_USER_ACCESS;
         }
       } else {
@@ -466,18 +465,14 @@ public class DefaultAccessController implements AccessController {
         } else {
           UInteger userWriteMask = nodeAttributes.userWriteMask();
           if (userWriteMask != null) {
-            Set<WriteMask> userWriteMasks = WriteMask.fromMask(userWriteMask);
-
             // The value of the UserWriteMask attribute implicitly accounts for whether Roles and
             // Permission are configured and if the current Session is assigned a role that includes
             // the WriteAttribute PermissionType bit.
+            AttributeId aid = AttributeId.fromOrNull(attributeId);
             boolean hasAccess =
-                AttributeId.from(attributeId)
-                    .map(
-                        id ->
-                            id != AttributeId.UserRolePermissions
-                                && userWriteMasks.contains(WriteMask.forAttribute(id)))
-                    .orElse(false);
+                aid != null
+                    && aid != AttributeId.UserRolePermissions
+                    && WriteMask.isSet(userWriteMask, WriteMask.forAttribute(aid));
 
             if (!hasAccess) {
               p.result = AccessResult.DENIED_USER_ACCESS;
@@ -692,14 +687,13 @@ public class DefaultAccessController implements AccessController {
 
       if (hasFailedVariableAccessLevelLookup(attributes, attributes.accessLevelStatus())) {
         return failedLookupAccessResult(attributes.accessLevelStatus());
-      } else if (accessLevel != null
-          && !AccessLevel.fromValue(accessLevel).contains(AccessLevel.HistoryWrite)) {
+      } else if (accessLevel != null && !AccessLevel.isSet(accessLevel, AccessLevel.HistoryWrite)) {
         return AccessResult.DENIED_NOT_WRITABLE;
       } else if (hasFailedVariableAccessLevelLookup(
           attributes, attributes.userAccessLevelStatus())) {
         return failedLookupAccessResult(attributes.userAccessLevelStatus());
       } else if (userAccessLevel != null
-          && !AccessLevel.fromValue(userAccessLevel).contains(AccessLevel.HistoryWrite)) {
+          && !AccessLevel.isSet(userAccessLevel, AccessLevel.HistoryWrite)) {
         return AccessResult.DENIED_USER_ACCESS;
       }
     } else if (nodeClass == NodeClass.Object || nodeClass == NodeClass.View) {
@@ -1220,7 +1214,7 @@ public class DefaultAccessController implements AccessController {
 
   private static boolean isRolePermissionsWritable(AccessControlAttributes attributes) {
     UInteger writeMask = attributes.writeMask();
-    return writeMask != null && WriteMask.fromMask(writeMask).contains(WriteMask.RolePermissions);
+    return writeMask != null && WriteMask.isSet(writeMask, WriteMask.RolePermissions);
   }
 
   private static boolean hasFailedOptionalLookup(
