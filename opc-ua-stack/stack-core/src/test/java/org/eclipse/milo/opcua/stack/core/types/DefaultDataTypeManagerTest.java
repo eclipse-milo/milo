@@ -321,4 +321,9 @@ class DefaultDataTypeManagerTest {
     assertNull(manager.getXmlEncodingId(TYPE));
     assertNull(manager.getJsonEncodingId(TYPE));
   }
+
+  @Test
+  void getCodecNullReturnsNull() {
+    assertNull(manager.getCodec(null));
+  }
 }

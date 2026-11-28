@@ -195,11 +195,12 @@ public final class UShort extends UNumber implements Comparable<UShort> {
 
   @Override
   public int hashCode() {
-    return Integer.valueOf(value).hashCode();
+    return Integer.hashCode(value);
   }
 
   @Override
   public boolean equals(Object obj) {
+    if (this == obj) return true;
     if (obj instanceof UShort that) {
       return value == that.value;
     }

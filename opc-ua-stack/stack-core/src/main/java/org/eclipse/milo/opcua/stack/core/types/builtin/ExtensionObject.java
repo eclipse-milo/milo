@@ -31,6 +31,9 @@ public abstract sealed class ExtensionObject
 
   private static final ThreadLocal<Integer> DECODE_DEPTH = ThreadLocal.withInitial(() -> 0);
 
+  private static final ExtensionObject.Binary NULL_BINARY =
+      new ExtensionObject.Binary(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
+
   private final Lazy<UaStructuredType> decoded = new Lazy<>();
 
   /**
@@ -118,28 +121,37 @@ public abstract sealed class ExtensionObject
   public final UaStructuredType decode(EncodingContext context, DataTypeEncoding encoding)
       throws UaSerializationException {
 
-    return decoded.get(
-        () -> {
-          int depth = DECODE_DEPTH.get();
-          int maxDepth = context.getEncodingLimits().getMaxRecursionDepth();
+    // Never cache decoded values on the shared NULL_BINARY singleton so callers using custom
+    // encodings cannot poison or contend on shared state across contexts.
+    if (this == NULL_BINARY) {
+      return decodeUncached(context, encoding);
+    }
 
-          if (depth > maxDepth) {
-            throw new UaSerializationException(
-                StatusCodes.Bad_EncodingLimitsExceeded,
-                "max ExtensionObject decode depth exceeded: " + maxDepth);
-          }
+    return decoded.get(() -> decodeUncached(context, encoding));
+  }
 
-          DECODE_DEPTH.set(depth + 1);
-          try {
-            return encoding.decode(context, this);
-          } finally {
-            if (depth == 0) {
-              DECODE_DEPTH.remove();
-            } else {
-              DECODE_DEPTH.set(depth);
-            }
-          }
-        });
+  private UaStructuredType decodeUncached(EncodingContext context, DataTypeEncoding encoding)
+      throws UaSerializationException {
+
+    int depth = DECODE_DEPTH.get();
+    int maxDepth = context.getEncodingLimits().getMaxRecursionDepth();
+
+    if (depth > maxDepth) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded,
+          "max ExtensionObject decode depth exceeded: " + maxDepth);
+    }
+
+    DECODE_DEPTH.set(depth + 1);
+    try {
+      return encoding.decode(context, this);
+    } finally {
+      if (depth == 0) {
+        DECODE_DEPTH.remove();
+      } else {
+        DECODE_DEPTH.set(depth);
+      }
+    }
   }
 
   /**
@@ -178,6 +190,9 @@ public abstract sealed class ExtensionObject
    * @return a new ExtensionObject with the specified body and encoding id.
    */
   public static ExtensionObject of(ByteString body, NodeId encodingId) {
+    if (body.isNull() && encodingId.isNull()) {
+      return NULL_BINARY;
+    }
     return new ExtensionObject.Binary(body, encodingId);
   }
 

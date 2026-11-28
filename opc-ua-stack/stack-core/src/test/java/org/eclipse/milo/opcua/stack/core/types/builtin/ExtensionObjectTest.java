@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 import org.eclipse.milo.opcua.stack.core.types.structured.ThreeDVector;
@@ -45,6 +46,55 @@ class ExtensionObjectTest {
     LOGGER.debug("{}", extensionObject);
     assertEquals(jsonString, extensionObject.getBody());
     assertInstanceOf(ExtensionObject.Json.class, extensionObject);
+  }
+
+  @Test
+  void nullBinarySingletonDoesNotCacheDecodedValuesAcrossCustomEncodings() {
+    ExtensionObject first = ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
+    ExtensionObject second = ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
+    assertSame(first, second);
+
+    ThreeDVector firstResult = new ThreeDVector(1.0, 2.0, 3.0);
+    Range secondResult = new Range(0.0, 10.0);
+
+    DataTypeEncoding firstEncoding =
+        new DataTypeEncoding() {
+          @Override
+          public org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName getEncodingName() {
+            return DataTypeEncoding.BINARY_ENCODING_NAME;
+          }
+
+          @Override
+          public ExtensionObject encode(EncodingContext context, UaStructuredType struct) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public UaStructuredType decode(EncodingContext context, ExtensionObject encoded) {
+            return firstResult;
+          }
+        };
+
+    DataTypeEncoding secondEncoding =
+        new DataTypeEncoding() {
+          @Override
+          public org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName getEncodingName() {
+            return DataTypeEncoding.BINARY_ENCODING_NAME;
+          }
+
+          @Override
+          public ExtensionObject encode(EncodingContext context, UaStructuredType struct) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public UaStructuredType decode(EncodingContext context, ExtensionObject encoded) {
+            return secondResult;
+          }
+        };
+
+    assertSame(firstResult, first.decode(DefaultEncodingContext.INSTANCE, firstEncoding));
+    assertSame(secondResult, second.decode(DefaultEncodingContext.INSTANCE, secondEncoding));
   }
 
   @Nested
