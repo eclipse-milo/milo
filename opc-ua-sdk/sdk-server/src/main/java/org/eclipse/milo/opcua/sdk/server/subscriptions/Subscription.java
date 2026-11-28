@@ -70,7 +70,10 @@ public class Subscription {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(Subscription.class);
 
+  private static final DiagnosticInfo[] EMPTY_DIAGNOSTIC_INFOS = new DiagnosticInfo[0];
+
   private volatile Iterator<BaseMonitoredItem<?>> lastIterator = Collections.emptyIterator();
+  private int lastReadyItemCount = 16;
 
   private final AtomicLong itemIds = new AtomicLong(1L);
   private final Map<UInteger, BaseMonitoredItem<?>> itemsById = new ConcurrentHashMap<>();
@@ -87,6 +90,8 @@ public class Subscription {
   private final TimerHandler timerHandler = new TimerHandler();
 
   private volatile ScheduledFuture<?> publishingTimer;
+  private boolean hasNextPublishTarget = false;
+  private long nextPublishTargetNanos = 0L;
 
   private volatile boolean messageSent = false;
   private volatile boolean moreNotifications = false;
@@ -145,6 +150,7 @@ public class Subscription {
 
   public synchronized void modifySubscription(ModifySubscriptionRequest request) {
     setPublishingInterval(request.getRequestedPublishingInterval());
+    hasNextPublishTarget = false;
     setMaxKeepAliveCount(request.getRequestedMaxKeepAliveCount().longValue());
     setLifetimeCount(request.getRequestedLifetimeCount().longValue());
     setMaxNotificationsPerPublish(request.getMaxNotificationsPerPublish().longValue());
@@ -169,6 +175,7 @@ public class Subscription {
     ScheduledFuture<?> sf = publishingTimer;
     if (sf != null) sf.cancel(false);
     publishingTimer = null;
+    hasNextPublishTarget = false;
 
     LOGGER.debug("[id={}] subscription deleted.", subscriptionId);
 
@@ -424,17 +431,46 @@ public class Subscription {
   }
 
   private void returnNotifications(PendingPublish pending) {
-    LinkedHashSet<BaseMonitoredItem<?>> items = new LinkedHashSet<>();
+    int estimatedReady = Math.min(itemsById.size(), Math.max(16, lastReadyItemCount));
+
+    if (!lastIterator.hasNext()) {
+      var readyItems = new ArrayList<BaseMonitoredItem<?>>(estimatedReady);
+
+      for (BaseMonitoredItem<?> item : itemsById.values()) {
+        if (item.hasNotifications() || item.isTriggered()) {
+          readyItems.add(item);
+        }
+      }
+
+      int readyCount = readyItems.size();
+      lastReadyItemCount = readyCount;
+
+      PeekingIterator<BaseMonitoredItem<?>> iterator =
+          Iterators.peekingIterator(readyItems.iterator());
+
+      gatherAndSend(iterator, pending, readyCount);
+
+      lastIterator = iterator.hasNext() ? iterator : Collections.emptyIterator();
+      return;
+    }
+
+    int capacity = Math.max(16, (int) (estimatedReady / 0.75f) + 1);
+    LinkedHashSet<BaseMonitoredItem<?>> items = new LinkedHashSet<>(capacity);
 
     lastIterator.forEachRemaining(items::add);
 
-    itemsById.values().stream()
-        .filter(item -> item.hasNotifications() || item.isTriggered())
-        .forEach(items::add);
+    for (BaseMonitoredItem<?> item : itemsById.values()) {
+      if (item.hasNotifications() || item.isTriggered()) {
+        items.add(item);
+      }
+    }
+
+    int readyCount = items.size();
+    lastReadyItemCount = readyCount;
 
     PeekingIterator<BaseMonitoredItem<?>> iterator = Iterators.peekingIterator(items.iterator());
 
-    gatherAndSend(iterator, pending);
+    gatherAndSend(iterator, pending, readyCount);
 
     lastIterator = iterator.hasNext() ? iterator : Collections.emptyIterator();
   }
@@ -446,8 +482,10 @@ public class Subscription {
    * @param pending a {@link PendingPublish}.
    */
   private void gatherAndSend(
-      PeekingIterator<BaseMonitoredItem<?>> iterator, PendingPublish pending) {
-    var notifications = new ArrayList<UaStructuredType>();
+      PeekingIterator<BaseMonitoredItem<?>> iterator, PendingPublish pending, int expectedItems) {
+    var notifications =
+        new ArrayList<UaStructuredType>(
+            Math.min(maxNotificationsPerPublish, Math.max(16, expectedItems)));
 
     while (notifications.size() < maxNotificationsPerPublish && iterator.hasNext()) {
       BaseMonitoredItem<?> item = iterator.peek();
@@ -472,7 +510,7 @@ public class Subscription {
       PendingPublish next = publishQueue().poll();
 
       if (next != null) {
-        gatherAndSend(iterator, next);
+        gatherAndSend(iterator, next, expectedItems);
       } else {
         publishQueue().addSubscription(this);
       }
@@ -487,46 +525,61 @@ public class Subscription {
   }
 
   private void sendNotifications(PendingPublish pending, List<UaStructuredType> notifications) {
-    var dataNotifications = new ArrayList<MonitoredItemNotification>();
-    var eventNotifications = new ArrayList<EventFieldList>();
+    int total = notifications.size();
+    int dataCount = 0;
+    int eventCount = 0;
 
-    notifications.forEach(
-        notification -> {
-          if (notification instanceof MonitoredItemNotification) {
-            dataNotifications.add((MonitoredItemNotification) notification);
-          } else if (notification instanceof EventFieldList) {
-            eventNotifications.add((EventFieldList) notification);
-          }
-        });
+    for (int i = 0; i < total; i++) {
+      UaStructuredType notification = notifications.get(i);
+      if (notification instanceof MonitoredItemNotification) {
+        dataCount++;
+      } else if (notification instanceof EventFieldList) {
+        eventCount++;
+      }
+    }
 
-    var notificationData = new ArrayList<ExtensionObject>();
+    MonitoredItemNotification[] dataNotifications =
+        dataCount > 0 ? new MonitoredItemNotification[dataCount] : null;
+    EventFieldList[] eventNotifications = eventCount > 0 ? new EventFieldList[eventCount] : null;
 
-    if (!dataNotifications.isEmpty()) {
+    int di = 0;
+    int ei = 0;
+    for (int i = 0; i < total; i++) {
+      UaStructuredType notification = notifications.get(i);
+      if (notification instanceof MonitoredItemNotification dataNotification) {
+        dataNotifications[di++] = dataNotification;
+      } else if (notification instanceof EventFieldList eventNotification) {
+        eventNotifications[ei++] = eventNotification;
+      }
+    }
+
+    int extensionCount = (dataCount > 0 ? 1 : 0) + (eventCount > 0 ? 1 : 0);
+    ExtensionObject[] notificationData = new ExtensionObject[extensionCount];
+    int ni = 0;
+
+    if (dataNotifications != null) {
       DataChangeNotification dataChange =
-          new DataChangeNotification(
-              dataNotifications.toArray(new MonitoredItemNotification[0]), new DiagnosticInfo[0]);
+          new DataChangeNotification(dataNotifications, EMPTY_DIAGNOSTIC_INFOS);
 
-      notificationData.add(ExtensionObject.encode(encodingContext, dataChange));
+      notificationData[ni++] = ExtensionObject.encode(encodingContext, dataChange);
 
-      subscriptionDiagnostics.getDataChangeNotificationsCount().add(dataNotifications.size());
+      subscriptionDiagnostics.getDataChangeNotificationsCount().add(dataCount);
     }
 
-    if (!eventNotifications.isEmpty()) {
-      EventNotificationList eventChange =
-          new EventNotificationList(eventNotifications.toArray(new EventFieldList[0]));
+    if (eventNotifications != null) {
+      EventNotificationList eventChange = new EventNotificationList(eventNotifications);
 
-      notificationData.add(ExtensionObject.encode(encodingContext, eventChange));
+      notificationData[ni] = ExtensionObject.encode(encodingContext, eventChange);
 
-      subscriptionDiagnostics.getEventNotificationsCount().add(eventNotifications.size());
+      subscriptionDiagnostics.getEventNotificationsCount().add(eventCount);
     }
 
-    subscriptionDiagnostics.getNotificationsCount().add(notificationData.size());
+    subscriptionDiagnostics.getNotificationsCount().add(extensionCount);
 
     UInteger sequenceNumber = uint(nextSequenceNumber());
 
     NotificationMessage notificationMessage =
-        new NotificationMessage(
-            sequenceNumber, DateTime.now(), notificationData.toArray(new ExtensionObject[0]));
+        new NotificationMessage(sequenceNumber, DateTime.now(), notificationData);
 
     availableMessages.put(notificationMessage.getSequenceNumber(), notificationMessage);
 
@@ -551,23 +604,29 @@ public class Subscription {
             moreNotifications,
             notificationMessage,
             acknowledgeResults,
-            new DiagnosticInfo[0]);
+            EMPTY_DIAGNOSTIC_INFOS);
 
     pending.responseFuture.complete(response);
 
-    LOGGER.debug(
-        "[id={}] returning {} DataChangeNotification(s) and "
-            + "{} EventNotificationList(s) sequenceNumber={} moreNotifications={}.",
-        subscriptionId,
-        dataNotifications.size(),
-        eventNotifications.size(),
-        sequenceNumber,
-        moreNotifications);
+    if (LOGGER.isDebugEnabled()) {
+      LOGGER.debug(
+          "[id={}] returning {} DataChangeNotification(s) and "
+              + "{} EventNotificationList(s) sequenceNumber={} moreNotifications={}.",
+          subscriptionId,
+          dataCount,
+          eventCount,
+          sequenceNumber,
+          moreNotifications);
+    }
   }
 
   private boolean notificationsAvailable() {
-    return itemsById.values().stream()
-        .anyMatch(item -> item.hasNotifications() || item.isTriggered());
+    for (BaseMonitoredItem<?> item : itemsById.values()) {
+      if (item.hasNotifications() || item.isTriggered()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private void setState(State state) {
@@ -747,21 +806,64 @@ public class Subscription {
       throw new RuntimeException("unhandled subscription state: " + state);
     }
 
-    long elapsedNanos = System.nanoTime() - startNanos;
+    long nowNanos = System.nanoTime();
 
     long intervalNanos =
         TimeUnit.NANOSECONDS.convert(
             DoubleMath.roundToLong(publishingInterval, RoundingMode.UP), TimeUnit.MILLISECONDS);
 
-    long adjustedIntervalNanos = Math.max(0, intervalNanos - elapsedNanos);
+    nextPublishTargetNanos =
+        nextPublishTargetNanos(
+            hasNextPublishTarget, nextPublishTargetNanos, intervalNanos, startNanos, nowNanos);
+    hasNextPublishTarget = true;
+
+    long adjustedIntervalNanos = Math.max(0L, nextPublishTargetNanos - nowNanos);
 
     startPublishingTimer(adjustedIntervalNanos);
+  }
+
+  /**
+   * Compute the next monotonic publishing timer target timestamp in nanoseconds.
+   *
+   * <p>All comparisons use signed subtraction so {@link System#nanoTime()} wraparound across {@link
+   * Long#MAX_VALUE} is handled cleanly. When a timer tick wakes up near its target, the next target
+   * advances by {@code intervalNanos} from the previous target so wakeup jitter does not accumulate
+   * as downward drift. When no target is set, the tick fired well ahead of schedule, or a stall
+   * delayed the tick start by at least one full interval, the schedule re-anchors to {@code
+   * startNanos + intervalNanos}. If the computed target is still at or behind {@code nowNanos}, it
+   * advances to {@code nowNanos + intervalNanos} so a stall never triggers back-to-back zero-delay
+   * ticks that prematurely decrement {@code keepAliveCounter} or {@code lifetimeCounter}.
+   */
+  static long nextPublishTargetNanos(
+      boolean hasTarget,
+      long previousTargetNanos,
+      long intervalNanos,
+      long startNanos,
+      long nowNanos) {
+
+    long nextTarget;
+    if (!hasTarget
+        || (previousTargetNanos - startNanos) > (intervalNanos >>> 1)
+        || (startNanos - previousTargetNanos) >= intervalNanos) {
+      nextTarget = startNanos + intervalNanos;
+    } else {
+      nextTarget = previousTargetNanos + intervalNanos;
+    }
+
+    if ((nextTarget - nowNanos) <= 0L) {
+      nextTarget = nowNanos + intervalNanos;
+    }
+
+    return nextTarget;
   }
 
   synchronized void startPublishingTimer() {
     long intervalNanos =
         TimeUnit.NANOSECONDS.convert(
             DoubleMath.roundToLong(publishingInterval, RoundingMode.UP), TimeUnit.MILLISECONDS);
+
+    nextPublishTargetNanos = System.nanoTime() + intervalNanos;
+    hasNextPublishTarget = true;
 
     startPublishingTimer(intervalNanos);
   }

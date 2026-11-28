@@ -179,6 +179,28 @@ class RingBufferTest {
       assertEquals(50, buffer.size());
       assertEquals(10, buffer.remove());
     }
+
+    @Test
+    void maxSizeOneReplacesSingleSlotAndMaintainsSize() {
+      var buffer = new RingBuffer<Integer>(1);
+
+      assertTrue(buffer.isEmpty());
+      assertEquals(0, buffer.size());
+
+      buffer.add(10);
+      assertEquals(1, buffer.size());
+      assertEquals(10, buffer.get(0));
+
+      buffer.add(20);
+      assertEquals(1, buffer.size());
+      assertEquals(20, buffer.remove());
+      assertTrue(buffer.isEmpty());
+
+      buffer.add(30);
+      assertEquals(1, buffer.size());
+      assertEquals(30, buffer.remove());
+      assertTrue(buffer.isEmpty());
+    }
   }
 
   private static List<Integer> drain(RingBuffer<Integer> buffer) {

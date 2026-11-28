@@ -728,10 +728,80 @@ class SamplingGroupTest {
   }
 
   @Test
-  void theNextDelayKeepsAFixedRateUntilACycleIsOverdue() {
-    assertEquals(75, SamplingGroup.nextDelayMillis(100, 25));
-    assertEquals(1, SamplingGroup.nextDelayMillis(100, 100));
-    assertEquals(1, SamplingGroup.nextDelayMillis(100, 125));
+  void monotonicCycleTargetReAnchorsWhenUnsetOrFiredEarly() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+    long start = 1_000_000_000L;
+    long now = start + TimeUnit.MILLISECONDS.toNanos(2);
+
+    // No prior target anchors at start + interval.
+    long initial = SamplingGroup.nextCycleTargetNanos(false, 0L, interval, start, now, minDelay);
+    assertEquals(start + interval, initial);
+
+    // Firing more than half an interval early (e.g. deterministic test scheduler) re-anchors.
+    long farFutureTarget = start + TimeUnit.MILLISECONDS.toNanos(8);
+    long early =
+        SamplingGroup.nextCycleTargetNanos(true, farFutureTarget, interval, start, now, minDelay);
+    assertEquals(start + interval, early);
+  }
+
+  @Test
+  void monotonicCycleTargetAbsorbsWakeupJitterWithoutDrift() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+    long target = 1_000_000_000L;
+
+    // Repeated 0.4 ms late wakeups and 2 ms turns stay locked to the original 10 ms grid.
+    for (int i = 0; i < 100; i++) {
+      long start = target + 400_000L;
+      long now = start + TimeUnit.MILLISECONDS.toNanos(2);
+      long nextTarget =
+          SamplingGroup.nextCycleTargetNanos(true, target, interval, start, now, minDelay);
+      assertEquals(target + interval, nextTarget);
+      assertEquals(TimeUnit.MILLISECONDS.toNanos(7) + 600_000L, nextTarget - now);
+      target = nextTarget;
+    }
+  }
+
+  @Test
+  void monotonicCycleTargetRecoversFromStallWithoutBackToBackSample() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+    long prevTarget = 1_000_000_000L;
+
+    // A 50 ms stall before the cycle starts re-anchors to start + interval instead of scheduling a
+    // 1 ms back-to-back catch-up sample.
+    long start = prevTarget + TimeUnit.MILLISECONDS.toNanos(50);
+    long now = start + TimeUnit.MILLISECONDS.toNanos(1);
+    long nextTarget =
+        SamplingGroup.nextCycleTargetNanos(true, prevTarget, interval, start, now, minDelay);
+
+    assertEquals(start + interval, nextTarget);
+    assertEquals(TimeUnit.MILLISECONDS.toNanos(9), nextTarget - now);
+  }
+
+  @Test
+  void monotonicCycleTargetClampsSlowTurnAndHandlesNanoTimeWraparound() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+
+    // A turn whose body exceeds the interval waits minDelay rather than negative delay.
+    long start = 1_000_200_000L;
+    long now = start + TimeUnit.MILLISECONDS.toNanos(12);
+    long clamped =
+        SamplingGroup.nextCycleTargetNanos(true, 1_000_000_000L, interval, start, now, minDelay);
+    assertEquals(now + minDelay, clamped);
+
+    // Wraparound across Long.MAX_VALUE -> Long.MIN_VALUE preserves exact monotonic spacing.
+    long wrapPrevTarget = Long.MAX_VALUE - TimeUnit.MILLISECONDS.toNanos(4);
+    long wrapStart = wrapPrevTarget + 300_000L;
+    long wrapNow = wrapStart + TimeUnit.MILLISECONDS.toNanos(2);
+    long wrapNext =
+        SamplingGroup.nextCycleTargetNanos(
+            true, wrapPrevTarget, interval, wrapStart, wrapNow, minDelay);
+
+    assertEquals(wrapPrevTarget + interval, wrapNext);
+    assertEquals(TimeUnit.MILLISECONDS.toNanos(7) + 700_000L, wrapNext - wrapNow);
   }
 
   /**
@@ -764,6 +834,46 @@ class SamplingGroupTest {
     DataValue nonValueDelivered = SamplingTestItems.drain(nonValue).get(0);
     assertNull(nonValueDelivered.sourceTime(), "a non-Value attribute has no source timestamp");
     assertNotNull(nonValueDelivered.serverTime(), "Both were asked for");
+  }
+
+  @Test
+  void deliverWithBatchServerTimeSharesTimestampAndRespectsTimestampsToReturn() throws Exception {
+    MonitoredDataItem both = SamplingTestItems.item(server, session, "both");
+    MonitoredDataItem sourceOnly = SamplingTestItems.item(server, session, "src");
+    sourceOnly.modify(
+        TimestampsToReturn.Source,
+        uint(2),
+        100.0,
+        MonitoredDataItem.DEFAULT_FILTER,
+        uint(10),
+        true);
+
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime batchTime = new DateTime(2_000L);
+    var read = new DataValue(new Variant(7), StatusCode.GOOD, sourceTime, new DateTime(1_500L));
+
+    SamplingGroup.deliver(both, read, batchTime);
+    SamplingGroup.deliver(sourceOnly, read, batchTime);
+
+    DataValue bothDelivered = SamplingTestItems.drain(both).get(0);
+    assertEquals(sourceTime, bothDelivered.sourceTime());
+    assertEquals(batchTime, bothDelivered.serverTime());
+
+    DataValue srcDelivered = SamplingTestItems.drain(sourceOnly).get(0);
+    assertEquals(sourceTime, srcDelivered.sourceTime());
+    assertNull(srcDelivered.serverTime());
+  }
+
+  @Test
+  void addItemsDeduplicatesDuplicatesInInputAndReusesSteadyStateSnapshot() {
+    group.addItems(List.of(a, b, a));
+    group.startup();
+
+    runCycle();
+    runCycle();
+
+    assertEquals(List.of(List.of(a, b)), group.added);
+    assertEquals(List.of(List.of(a, b), List.of(a, b)), group.samples);
   }
 
   private void runCycle() {

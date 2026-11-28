@@ -11,7 +11,6 @@
 package org.eclipse.milo.opcua.sdk.server.items;
 
 import static java.util.Objects.requireNonNullElse;
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 
 import java.nio.ByteBuffer;
@@ -329,7 +328,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
 
   @Override
   protected EventFieldList wrapQueueValue(Variant[] value) {
-    return new EventFieldList(uint(getClientHandle()), value);
+    return new EventFieldList(getClientHandleUInt(), value);
   }
 
   @Override
