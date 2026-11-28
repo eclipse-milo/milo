@@ -127,9 +127,14 @@ public record Variant(@Nullable Object value) {
       return false;
     } else {
       Class<?> thisClass = thisValue.getClass();
+
+      if (!thisClass.isArray()) {
+        return thisValue.equals(thatValue);
+      }
+
       Class<?> thatClass = thatValue.getClass();
 
-      if (thisClass.isArray() && thatClass.isArray()) {
+      if (thatClass.isArray()) {
         boolean thisIsPrimitive = thisClass.getComponentType().isPrimitive();
         boolean thatIsPrimitive = thatClass.getComponentType().isPrimitive();
 
@@ -142,7 +147,7 @@ public record Variant(@Nullable Object value) {
           return Objects.deepEquals(thisValue, thatValue);
         }
       } else {
-        return Objects.equals(thisValue, thatValue);
+        return false;
       }
     }
   }

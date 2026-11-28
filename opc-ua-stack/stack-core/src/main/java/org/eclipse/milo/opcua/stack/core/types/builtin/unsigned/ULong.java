@@ -150,11 +150,12 @@ public final class ULong extends UNumber implements Comparable<ULong> {
 
   @Override
   public int hashCode() {
-    return Long.valueOf(value).hashCode();
+    return Long.hashCode(value);
   }
 
   @Override
   public boolean equals(Object obj) {
+    if (this == obj) return true;
     if (obj instanceof ULong that) {
       return value == that.value;
     }

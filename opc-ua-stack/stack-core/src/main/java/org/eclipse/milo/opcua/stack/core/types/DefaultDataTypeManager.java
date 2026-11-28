@@ -25,11 +25,15 @@ import org.jspecify.annotations.Nullable;
 public class DefaultDataTypeManager implements DataTypeManager {
 
   // All registration maps and handle state are guarded by this manager's monitor.
+  // codecLookup is an effectively immutable snapshot mirroring the effective getCodec(id)
+  // resolution (encodings take precedence over types), swapped atomically on each mutation so
+  // concurrent getCodec(id) reads are lock-free and never observe half-applied registrations.
   private final Map<NodeId, Registration> types = new HashMap<>();
   private final Map<NodeId, Registration> encodings = new HashMap<>();
   private final Map<NodeId, Registration> binaryEncodings = new HashMap<>();
   private final Map<NodeId, Registration> xmlEncodings = new HashMap<>();
   private final Map<NodeId, Registration> jsonEncodings = new HashMap<>();
+  private volatile Map<NodeId, DataTypeCodec> codecLookup = Map.of();
   private final Map<String, DataTypeDictionary> dataTypeDictionaries = new ConcurrentHashMap<>();
 
   @Override
@@ -106,6 +110,19 @@ public class DefaultDataTypeManager implements DataTypeManager {
     putEncoding(registration, registration.binaryId, binaryEncodings);
     putEncoding(registration, registration.xmlId, xmlEncodings);
     putEncoding(registration, registration.jsonId, jsonEncodings);
+
+    var updated = new HashMap<>(codecLookup);
+    refreshCodecLookup(updated, registration.typeId);
+    if (registration.binaryId != null) {
+      updated.put(registration.binaryId, registration.codec);
+    }
+    if (registration.xmlId != null) {
+      updated.put(registration.xmlId, registration.codec);
+    }
+    if (registration.jsonId != null) {
+      updated.put(registration.jsonId, registration.codec);
+    }
+    codecLookup = updated;
   }
 
   private void putEncoding(
@@ -116,10 +133,24 @@ public class DefaultDataTypeManager implements DataTypeManager {
     }
   }
 
+  private void refreshCodecLookup(Map<NodeId, DataTypeCodec> target, NodeId id) {
+    Registration registration = encodings.get(id);
+    if (registration == null) {
+      registration = types.get(id);
+    }
+    if (registration != null) {
+      target.put(id, registration.codec);
+    } else {
+      target.remove(id);
+    }
+  }
+
   @Override
-  public synchronized @Nullable DataTypeCodec getCodec(NodeId id) {
-    Registration registration = encodings.getOrDefault(id, types.get(id));
-    return registration == null ? null : registration.codec;
+  public @Nullable DataTypeCodec getCodec(NodeId id) {
+    if (id == null) {
+      return null;
+    }
+    return codecLookup.get(id);
   }
 
   @Override
@@ -192,6 +223,13 @@ public class DefaultDataTypeManager implements DataTypeManager {
           for (NodeId id : registration.encodingIds()) {
             encodings.remove(id, registration);
           }
+
+          var updated = new HashMap<>(codecLookup);
+          refreshCodecLookup(updated, registration.typeId);
+          for (NodeId id : registration.encodingIds()) {
+            refreshCodecLookup(updated, id);
+          }
+          codecLookup = updated;
         }
       }
     }

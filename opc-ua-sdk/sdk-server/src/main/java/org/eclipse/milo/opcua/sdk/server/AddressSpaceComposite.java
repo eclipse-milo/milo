@@ -65,6 +65,8 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
   private final CopyOnWriteArrayList<AddressSpaceFragment> addressSpaces =
       new CopyOnWriteArrayList<>();
 
+  private volatile AddressSpaceFragment[] addressSpacesArray = new AddressSpaceFragment[0];
+
   private final CompositeAddressSpaceFilter filter = new CompositeAddressSpaceFilter(addressSpaces);
 
   private final OpcUaServer server;
@@ -88,6 +90,7 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
   public synchronized void register(AddressSpaceFragment addressSpace) {
     if (!addressSpaces.contains(addressSpace)) {
       addressSpaces.add(addressSpace);
+      addressSpacesArray = addressSpaces.toArray(AddressSpaceFragment[]::new);
 
       logger.debug("registered {}", addressSpace);
     } else {
@@ -105,6 +108,7 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
   public synchronized void registerFirst(AddressSpaceFragment addressSpace) {
     if (!addressSpaces.contains(addressSpace)) {
       addressSpaces.add(0, addressSpace);
+      addressSpacesArray = addressSpaces.toArray(AddressSpaceFragment[]::new);
 
       logger.debug("registered {} at index 0", addressSpace);
     } else {
@@ -120,6 +124,7 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
   public synchronized void unregister(AddressSpaceFragment addressSpace) {
     if (addressSpaces.contains(addressSpace)) {
       addressSpaces.remove(addressSpace);
+      addressSpacesArray = addressSpaces.toArray(AddressSpaceFragment[]::new);
 
       logger.debug("unregistered {}", addressSpace);
     } else {
@@ -146,9 +151,27 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
   }
 
   private AddressSpaceFragment getAddressSpace(Predicate<AddressSpaceFragment> filter) {
-    // Called once per operation in every request; a loop avoids building a Stream per lookup.
-    for (AddressSpaceFragment asx : addressSpaces) {
+    // Called once per operation in every request; array iteration avoids iterator/Stream overhead.
+    for (AddressSpaceFragment asx : addressSpacesArray) {
       if (filter.test(asx)) {
+        return asx;
+      }
+    }
+    return new EmptyAddressSpaceFragment(server);
+  }
+
+  private AddressSpaceFragment getReadAddressSpace(ReadValueId readValueId) {
+    for (AddressSpaceFragment asx : addressSpacesArray) {
+      if (asx.getFilter().filterRead(server, readValueId)) {
+        return asx;
+      }
+    }
+    return new EmptyAddressSpaceFragment(server);
+  }
+
+  private AddressSpaceFragment getWriteAddressSpace(WriteValue writeValue) {
+    for (AddressSpaceFragment asx : addressSpacesArray) {
+      if (asx.getFilter().filterWrite(server, writeValue)) {
         return asx;
       }
     }
@@ -282,20 +305,8 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
 
     return groupMapCollate(
         readValueIds,
-        readValueId -> getAddressSpace(asx -> asx.getFilter().filterRead(server, readValueId)),
-        (AddressSpace asx) ->
-            group -> {
-              var ctx =
-                  new ReadContext(
-                      server,
-                      context.getSession().orElse(null),
-                      context.getOperationDiagnostics(),
-                      context.getAuditEntryId(),
-                      context.getTimeoutHint(),
-                      context.getAdditionalHeader());
-
-              return asx.read(ctx, maxAge, timestamps, group);
-            });
+        this::getReadAddressSpace,
+        (AddressSpace asx) -> group -> asx.read(context, maxAge, timestamps, group));
   }
 
   @Override
@@ -303,20 +314,8 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
 
     return groupMapCollate(
         writeValues,
-        writeValue -> getAddressSpace(asx -> asx.getFilter().filterWrite(server, writeValue)),
-        (AddressSpace asx) ->
-            group -> {
-              var ctx =
-                  new WriteContext(
-                      server,
-                      context.getSession().orElse(null),
-                      context.getOperationDiagnostics(),
-                      context.getAuditEntryId(),
-                      context.getTimeoutHint(),
-                      context.getAdditionalHeader());
-
-              return asx.write(ctx, group);
-            });
+        this::getWriteAddressSpace,
+        (AddressSpace asx) -> group -> asx.write(context, group));
   }
 
   // endregion

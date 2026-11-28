@@ -314,13 +314,21 @@ public class UaVariableNode extends UaNode implements VariableNode {
   @Override
   public Object getAttribute(AttributeId attributeId) {
     return switch (attributeId) {
-      case Value ->
-          // The value is being directly from the field/memory.
-          // We "know the value to be accurate" at this point, so apply
-          // a new timestamp to the value.
-          // This ensures that when static values are read they have a
-          // current value for serverTimestamp.
-          value.copy(b -> b.setServerTime(DateTime.now()));
+      case Value -> {
+        // The value is being read directly from the field/memory.
+        // We "know the value to be accurate" at this point, so apply
+        // a new timestamp to the value.
+        // This ensures that when static values are read they have a
+        // current value for serverTimestamp.
+        DataValue v = value;
+        yield new DataValue(
+            v.value(),
+            v.statusCode(),
+            v.sourceTime(),
+            v.sourcePicoseconds(),
+            DateTime.now(),
+            v.serverPicoseconds());
+      }
       case DataType -> dataType;
       case ValueRank -> valueRank;
       case ArrayDimensions -> arrayDimensions;

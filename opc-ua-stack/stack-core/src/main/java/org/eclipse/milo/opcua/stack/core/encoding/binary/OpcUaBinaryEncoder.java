@@ -11,6 +11,8 @@
 package org.eclipse.milo.opcua.stack.core.encoding.binary;
 
 import io.netty.buffer.ByteBuf;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.lang.reflect.Array;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -18,7 +20,6 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.UUID;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -60,16 +61,30 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.IdType;
 import org.eclipse.milo.opcua.stack.core.util.ArrayUtil;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 public class OpcUaBinaryEncoder implements UaEncoder {
 
   private static final Charset CHARSET_UTF8 = StandardCharsets.UTF_8;
   private static final Charset CHARSET_UTF16 = StandardCharsets.UTF_16;
 
+  private static final VarHandle SHORT_LE =
+      MethodHandles.byteArrayViewVarHandle(short[].class, ByteOrder.LITTLE_ENDIAN);
+  private static final VarHandle INT_LE =
+      MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
+  private static final VarHandle LONG_LE =
+      MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+  private static final VarHandle FLOAT_LE =
+      MethodHandles.byteArrayViewVarHandle(float[].class, ByteOrder.LITTLE_ENDIAN);
+  private static final VarHandle DOUBLE_LE =
+      MethodHandles.byteArrayViewVarHandle(double[].class, ByteOrder.LITTLE_ENDIAN);
+
   private ByteBuf buffer;
 
   private int currentByte;
   private int bitCount;
+
+  private byte @Nullable [] arrayBlockBytes;
 
   private final EncodingContext context;
 
@@ -303,31 +318,34 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     } else {
       int mask = 0x00;
 
-      if (value.value().isNotNull()) {
+      Variant variant = value.value();
+      StatusCode statusCode = value.statusCode();
+      DateTime sourceTime = value.sourceTime();
+      DateTime serverTime = value.serverTime();
+      UShort sourcePicoseconds = value.sourcePicoseconds();
+      UShort serverPicoseconds = value.serverPicoseconds();
+
+      if (variant.isNotNull()) {
         mask |= 0x01;
       }
 
-      if (value.getStatusCode().getValue() != 0L) {
+      if (statusCode != null && statusCode.getValue() != 0L) {
         mask |= 0x02;
       }
 
-      if (value.sourceTime() != null && !DateTime.MIN_VALUE.equals(value.sourceTime())) {
-
+      if (sourceTime != null && sourceTime != DateTime.MIN_VALUE && sourceTime.getUtcTime() != 0L) {
         mask |= 0x04;
       }
 
-      if (value.serverTime() != null && !DateTime.MIN_VALUE.equals(value.serverTime())) {
-
+      if (serverTime != null && serverTime != DateTime.MIN_VALUE && serverTime.getUtcTime() != 0L) {
         mask |= 0x08;
       }
 
-      if (value.sourcePicoseconds() != null && value.sourcePicoseconds().intValue() != 0) {
-
+      if (sourcePicoseconds != null && sourcePicoseconds.intValue() != 0) {
         mask |= 0x10;
       }
 
-      if (value.serverPicoseconds() != null && value.serverPicoseconds().intValue() != 0) {
-
+      if (serverPicoseconds != null && serverPicoseconds.intValue() != 0) {
         mask |= 0x20;
       }
 
@@ -335,28 +353,28 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
       // Value
       if ((mask & 0x01) == 0x01) {
-        encodeVariant(value.value());
+        encodeVariant(variant);
       }
 
       // StatusCode
       if ((mask & 0x02) == 0x02) {
-        encodeStatusCode(value.statusCode());
+        encodeStatusCode(statusCode);
       }
 
       // SourceTimestamp and SourcePicoseconds
       if ((mask & 0x04) == 0x04) {
-        encodeDateTime(value.sourceTime());
+        buffer.writeLongLE(sourceTime.getUtcTime());
       }
       if ((mask & 0x10) == 0x10) {
-        encodeUInt16(value.sourcePicoseconds());
+        buffer.writeShortLE(sourcePicoseconds.intValue());
       }
 
       // ServerTimestamp and ServerPicoseconds
       if ((mask & 0x08) == 0x08) {
-        encodeDateTime(value.serverTime());
+        buffer.writeLongLE(serverTime.getUtcTime());
       }
       if ((mask & 0x20) == 0x20) {
-        encodeUInt16(value.serverPicoseconds());
+        buffer.writeShortLE(serverPicoseconds.intValue());
       }
     }
   }
@@ -596,6 +614,42 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
     if (value == null) {
       buffer.writeByte(0);
+    } else if (value instanceof Integer v) {
+      buffer.writeByte(6);
+      buffer.writeIntLE(v);
+    } else if (value instanceof Double v) {
+      buffer.writeByte(11);
+      buffer.writeDoubleLE(v);
+    } else if (value instanceof Boolean v) {
+      buffer.writeByte(1);
+      buffer.writeBoolean(v);
+    } else if (value instanceof Float v) {
+      buffer.writeByte(10);
+      buffer.writeFloatLE(v);
+    } else if (value instanceof String v) {
+      buffer.writeByte(12);
+      encodeString(v);
+    } else if (value instanceof Long v) {
+      buffer.writeByte(8);
+      buffer.writeLongLE(v);
+    } else if (value instanceof UInteger v) {
+      buffer.writeByte(7);
+      buffer.writeIntLE((int) v.longValue());
+    } else if (value instanceof Short v) {
+      buffer.writeByte(4);
+      buffer.writeShortLE(v);
+    } else if (value instanceof UShort v) {
+      buffer.writeByte(5);
+      buffer.writeShortLE(v.intValue());
+    } else if (value instanceof Byte v) {
+      buffer.writeByte(2);
+      buffer.writeByte(v);
+    } else if (value instanceof UByte v) {
+      buffer.writeByte(3);
+      buffer.writeByte(v.intValue());
+    } else if (value instanceof ULong v) {
+      buffer.writeByte(9);
+      buffer.writeLongLE(v.longValue());
     } else {
       boolean structure = false;
       boolean enumeration = false;
@@ -750,41 +804,40 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     }
   }
 
-  /** Bytes converted per block by {@link #writeFixedWidthArray}. */
+  /** Bytes converted per block by fixed-width array encoders. */
   private static final int ARRAY_BLOCK_SIZE = 8192;
 
-  /** Writes elements {@code from} to {@code from + count} of an array into a block. */
-  @FunctionalInterface
-  private interface BlockWriter {
-    void write(ByteBuffer block, int from, int count);
+  /** Arrays up to this byte size write directly to the buffer without allocating a block array. */
+  private static final int SMALL_ARRAY_DIRECT_BYTES = 64;
+
+  /** Minimum byte size before writing directly into a verified backing array or direct buffer. */
+  private static final int DIRECT_NIO_ARRAY_BYTES = 256;
+
+  private byte[] arrayBlockBytes() {
+    byte[] bytes = arrayBlockBytes;
+    if (bytes == null) {
+      bytes = new byte[ARRAY_BLOCK_SIZE];
+      arrayBlockBytes = bytes;
+    }
+    return bytes;
   }
 
   /**
-   * Write {@code length} array elements of {@code width} bytes each.
-   *
-   * <p>The space is reserved once, and the elements are converted a block at a time into a
-   * little-endian heap buffer that is then copied into the buffer, instead of one bounds- and
-   * capacity-checked write per element. Copying a block works for any {@link ByteBuf} type.
-   *
-   * @param length the number of elements to write.
-   * @param width the encoded size of one element, in bytes.
-   * @param writer writes a range of elements into a block, starting at its position 0.
+   * Netty's {@link ByteBuf#nioBuffer(int, int)} may return a copy for custom/wrapped buffers. Only
+   * write directly into the NIO view when the buffer guarantees live backing storage via either a
+   * backing {@code byte[]} ({@link ByteBuf#hasArray()}) or a native memory address ({@link
+   * ByteBuf#hasMemoryAddress()}).
    */
-  private void writeFixedWidthArray(int length, int width, BlockWriter writer) {
-    if (length == 0) return;
+  private static boolean canWriteDirectNio(ByteBuf buffer) {
+    return !buffer.isReadOnly()
+        && buffer.nioBufferCount() == 1
+        && (buffer.hasArray() || buffer.hasMemoryAddress());
+  }
 
-    buffer.ensureWritable(Math.multiplyExact(length, width));
-
-    int perBlock = Math.min(length, Math.max(1, ARRAY_BLOCK_SIZE / width));
-    ByteBuffer block = ByteBuffer.allocate(perBlock * width).order(ByteOrder.LITTLE_ENDIAN);
-
-    // Advance by the elements written, so the index never passes length and cannot overflow.
-    for (int from = 0; from < length; ) {
-      int count = Math.min(perBlock, length - from);
-      block.clear();
-      writer.write(block, from, count);
-      buffer.writeBytes(block.array(), 0, count * width);
-      from += count;
+  private void checkArrayLength(int length) throws UaSerializationException {
+    if (length > context.getEncodingLimits().getMaxMessageSize()) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded, "array length exceeds max message size");
     }
   }
 
@@ -833,159 +886,62 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     switch (typeId) {
       case 1 -> {
         if (array instanceof boolean[] values) {
-          writeFixedWidthArray(
-              length,
-              1,
-              (b, from, n) -> {
-                for (int i = from; i < from + n; i++) b.put(values[i] ? (byte) 1 : (byte) 0);
-              });
+          encodePrimitiveBooleanArrayElements(values, length);
         } else {
-          Boolean[] values = (Boolean[]) array;
-          writeFixedWidthArray(
-              length,
-              1,
-              (b, from, n) -> {
-                for (int i = from; i < from + n; i++) {
-                  b.put(Boolean.TRUE.equals(values[i]) ? (byte) 1 : (byte) 0);
-                }
-              });
+          encodeBooleanArrayElements((Boolean[]) array, length);
         }
       }
       case 2 -> {
         if (array instanceof byte[] values) {
           buffer.writeBytes(values, 0, length);
         } else {
-          Byte[] values = (Byte[]) array;
-          writeFixedWidthArray(
-              length,
-              1,
-              (b, from, n) -> {
-                for (int i = from; i < from + n; i++) b.put(values[i] == null ? 0 : values[i]);
-              });
+          encodeSByteArrayElements((Byte[]) array, length);
         }
       }
-      case 3 -> {
-        UByte[] values = (UByte[]) array;
-        writeFixedWidthArray(
-            length,
-            1,
-            (b, from, n) -> {
-              for (int i = from; i < from + n; i++) {
-                b.put(values[i] == null ? 0 : (byte) values[i].intValue());
-              }
-            });
-      }
+      case 3 -> encodeByteArrayElements((UByte[]) array, length);
       case 4 -> {
         if (array instanceof short[] values) {
-          writeFixedWidthArray(length, 2, (b, from, n) -> b.asShortBuffer().put(values, from, n));
+          encodePrimitiveInt16ArrayElements(values, length);
         } else {
-          Short[] values = (Short[]) array;
-          writeFixedWidthArray(
-              length,
-              2,
-              (b, from, n) -> {
-                for (int i = from; i < from + n; i++) {
-                  b.putShort(values[i] == null ? 0 : values[i]);
-                }
-              });
+          encodeInt16ArrayElements((Short[]) array, length);
         }
       }
-      case 5 -> {
-        UShort[] values = (UShort[]) array;
-        writeFixedWidthArray(
-            length,
-            2,
-            (b, from, n) -> {
-              for (int i = from; i < from + n; i++) {
-                b.putShort(values[i] == null ? 0 : (short) values[i].intValue());
-              }
-            });
-      }
+      case 5 -> encodeUInt16ArrayElements((UShort[]) array, length);
       case 6 -> {
         if (array instanceof int[] values) {
-          writeFixedWidthArray(length, 4, (b, from, n) -> b.asIntBuffer().put(values, from, n));
+          encodePrimitiveInt32ArrayElements(values, length);
         } else {
-          Integer[] values = (Integer[]) array;
-          writeFixedWidthArray(
-              length,
-              4,
-              (b, from, n) -> {
-                for (int i = from; i < from + n; i++) b.putInt(values[i] == null ? 0 : values[i]);
-              });
+          encodeInt32ArrayElements((Integer[]) array, length);
         }
       }
-      case 7 -> {
-        UInteger[] values = (UInteger[]) array;
-        writeFixedWidthArray(
-            length,
-            4,
-            (b, from, n) -> {
-              for (int i = from; i < from + n; i++) {
-                b.putInt(values[i] == null ? 0 : values[i].intValue());
-              }
-            });
-      }
+      case 7 -> encodeUInt32ArrayElements((UInteger[]) array, length);
       case 8 -> {
         if (array instanceof long[] values) {
-          writeFixedWidthArray(length, 8, (b, from, n) -> b.asLongBuffer().put(values, from, n));
+          encodePrimitiveInt64ArrayElements(values, length);
         } else {
-          Long[] values = (Long[]) array;
-          writeFixedWidthArray(
-              length,
-              8,
-              (b, from, n) -> {
-                for (int i = from; i < from + n; i++) b.putLong(values[i] == null ? 0L : values[i]);
-              });
+          encodeInt64ArrayElements((Long[]) array, length);
         }
       }
-      case 9 -> {
-        ULong[] values = (ULong[]) array;
-        writeFixedWidthArray(
-            length,
-            8,
-            (b, from, n) -> {
-              for (int i = from; i < from + n; i++) {
-                b.putLong(values[i] == null ? 0L : values[i].longValue());
-              }
-            });
-      }
+      case 9 -> encodeUInt64ArrayElements((ULong[]) array, length);
       case 10 -> {
         if (array instanceof float[] values) {
-          writeFixedWidthArray(length, 4, (b, from, n) -> b.asFloatBuffer().put(values, from, n));
+          encodePrimitiveFloatArrayElements(values, length);
         } else {
-          Float[] values = (Float[]) array;
-          writeFixedWidthArray(
-              length,
-              4,
-              (b, from, n) -> {
-                for (int i = from; i < from + n; i++)
-                  b.putFloat(values[i] == null ? 0f : values[i]);
-              });
+          encodeFloatArrayElements((Float[]) array, length);
         }
       }
       case 11 -> {
         if (array instanceof double[] values) {
-          writeFixedWidthArray(length, 8, (b, from, n) -> b.asDoubleBuffer().put(values, from, n));
+          encodePrimitiveDoubleArrayElements(values, length);
         } else {
-          Double[] values = (Double[]) array;
-          writeFixedWidthArray(
-              length,
-              8,
-              (b, from, n) -> {
-                for (int i = from; i < from + n; i++) {
-                  b.putDouble(values[i] == null ? 0d : values[i]);
-                }
-              });
+          encodeDoubleArrayElements((Double[]) array, length);
         }
       }
       case 12 -> {
         String[] values = (String[]) array;
         for (int i = 0; i < length; i++) encodeString(values[i]);
       }
-      case 13 -> {
-        DateTime[] values = (DateTime[]) array;
-        for (int i = 0; i < length; i++) encodeDateTime(values[i]);
-      }
+      case 13 -> encodeDateTimeArrayElements((DateTime[]) array, length);
       case 14 -> {
         UUID[] values = (UUID[]) array;
         for (int i = 0; i < length; i++) encodeGuid(values[i]);
@@ -1006,10 +962,7 @@ public class OpcUaBinaryEncoder implements UaEncoder {
         ExpandedNodeId[] values = (ExpandedNodeId[]) array;
         for (int i = 0; i < length; i++) encodeExpandedNodeId(values[i]);
       }
-      case 19 -> {
-        StatusCode[] values = (StatusCode[]) array;
-        for (int i = 0; i < length; i++) encodeStatusCode(values[i]);
-      }
+      case 19 -> encodeStatusCodeArrayElements((StatusCode[]) array, length);
       case 20 -> {
         QualifiedName[] values = (QualifiedName[]) array;
         for (int i = 0; i < length; i++) encodeQualifiedName(values[i]);
@@ -1037,6 +990,580 @@ public class OpcUaBinaryEncoder implements UaEncoder {
       default ->
           throw new UaSerializationException(
               StatusCodes.Bad_EncodingError, "unknown builtin type: " + typeId);
+    }
+  }
+
+  private void encodePrimitiveBooleanArrayElements(boolean[] values, int length) {
+    if (length == 0) return;
+    buffer.ensureWritable(length);
+    if (length <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) buffer.writeBoolean(values[i]);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    for (int from = 0; from < length; ) {
+      int count = Math.min(ARRAY_BLOCK_SIZE, length - from);
+      for (int i = 0; i < count; i++) {
+        block[i] = values[from + i] ? (byte) 1 : (byte) 0;
+      }
+      buffer.writeBytes(block, 0, count);
+      from += count;
+    }
+  }
+
+  private void encodeBooleanArrayElements(Boolean[] values, int length) {
+    if (length == 0) return;
+    buffer.ensureWritable(length);
+    if (length <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) buffer.writeBoolean(Boolean.TRUE.equals(values[i]));
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    for (int from = 0; from < length; ) {
+      int count = Math.min(ARRAY_BLOCK_SIZE, length - from);
+      for (int i = 0; i < count; i++) {
+        block[i] = Boolean.TRUE.equals(values[from + i]) ? (byte) 1 : (byte) 0;
+      }
+      buffer.writeBytes(block, 0, count);
+      from += count;
+    }
+  }
+
+  private void encodeSByteArrayElements(Byte[] values, int length) {
+    if (length == 0) return;
+    buffer.ensureWritable(length);
+    if (length <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        Byte v = values[i];
+        buffer.writeByte(v == null ? 0 : v);
+      }
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    for (int from = 0; from < length; ) {
+      int count = Math.min(ARRAY_BLOCK_SIZE, length - from);
+      for (int i = 0; i < count; i++) {
+        Byte v = values[from + i];
+        block[i] = v == null ? 0 : v;
+      }
+      buffer.writeBytes(block, 0, count);
+      from += count;
+    }
+  }
+
+  private void encodeByteArrayElements(UByte[] values, int length) {
+    if (length == 0) return;
+    buffer.ensureWritable(length);
+    if (length <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        UByte v = values[i];
+        buffer.writeByte(v == null ? 0 : v.intValue());
+      }
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    for (int from = 0; from < length; ) {
+      int count = Math.min(ARRAY_BLOCK_SIZE, length - from);
+      for (int i = 0; i < count; i++) {
+        UByte v = values[from + i];
+        block[i] = v == null ? 0 : (byte) v.intValue();
+      }
+      buffer.writeBytes(block, 0, count);
+      from += count;
+    }
+  }
+
+  private void encodePrimitiveInt16ArrayElements(short[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Short.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) buffer.writeShortLE(values[i]);
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      buffer
+          .nioBuffer(writerIndex, byteLength)
+          .order(ByteOrder.LITTLE_ENDIAN)
+          .asShortBuffer()
+          .put(values, 0, length);
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Short.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        SHORT_LE.set(block, i << 1, values[from + i]);
+      }
+      buffer.writeBytes(block, 0, count << 1);
+      from += count;
+    }
+  }
+
+  private void encodeInt16ArrayElements(Short[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Short.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        Short v = values[i];
+        buffer.writeShortLE(v == null ? 0 : v.shortValue());
+      }
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        Short v = values[i];
+        nio.putShort(base + (i << 1), v == null ? (short) 0 : v.shortValue());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Short.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        Short v = values[from + i];
+        SHORT_LE.set(block, i << 1, v == null ? (short) 0 : v.shortValue());
+      }
+      buffer.writeBytes(block, 0, count << 1);
+      from += count;
+    }
+  }
+
+  private void encodeUInt16ArrayElements(UShort[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Short.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        UShort v = values[i];
+        buffer.writeShortLE(v == null ? 0 : v.intValue());
+      }
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        UShort v = values[i];
+        nio.putShort(base + (i << 1), v == null ? (short) 0 : (short) v.intValue());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Short.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        UShort v = values[from + i];
+        SHORT_LE.set(block, i << 1, v == null ? (short) 0 : (short) v.intValue());
+      }
+      buffer.writeBytes(block, 0, count << 1);
+      from += count;
+    }
+  }
+
+  private void encodePrimitiveInt32ArrayElements(int[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Integer.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) buffer.writeIntLE(values[i]);
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      buffer
+          .nioBuffer(writerIndex, byteLength)
+          .order(ByteOrder.LITTLE_ENDIAN)
+          .asIntBuffer()
+          .put(values, 0, length);
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Integer.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        INT_LE.set(block, i << 2, values[from + i]);
+      }
+      buffer.writeBytes(block, 0, count << 2);
+      from += count;
+    }
+  }
+
+  private void encodeInt32ArrayElements(Integer[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Integer.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        Integer v = values[i];
+        buffer.writeIntLE(v == null ? 0 : v.intValue());
+      }
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        Integer v = values[i];
+        nio.putInt(base + (i << 2), v == null ? 0 : v.intValue());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Integer.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        Integer v = values[from + i];
+        INT_LE.set(block, i << 2, v == null ? 0 : v.intValue());
+      }
+      buffer.writeBytes(block, 0, count << 2);
+      from += count;
+    }
+  }
+
+  private void encodeUInt32ArrayElements(UInteger[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Integer.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        UInteger v = values[i];
+        buffer.writeIntLE(v == null ? 0 : v.intValue());
+      }
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        UInteger v = values[i];
+        nio.putInt(base + (i << 2), v == null ? 0 : v.intValue());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Integer.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        UInteger v = values[from + i];
+        INT_LE.set(block, i << 2, v == null ? 0 : v.intValue());
+      }
+      buffer.writeBytes(block, 0, count << 2);
+      from += count;
+    }
+  }
+
+  private void encodePrimitiveInt64ArrayElements(long[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Long.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) buffer.writeLongLE(values[i]);
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      buffer
+          .nioBuffer(writerIndex, byteLength)
+          .order(ByteOrder.LITTLE_ENDIAN)
+          .asLongBuffer()
+          .put(values, 0, length);
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Long.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        LONG_LE.set(block, i << 3, values[from + i]);
+      }
+      buffer.writeBytes(block, 0, count << 3);
+      from += count;
+    }
+  }
+
+  private void encodeInt64ArrayElements(Long[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Long.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        Long v = values[i];
+        buffer.writeLongLE(v == null ? 0L : v.longValue());
+      }
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        Long v = values[i];
+        nio.putLong(base + (i << 3), v == null ? 0L : v.longValue());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Long.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        Long v = values[from + i];
+        LONG_LE.set(block, i << 3, v == null ? 0L : v.longValue());
+      }
+      buffer.writeBytes(block, 0, count << 3);
+      from += count;
+    }
+  }
+
+  private void encodeUInt64ArrayElements(ULong[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Long.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        ULong v = values[i];
+        buffer.writeLongLE(v == null ? 0L : v.longValue());
+      }
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        ULong v = values[i];
+        nio.putLong(base + (i << 3), v == null ? 0L : v.longValue());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Long.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        ULong v = values[from + i];
+        LONG_LE.set(block, i << 3, v == null ? 0L : v.longValue());
+      }
+      buffer.writeBytes(block, 0, count << 3);
+      from += count;
+    }
+  }
+
+  private void encodePrimitiveFloatArrayElements(float[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Float.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) buffer.writeFloatLE(values[i]);
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      buffer
+          .nioBuffer(writerIndex, byteLength)
+          .order(ByteOrder.LITTLE_ENDIAN)
+          .asFloatBuffer()
+          .put(values, 0, length);
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Float.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        FLOAT_LE.set(block, i << 2, values[from + i]);
+      }
+      buffer.writeBytes(block, 0, count << 2);
+      from += count;
+    }
+  }
+
+  private void encodeFloatArrayElements(Float[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Float.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        Float v = values[i];
+        buffer.writeFloatLE(v == null ? 0f : v.floatValue());
+      }
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        Float v = values[i];
+        nio.putFloat(base + (i << 2), v == null ? 0f : v.floatValue());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Float.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        Float v = values[from + i];
+        FLOAT_LE.set(block, i << 2, v == null ? 0f : v.floatValue());
+      }
+      buffer.writeBytes(block, 0, count << 2);
+      from += count;
+    }
+  }
+
+  private void encodePrimitiveDoubleArrayElements(double[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Double.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) buffer.writeDoubleLE(values[i]);
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      buffer
+          .nioBuffer(writerIndex, byteLength)
+          .order(ByteOrder.LITTLE_ENDIAN)
+          .asDoubleBuffer()
+          .put(values, 0, length);
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Double.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        DOUBLE_LE.set(block, i << 3, values[from + i]);
+      }
+      buffer.writeBytes(block, 0, count << 3);
+      from += count;
+    }
+  }
+
+  private void encodeDoubleArrayElements(Double[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Double.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        Double v = values[i];
+        buffer.writeDoubleLE(v == null ? 0d : v.doubleValue());
+      }
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        Double v = values[i];
+        nio.putDouble(base + (i << 3), v == null ? 0d : v.doubleValue());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Double.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        Double v = values[from + i];
+        DOUBLE_LE.set(block, i << 3, v == null ? 0d : v.doubleValue());
+      }
+      buffer.writeBytes(block, 0, count << 3);
+      from += count;
+    }
+  }
+
+  private void encodeDateTimeArrayElements(DateTime[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Long.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) encodeDateTime(values[i]);
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        DateTime v = values[i];
+        nio.putLong(base + (i << 3), v == null ? 0L : v.getUtcTime());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Long.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        DateTime v = values[from + i];
+        LONG_LE.set(block, i << 3, v == null ? 0L : v.getUtcTime());
+      }
+      buffer.writeBytes(block, 0, count << 3);
+      from += count;
+    }
+  }
+
+  private void encodeStatusCodeArrayElements(StatusCode[] values, int length) {
+    if (length == 0) return;
+    int byteLength = Math.multiplyExact(length, Integer.BYTES);
+    buffer.ensureWritable(byteLength);
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) encodeStatusCode(values[i]);
+      return;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && canWriteDirectNio(buffer)) {
+      int writerIndex = buffer.writerIndex();
+      ByteBuffer nio = buffer.nioBuffer(writerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        StatusCode v = values[i];
+        nio.putInt(base + (i << 2), v == null ? 0 : (int) v.value());
+      }
+      buffer.writerIndex(writerIndex + byteLength);
+      return;
+    }
+    byte[] block = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Integer.BYTES;
+    for (int from = 0; from < length; ) {
+      int count = Math.min(perBlock, length - from);
+      for (int i = 0; i < count; i++) {
+        StatusCode v = values[from + i];
+        INT_LE.set(block, i << 2, v == null ? 0 : (int) v.value());
+      }
+      buffer.writeBytes(block, 0, count << 2);
+      from += count;
     }
   }
 
@@ -1290,149 +1817,330 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
   @Override
   public void encodeBooleanArray(String field, Boolean[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeBoolean);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeBooleanArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeSByteArray(String field, Byte[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeSByte);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeSByteArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeInt16Array(String field, Short[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeInt16);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeInt16ArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeInt32Array(String field, Integer[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeInt32);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeInt32ArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeInt64Array(String field, Long[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeInt64);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeInt64ArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeByteArray(String field, UByte[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeByte);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeByteArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeUInt16Array(String field, UShort[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeUInt16);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeUInt16ArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeUInt32Array(String field, UInteger[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeUInt32);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeUInt32ArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeUInt64Array(String field, ULong[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeUInt64);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeUInt64ArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeFloatArray(String field, Float[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeFloat);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeFloatArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeDoubleArray(String field, Double[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeDouble);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeDoubleArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeStringArray(String field, String[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeString);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (String s : value) encodeString(s);
+    }
   }
 
   @Override
   public void encodeDateTimeArray(String field, DateTime[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeDateTime);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeDateTimeArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeGuidArray(String field, UUID[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeGuid);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (UUID uuid : value) encodeGuid(uuid);
+    }
   }
 
   @Override
   public void encodeByteStringArray(String field, ByteString[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeByteString);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (ByteString bs : value) encodeByteString(bs);
+    }
   }
 
   @Override
   public void encodeXmlElementArray(String field, XmlElement[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeXmlElement);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (XmlElement xe : value) encodeXmlElement(xe);
+    }
   }
 
   @Override
   public void encodeNodeIdArray(String field, NodeId[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeNodeId);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (NodeId nodeId : value) encodeNodeId(nodeId);
+    }
   }
 
   @Override
   public void encodeExpandedNodeIdArray(String field, ExpandedNodeId[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeExpandedNodeId);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (ExpandedNodeId xni : value) encodeExpandedNodeId(xni);
+    }
   }
 
   @Override
   public void encodeStatusCodeArray(String field, StatusCode[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeStatusCode);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      encodeStatusCodeArrayElements(value, value.length);
+    }
   }
 
   @Override
   public void encodeQualifiedNameArray(String field, QualifiedName[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeQualifiedName);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (QualifiedName qn : value) encodeQualifiedName(qn);
+    }
   }
 
   @Override
   public void encodeLocalizedTextArray(String field, LocalizedText[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeLocalizedText);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (LocalizedText lt : value) encodeLocalizedText(lt);
+    }
   }
 
   @Override
   public void encodeExtensionObjectArray(String field, ExtensionObject[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeExtensionObject);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (ExtensionObject xo : value) encodeExtensionObject(xo);
+    }
   }
 
   @Override
   public void encodeDataValueArray(String field, DataValue[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeDataValue);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (DataValue dv : value) encodeDataValue(dv);
+    }
   }
 
   @Override
   public void encodeVariantArray(String field, Variant[] value) throws UaSerializationException {
-    encodeArray(field, value, this::encodeVariant);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (Variant v : value) encodeVariant(v);
+    }
   }
 
   @Override
   public void encodeDiagnosticInfoArray(String field, DiagnosticInfo[] value)
       throws UaSerializationException {
-    encodeArray(field, value, this::encodeDiagnosticInfo);
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (DiagnosticInfo di : value) encodeDiagnosticInfo(di);
+    }
   }
 
   @Override
   public void encodeEnumArray(String field, UaEnumeratedType[] value)
       throws UaSerializationException {
-    encodeArray(value, v -> encodeEnum(field, v));
+    if (value == null) {
+      buffer.writeIntLE(-1);
+    } else {
+      checkArrayLength(value.length);
+      buffer.writeIntLE(value.length);
+      for (UaEnumeratedType enumValue : value) {
+        buffer.writeIntLE(enumValue.getValue());
+      }
+    }
   }
 
   @Override
   public void encodeStructArray(String field, UaStructuredType[] values, NodeId dataTypeId)
       throws UaSerializationException {
 
-    encodeArray(values, o -> encodeStruct(field, o, dataTypeId));
+    if (values == null) {
+      buffer.writeIntLE(-1);
+    } else if (values.length == 0) {
+      buffer.writeIntLE(0);
+    } else {
+      checkArrayLength(values.length);
+
+      DataTypeCodec codec = context.getDataTypeManager().getCodec(dataTypeId);
+
+      if (codec == null) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingError, "no codec registered: " + dataTypeId);
+      }
+
+      buffer.writeIntLE(values.length);
+
+      try {
+        for (UaStructuredType struct : values) {
+          codec.encode(context, this, struct);
+        }
+      } catch (ClassCastException e) {
+        throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+      }
+    }
   }
 
   @Override
@@ -1448,25 +2156,6 @@ public class OpcUaBinaryEncoder implements UaEncoder {
                         StatusCodes.Bad_EncodingError, "no codec registered: " + dataTypeId));
 
     encodeStructArray(field, value, localDataTypeId);
-  }
-
-  private <T> void encodeArray(String field, T[] values, BiConsumer<String, T> encoder)
-      throws UaSerializationException {
-
-    if (values == null) {
-      buffer.writeIntLE(-1);
-    } else {
-      if (values.length > context.getEncodingLimits().getMaxMessageSize()) {
-        throw new UaSerializationException(
-            StatusCodes.Bad_EncodingLimitsExceeded, "array length exceeds max message size");
-      }
-
-      encodeInt32(values.length);
-
-      for (T t : values) {
-        encoder.accept(field, t);
-      }
-    }
   }
 
   @Override

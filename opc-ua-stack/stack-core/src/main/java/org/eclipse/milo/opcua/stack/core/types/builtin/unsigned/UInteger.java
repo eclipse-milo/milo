@@ -28,7 +28,7 @@ public final class UInteger extends UNumber implements Comparable<UInteger> {
   private static final String PRECACHE_PROPERTY = CLASS_NAME + ".precacheSize";
 
   /** Default size for the value cache. */
-  private static final int DEFAULT_PRECACHE_SIZE = 256;
+  private static final int DEFAULT_PRECACHE_SIZE = 2048;
 
   /** Generated UID */
   private static final long serialVersionUID = -6821055240959745390L;
@@ -210,7 +210,7 @@ public final class UInteger extends UNumber implements Comparable<UInteger> {
 
   @Override
   public int hashCode() {
-    return Long.valueOf(value).hashCode();
+    return Long.hashCode(value);
   }
 
   @Override
@@ -225,7 +225,7 @@ public final class UInteger extends UNumber implements Comparable<UInteger> {
 
   @Override
   public String toString() {
-    return Long.valueOf(value).toString();
+    return Long.toString(value);
   }
 
   @Override

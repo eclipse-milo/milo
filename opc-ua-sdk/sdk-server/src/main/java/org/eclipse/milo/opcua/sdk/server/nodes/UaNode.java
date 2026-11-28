@@ -747,13 +747,13 @@ public abstract class UaNode implements UaServerNode {
 
   @Override
   public @Nullable Object getAttribute(AccessContext context, AttributeId attributeId) {
-    return getFilterChain().getAttribute(context.getSession().orElse(null), this, attributeId);
+    return getFilterChain().getAttribute(context.getSessionOrNull(), this, attributeId);
   }
 
   @Override
   public @Nullable Object readAttribute(AccessContext context, AttributeId attributeId)
       throws UaException {
-    Session session = context.getSession().orElse(null);
+    Session session = context.getSessionOrNull();
 
     if (session != null && attributeId == AttributeId.RolePermissions) {
       RolePermissionsReadScope localScope =
@@ -858,7 +858,7 @@ public abstract class UaNode implements UaServerNode {
   }
 
   private boolean isRolePermissionsWritable(AccessContext context) throws UaException {
-    var key = new NodeSessionKey(this, context.getSession().orElse(null));
+    var key = new NodeSessionKey(this, context.getSessionOrNull());
     Set<NodeSessionKey> active = RESOLVING_WRITE_MASK.get();
     if (active != null && active.contains(key)) {
       throw new UaException(
@@ -999,13 +999,13 @@ public abstract class UaNode implements UaServerNode {
 
   @Override
   public void setAttribute(AccessContext context, AttributeId attributeId, @Nullable Object value) {
-    getFilterChain().setAttribute(context.getSession().orElse(null), this, attributeId, value);
+    getFilterChain().setAttribute(context.getSessionOrNull(), this, attributeId, value);
   }
 
   @Override
   public void writeAttribute(AccessContext context, AttributeId attributeId, @Nullable Object value)
       throws UaException {
 
-    getFilterChain().writeAttribute(context.getSession().orElse(null), this, attributeId, value);
+    getFilterChain().writeAttribute(context.getSessionOrNull(), this, attributeId, value);
   }
 }

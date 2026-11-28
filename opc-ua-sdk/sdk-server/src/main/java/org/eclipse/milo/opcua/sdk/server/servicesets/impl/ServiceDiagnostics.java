@@ -58,6 +58,14 @@ final class ServiceDiagnostics {
 
   private static final DiagnosticInfo[] NONE = new DiagnosticInfo[0];
 
+  private static final ServiceDiagnostics NO_DIAGNOSTICS =
+      new ServiceDiagnostics(
+          ReturnDiagnostics.NONE,
+          DiagnosticsPolicy.none(),
+          null,
+          Service.ATTRIBUTE_READ,
+          DiagnosticEncoder.DEFAULT_BYTE_BUDGET);
+
   private final ReturnDiagnostics returnDiagnostics;
   private final DiagnosticsPolicy policy;
   private final DiagnosticsRequest operationRequest;
@@ -99,8 +107,13 @@ final class ServiceDiagnostics {
   static ServiceDiagnostics create(
       OpcUaServer server, Session session, Service service, UaRequestMessageType request) {
 
+    UInteger rawReturnDiagnostics = request.getRequestHeader().getReturnDiagnostics();
+    if (rawReturnDiagnostics == null || rawReturnDiagnostics.intValue() == 0) {
+      return NO_DIAGNOSTICS;
+    }
+
     return new ServiceDiagnostics(
-        ReturnDiagnostics.decode(request.getRequestHeader().getReturnDiagnostics()),
+        ReturnDiagnostics.decode(rawReturnDiagnostics),
         server.getConfig().getDiagnosticsPolicy(),
         session,
         service,

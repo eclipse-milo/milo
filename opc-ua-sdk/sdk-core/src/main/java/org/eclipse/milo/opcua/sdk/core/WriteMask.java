@@ -45,6 +45,8 @@ public enum WriteMask {
 
   public static final Set<WriteMask> NONE = Set.of();
 
+  private static final WriteMask[] VALUES = values();
+
   private final int value;
 
   WriteMask(int value) {
@@ -55,9 +57,31 @@ public enum WriteMask {
     return value;
   }
 
+  /**
+   * Test whether {@code flag} is set in {@code writeMask}.
+   *
+   * @param writeMask a {@link UInteger} bitmask.
+   * @param flag the {@link WriteMask} flag to test.
+   * @return {@code true} if the bit for {@code flag} is set.
+   */
+  public static boolean isSet(UInteger writeMask, WriteMask flag) {
+    return (writeMask.intValue() & flag.value) != 0;
+  }
+
+  /**
+   * Test whether {@code flag} is set in {@code writeMask}.
+   *
+   * @param writeMask an int bitmask.
+   * @param flag the {@link WriteMask} flag to test.
+   * @return {@code true} if the bit for {@code flag} is set.
+   */
+  public static boolean isSet(int writeMask, WriteMask flag) {
+    return (writeMask & flag.value) != 0;
+  }
+
   public static EnumSet<WriteMask> fromMask(int accessLevel) {
     EnumSet<WriteMask> e = EnumSet.noneOf(WriteMask.class);
-    for (WriteMask wm : values()) {
+    for (WriteMask wm : VALUES) {
       if ((wm.value & accessLevel) != 0) {
         e.add(wm);
       }

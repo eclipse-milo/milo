@@ -87,10 +87,13 @@ public class AddressSpaceManager extends AddressSpaceComposite {
    * @return the managed {@link UaNode} identified by {@code nodeId}, if there is one.
    */
   public Optional<UaNode> getManagedNode(NodeId nodeId) {
-    return nodeManagers.stream()
-        .filter(n -> n.containsNode(nodeId))
-        .findFirst()
-        .flatMap(n -> n.getNode(nodeId));
+    for (NodeManager<UaNode> nodeManager : nodeManagers) {
+      Optional<UaNode> node = nodeManager.getNode(nodeId);
+      if (node.isPresent()) {
+        return node;
+      }
+    }
+    return Optional.empty();
   }
 
   /**
