@@ -21,6 +21,11 @@ import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
@@ -429,6 +434,128 @@ class MonitoredDataItemTest {
     var notification = (MonitoredItemNotification) notifications.get(0);
     assertEquals(uint(77), notification.getClientHandle());
     assertEquals(2, notification.getValue().value().value());
+  }
+
+  @Test
+  void hasNotificationsDoesNotReturnFalseWhileModifyIsResizingQueue() throws Exception {
+    OpcUaServer mockServer = mock(OpcUaServer.class);
+    Session mockSession = mock(Session.class);
+    var pauseDuringResize = new AtomicBoolean(false);
+    var enteredResizeEnqueue = new CountDownLatch(1);
+    var releaseResizeEnqueue = new CountDownLatch(1);
+
+    var monitored =
+        new MonitoredDataItem(
+            mockServer,
+            mockSession,
+            uint(1),
+            uint(1),
+            new ReadValueId(new NodeId(1, "resize"), AttributeId.Value.uid(), null, null),
+            MonitoringMode.Reporting,
+            TimestampsToReturn.Both,
+            uint(10),
+            100.0,
+            uint(4),
+            true) {
+          @Override
+          protected synchronized void enqueue(DataValue value) {
+            if (pauseDuringResize.get()) {
+              enteredResizeEnqueue.countDown();
+              try {
+                assertTrue(releaseResizeEnqueue.await(5, TimeUnit.SECONDS));
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+              }
+            }
+            super.enqueue(value);
+          }
+        };
+    monitored.installFilter(MonitoredDataItem.DEFAULT_FILTER);
+    monitored.setValue(new DataValue(new Variant(1)));
+    monitored.setValue(new DataValue(new Variant(2)));
+
+    var executor = Executors.newFixedThreadPool(2);
+    try {
+      pauseDuringResize.set(true);
+      Future<?> modifier =
+          executor.submit(
+              () -> {
+                monitored.modify(
+                    TimestampsToReturn.Both,
+                    uint(10),
+                    100.0,
+                    MonitoredDataItem.DEFAULT_FILTER,
+                    uint(2),
+                    true);
+                return null;
+              });
+
+      // Wait until modify() has installed the empty replacement RingBuffer and paused before
+      // re-enqueuing the preserved values.
+      assertTrue(enteredResizeEnqueue.await(5, TimeUnit.SECONDS));
+
+      Future<Boolean> reader = executor.submit(monitored::hasNotifications);
+      // While the resize is in flight, hasNotifications() must wait on the monitor rather than
+      // returning false on the empty replacement queue.
+      assertFalse(reader.isDone());
+
+      releaseResizeEnqueue.countDown();
+      modifier.get(5, TimeUnit.SECONDS);
+      assertTrue(reader.get(5, TimeUnit.SECONDS));
+    } finally {
+      releaseResizeEnqueue.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void concurrentModifyResizesNeverHidePendingNotifications() throws Exception {
+    item.setValue(new DataValue(new Variant(1)));
+    item.setValue(new DataValue(new Variant(2)));
+
+    var executor = Executors.newFixedThreadPool(2);
+    var start = new CountDownLatch(1);
+    var writerDone = new AtomicBoolean(false);
+    try {
+      Future<?> writer =
+          executor.submit(
+              () -> {
+                start.await();
+                try {
+                  for (int i = 0; i < 1_000; i++) {
+                    int nextSize = (i % 2 == 0) ? 2 : 1;
+                    item.modify(
+                        TimestampsToReturn.Both,
+                        uint(10),
+                        100.0,
+                        MonitoredDataItem.DEFAULT_FILTER,
+                        uint(nextSize),
+                        true);
+                  }
+                } finally {
+                  writerDone.set(true);
+                }
+                return null;
+              });
+      Future<?> reader =
+          executor.submit(
+              () -> {
+                start.await();
+                while (!writerDone.get()) {
+                  assertTrue(
+                      item.hasNotifications(),
+                      "hasNotifications() returned false during concurrent queue resize");
+                }
+                return null;
+              });
+
+      start.countDown();
+      writer.get(10, TimeUnit.SECONDS);
+      reader.get(10, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   private void modifyQueueSize(UInteger queueSize) throws Exception {

@@ -36,7 +36,9 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
   protected volatile boolean triggered = false;
 
   protected volatile RingBuffer<T> queue;
-  private volatile boolean modifyingQueue = false;
+  // Seqlock counter guarding queue replacement in modify(): odd while resizing, even when idle.
+  // Writes happen under synchronized (this).
+  private volatile int queueResizeSeq = 0;
 
   protected volatile long clientHandle;
   private volatile UInteger cachedClientHandle;
@@ -107,12 +109,16 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
   }
 
   public boolean hasNotifications() {
-    if (modifyingQueue) {
-      synchronized (this) {
-        return !queue.isEmpty() && monitoringMode == MonitoringMode.Reporting;
+    int seq = queueResizeSeq;
+    if ((seq & 1) == 0) {
+      boolean ready = !queue.isEmpty() && monitoringMode == MonitoringMode.Reporting;
+      if (queueResizeSeq == seq) {
+        return ready;
       }
     }
-    return !queue.isEmpty() && monitoringMode == MonitoringMode.Reporting;
+    synchronized (this) {
+      return !queue.isEmpty() && monitoringMode == MonitoringMode.Reporting;
+    }
   }
 
   public synchronized void modify(
@@ -137,7 +143,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     setQueueSize(queueSize);
 
     if (this.queueSize != previousQueueSize) {
-      modifyingQueue = true;
+      queueResizeSeq = queueResizeSeq + 1;
       try {
         RingBuffer<T> oldQueue = queue;
         queue = new RingBuffer<>(this.queueSize);
@@ -146,7 +152,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
           enqueue(oldQueue.remove());
         }
       } finally {
-        modifyingQueue = false;
+        queueResizeSeq = queueResizeSeq + 1;
       }
     }
   }
