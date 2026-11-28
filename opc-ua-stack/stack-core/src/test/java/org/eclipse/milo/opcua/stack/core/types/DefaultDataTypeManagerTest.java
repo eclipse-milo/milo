@@ -326,4 +326,66 @@ class DefaultDataTypeManagerTest {
   void getCodecNullReturnsNull() {
     assertNull(manager.getCodec(null));
   }
+
+  // Replacing a registration must publish type and encoding lookups atomically: once a reader sees
+  // version N via getCodec(TYPE), subsequent lookups of its encoding IDs must see version >= N.
+  @Test
+  void concurrentReplacementNeverExposesHalfReplacedRegistration() throws Exception {
+    int iterations = 2_000;
+    var codecs = new DataTypeCodec[iterations + 1];
+    var versions = new java.util.IdentityHashMap<DataTypeCodec, Integer>(iterations + 1);
+    for (int i = 0; i <= iterations; i++) {
+      codecs[i] = new Range.Codec();
+      versions.put(codecs[i], i);
+    }
+    register(codecs[0]);
+
+    var executor = Executors.newFixedThreadPool(2);
+    var start = new CountDownLatch(1);
+    var writerDone = new java.util.concurrent.atomic.AtomicBoolean(false);
+    try {
+      var writer =
+          executor.submit(
+              () -> {
+                start.await();
+                try {
+                  for (int i = 1; i <= iterations; i++) {
+                    register(codecs[i]);
+                  }
+                } finally {
+                  writerDone.set(true);
+                }
+                return null;
+              });
+      var reader =
+          executor.submit(
+              () -> {
+                start.await();
+                while (!writerDone.get()) {
+                  int vType = versions.get(manager.getCodec(TYPE));
+                  int vBinary = versions.get(manager.getCodec(BINARY));
+                  int vXml = versions.get(manager.getCodec(XML));
+                  int vJson = versions.get(manager.getCodec(JSON));
+                  assertTrue(
+                      vType <= vBinary && vBinary <= vXml && vXml <= vJson,
+                      "Observed out-of-order codec versions: type="
+                          + vType
+                          + " binary="
+                          + vBinary
+                          + " xml="
+                          + vXml
+                          + " json="
+                          + vJson);
+                }
+                return null;
+              });
+
+      start.countDown();
+      writer.get(10, TimeUnit.SECONDS);
+      reader.get(10, TimeUnit.SECONDS);
+      assertInstalled(codecs[iterations]);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
 }

@@ -27,6 +27,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.function.Supplier;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -191,6 +192,7 @@ class OpcUaBinaryCodecArraySafetyTest {
       encoder.encodeExtensionObject(ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE));
       encoder.encodeDouble(-0.0d);
       encoder.encodeDouble(0.0d);
+      encoder.encodeDouble(0.0d);
 
       OpcUaBinaryDecoder decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE);
       decoder.setBuffer(buf);
@@ -199,8 +201,77 @@ class OpcUaBinaryCodecArraySafetyTest {
       assertSame(ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE), xo);
       assertEquals(
           Double.doubleToRawLongBits(-0.0d), Double.doubleToRawLongBits(decoder.decodeDouble()));
-      assertEquals(
-          Double.doubleToRawLongBits(0.0d), Double.doubleToRawLongBits(decoder.decodeDouble()));
+      Double firstZero = decoder.decodeDouble();
+      Double secondZero = decoder.decodeDouble();
+      assertEquals(Double.doubleToRawLongBits(0.0d), Double.doubleToRawLongBits(firstZero));
+      assertSame(firstZero, secondZero, "positive zero should reuse cached Double instance");
+    } finally {
+      buf.release();
+    }
+  }
+
+  @Test
+  void decodeDoubleArrayReusesPositiveZeroCacheAcrossAllPaths() {
+    Double firstScalarZero;
+    ByteBuf scalarBuf = Unpooled.buffer();
+    try {
+      OpcUaBinaryEncoder encoder = new OpcUaBinaryEncoder(DefaultEncodingContext.INSTANCE);
+      encoder.setBuffer(scalarBuf);
+      encoder.encodeDouble(0.0d);
+      OpcUaBinaryDecoder decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE);
+      decoder.setBuffer(scalarBuf);
+      firstScalarZero = decoder.decodeDouble();
+    } finally {
+      scalarBuf.release();
+    }
+
+    for (String kind : new String[] {"heap", "direct", "composite"}) {
+      for (int size : new int[] {4, 512}) {
+        Double[] input = new Double[size];
+        input[0] = -0.0d;
+        for (int i = 1; i < size; i++) {
+          input[i] = (i % 2 == 0) ? 0.0d : (double) i;
+        }
+        ByteBuf buf = allocateBuffer(kind);
+        try {
+          OpcUaBinaryEncoder encoder = new OpcUaBinaryEncoder(DefaultEncodingContext.INSTANCE);
+          encoder.setBuffer(buf);
+          encoder.encodeDoubleArray("d", input);
+
+          ByteBuf decodeBuf = kind.equals("composite") ? splitIntoComposite(buf) : buf;
+          try {
+            OpcUaBinaryDecoder decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE);
+            decoder.setBuffer(decodeBuf);
+            Double[] decoded = decoder.decodeDoubleArray("d");
+            assertEquals(Double.doubleToRawLongBits(-0.0d), Double.doubleToRawLongBits(decoded[0]));
+            assertSame(
+                firstScalarZero,
+                decoded[2],
+                "positive zero in " + kind + " size=" + size + " should reuse DOUBLE_ZERO");
+          } finally {
+            if (decodeBuf != buf) {
+              decodeBuf.release();
+            }
+          }
+        } finally {
+          buf.release();
+        }
+      }
+    }
+  }
+
+  @Test
+  void encodeEmptyStructArraySucceedsWithoutRegisteredCodec() {
+    ByteBuf buf = Unpooled.buffer();
+    try {
+      OpcUaBinaryEncoder encoder = new OpcUaBinaryEncoder(DefaultEncodingContext.INSTANCE);
+      encoder.setBuffer(buf);
+      NodeId unregisteredType = new NodeId(99, "UnregisteredStruct");
+
+      encoder.encodeStructArray("empty", new UaStructuredType[0], unregisteredType);
+
+      assertEquals(4, buf.readableBytes());
+      assertEquals(0, buf.readIntLE());
     } finally {
       buf.release();
     }

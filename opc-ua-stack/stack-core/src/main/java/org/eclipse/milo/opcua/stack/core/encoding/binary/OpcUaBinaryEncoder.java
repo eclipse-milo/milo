@@ -2119,6 +2119,8 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
     if (values == null) {
       buffer.writeIntLE(-1);
+    } else if (values.length == 0) {
+      buffer.writeIntLE(0);
     } else {
       checkArrayLength(values.length);
 

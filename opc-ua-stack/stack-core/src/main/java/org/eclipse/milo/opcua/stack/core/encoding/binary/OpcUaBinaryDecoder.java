@@ -243,9 +243,12 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     return buffer.readFloatLE();
   }
 
+  private static Double boxDouble(double value) {
+    return Double.doubleToRawLongBits(value) == 0L ? DOUBLE_ZERO : Double.valueOf(value);
+  }
+
   public Double decodeDouble() throws UaSerializationException {
-    double value = buffer.readDoubleLE();
-    return Double.doubleToRawLongBits(value) == 0L ? DOUBLE_ZERO : value;
+    return boxDouble(buffer.readDoubleLE());
   }
 
   public DateTime decodeDateTime() throws UaSerializationException {
@@ -1019,8 +1022,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     int byteLength = length << 3;
     if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
       for (int i = 0; i < length; i++) {
-        double v = buffer.readDoubleLE();
-        values[i] = Double.doubleToRawLongBits(v) == 0L ? DOUBLE_ZERO : v;
+        values[i] = boxDouble(buffer.readDoubleLE());
       }
       return values;
     }
@@ -1029,8 +1031,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
       int base = nio.position();
       for (int i = 0; i < length; i++) {
-        double v = nio.getDouble(base + (i << 3));
-        values[i] = Double.doubleToRawLongBits(v) == 0L ? DOUBLE_ZERO : v;
+        values[i] = boxDouble(nio.getDouble(base + (i << 3)));
       }
       buffer.readerIndex(readerIndex + byteLength);
       return values;
@@ -1041,8 +1042,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       int count = Math.min(perBlock, length - offset);
       buffer.readBytes(bytes, 0, count << 3);
       for (int i = 0; i < count; i++) {
-        double v = (double) DOUBLE_LE.get(bytes, i << 3);
-        values[offset + i] = Double.doubleToRawLongBits(v) == 0L ? DOUBLE_ZERO : v;
+        values[offset + i] = boxDouble((double) DOUBLE_LE.get(bytes, i << 3));
       }
       offset += count;
     }
