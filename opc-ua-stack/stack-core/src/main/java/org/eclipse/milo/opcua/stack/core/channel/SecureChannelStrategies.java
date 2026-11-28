@@ -25,6 +25,7 @@ import java.security.SignatureException;
 import java.security.cert.Certificate;
 import java.security.interfaces.RSAPublicKey;
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -326,6 +327,16 @@ final class SecureChannelStrategies {
 
     Cipher getDecryptionCipher(SecureChannel channel, ChannelSecurity.SecurityKeys securityKeys)
         throws UaException;
+
+    default @Nullable Mac getSigningMac(
+        SecureChannel channel, ChannelSecurity.SecurityKeys securityKeys) throws UaException {
+      return null;
+    }
+
+    default @Nullable Mac getVerificationMac(
+        SecureChannel channel, ChannelSecurity.SecurityKeys securityKeys) throws UaException {
+      return null;
+    }
 
     default boolean isAead() {
       return false;
@@ -1296,6 +1307,45 @@ final class SecureChannelStrategies {
         return cipher;
       } catch (GeneralSecurityException e) {
         throw new UaException(StatusCodes.Bad_InternalError, e);
+      }
+    }
+
+    @Override
+    public Mac getSigningMac(SecureChannel channel, ChannelSecurity.SecurityKeys securityKeys)
+        throws UaException {
+
+      SecurityAlgorithm signatureAlgorithm =
+          requireNonNull(
+              channel.getSecurityPolicyProfile().symmetricSignatureAlgorithm(),
+              "symmetricSignatureAlgorithm: " + channel.getSecurityPolicy().getUri());
+
+      byte[] signatureKey = channel.getEncryptionKeys(securityKeys).getSignatureKey();
+
+      return initMac(signatureAlgorithm, signatureKey);
+    }
+
+    @Override
+    public Mac getVerificationMac(SecureChannel channel, ChannelSecurity.SecurityKeys securityKeys)
+        throws UaException {
+
+      SecurityAlgorithm signatureAlgorithm =
+          requireNonNull(
+              channel.getSecurityPolicyProfile().symmetricSignatureAlgorithm(),
+              "symmetricSignatureAlgorithm: " + channel.getSecurityPolicy().getUri());
+
+      byte[] signatureKey = channel.getDecryptionKeys(securityKeys).getSignatureKey();
+
+      return initMac(signatureAlgorithm, signatureKey);
+    }
+
+    private static Mac initMac(SecurityAlgorithm algorithm, byte[] key) throws UaException {
+      String transformation = algorithm.getTransformation();
+      try {
+        Mac mac = Mac.getInstance(transformation);
+        mac.init(new SecretKeySpec(key, transformation));
+        return mac;
+      } catch (GeneralSecurityException e) {
+        throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
       }
     }
   }
