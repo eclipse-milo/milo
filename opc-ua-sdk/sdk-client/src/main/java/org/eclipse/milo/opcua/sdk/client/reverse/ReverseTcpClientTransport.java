@@ -582,8 +582,6 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
               }
             });
 
-    channel.closeFuture().addListener(future -> onChannelClosed(channel));
-
     channel
         .eventLoop()
         .execute(
@@ -620,6 +618,17 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
                   Throwable failure = unwrap(ex);
                   CompletableFuture<Channel> nextFuture =
                       rearmOnFailure ? rearmAfterFailedClaim(targetFuture, channel) : null;
+
+                  if (!rearmOnFailure) {
+                    synchronized (lock) {
+                      if (currentChannel == channel) {
+                        currentChannel = null;
+                      }
+                      if (started && !disconnecting && targetFuture == channelFuture) {
+                        enterDirectTerminalStateLocked(failure);
+                      }
+                    }
+                  }
 
                   targetFuture.completeExceptionally(failure);
                   channel.close();
@@ -675,6 +684,10 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       channel.close();
     } else {
       drainTransitionNotifications();
+      // Attach post-handshake close handling only after the handshake settles so a close triggered
+      // by a handshake timeout or error cannot overwrite the specific failure with
+      // Bad_ConnectionClosed while handshakeFuture.whenComplete is still dispatching.
+      channel.closeFuture().addListener(future -> onChannelClosed(channel));
     }
   }
 
