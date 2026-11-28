@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.stack.transport.server.tcp;
 import io.netty.channel.Channel;
 import java.util.Set;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
+import org.eclipse.milo.opcua.stack.transport.CoalescingFlushHandler;
 import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.server.uasc.UascServerHelloHandler;
 
@@ -68,6 +69,7 @@ final class OpcTcpServerChannelInitializer {
       OpcTcpServerTransportConfig config,
       ServerApplicationContext applicationContext) {
 
+    channel.pipeline().addLast(new CoalescingFlushHandler());
     channel
         .pipeline()
         .addLast(

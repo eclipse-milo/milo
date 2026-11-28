@@ -16,6 +16,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.ByteToMessageCodec;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.Timeout;
@@ -240,35 +241,58 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
   }
 
   @Override
+  public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+      throws Exception {
+    if (msg instanceof UascRequest request) {
+      sendRequest(ctx, request, promise);
+    } else {
+      super.write(ctx, msg, promise);
+    }
+  }
+
+  @Override
   protected void encode(ChannelHandlerContext ctx, UascRequest request, ByteBuf buffer)
       throws Exception {
-    ByteBuf messageBuffer = BufferUtil.pooledBuffer();
+    // Handled directly in write() to avoid allocating an unused output buffer.
+    throw new UnsupportedOperationException();
+  }
+
+  private void sendRequest(ChannelHandlerContext ctx, UascRequest request, ChannelPromise promise) {
+    ByteBuf buffer = BufferUtil.pooledBuffer();
+    boolean ownershipTransferred = false;
 
     try {
-      binaryEncoder.setBuffer(messageBuffer);
+      buffer.writerIndex(ChunkEncoder.SYMMETRIC_HEADER_SIZE);
+
+      binaryEncoder.setBuffer(buffer);
       binaryEncoder.encodeMessage(null, request.getRequestMessage());
 
-      checkMessageSize(messageBuffer);
+      int bodySize = buffer.writerIndex() - ChunkEncoder.SYMMETRIC_HEADER_SIZE;
+      checkMessageSize(bodySize);
 
       renewSecureChannelIfRequired(ctx);
 
-      EncodedMessage encodedMessage =
-          chunkEncoder.encodeSymmetric(
-              secureChannel, request.getRequestId(), messageBuffer, MessageType.SecureMessage);
+      int maxSingleChunkBodySize = chunkEncoder.getMaxSymmetricSingleChunkBodySize(secureChannel);
 
-      List<ByteBuf> messageChunks = encodedMessage.getMessageChunks();
+      if (bodySize > 0 && bodySize <= maxSingleChunkBodySize) {
+        chunkEncoder.finishSymmetricSingleChunk(
+            secureChannel, request.getRequestId(), buffer, MessageType.SecureMessage);
 
-      CompositeByteBuf chunkComposite = BufferUtil.compositeBuffer();
+        ownershipTransferred = true;
+        ctx.write(buffer, promise);
+      } else {
+        buffer.readerIndex(ChunkEncoder.SYMMETRIC_HEADER_SIZE);
 
-      for (ByteBuf chunk : messageChunks) {
-        chunkComposite.addComponent(chunk);
-        chunkComposite.writerIndex(chunkComposite.writerIndex() + chunk.readableBytes());
+        EncodedMessage encodedMessage =
+            chunkEncoder.encodeSymmetric(
+                secureChannel, request.getRequestId(), buffer, MessageType.SecureMessage);
+
+        writeChunks(ctx, encodedMessage.getMessageChunks(), promise);
       }
-
-      ctx.writeAndFlush(chunkComposite, ctx.voidPromise());
     } catch (MessageEncodeException e) {
       LOGGER.error("Error encoding {}: {}", request, e.getMessage(), e);
 
+      promise.trySuccess();
       UascResponse response = UascResponse.failure(request.getRequestId(), new UaException(e));
 
       ctx.fireUserEventTriggered(response);
@@ -278,11 +302,38 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     } catch (UaSerializationException e) {
       LOGGER.error("Error serializing {}: {}", request, e.getMessage(), e);
 
+      promise.trySuccess();
       UascResponse response = UascResponse.failure(request.getRequestId(), new UaException(e));
 
       ctx.fireUserEventTriggered(response);
     } finally {
-      messageBuffer.release();
+      if (!ownershipTransferred) {
+        buffer.release();
+      }
+    }
+  }
+
+  private static void writeChunks(
+      ChannelHandlerContext ctx, List<ByteBuf> chunks, ChannelPromise promise) {
+    int count = chunks.size();
+    if (count == 0) {
+      promise.trySuccess();
+      return;
+    }
+    if (count == 1) {
+      ctx.write(chunks.get(0), promise);
+      return;
+    }
+    for (int i = 0; i < count; i++) {
+      ByteBuf chunk = chunks.get(i);
+      try {
+        ctx.write(chunk, i == count - 1 ? promise : ctx.voidPromise());
+      } catch (Throwable t) {
+        for (int j = i + 1; j < count; j++) {
+          ReferenceCountUtil.safeRelease(chunks.get(j));
+        }
+        throw t;
+      }
     }
   }
 
@@ -290,11 +341,11 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
   protected void decode(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out)
       throws Exception {
     if (buffer.readableBytes() >= 8) {
+      int frameStart = buffer.readerIndex();
       int messageLength = getMessageLength(buffer, channelParameters.getLocalReceiveBufferSize());
 
       if (buffer.readableBytes() >= messageLength) {
-        MessageType messageType =
-            MessageType.fromMediumInt(buffer.getMediumLE(buffer.readerIndex()));
+        MessageType messageType = MessageType.fromMediumInt(buffer.getMediumLE(frameStart));
 
         switch (messageType) {
           case OpenSecureChannel:
@@ -302,7 +353,16 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
             break;
 
           case SecureMessage:
-            onSecureMessage(ctx, buffer.readSlice(messageLength), out);
+            char chunkType = (char) buffer.getByte(frameStart + 3);
+            int maxChunkCount = getMaxChunkCount();
+            if (chunkType == 'F'
+                && chunkBuffers.isEmpty()
+                && messageLength >= ChunkEncoder.SYMMETRIC_HEADER_SIZE
+                && (maxChunkCount == 0 || maxChunkCount >= 1)) {
+              onSingleChunkSecureMessage(ctx, buffer, frameStart, messageLength, out);
+            } else {
+              onSecureMessage(ctx, buffer.readSlice(messageLength), out);
+            }
             break;
 
           case Error:
@@ -314,6 +374,48 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
                 StatusCodes.Bad_TcpMessageTypeInvalid, "unexpected MessageType: " + messageType);
         }
       }
+    }
+  }
+
+  private void onSingleChunkSecureMessage(
+      ChannelHandlerContext ctx,
+      ByteBuf buffer,
+      int frameStart,
+      int messageLength,
+      List<Object> out)
+      throws UaException {
+
+    long secureChannelId = buffer.getUnsignedIntLE(frameStart + 8);
+    if (secureChannelId != secureChannel.getChannelId()) {
+      throw new UaException(
+          StatusCodes.Bad_SecureChannelIdInvalid, "invalid secure channel id: " + secureChannelId);
+    }
+
+    int maxChunkSize = getMaxChunkSize();
+    if (messageLength > maxChunkSize) {
+      throw new UaException(
+          StatusCodes.Bad_TcpMessageTooLarge,
+          String.format("max chunk size exceeded (%s)", maxChunkSize));
+    }
+
+    int savedWriterIndex = buffer.writerIndex();
+    buffer.setIndex(frameStart, frameStart + messageLength);
+
+    try {
+      long requestId = chunkDecoder.decodeSymmetricSingleChunkInPlace(secureChannel, buffer);
+      decodeAndEmitResponse(requestId, buffer, out);
+    } catch (MessageAbortException e) {
+      logMessageAbort(e);
+
+      out.add(
+          UascResponse.failure(
+              e.getRequestId(), new UaException(e.getStatusCode(), e.getMessage())));
+    } catch (MessageDecodeException e) {
+      LOGGER.error("Error decoding symmetric message", e);
+
+      ctx.close();
+    } finally {
+      buffer.setIndex(frameStart + messageLength, savedWriterIndex);
     }
   }
 
@@ -329,7 +431,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
     if (accumulateChunk(buffer)) {
       final List<ByteBuf> buffersToDecode = chunkBuffers;
-      chunkBuffers = new ArrayList<>(getMaxChunkCount());
+      chunkBuffers = new ArrayList<>(Math.min(Math.max(getMaxChunkCount(), 0), 4));
 
       ByteBuf messageBuffer = null;
 
@@ -339,26 +441,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
         messageBuffer = decodedMessage.getMessage();
 
-        binaryDecoder.setBuffer(messageBuffer);
-        UaMessageType message = binaryDecoder.decodeMessage(null);
-
-        if (message instanceof ServiceFault serviceFault) {
-          UascResponse response =
-              UascResponse.failure(
-                  decodedMessage.getRequestId(), new UaServiceFaultException(serviceFault));
-          out.add(response);
-        } else if (message instanceof UaResponseMessageType responseMessage) {
-          UascResponse response =
-              UascResponse.success(decodedMessage.getRequestId(), responseMessage);
-          out.add(response);
-        } else {
-          UascResponse response =
-              UascResponse.failure(
-                  decodedMessage.getRequestId(),
-                  new UaException(
-                      StatusCodes.Bad_UnknownResponse, message.getClass().getSimpleName()));
-          out.add(response);
-        }
+        decodeAndEmitResponse(decodedMessage.getRequestId(), messageBuffer, out);
       } catch (MessageAbortException e) {
         logMessageAbort(e);
 
@@ -374,6 +457,26 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
           messageBuffer.release();
         }
       }
+    }
+  }
+
+  private void decodeAndEmitResponse(long requestId, ByteBuf messageBuffer, List<Object> out) {
+    binaryDecoder.setBuffer(messageBuffer);
+    UaMessageType message = binaryDecoder.decodeMessage(null);
+
+    if (message instanceof ServiceFault serviceFault) {
+      UascResponse response =
+          UascResponse.failure(requestId, new UaServiceFaultException(serviceFault));
+      out.add(response);
+    } else if (message instanceof UaResponseMessageType responseMessage) {
+      UascResponse response = UascResponse.success(requestId, responseMessage);
+      out.add(response);
+    } else {
+      UascResponse response =
+          UascResponse.failure(
+              requestId,
+              new UaException(StatusCodes.Bad_UnknownResponse, message.getClass().getSimpleName()));
+      out.add(response);
     }
   }
 
@@ -424,7 +527,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
     if (accumulateChunk(buffer)) {
       final List<ByteBuf> buffersToDecode = chunkBuffers;
-      chunkBuffers = new ArrayList<>(getMaxChunkCount());
+      chunkBuffers = new ArrayList<>(Math.min(Math.max(getMaxChunkCount(), 0), 4));
 
       ByteBuf messageBuffer = null;
 
@@ -840,7 +943,10 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
   }
 
   private void checkMessageSize(ByteBuf messageBuffer) throws UaSerializationException {
-    int messageSize = messageBuffer.readableBytes();
+    checkMessageSize(messageBuffer.readableBytes());
+  }
+
+  private void checkMessageSize(int messageSize) throws UaSerializationException {
     int remoteMaxMessageSize = channelParameters.getRemoteMaxMessageSize();
 
     if (remoteMaxMessageSize > 0 && messageSize > remoteMaxMessageSize) {

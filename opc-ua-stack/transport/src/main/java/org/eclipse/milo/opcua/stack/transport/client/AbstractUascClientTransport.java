@@ -11,6 +11,8 @@
 package org.eclipse.milo.opcua.stack.transport.client;
 
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.util.Timeout;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -54,12 +56,28 @@ public abstract class AbstractUascClientTransport
 
   protected abstract CompletableFuture<Channel> getChannel();
 
+  /**
+   * Return the currently active {@link Channel} without touching the channel state machine, or
+   * {@code null} if the caller should fall back to {@link #getChannel()}.
+   */
+  protected @Nullable Channel getChannelOrNull() {
+    return null;
+  }
+
   @Override
   public CompletableFuture<UaResponseMessageType> sendRequestMessage(
       UaRequestMessageType requestMessage) {
 
     var request = new UascRequest(requestId.getAndIncrement(), requestMessage);
     PendingRequest pending = addPendingRequest(request);
+
+    Channel activeChannel = getChannelOrNull();
+    if (activeChannel != null) {
+      if (pending.markWritten(activeChannel)) {
+        writeRequest(request, pending, activeChannel);
+      }
+      return pending.future;
+    }
 
     getChannel()
         .whenComplete(
@@ -81,7 +99,9 @@ public abstract class AbstractUascClientTransport
     var request = new UascRequest(requestId.getAndIncrement(), requestMessage);
     PendingRequest pending = addPendingRequest(request);
 
-    writeRequestIfPending(request, channel);
+    if (pending.markWritten(channel)) {
+      writeRequest(request, pending, channel);
+    }
 
     return pending.future;
   }
@@ -89,13 +109,16 @@ public abstract class AbstractUascClientTransport
   private PendingRequest addPendingRequest(UascRequest request) {
     long timeoutHint = getTimeoutHint(request);
 
-    var pending = new PendingRequest(timeoutHint > 0);
+    long reqId = request.getRequestId();
+    var pending =
+        new PendingRequest(
+            reqId, request.getRequestMessage().getClass().getSimpleName(), timeoutHint > 0);
 
-    pendingRequests.put(request.getRequestId(), pending);
+    pendingRequests.put(reqId, pending);
     // Schedule the request timeout up front so a never-arriving channel (e.g., a reverse-connect
     // transport whose server is offline) still fails the future when the timeout hint elapses.
     // Without this, getChannel() can park forever waiting on the next claimed reverse connection.
-    scheduleRequestTimeout(pending, request, timeoutHint);
+    scheduleRequestTimeout(pending, reqId, timeoutHint);
 
     return pending;
   }
@@ -114,31 +137,12 @@ public abstract class AbstractUascClientTransport
     // closes the channel, so a write that raced the failure either fails its write promise or is
     // failed by the channel's later channelInactive.
     if (pending != null && pending.markWritten(channel)) {
-      writeRequest(request, channel);
+      writeRequest(request, pending, channel);
     }
   }
 
-  private void writeRequest(UascRequest request, Channel channel) {
-    channel
-        .writeAndFlush(request)
-        .addListener(
-            f -> {
-              if (!f.isSuccess()) {
-                if (failPendingRequest(request.getRequestId(), f.cause())) {
-                  logger.debug(
-                      "Write failed, request={}, requestHandle={}",
-                      request.getRequestMessage().getClass().getSimpleName(),
-                      request.getRequestId());
-                }
-              } else {
-                if (logger.isTraceEnabled()) {
-                  logger.trace(
-                      "Write succeeded, request={}, requestId={}",
-                      request.getRequestMessage().getClass().getSimpleName(),
-                      request.getRequestId());
-                }
-              }
-            });
+  private void writeRequest(UascRequest request, PendingRequest pending, Channel channel) {
+    channel.writeAndFlush(request).addListener(pending);
   }
 
   private @Nullable PendingRequest removePendingRequest(long requestId) {
@@ -166,7 +170,8 @@ public abstract class AbstractUascClientTransport
       return false;
     }
 
-    execute(() -> pending.future.completeExceptionally(exception));
+    pending.failure = exception;
+    execute(pending);
     return true;
   }
 
@@ -179,8 +184,7 @@ public abstract class AbstractUascClientTransport
     }
   }
 
-  private void scheduleRequestTimeout(
-      PendingRequest pending, UascRequest request, long timeoutHint) {
+  private void scheduleRequestTimeout(PendingRequest pending, long reqId, long timeoutHint) {
     if (timeoutHint <= 0) {
       return;
     }
@@ -193,11 +197,9 @@ public abstract class AbstractUascClientTransport
                   UaException exception =
                       new UaException(
                           StatusCodes.Bad_Timeout,
-                          String.format(
-                              "requestId=%s timed out after %sms",
-                              request.getRequestId(), timeoutHint));
+                          String.format("requestId=%s timed out after %sms", reqId, timeoutHint));
 
-                  failPendingRequest(request.getRequestId(), exception);
+                  failPendingRequest(reqId, exception);
                 },
                 timeoutHint,
                 TimeUnit.MILLISECONDS);
@@ -213,10 +215,11 @@ public abstract class AbstractUascClientTransport
     PendingRequest pending = removePendingRequest(requestId);
 
     if (pending != null) {
+      pending.response = responseMessage;
       if (responseMessage instanceof PublishResponse) {
-        publishResponseQueue.submit(() -> pending.future.complete(responseMessage));
+        publishResponseQueue.submit(pending);
       } else {
-        execute(() -> pending.future.complete(responseMessage));
+        execute(pending);
       }
     } else {
       logger.warn("Received response for unknown request, requestId={}", requestId);
@@ -273,8 +276,10 @@ public abstract class AbstractUascClientTransport
    * synchronized methods; the containing map is only an index, cleaned up by whichever thread wins
    * {@link #tryComplete()}.
    */
-  private static class PendingRequest {
+  private final class PendingRequest implements ChannelFutureListener, Runnable {
 
+    final long requestId;
+    final String requestTypeName;
     final CompletableFuture<UaResponseMessageType> future = new CompletableFuture<>();
 
     private final boolean hasTimeout;
@@ -283,12 +288,18 @@ public abstract class AbstractUascClientTransport
     private @Nullable Timeout timeout;
     private @Nullable Channel channel;
 
+    // Written once by the thread that wins tryComplete(), before submitting this Runnable.
+    @Nullable UaResponseMessageType response;
+    @Nullable Throwable failure;
+
     /**
      * @param hasTimeout {@code true} if the request has a timeout hint, i.e. a timeout is or will
      *     shortly be scheduled for it. Recorded at construction so {@link #shouldFailOn} does not
      *     depend on when {@link #attachTimeout} runs.
      */
-    PendingRequest(boolean hasTimeout) {
+    PendingRequest(long requestId, String requestTypeName, boolean hasTimeout) {
+      this.requestId = requestId;
+      this.requestTypeName = requestTypeName;
       this.hasTimeout = hasTimeout;
     }
 
@@ -348,6 +359,27 @@ public abstract class AbstractUascClientTransport
      */
     synchronized boolean shouldFailOn(Channel channel) {
       return this.channel == channel || (this.channel == null && !hasTimeout);
+    }
+
+    @Override
+    public void operationComplete(ChannelFuture f) {
+      if (!f.isSuccess()) {
+        if (failPendingRequest(requestId, f.cause())) {
+          logger.debug("Write failed, request={}, requestHandle={}", requestTypeName, requestId);
+        }
+      } else if (logger.isTraceEnabled()) {
+        logger.trace("Write succeeded, request={}, requestId={}", requestTypeName, requestId);
+      }
+    }
+
+    @Override
+    public void run() {
+      Throwable ex = this.failure;
+      if (ex != null) {
+        future.completeExceptionally(ex);
+      } else {
+        future.complete(this.response);
+      }
     }
   }
 }
