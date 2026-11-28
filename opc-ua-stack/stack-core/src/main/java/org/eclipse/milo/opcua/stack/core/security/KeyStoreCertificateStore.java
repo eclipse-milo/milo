@@ -59,6 +59,14 @@ import org.slf4j.LoggerFactory;
  * so entries written by another owner before that read begins are preserved. Writes by other store
  * instances or processes are not coordinated; overlapping read-modify-replace operations are
  * last-replacement-wins.
+ *
+ * <p>During {@link #initialize()} and reload, an individual entry that cannot be read (for example,
+ * because its entry password does not match {@link Settings#getAliasPassword}) is logged and
+ * skipped so other entries in the KeyStore remain available. A failure to load the KeyStore file
+ * itself, such as an incorrect KeyStore password or a damaged file, still fails initialization.
+ * {@link #contains(NodeId)} still reports an unreadable key entry as present so callers do not
+ * treat it as absent and overwrite it, while {@link #get(NodeId)} throws a {@link
+ * KeyStoreException} naming the alias.
  */
 public class KeyStoreCertificateStore implements CertificateStore, Closeable {
 
@@ -103,6 +111,16 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
     this.settings = settings;
   }
 
+  /**
+   * Load the KeyStore from disk (or create an empty one if it does not exist) and preload
+   * configured certificate entries.
+   *
+   * <p>If the KeyStore file cannot be opened or verified, this store remains uninitialized and the
+   * failure is thrown. Individual entries that cannot be read are logged and skipped so readable
+   * entries remain available.
+   *
+   * @throws Exception if the KeyStore cannot be loaded, created, or watched.
+   */
   public void initialize() throws Exception {
     if (initialized.compareAndSet(false, true)) {
       try {
@@ -169,6 +187,15 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
     }
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Returns {@code true} for any key entry present under the type's alias, even if its private
+   * key cannot be read with {@link Settings#getAliasPassword}, so callers do not treat an
+   * unreadable entry as absent.
+   *
+   * @throws IllegalStateException if this store has not been initialized.
+   */
   @Override
   public boolean contains(NodeId certificateTypeId) throws Exception {
     if (!initialized.get()) {
@@ -185,6 +212,12 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
     }
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * @throws IllegalStateException if this store has not been initialized.
+   * @throws KeyStoreException if the entry exists but cannot be read; the message names the alias.
+   */
   @Override
   public Entry get(NodeId certificateTypeId) throws Exception {
     if (!initialized.get()) {
@@ -201,12 +234,16 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
           return entries.get(alias);
         }
 
-        if (!keyStore.isKeyEntry(alias)) {
-          return null;
-        }
+        try {
+          if (!keyStore.isKeyEntry(alias)) {
+            return null;
+          }
 
-        Key key = keyStore.getKey(alias, settings.getAliasPassword.apply(alias));
-        return loadEntry(alias, key);
+          Key key = keyStore.getKey(alias, settings.getAliasPassword.apply(alias));
+          return loadEntry(alias, key);
+        } catch (Exception e) {
+          throw new KeyStoreException("Failed to load KeyStore entry for alias '" + alias + "'", e);
+        }
       } else {
         return null;
       }
@@ -313,11 +350,34 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
   /**
    * Load configured certificate entries into memory.
    *
-   * @throws Exception if an error occurs while loading the entries.
+   * <p>Individual entries that cannot be read are logged and skipped so one unreadable entry does
+   * not prevent other entries from loading.
+   *
+   * @throws IllegalStateException if this store has not been initialized.
+   * @throws Exception if an error occurs while determining which entries to load.
    */
   protected void loadEntries() throws Exception {
+    if (!initialized.get()) {
+      throw new IllegalStateException("not initialized");
+    }
+
     for (NodeId certificateTypeId : getPreloadedCertificateTypeIds()) {
-      get(certificateTypeId);
+      String alias = null;
+      try {
+        alias = getAlias(certificateTypeId);
+        get(certificateTypeId);
+      } catch (Exception e) {
+        if (alias != null) {
+          logger.warn(
+              "Failed to load KeyStore entry for alias '{}' (certificateTypeId={})",
+              alias,
+              certificateTypeId,
+              e);
+        } else {
+          logger.warn(
+              "Failed to load KeyStore entry for certificateTypeId={}", certificateTypeId, e);
+        }
+      }
     }
   }
 
@@ -704,7 +764,7 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
    *
    * <p>The file is read into a new {@link KeyStore} that replaces the current one only once it has
    * loaded, so a KeyStore that is unreadable, or is still being written, leaves the one in use
-   * untouched.
+   * untouched. Individual unreadable entries are logged and skipped without failing the reload.
    *
    * @param keyStorePath the path of the KeyStore file.
    */
