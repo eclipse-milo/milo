@@ -80,6 +80,7 @@ public abstract class SamplingGroup {
 
   private static final CompletionStage<@Nullable Void> DONE =
       CompletableFuture.completedFuture(null);
+  private static final long MIN_CYCLE_DELAY_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
 
   private final Logger logger = LoggerFactory.getLogger(getClass());
 
@@ -102,6 +103,8 @@ public abstract class SamplingGroup {
   private boolean initialSampleDue = false;
 
   private @Nullable ScheduledFuture<?> nextCycle;
+  private boolean hasNextCycleTarget = false;
+  private long nextCycleTargetNanos = 0L;
   private @Nullable ScheduledFuture<?> initialSampleTimer;
   private @Nullable ScheduledFuture<?> overrunWatchdog;
   private long initialSampleWindowStartNanos;
@@ -118,6 +121,7 @@ public abstract class SamplingGroup {
 
   private final OpcUaServer server;
   private final long intervalMillis;
+  private final long intervalNanos;
   private final ScheduledExecutorService scheduler;
   private volatile Executor executor;
 
@@ -130,6 +134,7 @@ public abstract class SamplingGroup {
   protected SamplingGroup(OpcUaServer server, long intervalMillis) {
     this.server = server;
     this.intervalMillis = intervalMillis;
+    this.intervalNanos = TimeUnit.MILLISECONDS.toNanos(intervalMillis);
 
     executor = server.getExecutorService();
     scheduler = server.getScheduledExecutorService();
@@ -356,7 +361,9 @@ public abstract class SamplingGroup {
       }
       running = true;
 
-      nextCycle = scheduleCycle(intervalMillis);
+      nextCycleTargetNanos = System.nanoTime() + intervalNanos;
+      hasNextCycleTarget = true;
+      nextCycle = scheduleCycle(intervalMillis, TimeUnit.MILLISECONDS);
 
       if (!pendingInitialSample.isEmpty()) {
         scheduleInitialSample();
@@ -384,6 +391,7 @@ public abstract class SamplingGroup {
         nextCycle.cancel(false);
         nextCycle = null;
       }
+      hasNextCycleTarget = false;
       cancelInitialSampleTimer();
 
       if (overrunWatchdog != null) {
@@ -412,11 +420,11 @@ public abstract class SamplingGroup {
 
   // region Cycle
 
-  private ScheduledFuture<?> scheduleCycle(long delayMillis) {
+  private ScheduledFuture<?> scheduleCycle(long delay, TimeUnit unit) {
     return scheduler.schedule(
         () -> dispatch("a cycle", this::runCycle, () -> scheduleNextCycle(System.nanoTime())),
-        delayMillis,
-        TimeUnit.MILLISECONDS);
+        delay,
+        unit);
   }
 
   /**
@@ -526,14 +534,59 @@ public abstract class SamplingGroup {
   }
 
   private void scheduleNextCycle(long startNanos) {
-    long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-    long delayMillis = nextDelayMillis(intervalMillis, elapsedMillis);
+    long nowNanos = System.nanoTime();
 
     synchronized (lock) {
       if (running) {
-        nextCycle = scheduleCycle(delayMillis);
+        nextCycleTargetNanos =
+            nextCycleTargetNanos(
+                hasNextCycleTarget,
+                nextCycleTargetNanos,
+                intervalNanos,
+                startNanos,
+                nowNanos,
+                MIN_CYCLE_DELAY_NANOS);
+        hasNextCycleTarget = true;
+
+        long delayNanos = Math.max(MIN_CYCLE_DELAY_NANOS, nextCycleTargetNanos - nowNanos);
+        nextCycle = scheduleCycle(delayNanos, TimeUnit.NANOSECONDS);
       }
     }
+  }
+
+  /**
+   * Compute the next monotonic cycle target timestamp in nanoseconds.
+   *
+   * <p>All comparisons use signed subtraction so {@link System#nanoTime()} wraparound across {@link
+   * Long#MAX_VALUE} is handled cleanly. When a cycle starts near its target, the next target
+   * advances by {@code intervalNanos} from the previous target so wakeup jitter does not accumulate
+   * as downward drift. The schedule re-anchors to {@code startNanos + intervalNanos} when no target
+   * is set, when a cycle starts well before its target (for example under deterministic test
+   * schedulers), or when a stall delayed the cycle start by at least one full interval so a
+   * recovery does not trigger a back-to-back sample.
+   */
+  static long nextCycleTargetNanos(
+      boolean hasTarget,
+      long previousTargetNanos,
+      long intervalNanos,
+      long startNanos,
+      long nowNanos,
+      long minDelayNanos) {
+
+    long nextTarget;
+    if (!hasTarget
+        || (previousTargetNanos - startNanos) > (intervalNanos >>> 1)
+        || (startNanos - previousTargetNanos) >= intervalNanos) {
+      nextTarget = startNanos + intervalNanos;
+    } else {
+      nextTarget = previousTargetNanos + intervalNanos;
+    }
+
+    if ((nextTarget - nowNanos) < minDelayNanos) {
+      nextTarget = nowNanos + minDelayNanos;
+    }
+
+    return nextTarget;
   }
 
   /**

@@ -87,6 +87,8 @@ public class Subscription {
   private final TimerHandler timerHandler = new TimerHandler();
 
   private volatile ScheduledFuture<?> publishingTimer;
+  private boolean hasNextPublishTarget = false;
+  private long nextPublishTargetNanos = 0L;
 
   private volatile boolean messageSent = false;
   private volatile boolean moreNotifications = false;
@@ -145,6 +147,7 @@ public class Subscription {
 
   public synchronized void modifySubscription(ModifySubscriptionRequest request) {
     setPublishingInterval(request.getRequestedPublishingInterval());
+    hasNextPublishTarget = false;
     setMaxKeepAliveCount(request.getRequestedMaxKeepAliveCount().longValue());
     setLifetimeCount(request.getRequestedLifetimeCount().longValue());
     setMaxNotificationsPerPublish(request.getMaxNotificationsPerPublish().longValue());
@@ -169,6 +172,7 @@ public class Subscription {
     ScheduledFuture<?> sf = publishingTimer;
     if (sf != null) sf.cancel(false);
     publishingTimer = null;
+    hasNextPublishTarget = false;
 
     LOGGER.debug("[id={}] subscription deleted.", subscriptionId);
 
@@ -747,21 +751,64 @@ public class Subscription {
       throw new RuntimeException("unhandled subscription state: " + state);
     }
 
-    long elapsedNanos = System.nanoTime() - startNanos;
+    long nowNanos = System.nanoTime();
 
     long intervalNanos =
         TimeUnit.NANOSECONDS.convert(
             DoubleMath.roundToLong(publishingInterval, RoundingMode.UP), TimeUnit.MILLISECONDS);
 
-    long adjustedIntervalNanos = Math.max(0, intervalNanos - elapsedNanos);
+    nextPublishTargetNanos =
+        nextPublishTargetNanos(
+            hasNextPublishTarget, nextPublishTargetNanos, intervalNanos, startNanos, nowNanos);
+    hasNextPublishTarget = true;
+
+    long adjustedIntervalNanos = Math.max(0L, nextPublishTargetNanos - nowNanos);
 
     startPublishingTimer(adjustedIntervalNanos);
+  }
+
+  /**
+   * Compute the next monotonic publishing timer target timestamp in nanoseconds.
+   *
+   * <p>All comparisons use signed subtraction so {@link System#nanoTime()} wraparound across {@link
+   * Long#MAX_VALUE} is handled cleanly. When a timer tick wakes up near its target, the next target
+   * advances by {@code intervalNanos} from the previous target so wakeup jitter does not accumulate
+   * as downward drift. When no target is set, the tick fired well ahead of schedule, or a stall
+   * delayed the tick start by at least one full interval, the schedule re-anchors to {@code
+   * startNanos + intervalNanos}. If the computed target is still at or behind {@code nowNanos}, it
+   * advances to {@code nowNanos + intervalNanos} so a stall never triggers back-to-back zero-delay
+   * ticks that prematurely decrement {@code keepAliveCounter} or {@code lifetimeCounter}.
+   */
+  static long nextPublishTargetNanos(
+      boolean hasTarget,
+      long previousTargetNanos,
+      long intervalNanos,
+      long startNanos,
+      long nowNanos) {
+
+    long nextTarget;
+    if (!hasTarget
+        || (previousTargetNanos - startNanos) > (intervalNanos >>> 1)
+        || (startNanos - previousTargetNanos) >= intervalNanos) {
+      nextTarget = startNanos + intervalNanos;
+    } else {
+      nextTarget = previousTargetNanos + intervalNanos;
+    }
+
+    if ((nextTarget - nowNanos) <= 0L) {
+      nextTarget = nowNanos + intervalNanos;
+    }
+
+    return nextTarget;
   }
 
   synchronized void startPublishingTimer() {
     long intervalNanos =
         TimeUnit.NANOSECONDS.convert(
             DoubleMath.roundToLong(publishingInterval, RoundingMode.UP), TimeUnit.MILLISECONDS);
+
+    nextPublishTargetNanos = System.nanoTime() + intervalNanos;
+    hasNextPublishTarget = true;
 
     startPublishingTimer(intervalNanos);
   }

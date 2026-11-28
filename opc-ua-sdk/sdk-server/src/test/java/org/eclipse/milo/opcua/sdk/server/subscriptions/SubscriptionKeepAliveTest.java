@@ -11,6 +11,7 @@
 package org.eclipse.milo.opcua.sdk.server.subscriptions;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -56,6 +57,44 @@ class SubscriptionKeepAliveTest {
 
     assertTrue(secondPublish.responseFuture.isDone());
     assertTrue(secondPublish.responseFuture.join().getResponseHeader().getServiceResult().isGood());
+  }
+
+  @Test
+  void monotonicPublishTargetAbsorbsJitterRecoversFromStallsAndHandlesWraparound() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(1_000);
+    long target = 10_000_000_000L;
+
+    // Late wakeups within half an interval stay locked to the original grid.
+    long start = target + TimeUnit.MILLISECONDS.toNanos(3);
+    long now = start + TimeUnit.MILLISECONDS.toNanos(5);
+    long nextTarget = Subscription.nextPublishTargetNanos(true, target, interval, start, now);
+    assertEquals(target + interval, nextTarget);
+    assertEquals(TimeUnit.MILLISECONDS.toNanos(992), nextTarget - now);
+
+    // A stall delaying timer start by >1 interval re-anchors cleanly without a 0 ms double tick.
+    long stalledStart = target + TimeUnit.MILLISECONDS.toNanos(2_500);
+    long stalledNow = stalledStart + TimeUnit.MILLISECONDS.toNanos(2);
+    long afterStartStall =
+        Subscription.nextPublishTargetNanos(true, target, interval, stalledStart, stalledNow);
+    assertEquals(stalledStart + interval, afterStartStall);
+    assertEquals(TimeUnit.MILLISECONDS.toNanos(998), afterStartStall - stalledNow);
+
+    // A stall during timer execution advances past nowNanos so lifetime/keep-alive counters are
+    // not decremented back-to-back at 0 ms delay.
+    long bodyStallNow = start + TimeUnit.MILLISECONDS.toNanos(1_500);
+    long afterBodyStall =
+        Subscription.nextPublishTargetNanos(true, target, interval, start, bodyStallNow);
+    assertEquals(bodyStallNow + interval, afterBodyStall);
+    assertEquals(interval, afterBodyStall - bodyStallNow);
+
+    // Signed nanoTime wraparound across Long.MAX_VALUE -> Long.MIN_VALUE stays exact.
+    long wrapPrev = Long.MAX_VALUE - TimeUnit.MILLISECONDS.toNanos(200);
+    long wrapStart = wrapPrev + TimeUnit.MILLISECONDS.toNanos(2);
+    long wrapNow = wrapStart + TimeUnit.MILLISECONDS.toNanos(4);
+    long wrapNext =
+        Subscription.nextPublishTargetNanos(true, wrapPrev, interval, wrapStart, wrapNow);
+    assertEquals(wrapPrev + interval, wrapNext);
+    assertEquals(TimeUnit.MILLISECONDS.toNanos(994), wrapNext - wrapNow);
   }
 
   private static Subscription newSubscription() {
