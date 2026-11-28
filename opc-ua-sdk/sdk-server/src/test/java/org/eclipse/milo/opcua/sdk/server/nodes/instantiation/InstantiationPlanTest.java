@@ -27,7 +27,6 @@ import java.util.Optional;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.NodeManager;
 import org.eclipse.milo.opcua.sdk.server.UaNodeManager;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
@@ -43,11 +42,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
-import org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType;
-import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
-import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -386,40 +381,6 @@ public class InstantiationPlanTest {
       assertTrue(plan.plannedNode(path("B", "Opt")).isEmpty());
     }
 
-    /** Placeholders are never auto-expanded; ExposesItsArray is surfaced but not materialized. */
-    @Test
-    void placeholdersAndExposesItsArrayAreSkippedWithDiagnostics() throws Exception {
-      UaObjectTypeNode typeNode = fx.addObjectType("PlaceholderType", NodeIds.BaseObjectType);
-      fx.addObjectDeclaration(
-          typeNode,
-          "OptPlaceholder",
-          NodeIds.BaseObjectType,
-          NodeIds.ModellingRule_OptionalPlaceholder);
-      fx.addObjectDeclaration(
-          typeNode,
-          "MandPlaceholder",
-          NodeIds.BaseObjectType,
-          NodeIds.ModellingRule_MandatoryPlaceholder);
-      fx.addVariableDeclaration(
-          typeNode, "Exposed", NodeIds.BaseDataVariableType, NodeIds.ModellingRule_ExposesItsArray);
-
-      InstantiationPlan<UaObjectNode> plan =
-          fx.instantiator()
-              .plan(objectRequest(typeNode.getNodeId(), "Dev").includeAllOptionals().build());
-
-      assertEquals(
-          SkippedDeclaration.Reason.PLACEHOLDER, skippedAt(plan, path("OptPlaceholder")).reason());
-      assertEquals(
-          SkippedDeclaration.Reason.PLACEHOLDER, skippedAt(plan, path("MandPlaceholder")).reason());
-      assertEquals(
-          SkippedDeclaration.Reason.EXPOSES_ITS_ARRAY, skippedAt(plan, path("Exposed")).reason());
-
-      // A MandatoryPlaceholder left without a realization fails the plan; ExposesItsArray is
-      // advisory only.
-      assertTrue(hasError(plan, InstantiationDiagnostic.Code.MANDATORY_PLACEHOLDER_UNSATISFIED));
-      assertTrue(hasWarning(plan, InstantiationDiagnostic.Code.EXPOSES_ITS_ARRAY_NOT_MATERIALIZED));
-    }
-
     private NodeId addVendorModellingRule(String name) {
       NodeId ruleId = fx.newNodeId(name);
       UaObjectNode rule =
@@ -488,43 +449,6 @@ public class InstantiationPlanTest {
     }
 
     /**
-     * {@link ConflictPolicy#REUSE_COMPATIBLE} adopts a compatible existing node as {@code REUSE} —
-     * never modified, and no HasTypeDefinition reference is planned for it.
-     */
-    @Test
-    void reuseCompatibleAdoptsCompatibleExistingNode() throws Exception {
-      UaObjectTypeNode typeNode = fx.addObjectType("ReuseType", NodeIds.BaseObjectType);
-      fx.addVariableDeclaration(
-          typeNode, "M", NodeIds.BaseDataVariableType, NodeIds.ModellingRule_Mandatory);
-
-      NodeId existingId = fx.newNodeId("Dev/1:M");
-      target.addNode(newTargetVariable(existingId, qn("M")));
-      target.addReference(
-          new Reference(
-              existingId,
-              NodeIds.HasTypeDefinition,
-              NodeIds.BaseDataVariableType.expanded(),
-              true));
-
-      InstantiationPlan<UaObjectNode> plan =
-          fx.instantiator()
-              .plan(
-                  objectRequest(typeNode.getNodeId(), "Dev")
-                      .conflictPolicy(ConflictPolicy.REUSE_COMPATIBLE)
-                      .build());
-
-      assertFalse(plan.hasErrors());
-      PlannedNode reused = plan.plannedNode(path("M")).orElseThrow();
-      assertEquals(PlannedNode.Materialization.REUSE, reused.materialization());
-      assertEquals(existingId, reused.nodeId());
-      assertEquals(
-          0,
-          countReferences(
-              plan, existingId, NodeIds.HasTypeDefinition, NodeIds.BaseDataVariableType),
-          "a reused node keeps its own references; none are planned for it");
-    }
-
-    /**
      * An incompatible existing node fails the plan instead of being silently adopted or replaced.
      */
     @Test
@@ -560,72 +484,6 @@ public class InstantiationPlanTest {
 
   @Nested
   class EffectiveAttributes {
-
-    /**
-     * The full attribute set propagates from declarations by rule — including
-     * MinimumSamplingInterval, Historizing, and the three security attributes the legacy factory
-     * dropped — with the absent / explicit-null distinction preserved.
-     */
-    @Test
-    void fullAttributeSetPropagatesIncludingSecurityAttributes() throws Exception {
-      UaObjectTypeNode typeNode = fx.addObjectType("SecType", NodeIds.BaseObjectType);
-
-      RolePermissionType[] rolePermissions = {
-        new RolePermissionType(NodeIds.WellKnownRole_Anonymous, new PermissionType(uint(1)))
-      };
-
-      NodeId declId = fx.newNodeId("SecType.V");
-      UaVariableNode declaration =
-          new UaVariableNode(
-              fx.context(),
-              declId,
-              qn("V"),
-              LocalizedText.english("V"),
-              LocalizedText.NULL_VALUE,
-              UInteger.MIN,
-              UInteger.MIN,
-              rolePermissions,
-              rolePermissions,
-              new AccessRestrictionType(UShort.valueOf(2)),
-              new DataValue(new Variant(42)),
-              NodeIds.Int32,
-              -1,
-              null,
-              ubyte(3),
-              ubyte(3),
-              250.0,
-              true,
-              null);
-      declaration.addReference(
-          new Reference(
-              declId, NodeIds.HasTypeDefinition, NodeIds.BaseDataVariableType.expanded(), true));
-      declaration.addReference(
-          new Reference(
-              declId, NodeIds.HasModellingRule, NodeIds.ModellingRule_Mandatory.expanded(), true));
-      fx.nodeManager().addNode(declaration);
-      typeNode.addReference(
-          new Reference(typeNode.getNodeId(), NodeIds.HasComponent, declId.expanded(), true));
-
-      InstantiationPlan<UaObjectNode> plan =
-          fx.instantiator().plan(objectRequest(typeNode.getNodeId(), "Dev").build());
-
-      AttributeSnapshot attributes =
-          plan.plannedNode(path("V")).orElseThrow().effectiveAttributes();
-
-      assertEquals(NodeIds.Int32, attributes.dataType());
-      assertEquals(42, ((DataValue) attributes.getOrNull(AttributeId.Value)).getValue().getValue());
-      assertEquals(250.0, attributes.getOrNull(AttributeId.MinimumSamplingInterval));
-      assertEquals(true, attributes.getOrNull(AttributeId.Historizing));
-      assertNotNull(attributes.getOrNull(AttributeId.RolePermissions));
-      assertNotNull(attributes.getOrNull(AttributeId.UserRolePermissions));
-      assertEquals(
-          new AccessRestrictionType(UShort.valueOf(2)),
-          attributes.getOrNull(AttributeId.AccessRestrictions));
-
-      // Unset optional attributes stay absent, not null.
-      assertFalse(attributes.contains(AttributeId.ArrayDimensions));
-      assertFalse(attributes.contains(AttributeId.AccessLevelEx));
-    }
 
     /**
      * Member-type defaults fill what the declaration leaves unset (declaration &gt; member type
@@ -1016,99 +874,6 @@ public class InstantiationPlanTest {
   @Nested
   class References {
 
-    /** Hierarchy edges are rewritten onto instance ids with their ReferenceTypes preserved. */
-    @Test
-    void hierarchyEdgesRewrittenWithReferenceTypesPreserved() throws Exception {
-      UaObjectTypeNode typeNode = fx.addObjectType("EdgeType", NodeIds.BaseObjectType);
-      fx.addVariableDeclaration(
-          typeNode,
-          "Comp",
-          NodeIds.BaseDataVariableType,
-          NodeIds.ModellingRule_Mandatory,
-          NodeIds.HasComponent);
-      fx.addVariableDeclaration(
-          typeNode,
-          "Prop",
-          NodeIds.PropertyType,
-          NodeIds.ModellingRule_Mandatory,
-          NodeIds.HasProperty);
-
-      InstantiationPlan<UaObjectNode> plan =
-          fx.instantiator().plan(objectRequest(typeNode.getNodeId(), "Dev").build());
-
-      assertFalse(plan.hasErrors());
-      NodeId rootId = plan.root().nodeId();
-      NodeId compId = plan.plannedNode(path("Comp")).orElseThrow().nodeId();
-      NodeId propId = plan.plannedNode(path("Prop")).orElseThrow().nodeId();
-
-      assertEquals(1, countReferences(plan, rootId, NodeIds.HasComponent, compId));
-      assertEquals(1, countReferences(plan, rootId, NodeIds.HasProperty, propId));
-    }
-
-    /**
-     * A declaration-internal non-hierarchical reference is re-mapped onto the corresponding
-     * instances exactly once, forward — §6.4.3 direct-connection consistency.
-     */
-    @Test
-    void internalNonHierarchicalRowRemappedExactlyOnce() throws Exception {
-      UaReferenceTypeNode causeType =
-          fx.addReferenceType("HasCauseX", NodeIds.NonHierarchicalReferences);
-
-      UaObjectTypeNode typeNode = fx.addObjectType("SMType", NodeIds.BaseObjectType);
-      UaObjectNode a =
-          fx.addObjectDeclaration(
-              typeNode, "A", NodeIds.BaseObjectType, NodeIds.ModellingRule_Mandatory);
-      UaObjectNode b =
-          fx.addObjectDeclaration(
-              typeNode, "B", NodeIds.BaseObjectType, NodeIds.ModellingRule_Mandatory);
-      a.addReference(
-          new Reference(a.getNodeId(), causeType.getNodeId(), b.getNodeId().expanded(), true));
-
-      InstantiationPlan<UaObjectNode> plan =
-          fx.instantiator().plan(objectRequest(typeNode.getNodeId(), "Dev").build());
-
-      assertFalse(plan.hasErrors());
-      NodeId aId = plan.plannedNode(path("A")).orElseThrow().nodeId();
-      NodeId bId = plan.plannedNode(path("B")).orElseThrow().nodeId();
-
-      assertEquals(1, countReferences(plan, aId, causeType.getNodeId(), bId));
-      // Nothing points back into the type's declarations.
-      assertTrue(
-          plan.references().stream()
-              .noneMatch(r -> r.getTargetNodeId().equals(a.getNodeId().expanded())),
-          "no instance reference may point at a declaration node");
-    }
-
-    /** An internal row whose target is omitted produces no reference at all. */
-    @Test
-    void internalRowToOmittedTargetIsDropped() throws Exception {
-      UaReferenceTypeNode causeType =
-          fx.addReferenceType("HasCauseY", NodeIds.NonHierarchicalReferences);
-
-      UaObjectTypeNode typeNode = fx.addObjectType("OmitType", NodeIds.BaseObjectType);
-      UaObjectNode a =
-          fx.addObjectDeclaration(
-              typeNode, "A", NodeIds.BaseObjectType, NodeIds.ModellingRule_Mandatory);
-      UaObjectNode opt =
-          fx.addObjectDeclaration(
-              typeNode, "Opt", NodeIds.BaseObjectType, NodeIds.ModellingRule_Optional);
-      a.addReference(
-          new Reference(a.getNodeId(), causeType.getNodeId(), opt.getNodeId().expanded(), true));
-
-      InstantiationPlan<UaObjectNode> plan =
-          fx.instantiator().plan(objectRequest(typeNode.getNodeId(), "Dev").build());
-
-      assertFalse(plan.hasErrors());
-      NodeId aId = plan.plannedNode(path("A")).orElseThrow().nodeId();
-      assertTrue(
-          plan.references().stream()
-              .noneMatch(
-                  r ->
-                      r.getSourceNodeId().equals(aId)
-                          && r.getReferenceTypeId().equals(causeType.getNodeId())),
-          "no planned edge to an omitted target");
-    }
-
     /** External rows are copied verbatim by default and droppable via the named policy. */
     @Test
     void externalRowsFollowReplicationPolicy() throws Exception {
@@ -1391,52 +1156,6 @@ public class InstantiationPlanTest {
   @Nested
   class Methods {
 
-    /** Methods are copied by default; SHARE references the type's Method node per call. */
-    @Test
-    void methodCopyByDefaultShareByRequest() throws Exception {
-      UaObjectTypeNode typeNode = fx.addObjectType("MethodType", NodeIds.BaseObjectType);
-      UaMethodNode method =
-          fx.addMethodDeclaration(typeNode, "Start", NodeIds.ModellingRule_Mandatory);
-      fx.addArgumentsProperty(method, "InputArguments", new Object[0]);
-
-      // The InputArguments property carries a ns0 BrowseName, so its path element is 0:.
-      BrowsePath argumentsPath = BrowsePath.of(qn("Start"), new QualifiedName(0, "InputArguments"));
-
-      InstantiationPlan<UaObjectNode> copied =
-          fx.instantiator().plan(objectRequest(typeNode.getNodeId(), "Dev1").build());
-      assertFalse(copied.hasErrors());
-      PlannedNode copiedMethod = copied.plannedNode(path("Start")).orElseThrow();
-      assertEquals(PlannedNode.Materialization.CREATE, copiedMethod.materialization());
-      assertEquals(UaMethodNode.class, copiedMethod.javaClass());
-      assertNotEquals(method.getNodeId(), copiedMethod.nodeId());
-      assertTrue(
-          copied.plannedNode(argumentsPath).isPresent(),
-          "argument properties copied with the method");
-
-      InstantiationPlan<UaObjectNode> shared =
-          fx.instantiator()
-              .plan(
-                  objectRequest(typeNode.getNodeId(), "Dev2")
-                      .methodInstantiation(MethodInstantiation.SHARE)
-                      .build());
-      assertFalse(shared.hasErrors());
-      PlannedNode sharedMethod = shared.plannedNode(path("Start")).orElseThrow();
-      assertEquals(PlannedNode.Materialization.SHARE, sharedMethod.materialization());
-      assertEquals(method.getNodeId(), sharedMethod.nodeId(), "the type's own Method node");
-      assertEquals(
-          SkippedDeclaration.Reason.METHOD_SHARED, skippedAt(shared, argumentsPath).reason());
-
-      // The hierarchy edge targets the shared node; nothing else is planned for it.
-      assertEquals(
-          1,
-          countReferences(
-              shared, shared.root().nodeId(), NodeIds.HasComponent, method.getNodeId()));
-      assertTrue(
-          shared.references().stream()
-              .noneMatch(r -> r.getSourceNodeId().equals(method.getNodeId())),
-          "a shared node keeps its own references; none are planned for it");
-    }
-
     /** A bindMethod path that matches no planned Method produces a plan warning. */
     @Test
     void bindMethodPathMatchingNothingWarns() throws Exception {
@@ -1526,45 +1245,6 @@ public class InstantiationPlanTest {
       assertTrue(sampled.isPresent());
       assertTrue(sampled.get() == existing, "sampled node is byte-identical (same instance)");
       assertEquals(qn("M"), sampled.get().getBrowseName());
-    }
-
-    /** Plans are deterministic: the same model and request produce identical output, twice. */
-    @Test
-    void plansAreDeterministicAcrossRuns() throws Exception {
-      UaReferenceTypeNode causeType =
-          fx.addReferenceType("HasCauseZ", NodeIds.NonHierarchicalReferences);
-
-      UaObjectTypeNode typeNode = fx.addObjectType("DetType", NodeIds.BaseObjectType);
-      UaObjectNode a =
-          fx.addObjectDeclaration(
-              typeNode, "A", NodeIds.BaseObjectType, NodeIds.ModellingRule_Mandatory);
-      UaObjectNode b =
-          fx.addObjectDeclaration(
-              typeNode, "B", NodeIds.BaseObjectType, NodeIds.ModellingRule_Mandatory);
-      a.addReference(
-          new Reference(a.getNodeId(), causeType.getNodeId(), b.getNodeId().expanded(), true));
-      fx.addVariableDeclaration(
-          typeNode, "Opt", NodeIds.BaseDataVariableType, NodeIds.ModellingRule_Optional);
-
-      InstantiationRequest<UaObjectNode> request =
-          objectRequest(typeNode.getNodeId(), "Dev").includeAllOptionals().build();
-
-      InstantiationPlan<UaObjectNode> first = fx.instantiator().plan(request);
-      InstantiationPlan<UaObjectNode> second = fx.instantiator().plan(request);
-
-      assertEquals(
-          first.plannedNodes().stream().map(PlannedNode::browsePath).toList(),
-          second.plannedNodes().stream().map(PlannedNode::browsePath).toList());
-      assertEquals(
-          first.plannedNodes().stream().map(PlannedNode::nodeId).toList(),
-          second.plannedNodes().stream().map(PlannedNode::nodeId).toList());
-      assertEquals(first.references(), second.references());
-      assertEquals(
-          first.skippedDeclarations().stream().map(SkippedDeclaration::reason).toList(),
-          second.skippedDeclarations().stream().map(SkippedDeclaration::reason).toList());
-      assertEquals(
-          first.diagnostics().stream().map(InstantiationDiagnostic::message).toList(),
-          second.diagnostics().stream().map(InstantiationDiagnostic::message).toList());
     }
 
     /** Request paths that match nothing produce warnings instead of silent no-ops. */

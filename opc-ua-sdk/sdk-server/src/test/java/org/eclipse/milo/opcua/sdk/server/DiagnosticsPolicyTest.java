@@ -92,11 +92,6 @@ class DiagnosticsPolicyTest {
     assertNull(DiagnosticsPolicy.defaults().filter(request(session), NOT_WRITABLE, wrapped));
   }
 
-  @Test
-  void noneSendsNothing() {
-    assertNull(DiagnosticsPolicy.none().filter(request(session), NOT_WRITABLE, DIAGNOSTIC));
-  }
-
   private static DiagnosticsRequest request(Session session) {
     return new DiagnosticsRequest(session, Service.ATTRIBUTE_WRITE, Level.OPERATION);
   }

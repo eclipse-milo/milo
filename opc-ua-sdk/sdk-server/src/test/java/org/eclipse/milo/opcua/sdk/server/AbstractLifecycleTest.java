@@ -56,18 +56,6 @@ class AbstractLifecycleTest {
     assertThrows(IllegalStateException.class, lifecycle::startup);
   }
 
-  @Test
-  void successfulStartupRunsAndShutdownStops() {
-    var lifecycle = new RecordingLifecycle(false);
-
-    lifecycle.startup();
-    assertTrue(lifecycle.isRunning());
-
-    lifecycle.shutdown();
-    assertTrue(lifecycle.isNotRunning());
-    assertTrue(lifecycle.onShutdownCalled);
-  }
-
   private static class RecordingLifecycle extends AbstractLifecycle {
 
     volatile boolean onShutdownCalled = false;

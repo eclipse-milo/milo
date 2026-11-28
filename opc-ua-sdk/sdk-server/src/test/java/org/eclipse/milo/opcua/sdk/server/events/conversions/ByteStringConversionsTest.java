@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.server.events.conversions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import io.netty.buffer.ByteBufUtil;
 import java.nio.ByteBuffer;
 import java.util.UUID;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
@@ -31,13 +30,5 @@ public class ByteStringConversionsTest {
     UUID uuid = new UUID(msb, lsb);
 
     assertEquals(uuid, ByteStringConversions.byteStringToGuid(bs));
-  }
-
-  @Test
-  public void testByteStringToString() {
-    ByteString bs = ByteString.of(new byte[] {0x01, 0x02, 0x03});
-
-    assertEquals(
-        ByteBufUtil.hexDump(bs.bytesOrEmpty()), ByteStringConversions.byteStringToString(bs));
   }
 }

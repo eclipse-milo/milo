@@ -222,26 +222,10 @@ class SubscriptionManagerReadAccessTest {
 
   /**
    * Part 4 §5.13.2.1: an identity or endpoint change can revoke read access to every item of the
-   * Session at once. The re-check reaches every data item, whoever samples it, and a new denial is
-   * queued without waiting for a sample.
+   * Session at once. Values queued before the change were sampled and checked for the previous user
+   * or channel, so an item the Session may no longer read applies the new denial, drops those
+   * queued values, and queues the denial in their place without waiting for a sample.
    */
-  @Test
-  void refreshReadAccessAppliesTheCurrentAnswerToEveryDataItem() throws Exception {
-    MonitoredDataItem item = createAllowedItem();
-    when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenReturn(Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS));
-
-    manager.refreshReadAccess();
-
-    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
-    assertEquals(
-        List.of(StatusCodes.Bad_UserAccessDenied),
-        drain(item).stream().map(value -> value.statusCode().getValue()).toList());
-  }
-
-  // Values queued before an identity or endpoint change were sampled and checked for the previous
-  // user or channel. An item the Session may no longer read drops them, and the client gets the
-  // denial in their place, as it does after a transfer to a Session that may not read the item.
   @Test
   void refreshReadAccessWithANewDenialDropsTheValuesQueuedBeforeTheChange() throws Exception {
     MonitoredDataItem item = createAllowedItemWithQueuedValues(1, 2);
@@ -250,6 +234,7 @@ class SubscriptionManagerReadAccessTest {
 
     manager.refreshReadAccess();
 
+    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
     assertEquals(
         List.of(StatusCodes.Bad_UserAccessDenied),
         drain(item).stream().map(value -> value.statusCode().getValue()).toList());

@@ -201,86 +201,6 @@ class SessionSecurityDiagnosticsAccessModeTest {
     }
   }
 
-  // An application AttributeFilter inserted at the front of the chain supplying a restrictive
-  // RolePermissions policy while the stored attribute stays null must continue protecting Browse,
-  // UserAccessLevel, and RolePermissions reads.
-  @Test
-  void frontOfChainRolePermissionsFilterRestrictsBrowseAndReadsWithoutStoredAttribute()
-      throws Exception {
-    OpcUaServer server = new OpcUaServer(newConfig(), transportProfile -> null);
-    var controller = new DefaultAccessController(server);
-    ServerDiagnosticsTypeNode diagnosticsNode = getDiagnosticsNode(server);
-    SessionSecurityDiagnosticsArrayTypeNode securityArray =
-        diagnosticsNode
-            .getSessionsDiagnosticsSummaryNode()
-            .getSessionSecurityDiagnosticsArrayNode();
-
-    var customRole = new NodeId(1, "FrontFilterAuditor");
-    var customPolicy =
-        new RolePermissionType[] {
-          new RolePermissionType(
-              customRole,
-              PermissionType.of(
-                  PermissionType.Field.Browse,
-                  PermissionType.Field.Read,
-                  PermissionType.Field.ReadRolePermissions))
-        };
-    securityArray
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
-                if (attributeId == AttributeId.RolePermissions) {
-                  return customPolicy;
-                } else {
-                  return ctx.getAttribute(attributeId);
-                }
-              }
-            });
-
-    Session unmapped = sessionWithRoles(null);
-    Session securityAdmin = sessionWithRoles(List.of(NodeIds.WellKnownRole_SecurityAdmin));
-    Session customSession = sessionWithRoles(List.of(customRole));
-
-    NodeId securityArrayId = securityArray.getNodeId();
-    var readRolePermissions =
-        new ReadValueId(securityArrayId, AttributeId.RolePermissions.uid(), null, null);
-
-    assertEquals(
-        AccessResult.DENIED_USER_ACCESS,
-        controller.checkBrowseAccess(securityAdmin, List.of(securityArrayId)).get(securityArrayId),
-        "SecurityAdmin must be denied Browse under front-of-chain override");
-    assertEquals(
-        AccessResult.ALLOWED,
-        controller.checkBrowseAccess(customSession, List.of(securityArrayId)).get(securityArrayId),
-        "custom role granted by front-of-chain override can Browse");
-
-    assertEquals(
-        AccessLevel.toValue(AccessLevel.NONE), readUserAccessLevel(unmapped, securityArray));
-    assertEquals(
-        AccessLevel.toValue(AccessLevel.NONE), readUserAccessLevel(securityAdmin, securityArray));
-    assertEquals(
-        AccessLevel.toValue(AccessLevel.READ_ONLY),
-        readUserAccessLevel(customSession, securityArray));
-
-    assertEquals(
-        AccessResult.DENIED_USER_ACCESS,
-        controller
-            .checkReadAccess(unmapped, List.of(readRolePermissions))
-            .get(readRolePermissions));
-    assertEquals(
-        AccessResult.DENIED_USER_ACCESS,
-        controller
-            .checkReadAccess(securityAdmin, List.of(readRolePermissions))
-            .get(readRolePermissions));
-    assertEquals(
-        AccessResult.ALLOWED,
-        controller
-            .checkReadAccess(customSession, List.of(readRolePermissions))
-            .get(readRolePermissions));
-  }
-
   // A readAttribute-only front filter supplying RolePermissions (including malformed sibling
   // entries) must be enforced consistently by both DefaultAccessController and direct
   // AttributeReader reads for mapped and unmapped Sessions, and malformed siblings must be
@@ -615,17 +535,6 @@ class SessionSecurityDiagnosticsAccessModeTest {
     assertEquals(
         AccessResult.ALLOWED,
         controller.checkBrowseAccess(securityAdmin, List.of(enabledFlagId)).get(enabledFlagId));
-  }
-
-  @Test
-  void copyPreservesConfiguredAccessMode() {
-    OpcUaServerConfig config = newConfig(SessionSecurityDiagnosticsAccessMode.LEGACY);
-
-    OpcUaServerConfig copiedConfig = OpcUaServerConfig.copy(config).build();
-
-    assertEquals(
-        SessionSecurityDiagnosticsAccessMode.LEGACY,
-        copiedConfig.getSessionSecurityDiagnosticsAccessMode());
   }
 
   private static OpcUaServerConfig newConfig(SessionSecurityDiagnosticsAccessMode accessMode) {

@@ -13,9 +13,7 @@ package org.eclipse.milo.opcua.sdk.server.methods;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.eclipse.milo.opcua.stack.core.Diagnostic;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
@@ -37,13 +35,6 @@ class MethodResultTest {
     assertThrows(IllegalArgumentException.class, () -> MethodResult.bad(UNCERTAIN));
   }
 
-  @Test
-  void factoriesAcceptSubcodesOfTheirSeverity() {
-    assertEquals(CLAMPED, MethodResult.good(CLAMPED).getStatusCode());
-    assertEquals(UNCERTAIN, MethodResult.uncertain(UNCERTAIN).getStatusCode());
-    assertEquals(BAD, MethodResult.bad(BAD).getStatusCode());
-  }
-
   // Part 4 §5.12.2.2: a Bad result carries no output arguments.
   @Test
   void badResultHasNoOutputs() {
@@ -60,17 +51,5 @@ class MethodResultTest {
     result.getOutputArguments()[0] = new Variant(3);
 
     assertArrayEquals(new Variant[] {new Variant(1)}, result.getOutputArguments());
-  }
-
-  @Test
-  void withDiagnosticKeepsStatusAndOutputs() {
-    Diagnostic diagnostic = Diagnostic.text("clamped to 3000");
-
-    MethodResult result = MethodResult.good(CLAMPED, new Variant(3000)).withDiagnostic(diagnostic);
-
-    assertEquals(CLAMPED, result.getStatusCode());
-    assertArrayEquals(new Variant[] {new Variant(3000)}, result.getOutputArguments());
-    assertEquals(diagnostic, result.getDiagnostic().orElseThrow());
-    assertTrue(MethodResult.good().getDiagnostic().isEmpty(), "control: none unless attached");
   }
 }

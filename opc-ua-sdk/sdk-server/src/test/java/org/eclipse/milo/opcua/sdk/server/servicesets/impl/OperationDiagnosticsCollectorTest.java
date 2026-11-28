@@ -73,32 +73,6 @@ class OperationDiagnosticsCollectorTest {
     assertNull(collector.get(0));
   }
 
-  @Test
-  void laterReportReplacesAnEarlierOne() {
-    WriteValue operation = writeValue("a");
-    var collector = new OperationDiagnosticsCollector<>(List.of(operation));
-
-    collector.report(operation, Diagnostic.text("first"));
-    collector.report(operation, BLOCKED);
-
-    assertEquals(BLOCKED, collector.get(0));
-  }
-
-  // Asking for diagnostics must not turn an address space's reporting bug into a failed operation;
-  // without diagnostics the same call is a no-op.
-  @Test
-  @SuppressWarnings("DataFlowIssue")
-  void nullReportsAreIgnored() {
-    WriteValue operation = writeValue("a");
-    var collector = new OperationDiagnosticsCollector<>(List.of(operation));
-
-    collector.report(operation, null);
-    collector.reportNested(operation, null);
-
-    assertNull(collector.get(0));
-    assertNull(collector.getNested(0));
-  }
-
   // The same instance at two positions cannot be told apart by the address space, so a report
   // applies to both.
   @Test

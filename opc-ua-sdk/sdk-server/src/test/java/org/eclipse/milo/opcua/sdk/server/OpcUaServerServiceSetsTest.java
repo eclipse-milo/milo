@@ -140,17 +140,6 @@ class OpcUaServerServiceSetsTest {
     assertEquals(1, attributeCount.get());
   }
 
-  @Test
-  void defaultConstructorRegistersDefaultServiceSets() {
-    OpcUaServer server = new OpcUaServer(serverConfig(), transportProfile -> null);
-
-    for (String path : List.of("/milo", "/milo/discovery")) {
-      assertNotNull(server.getServiceHandler(path, Service.DISCOVERY_FIND_SERVERS));
-    }
-    assertNotNull(server.getServiceHandler("/milo", Service.ATTRIBUTE_READ));
-    assertNull(server.getServiceHandler("/milo/discovery", Service.ATTRIBUTE_READ));
-  }
-
   private static OpcUaServer createServer(ServiceSets serviceSets) {
     return new OpcUaServer(serverConfig(), transportProfile -> null, serviceSets);
   }

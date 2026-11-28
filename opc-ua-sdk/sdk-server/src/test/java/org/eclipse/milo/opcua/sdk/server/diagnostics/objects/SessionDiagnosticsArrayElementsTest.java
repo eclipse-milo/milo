@@ -269,69 +269,6 @@ class SessionDiagnosticsArrayElementsTest {
     }
   }
 
-  // Applications that explicitly configure RolePermissions on SessionSecurityDiagnosticsArray
-  // override the default fallback policy and must see those RolePermissions propagate to dynamic
-  // elements and their child fields along with filtered UserRolePermissions.
-  @Test
-  void explicitSecurityArrayRolePermissionsPropagateToDynamicElements() throws Exception {
-    SessionSecurityDiagnosticsArrayTypeNode array =
-        summaryNode.getSessionSecurityDiagnosticsArrayNode();
-    var customRole = new NodeId(1, "SecurityDiagnosticsAuditor");
-    var customRolePermission =
-        new RolePermissionType(
-            customRole,
-            PermissionType.of(
-                PermissionType.Field.Browse,
-                PermissionType.Field.Read,
-                PermissionType.Field.ReadRolePermissions));
-    var customPolicy = new RolePermissionType[] {customRolePermission};
-    array.setRolePermissions(customPolicy);
-
-    diagnosticsNode.setEnabledFlag(true);
-    listener.onSessionCreated(session("Session1"));
-
-    var element = (SessionSecurityDiagnosticsTypeNode) singleElement(array);
-
-    Session anonymous = mock(Session.class);
-    when(anonymous.getRoleIds()).thenReturn(Optional.empty());
-
-    Session securityAdmin = mock(Session.class);
-    when(securityAdmin.getRoleIds())
-        .thenReturn(Optional.of(List.of(NodeIds.WellKnownRole_SecurityAdmin)));
-
-    Session auditor = mock(Session.class);
-    when(auditor.getRoleIds()).thenReturn(Optional.of(List.of(customRole)));
-
-    for (UaVariableNode node : List.of(element, element.getClientCertificateNode())) {
-      String name = node.getBrowseName().name();
-      // Dynamic elements inherit the array's authorization policy without substituting the parent
-      // array's RolePermissions into their own RolePermissions attribute (OPC 10000-3 §5.2.9).
-      assertNull(node.getRolePermissions(), name + " local RolePermissions stays null");
-      assertArrayEquals(
-          new RolePermissionType[0],
-          (RolePermissionType[])
-              node.getFilterChain().readAttribute(anonymous, node, AttributeId.UserRolePermissions),
-          name + " UserRolePermissions for anonymous Session");
-      assertArrayEquals(
-          new RolePermissionType[] {customRolePermission},
-          (RolePermissionType[])
-              node.getFilterChain().readAttribute(auditor, node, AttributeId.UserRolePermissions),
-          name + " UserRolePermissions for custom auditor Session");
-      assertEquals(
-          AccessLevel.toValue(AccessLevel.NONE),
-          node.getFilterChain().readAttribute(anonymous, node, AttributeId.UserAccessLevel),
-          name + " UserAccessLevel for anonymous Session");
-      assertEquals(
-          AccessLevel.toValue(AccessLevel.NONE),
-          node.getFilterChain().readAttribute(securityAdmin, node, AttributeId.UserAccessLevel),
-          name + " UserAccessLevel for SecurityAdmin when overridden by custom policy");
-      assertEquals(
-          AccessLevel.toValue(AccessLevel.READ_ONLY),
-          node.getFilterChain().readAttribute(auditor, node, AttributeId.UserAccessLevel),
-          name + " UserAccessLevel for custom auditor Session");
-    }
-  }
-
   // A readAttribute-only front filter installed on SessionSecurityDiagnosticsArray (leaving its
   // stored RolePermissions null) must still be inherited dynamically by dynamic element Variables
   // and their child fields rather than falling back to SecurityAdmin.

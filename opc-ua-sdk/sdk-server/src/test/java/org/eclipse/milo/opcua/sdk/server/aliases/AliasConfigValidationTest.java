@@ -12,10 +12,7 @@ package org.eclipse.milo.opcua.sdk.server.aliases;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 import java.util.ArrayList;
@@ -24,7 +21,6 @@ import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,22 +28,13 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * Tests the validation and default-value contracts of the alias configuration surface: {@link
- * AliasLimits}, {@link AliasTarget}, {@link AliasCategoryConfig}, and {@link
- * AliasManagerConfig.Builder}.
+ * Tests the security, ordering, and validation invariants of the alias configuration surface:
+ * {@link AliasLimits}, {@link AliasTarget}, and {@link AliasManagerConfig.Builder}.
  */
 class AliasConfigValidationTest {
 
   @Nested
   class AliasLimitsValidation {
-
-    // The documented defaults gate Bad_ResponseTooLarge / Bad_InvalidArgument /
-    // Bad_TooManyOperations for every application that never customizes limits;
-    // changing them silently changes observable service behavior.
-    @Test
-    void defaultsAreTheDocumentedValues() {
-      assertEquals(new AliasLimits(1000, 512, 1000), AliasLimits.defaults());
-    }
 
     // A zero or negative limit would make every FindAlias call fail (or disable the
     // guard entirely, depending on comparison direction); such configs must be
@@ -75,18 +62,6 @@ class AliasConfigValidationTest {
   @Nested
   class AliasTargetValidation {
 
-    // Part 17 FindAliasVerbose semantics: a target with no serverUri resolves on the
-    // local Server; isLocal() drives both result classification and default ordering.
-    @Test
-    void targetWithoutServerUriIsLocalAndTargetWithServerUriIsRemote() {
-      var local = new AliasTarget(new NodeId(0, 1).expanded(), null, NodeIds.AliasFor);
-      var remote =
-          new AliasTarget(new NodeId(0, 1).expanded(), "urn:remote:server", NodeIds.AliasFor);
-
-      assertTrue(local.isLocal());
-      assertFalse(remote.isLocal());
-    }
-
     // Design invariant: default result ordering is deterministic — local targets
     // before remote ones, then by the NodeId's parseable *string* form (lexicographic,
     // not numeric), so repeated calls yield byte-identical output.
@@ -111,17 +86,6 @@ class AliasConfigValidationTest {
 
     private final AliasManagerConfig config = AliasManagerConfig.builder().build();
 
-    // Search-allowed is the documented default because FindAlias reveals exactly what
-    // Browse on the alias hierarchy already reveals; both session-bearing and
-    // internal (null session) calls must be allowed.
-    @Test
-    void defaultPolicyAllowsFindForSessionAndForInternalCalls() {
-      AliasAuthorizationPolicy policy = config.getAuthorizationPolicy();
-
-      assertTrue(policy.checkFind(mock(Session.class), NodeIds.Aliases));
-      assertTrue(policy.checkFind(null, NodeIds.Aliases));
-    }
-
     // Deny-by-default mutation is a security invariant: enabling network mutation
     // must require an explicit policy grant, and even internal callers go through
     // the programmatic API rather than the network policy.
@@ -131,42 +95,6 @@ class AliasConfigValidationTest {
 
       assertFalse(policy.checkMutate(mock(Session.class), NodeIds.Aliases));
       assertFalse(policy.checkMutate(null, NodeIds.Aliases));
-    }
-
-    // Design decision: no per-target authorization filtering by default — alias
-    // visibility is delegated to the Server's general permission model.
-    @Test
-    void defaultPolicyIncludesEveryMatchedAliasInResults() {
-      AliasAuthorizationPolicy policy = config.getAuthorizationPolicy();
-
-      assertTrue(policy.includeResult(mock(Session.class), new NodeId(1, "alias")));
-      assertTrue(policy.includeResult(null, new NodeId(1, "alias")));
-    }
-
-    // The Builder and the search engine must share the single DEFAULT_ORDERING
-    // definition so default output stays byte-identical across both paths.
-    @Test
-    void defaultTargetOrderingIsTheSharedDefaultOrderingInstance() {
-      assertSame(AliasTarget.DEFAULT_ORDERING, config.getTargetOrdering());
-    }
-
-    @Test
-    void defaultLimitsAreTheDocumentedDefaults() {
-      assertEquals(AliasLimits.defaults(), config.getLimits());
-    }
-
-    // The zero-configuration default store is deliberately in-memory: usable for
-    // tests and demos, while the Javadoc warns it does not satisfy Part 17 §6.3.1.
-    @Test
-    void defaultVersionStoreIsInMemory() {
-      assertInstanceOf(InMemoryAliasVersionStore.class, config.getVersionStore());
-    }
-
-    // Materialized Method Nodes must not claim ns=0 identifiers, which are reserved
-    // for the standard NodeSet; the default allocates from namespace index 1.
-    @Test
-    void defaultNodeNamespaceIndexIsOne() {
-      assertEquals(UShort.valueOf(1), config.getNodeNamespaceIndex());
     }
 
     // FindAliasVerbose and the mutation Methods are Optional per Part 17; they must

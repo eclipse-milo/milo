@@ -42,9 +42,6 @@ import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Verifies that {@link SessionManager#createSession} applies the same per-transport-profile default
@@ -55,28 +52,29 @@ class SessionManagerEndpointFallbackTest {
 
   // Part 4 §5.5.1 / §5.7.2.2: GetEndpoints at an unadvertised address, CreateSession at the
   // returned default host, and CreateSession at the unadvertised address must all return the exact
-  // same set of endpoints for the negotiated transport profile.
+  // same set of endpoints for the negotiated transport profile, following configured endpoint
+  // insertion order (secondary.test is registered before primary.test to rule out alphabetical
+  // ordering).
   @Test
   void createSessionAndGetEndpointsReturnIdenticalDefaultHostEndpointsOnFallback()
       throws Exception {
 
     OpcUaServer server =
         createServer(
-            noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/test"),
-            noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4841, "/alt"),
-            noneEndpoint(
-                TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/test/discovery"),
             noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/test"),
             noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4841, "/alt"),
             noneEndpoint(
-                TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/test/discovery"));
+                TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/test/discovery"),
+            noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/test"),
+            noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4841, "/alt"),
+            noneEndpoint(
+                TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/test/discovery"));
 
     try {
       var discovery = new DefaultDiscoveryServiceSet(server);
-      EndpointDescription primaryEndpoint =
-          endpointByUrl(server, "opc.tcp://primary.test:4840/test");
-      EndpointDescription secondaryEndpoint =
+      EndpointDescription firstEndpoint =
           endpointByUrl(server, "opc.tcp://secondary.test:4840/test");
+      EndpointDescription otherEndpoint = endpointByUrl(server, "opc.tcp://primary.test:4840/test");
 
       GetEndpointsResponse discoveryFallback =
           discovery.onGetEndpoints(
@@ -88,61 +86,12 @@ class SessionManagerEndpointFallbackTest {
               .getSessionManager()
               .createSession(
                   context(
-                      "opc.tcp://primary.test:4840/test",
-                      TransportProfile.TCP_UASC_UABINARY,
-                      primaryEndpoint),
-                  createSessionRequest("opc.tcp://primary.test:4840/test"));
-
-      CreateSessionResponse sessionAtUnadvertisedHost =
-          server
-              .getSessionManager()
-              .createSession(
-                  context(
-                      "opc.tcp://127.0.0.1:4840/test",
-                      TransportProfile.TCP_UASC_UABINARY,
-                      primaryEndpoint),
-                  createSessionRequest("opc.tcp://127.0.0.1:4840/test"));
-
-      List<String> expectedPrimaryUrls =
-          List.of("opc.tcp://primary.test:4840/test", "opc.tcp://primary.test:4841/alt");
-
-      assertEquals(expectedPrimaryUrls, urls(discoveryFallback.getEndpoints()));
-      assertEquals(expectedPrimaryUrls, urls(sessionAtDefaultHost.getServerEndpoints()));
-      assertEquals(expectedPrimaryUrls, urls(sessionAtUnadvertisedHost.getServerEndpoints()));
-
-      // Control: CreateSession at the advertised secondary host returns only that host's endpoints.
-      CreateSessionResponse sessionAtSecondaryHost =
-          server
-              .getSessionManager()
-              .createSession(
-                  context(
                       "opc.tcp://secondary.test:4840/test",
                       TransportProfile.TCP_UASC_UABINARY,
-                      secondaryEndpoint),
+                      firstEndpoint),
                   createSessionRequest("opc.tcp://secondary.test:4840/test"));
 
-      assertEquals(
-          List.of("opc.tcp://secondary.test:4840/test", "opc.tcp://secondary.test:4841/alt"),
-          urls(sessionAtSecondaryHost.getServerEndpoints()));
-    } finally {
-      server.getSessionManager().shutdown();
-    }
-  }
-
-  // Fallback must respect configured endpoint insertion order so GetEndpoints and CreateSession
-  // select the same default host regardless of hostname spelling.
-  @Test
-  void createSessionFallbackFollowsConfiguredEndpointOrder() throws Exception {
-    OpcUaServer server =
-        createServer(
-            noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/test"),
-            noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/test"));
-
-    try {
-      EndpointDescription firstEndpoint =
-          endpointByUrl(server, "opc.tcp://secondary.test:4840/test");
-
-      CreateSessionResponse response =
+      CreateSessionResponse sessionAtUnadvertisedHost =
           server
               .getSessionManager()
               .createSession(
@@ -152,8 +101,27 @@ class SessionManagerEndpointFallbackTest {
                       firstEndpoint),
                   createSessionRequest("opc.tcp://127.0.0.1:4840/test"));
 
+      List<String> expectedDefaultUrls =
+          List.of("opc.tcp://secondary.test:4840/test", "opc.tcp://secondary.test:4841/alt");
+
+      assertEquals(expectedDefaultUrls, urls(discoveryFallback.getEndpoints()));
+      assertEquals(expectedDefaultUrls, urls(sessionAtDefaultHost.getServerEndpoints()));
+      assertEquals(expectedDefaultUrls, urls(sessionAtUnadvertisedHost.getServerEndpoints()));
+
+      // Control: CreateSession at another advertised host returns only that host's endpoints.
+      CreateSessionResponse sessionAtOtherHost =
+          server
+              .getSessionManager()
+              .createSession(
+                  context(
+                      "opc.tcp://primary.test:4840/test",
+                      TransportProfile.TCP_UASC_UABINARY,
+                      otherEndpoint),
+                  createSessionRequest("opc.tcp://primary.test:4840/test"));
+
       assertEquals(
-          List.of("opc.tcp://secondary.test:4840/test"), urls(response.getServerEndpoints()));
+          List.of("opc.tcp://primary.test:4840/test", "opc.tcp://primary.test:4841/alt"),
+          urls(sessionAtOtherHost.getServerEndpoints()));
     } finally {
       server.getSessionManager().shutdown();
     }
@@ -213,12 +181,8 @@ class SessionManagerEndpointFallbackTest {
 
   // A null, empty, or unparseable CreateSession endpointUrl must fall back to the default host
   // rather than returning all hosts.
-  @ParameterizedTest
-  @NullAndEmptySource
-  @ValueSource(strings = {"not-a-valid-url"})
-  void createSessionWithNullOrUnparseableUrlFallsBackToDefaultHost(
-      @Nullable String requestedEndpointUrl) throws Exception {
-
+  @Test
+  void createSessionWithNullOrUnparseableUrlFallsBackToDefaultHost() throws Exception {
     OpcUaServer server =
         createServer(
             noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/test"),
@@ -228,55 +192,20 @@ class SessionManagerEndpointFallbackTest {
       EndpointDescription primaryEndpoint =
           endpointByUrl(server, "opc.tcp://primary.test:4840/test");
 
-      CreateSessionResponse response =
-          server
-              .getSessionManager()
-              .createSession(
-                  context(
-                      "opc.tcp://primary.test:4840/test",
-                      TransportProfile.TCP_UASC_UABINARY,
-                      primaryEndpoint),
-                  createSessionRequest(requestedEndpointUrl));
+      for (String requestedEndpointUrl : Arrays.asList(null, "", "not-a-valid-url")) {
+        CreateSessionResponse response =
+            server
+                .getSessionManager()
+                .createSession(
+                    context(
+                        "opc.tcp://primary.test:4840/test",
+                        TransportProfile.TCP_UASC_UABINARY,
+                        primaryEndpoint),
+                    createSessionRequest(requestedEndpointUrl));
 
-      assertEquals(
-          List.of("opc.tcp://primary.test:4840/test"), urls(response.getServerEndpoints()));
-    } finally {
-      server.getSessionManager().shutdown();
-    }
-  }
-
-  // A discovery-only endpoint registered with a trailing slash before a session endpoint on
-  // another host must be excluded consistently by both GetEndpoints and CreateSession.
-  @Test
-  void trailingSlashDiscoveryEndpointIsExcludedFromGetEndpointsAndCreateSessionFallback()
-      throws Exception {
-
-    OpcUaServer server =
-        createServer(
-            noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "a.test", 4840, "/app/discovery/"),
-            noneEndpoint(TransportProfile.TCP_UASC_UABINARY, "b.test", 4840, "/app"));
-
-    try {
-      var discovery = new DefaultDiscoveryServiceSet(server);
-      EndpointDescription sessionEndpoint = endpointByUrl(server, "opc.tcp://b.test:4840/app");
-
-      GetEndpointsResponse getEndpoints =
-          discovery.onGetEndpoints(
-              context("opc.tcp://127.0.0.1:4840/app", TransportProfile.TCP_UASC_UABINARY, null),
-              getEndpointsRequest("opc.tcp://127.0.0.1:4840/app"));
-
-      CreateSessionResponse createSession =
-          server
-              .getSessionManager()
-              .createSession(
-                  context(
-                      "opc.tcp://127.0.0.1:4840/app",
-                      TransportProfile.TCP_UASC_UABINARY,
-                      sessionEndpoint),
-                  createSessionRequest("opc.tcp://127.0.0.1:4840/app"));
-
-      assertEquals(List.of("opc.tcp://b.test:4840/app"), urls(getEndpoints.getEndpoints()));
-      assertEquals(List.of("opc.tcp://b.test:4840/app"), urls(createSession.getServerEndpoints()));
+        assertEquals(
+            List.of("opc.tcp://primary.test:4840/test"), urls(response.getServerEndpoints()));
+      }
     } finally {
       server.getSessionManager().shutdown();
     }

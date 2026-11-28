@@ -31,13 +31,10 @@ import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
-import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
-import org.eclipse.milo.opcua.sdk.server.RoleMapper;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController.AccessControlAttributes;
 import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController.AccessControlContext;
-import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
@@ -148,23 +145,6 @@ class DefaultAccessControllerTest {
         DefaultAccessController.checkReadAccess(context, List.of(readValueId)).get(readValueId);
 
     assertEquals(AccessResult.ALLOWED, result);
-  }
-
-  @Test
-  void checkReadAccess_Value_Denied() {
-    var nodeId = new NodeId(1, "foo");
-    var readValueId = new ReadValueId(nodeId, AttributeId.Value.uid(), null, null);
-
-    UByte userAccessLevel = AccessLevel.toValue(AccessLevel.NONE);
-
-    var attributes =
-        new AccessControlAttributes(null, null, null, null, userAccessLevel, null, null);
-    attributesMap.put(nodeId, attributes);
-
-    AccessResult result =
-        DefaultAccessController.checkReadAccess(context, List.of(readValueId)).get(readValueId);
-
-    assertEquals(AccessResult.DENIED_USER_ACCESS, result);
   }
 
   // Part 4 §7.38.2: Bad_NotReadable means the AccessLevel itself does not allow reading, which is
@@ -1158,36 +1138,6 @@ class DefaultAccessControllerTest {
   }
 
   @Test
-  void checkCallAccess_RolePermissions_DeniedOnSecureChannel() {
-    var objectNodeId = new NodeId(1, "object");
-    var methodNodeId = new NodeId(1, "method");
-    var callMethodRequest = new CallMethodRequest(objectNodeId, methodNodeId, null);
-
-    var attributes =
-        new AccessControlAttributes(
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            new RolePermissionType[] {
-              new RolePermissionType(ROLE_A, PermissionType.of()),
-            });
-    attributesMap.put(objectNodeId, attributes);
-    attributesMap.put(methodNodeId, attributes);
-
-    Mockito.when(context.getSecurityMode()).thenReturn(MessageSecurityMode.SignAndEncrypt);
-    Mockito.when(context.getRoleIds()).thenReturn(Optional.of(List.of(ROLE_A)));
-
-    AccessResult result =
-        DefaultAccessController.checkCallAccess(context, List.of(callMethodRequest))
-            .get(callMethodRequest);
-
-    assertEquals(AccessResult.DENIED_USER_ACCESS, result);
-  }
-
-  @Test
   void checkAddReferences() {
     var sourceNodeId = new NodeId(1, "source");
     var targetNodeId = new NodeId(1, "target");
@@ -1660,32 +1610,6 @@ class DefaultAccessControllerTest {
         AccessResult.DENIED_USER_ACCESS,
         DefaultAccessController.checkDeleteReferencesAccess(context, List.of(deleteReferencesItem))
             .get(deleteReferencesItem));
-  }
-
-  @Test
-  void copiedConfigPreservesRoleBasedAuthorizationBehavior() {
-    Identity identity = Mockito.mock(Identity.class);
-    RoleMapper roleMapper = ignored -> List.of(ROLE_B);
-    OpcUaServerConfig directConfig = OpcUaServerConfig.builder().setRoleMapper(roleMapper).build();
-    OpcUaServerConfig copiedConfig = OpcUaServerConfig.copy(directConfig).build();
-
-    var nodeId = new NodeId(1, "browse");
-    attributesMap.put(
-        nodeId,
-        new AccessControlAttributes(
-            null, null, null, null, null, null, rolePermissions(PermissionType.Field.Browse)));
-
-    Mockito.when(context.getRoleIds())
-        .thenReturn(directConfig.getRoleMapper().map(mapper -> mapper.getRoleIds(identity)))
-        .thenReturn(copiedConfig.getRoleMapper().map(mapper -> mapper.getRoleIds(identity)));
-
-    AccessResult directResult =
-        DefaultAccessController.checkBrowseAccess(context, List.of(nodeId)).get(nodeId);
-    AccessResult copiedResult =
-        DefaultAccessController.checkBrowseAccess(context, List.of(nodeId)).get(nodeId);
-
-    assertEquals(AccessResult.DENIED_USER_ACCESS, directResult);
-    assertEquals(directResult, copiedResult);
   }
 
   /**

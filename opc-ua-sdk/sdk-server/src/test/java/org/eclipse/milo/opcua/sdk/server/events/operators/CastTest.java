@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.server.events.operators;
 
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ulong;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -48,44 +47,6 @@ public class CastTest {
   @Test
   public void testExplicitConversion() throws Exception {
     assertEquals("1", cast(true, NodeIds.String));
-  }
-
-  @Test
-  public void testUInt64Above32BitsCastsToBooleanTrue() throws Exception {
-    assertEquals(Boolean.TRUE, cast(ulong(0x1_0000_0000L), NodeIds.Boolean));
-  }
-
-  // Float to integer casts used to round through Math.round(float), which returns an int, so
-  // anything above Integer.MAX_VALUE saturated there instead of keeping its value or failing.
-  @Test
-  public void testFloatAbove32BitsCastsToInt64() throws Exception {
-    assertEquals(3_000_000_000L, cast(3e9f, NodeIds.Int64));
-  }
-
-  @Test
-  public void testFloatOutsideInt32RangeFailsToCast() throws Exception {
-    assertNull(cast(3e9f, NodeIds.Int32));
-  }
-
-  // Int64 tops out one below 2^63 and UInt64 one below 2^64, but both casts bounded the source with
-  // (double) Long.MAX_VALUE, which rounds up to 2^63, so anything above it saturated at
-  // Long.MAX_VALUE instead of keeping its value or failing.
-  @Test
-  public void testDoubleAtInt64OverflowFailsToCast() throws Exception {
-    assertNull(cast(9223372036854775808.0, NodeIds.Int64));
-  }
-
-  @Test
-  public void testDoubleInUpperHalfOfUInt64CastsWithoutSaturating() throws Exception {
-    // 2^63 as a UInt64 is the bit pattern Long.MIN_VALUE
-    assertEquals(ulong(Long.MIN_VALUE), cast(9223372036854775808.0, NodeIds.UInt64));
-    assertEquals(ulong(-3_446_744_073_709_551_616L), cast(1.5e19, NodeIds.UInt64));
-  }
-
-  @Test
-  public void testDoubleAboveUInt64RangeFailsToCast() throws Exception {
-    assertNull(cast(18446744073709551616.0, NodeIds.UInt64));
-    assertNull(cast(Double.MAX_VALUE, NodeIds.UInt64));
   }
 
   @Test

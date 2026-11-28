@@ -42,9 +42,6 @@ import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 class DefaultDiscoveryServiceSetTest {
 
@@ -62,86 +59,42 @@ class DefaultDiscoveryServiceSetTest {
           new String[] {"opc.tcp://peer-host:4840/milo/discovery"});
 
   @Test
-  void emptyAdditionalServersMatchesDefaultBehavior() {
-    OpcUaServer server = createServer();
-
-    FindServersRequest request = findServersRequest("opc.tcp://localhost:4840/milo", null);
-
-    FindServersResponse defaultResponse =
-        new DefaultDiscoveryServiceSet(server)
-            .onFindServers(mock(ServiceRequestContext.class), request);
-    FindServersResponse response =
-        new DefaultDiscoveryServiceSet(server, List::of)
-            .onFindServers(mock(ServiceRequestContext.class), request);
-
-    assertArrayEquals(defaultResponse.getServers(), response.getServers());
-  }
-
-  @Test
-  void additionalServersAreIncludedInFindServersResults() {
+  void additionalServersAreIncludedAndFilteredByServerUris() {
     OpcUaServer server = createServer();
 
     DefaultDiscoveryServiceSet serviceSet =
         new DefaultDiscoveryServiceSet(server, () -> List.of(PEER_DESCRIPTION));
 
-    FindServersResponse response =
+    FindServersResponse all =
         serviceSet.onFindServers(
             mock(ServiceRequestContext.class),
             findServersRequest("opc.tcp://localhost:4840/milo", null));
 
-    ApplicationDescription[] servers = response.getServers();
+    ApplicationDescription[] servers = all.getServers();
     assertEquals(2, servers.length);
     assertEquals(LOCAL_APPLICATION_URI, servers[0].getApplicationUri());
     assertEquals(PEER_DESCRIPTION, servers[1]);
-  }
 
-  @Test
-  void serverUrisFilterSelectsOnlyAdditionalServer() {
-    OpcUaServer server = createServer();
-
-    DefaultDiscoveryServiceSet serviceSet =
-        new DefaultDiscoveryServiceSet(server, () -> List.of(PEER_DESCRIPTION));
-
-    FindServersResponse response =
+    FindServersResponse peerOnly =
         serviceSet.onFindServers(
             mock(ServiceRequestContext.class),
             findServersRequest(
                 "opc.tcp://localhost:4840/milo", new String[] {PEER_APPLICATION_URI}));
+    assertArrayEquals(new ApplicationDescription[] {PEER_DESCRIPTION}, peerOnly.getServers());
 
-    assertArrayEquals(new ApplicationDescription[] {PEER_DESCRIPTION}, response.getServers());
-  }
-
-  @Test
-  void serverUrisFilterSelectsOnlyLocalServer() {
-    OpcUaServer server = createServer();
-
-    DefaultDiscoveryServiceSet serviceSet =
-        new DefaultDiscoveryServiceSet(server, () -> List.of(PEER_DESCRIPTION));
-
-    FindServersResponse response =
+    FindServersResponse localOnly =
         serviceSet.onFindServers(
             mock(ServiceRequestContext.class),
             findServersRequest(
                 "opc.tcp://localhost:4840/milo", new String[] {LOCAL_APPLICATION_URI}));
+    assertEquals(1, localOnly.getServers().length);
+    assertEquals(LOCAL_APPLICATION_URI, localOnly.getServers()[0].getApplicationUri());
 
-    ApplicationDescription[] servers = response.getServers();
-    assertEquals(1, servers.length);
-    assertEquals(LOCAL_APPLICATION_URI, servers[0].getApplicationUri());
-  }
-
-  @Test
-  void serverUrisFilterWithUnknownUriReturnsNoServers() {
-    OpcUaServer server = createServer();
-
-    DefaultDiscoveryServiceSet serviceSet =
-        new DefaultDiscoveryServiceSet(server, () -> List.of(PEER_DESCRIPTION));
-
-    FindServersResponse response =
+    FindServersResponse unknown =
         serviceSet.onFindServers(
             mock(ServiceRequestContext.class),
             findServersRequest("opc.tcp://localhost:4840/milo", new String[] {"urn:unknown"}));
-
-    assertEquals(0, response.getServers().length);
+    assertEquals(0, unknown.getServers().length);
   }
 
   /**
@@ -153,19 +106,21 @@ class DefaultDiscoveryServiceSetTest {
   class MultiHostFallback {
 
     // Part 4 §5.5.4.2: an unrecognized request host must fall back to the first configured host
-    // only, and each returned EndpointDescription's ApplicationDescription.discoveryUrls must be
-    // filtered to that same default host.
+    // (following configured endpoint iteration order, not alphabetical order), and each returned
+    // EndpointDescription's ApplicationDescription.discoveryUrls must be filtered to that same
+    // default host.
     @Test
     void getEndpointsAtUnadvertisedHostReturnsDefaultHostAndFilteredDiscoveryUrls() {
       OpcUaServer server =
           createServer(
-              endpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/milo"),
-              endpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4841, "/alt"),
-              endpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/milo/discovery"),
               endpoint(TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/milo"),
               endpoint(TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4841, "/alt"),
               endpoint(
-                  TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/milo/discovery"));
+                  TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/milo/discovery"),
+              endpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/milo"),
+              endpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4841, "/alt"),
+              endpoint(
+                  TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/milo/discovery"));
 
       var serviceSet = new DefaultDiscoveryServiceSet(server);
 
@@ -176,54 +131,31 @@ class DefaultDiscoveryServiceSetTest {
 
       List<EndpointDescription> fallbackEndpoints = List.of(fallback.getEndpoints());
       assertEquals(
-          List.of("opc.tcp://primary.test:4840/milo", "opc.tcp://primary.test:4841/alt"),
+          List.of("opc.tcp://secondary.test:4840/milo", "opc.tcp://secondary.test:4841/alt"),
           urls(fallbackEndpoints),
           "fallback should return only the first configured host's endpoints");
       for (EndpointDescription ed : fallbackEndpoints) {
         assertArrayEquals(
-            new String[] {"opc.tcp://primary.test:4840/milo/discovery"},
+            new String[] {"opc.tcp://secondary.test:4840/milo/discovery"},
             ed.getServer().getDiscoveryUrls(),
-            "fallback ApplicationDescription.discoveryUrls must not leak secondary host URLs");
+            "fallback ApplicationDescription.discoveryUrls must not leak other host URLs");
       }
 
-      // Control: requesting an advertised secondary host still returns that host's endpoints.
-      GetEndpointsResponse matchedSecondary =
+      // Control: requesting another advertised host still returns that host's endpoints.
+      GetEndpointsResponse matchedOther =
           serviceSet.onGetEndpoints(
               mock(ServiceRequestContext.class),
-              getEndpointsRequest("opc.tcp://secondary.test:4840/milo", null));
+              getEndpointsRequest("opc.tcp://primary.test:4840/milo", null));
 
-      List<EndpointDescription> secondaryEndpoints = List.of(matchedSecondary.getEndpoints());
+      List<EndpointDescription> otherEndpoints = List.of(matchedOther.getEndpoints());
       assertEquals(
-          List.of("opc.tcp://secondary.test:4840/milo", "opc.tcp://secondary.test:4841/alt"),
-          urls(secondaryEndpoints));
-      for (EndpointDescription ed : secondaryEndpoints) {
+          List.of("opc.tcp://primary.test:4840/milo", "opc.tcp://primary.test:4841/alt"),
+          urls(otherEndpoints));
+      for (EndpointDescription ed : otherEndpoints) {
         assertArrayEquals(
-            new String[] {"opc.tcp://secondary.test:4840/milo/discovery"},
+            new String[] {"opc.tcp://primary.test:4840/milo/discovery"},
             ed.getServer().getDiscoveryUrls());
       }
-    }
-
-    // Default-host selection must follow the configured endpoint iteration order preserved by
-    // OpcUaServerConfigBuilder's LinkedHashSet.
-    @Test
-    void getEndpointsFallbackFollowsConfiguredEndpointOrder() {
-      OpcUaServer server =
-          createServer(
-              endpoint(TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/milo"),
-              endpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/milo"));
-
-      var serviceSet = new DefaultDiscoveryServiceSet(server);
-
-      GetEndpointsResponse response =
-          serviceSet.onGetEndpoints(
-              mock(ServiceRequestContext.class),
-              getEndpointsRequest("opc.tcp://127.0.0.1:4840/milo", null));
-
-      assertEquals(
-          List.of("opc.tcp://secondary.test:4840/milo"), urls(List.of(response.getEndpoints())));
-      assertArrayEquals(
-          new String[] {"opc.tcp://secondary.test:4840/milo"},
-          response.getEndpoints()[0].getServer().getDiscoveryUrls());
     }
 
     // Multi-transport servers must fall back to one default host per transport profile and honor
@@ -430,26 +362,6 @@ class DefaultDiscoveryServiceSetTest {
       assertArrayEquals(
           new String[] {"opc.tcp://secondary.test:4840/milo/discovery"},
           matched.getServers()[0].getDiscoveryUrls());
-    }
-
-    // Null or unparseable request endpoint URLs must fall back cleanly to the default host.
-    @ParameterizedTest
-    @NullAndEmptySource
-    @ValueSource(strings = {"not-a-valid-url"})
-    void getEndpointsWithNullOrUnparseableUrlFallsBackToDefaultHost(@Nullable String endpointUrl) {
-      OpcUaServer server =
-          createServer(
-              endpoint(TransportProfile.TCP_UASC_UABINARY, "primary.test", 4840, "/milo"),
-              endpoint(TransportProfile.TCP_UASC_UABINARY, "secondary.test", 4840, "/milo"));
-
-      var serviceSet = new DefaultDiscoveryServiceSet(server);
-
-      GetEndpointsResponse response =
-          serviceSet.onGetEndpoints(
-              mock(ServiceRequestContext.class), getEndpointsRequest(endpointUrl, null));
-
-      assertEquals(
-          List.of("opc.tcp://primary.test:4840/milo"), urls(List.of(response.getEndpoints())));
     }
   }
 

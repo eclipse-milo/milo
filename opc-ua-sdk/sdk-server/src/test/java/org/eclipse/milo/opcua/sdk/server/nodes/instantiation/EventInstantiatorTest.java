@@ -28,10 +28,7 @@ import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.mockito.Mockito;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Tests for {@link EventInstantiator}, the replacement for the legacy {@code EventFactory}: events
@@ -40,8 +37,6 @@ import org.slf4j.LoggerFactory;
  * with no residue — the legacy factory's cast failed after its nodes were already stored.
  */
 public class EventInstantiatorTest {
-
-  private static final Logger LOGGER = LoggerFactory.getLogger(EventInstantiatorTest.class);
 
   private TypeFixtures fx;
   private EventInstantiator eventInstantiator;
@@ -122,55 +117,5 @@ public class EventInstantiatorTest {
     assertTrue(
         eventInstantiator.getNodeManager().getNodes().isEmpty(),
         "no nodes stored for a failed plan");
-  }
-
-  /**
-   * Sanity-profiles per-event creation against the legacy {@code EventFactory} — events are the
-   * high-frequency path, so the replacement must stay in the same order of magnitude. Numbers are
-   * logged as evidence, not asserted: absolute timings vary by machine, and the legacy factory
-   * additionally benefits from its JVM-global hierarchy cache. Enable with {@code
-   * -Dmilo.eventTiming=true}.
-   */
-  @Test
-  @EnabledIfSystemProperty(named = "milo.eventTiming", matches = "true")
-  @SuppressWarnings("deprecation")
-  public void timingSanityAgainstLegacyEventFactory() throws UaException {
-    var legacyFactory =
-        new org.eclipse.milo.opcua.sdk.server.nodes.factories.EventFactory(
-            fx.server(), fx.objectTypeManager(), fx.variableTypeManager());
-    legacyFactory.startup();
-
-    int warmup = 50;
-    int iterations = 200;
-
-    for (int i = 0; i < warmup; i++) {
-      legacyFactory.createEvent(new NodeId(1, UUID.randomUUID()), NodeIds.BaseEventType).delete();
-      eventInstantiator
-          .createEvent(new NodeId(1, UUID.randomUUID()), NodeIds.BaseEventType)
-          .delete();
-    }
-
-    long legacyStart = System.nanoTime();
-    for (int i = 0; i < iterations; i++) {
-      legacyFactory.createEvent(new NodeId(1, UUID.randomUUID()), NodeIds.BaseEventType).delete();
-    }
-    long legacyNanos = System.nanoTime() - legacyStart;
-
-    long replacementStart = System.nanoTime();
-    for (int i = 0; i < iterations; i++) {
-      eventInstantiator
-          .createEvent(new NodeId(1, UUID.randomUUID()), NodeIds.BaseEventType)
-          .delete();
-    }
-    long replacementNanos = System.nanoTime() - replacementStart;
-
-    LOGGER.info(
-        "per-event creation over {} iterations: legacy EventFactory {} us/event,"
-            + " EventInstantiator {} us/event",
-        iterations,
-        legacyNanos / iterations / 1_000,
-        replacementNanos / iterations / 1_000);
-
-    legacyFactory.shutdown();
   }
 }

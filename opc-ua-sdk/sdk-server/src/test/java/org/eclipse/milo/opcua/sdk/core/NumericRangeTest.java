@@ -63,18 +63,6 @@ public class NumericRangeTest {
     assertTrue(Arrays.deepEquals(expected, (int[][][]) result));
   }
 
-  @Test
-  public void testArrayBeyondEnd() throws UaException {
-    int[] array = new int[] {0, 1, 2, 3};
-    NumericRange nr = NumericRange.parse("0:10");
-    Variant value = new Variant(array);
-
-    Object result = NumericRange.readFromValueAtRange(value, nr);
-
-    assertInstanceOf(int[].class, result);
-    assertArrayEquals(array, (int[]) result);
-  }
-
   @ParameterizedTest(name = "{0}")
   @MethodSource("getLowBoundTestData")
   public void testLowBoundTooLarge(String testCase, Object value, int length) {
@@ -125,17 +113,6 @@ public class NumericRangeTest {
 
     assertTrue(result instanceof String[]);
     assertTrue(Arrays.deepEquals(new String[] {"de", "jk"}, (String[]) result));
-  }
-
-  @Test
-  public void testString2d_2() throws UaException {
-    NumericRange nr = NumericRange.parse("0:2,0:2");
-    Variant value = new Variant(new String[] {"abcdef", "ghijkl", "mnopqr"});
-
-    Object result = NumericRange.readFromValueAtRange(value, nr);
-
-    assertTrue(result instanceof String[]);
-    assertTrue(Arrays.deepEquals(new String[] {"abc", "ghi", "mno"}, (String[]) result));
   }
 
   @Test

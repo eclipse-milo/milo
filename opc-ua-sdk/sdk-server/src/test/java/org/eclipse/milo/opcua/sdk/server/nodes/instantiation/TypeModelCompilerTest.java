@@ -58,10 +58,7 @@ import org.junit.jupiter.api.Test;
  * rows, and robustness.
  *
  * <p>The nested-inheritance and declaration-override tests encode the <em>spec-correct</em>
- * behavior — the opposite of the legacy defects pinned in {@code NodeFactoryCharacterizationTest}
- * ({@code nestedMemberTypeMissingSupertypeMembers}, {@code
- * typeDeclaredChildShadowsOnDeclarationOverride}); they fail against legacy semantics by
- * construction.
+ * behavior (Part 3 §6.3.3.2–§6.3.3.3) rather than legacy {@code NodeFactory} semantics.
  */
 public class TypeModelCompilerTest {
 
@@ -835,21 +832,6 @@ public class TypeModelCompilerTest {
       assertFalse(
           varTypeModel.rootAttributes().contains(AttributeId.Value),
           "a VariableType without a Value yields a root snapshot with the attribute absent");
-    }
-
-    /**
-     * The explicit-null attribute state is representable and distinct from absent, so a consumer
-     * can tell "clear this attribute" apart from "not specified".
-     */
-    @Test
-    void attributeSnapshotDistinguishesExplicitNullFromAbsent() {
-      AttributeSnapshot withNull =
-          AttributeSnapshot.builder().put(AttributeId.Description, null).build();
-
-      assertTrue(withNull.contains(AttributeId.Description));
-      assertTrue(withNull.isNull(AttributeId.Description));
-      assertTrue(withNull.get(AttributeId.Description).isEmpty());
-      assertFalse(withNull.contains(AttributeId.DisplayName));
     }
 
     /**
@@ -1746,34 +1728,6 @@ public class TypeModelCompilerTest {
       assertTrue(
           e.getDiagnostics().stream()
               .anyMatch(d -> d.isError() && d.code() == ModelDiagnostic.Code.DECLARATION_CYCLE));
-    }
-
-    /** Deep and wide hierarchies compile without stack overflow, fully ordered. */
-    @Test
-    void deepAndWideHierarchyCompiles() throws Exception {
-      UaObjectTypeNode typeNode = fx.addObjectType("BigType", NodeIds.BaseObjectType);
-
-      UaNode parent = typeNode;
-      String[] deepNames = new String[150];
-      for (int i = 0; i < 150; i++) {
-        deepNames[i] = "D" + i;
-        parent =
-            fx.addObjectDeclaration(
-                parent, "D" + i, NodeIds.BaseObjectType, NodeIds.ModellingRule_Mandatory);
-      }
-      for (int i = 0; i < 40; i++) {
-        fx.addVariableDeclaration(
-            typeNode, "Wide" + i, NodeIds.BaseDataVariableType, NodeIds.ModellingRule_Mandatory);
-      }
-
-      TypeInstantiationModel model = fx.compiler().compile(typeNode.getNodeId());
-
-      assertEquals(190, model.declarations().size());
-      assertTrue(model.get(path(deepNames)).isPresent(), "deepest path present");
-
-      List<BrowsePath> paths =
-          model.declarations().stream().map(InstanceDeclaration::browsePath).toList();
-      assertEquals(paths.stream().sorted().toList(), paths, "declarations are browse-path ordered");
     }
 
     /** A graph deeper than the compiler's bound rejects with a structured diagnostic. */

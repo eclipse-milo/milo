@@ -41,6 +41,7 @@ import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -61,11 +62,34 @@ class AbstractX509IdentityValidatorTest {
             0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F
           });
 
+  private static CertificateMaterial rsaServer;
+  private static CertificateMaterial rsaClient;
+  private static CertificateMaterial rsaUser;
+  private static CertificateMaterial eccServer;
+  private static CertificateMaterial eccUser;
+  private static ChainedServer cachedChainedServer;
+
+  @BeforeAll
+  static void setUpCertificates() throws Exception {
+    KeyPair serverKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    KeyPair userKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    KeyPair clientKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    KeyPair eccKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+
+    rsaServer = rsaCertificate(serverKeyPair, "server");
+    X509Certificate rsaIssuer = rsaCertificate(serverKeyPair, "issuer").certificate();
+    cachedChainedServer = new ChainedServer(rsaServer.certificate(), rsaIssuer);
+    rsaClient = rsaCertificate(clientKeyPair, "client");
+    rsaUser = rsaCertificate(userKeyPair, "x509-user");
+    eccServer = eccCertificate(eccKeyPair, "server");
+    eccUser = eccCertificate(eccKeyPair, "x509-user");
+  }
+
   // The current transport cannot provide channel-bound signatures over a legacy secured channel.
   // This runtime restriction is separate from the certificate-token policy's key algorithm.
   @Test
   void rejectsUnsupportedEnhancedSignatureOnLegacyChannel() throws Exception {
-    CertificateMaterial user = eccCertificate("x509-user");
+    CertificateMaterial user = eccUser;
     Session session =
         session(SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt, null, null);
     TestX509Validator validator = new TestX509Validator();
@@ -91,10 +115,8 @@ class AbstractX509IdentityValidatorTest {
       names = {"Basic256Sha256", "ECC_nistP256_AesGcm"})
   void acceptsCompatibleExplicitX509TokenPolicy(SecurityPolicy channelPolicy) throws Exception {
     CertificateMaterial server =
-        channelPolicy == SecurityPolicy.Basic256Sha256
-            ? rsaCertificate("server")
-            : eccCertificate("server");
-    CertificateMaterial user = rsaCertificate("x509-user");
+        channelPolicy == SecurityPolicy.Basic256Sha256 ? rsaServer : eccServer;
+    CertificateMaterial user = rsaUser;
     UserTokenPolicy policy = policy(SecurityPolicy.Basic256Sha256);
     Session session =
         session(channelPolicy, MessageSecurityMode.SignAndEncrypt, server.certificate(), policy);
@@ -118,8 +140,8 @@ class AbstractX509IdentityValidatorTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void legacyUserTokenSignatureOverServerLeafOrChainIsAccepted(boolean signChain) throws Exception {
-    ChainedServer server = chainedServer();
-    CertificateMaterial user = rsaCertificate("x509-user");
+    ChainedServer server = cachedChainedServer;
+    CertificateMaterial user = rsaUser;
     UserTokenPolicy policy = policy(SecurityPolicy.Basic256Sha256);
     Session session = chainedSession(SecurityPolicy.Basic256Sha256, server, null);
     byte[] serverCertificate = signChain ? server.chainBytes() : server.leafBytes();
@@ -142,9 +164,9 @@ class AbstractX509IdentityValidatorTest {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void enhancedUserTokenSignatureHashesOnlyServerLeaf(boolean securedChannel) throws Exception {
-    ChainedServer server = chainedServer();
-    CertificateMaterial client = rsaCertificate("client");
-    CertificateMaterial user = rsaCertificate("x509-user");
+    ChainedServer server = cachedChainedServer;
+    CertificateMaterial client = rsaClient;
+    CertificateMaterial user = rsaUser;
     SecurityPolicy tokenPolicy = SecurityPolicy.RSA_DH_AesGcm;
     UserTokenPolicy policy = policy(tokenPolicy);
     Session session =
@@ -248,13 +270,6 @@ class AbstractX509IdentityValidatorTest {
     return session;
   }
 
-  // Session signatures only concatenate or hash the chain's encodings; the issuer relationship is
-  // not validated on this path, so another self-signed certificate stands in for the issuer.
-  private static ChainedServer chainedServer() throws Exception {
-    return new ChainedServer(
-        rsaCertificate("server").certificate(), rsaCertificate("issuer").certificate());
-  }
-
   private static byte[] sha256(byte[] bytes) throws Exception {
     return MessageDigest.getInstance("SHA-256").digest(bytes);
   }
@@ -335,8 +350,8 @@ class AbstractX509IdentityValidatorTest {
         "x509", UserTokenType.Certificate, null, null, securityPolicy.getUri());
   }
 
-  private static CertificateMaterial rsaCertificate(String commonName) throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+  private static CertificateMaterial rsaCertificate(KeyPair keyPair, String commonName)
+      throws Exception {
     X509Certificate certificate =
         new SelfSignedCertificateBuilder(keyPair)
             .setCommonName(commonName)
@@ -347,8 +362,8 @@ class AbstractX509IdentityValidatorTest {
     return new CertificateMaterial(keyPair, certificate);
   }
 
-  private static CertificateMaterial eccCertificate(String commonName) throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+  private static CertificateMaterial eccCertificate(KeyPair keyPair, String commonName)
+      throws Exception {
     X509Certificate certificate =
         SelfSignedCertificateBuilder.forEccApplicationCertificate(keyPair)
             .setCommonName(commonName)

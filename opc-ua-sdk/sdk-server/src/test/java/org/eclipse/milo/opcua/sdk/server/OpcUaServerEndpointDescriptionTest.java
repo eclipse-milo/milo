@@ -48,7 +48,9 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
+@Isolated
 class OpcUaServerEndpointDescriptionTest {
 
   private static final NodeId SECOND_GROUP_ID = new NodeId(2, "second-group");

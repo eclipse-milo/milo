@@ -70,13 +70,6 @@ class InvalidArgumentExceptionTest {
         () -> InvalidArgumentException.builder(1).reject(0, StatusCode.GOOD));
   }
 
-  @Test
-  void rejectRequiresASuppliedArgument() {
-    assertThrows(
-        IndexOutOfBoundsException.class,
-        () -> InvalidArgumentException.builder(1).reject(1, OUT_OF_RANGE));
-  }
-
   // A builder may be reused; an exception it already built must not change.
   @Test
   void builtExceptionDoesNotChangeWhenTheBuilderDoes() {

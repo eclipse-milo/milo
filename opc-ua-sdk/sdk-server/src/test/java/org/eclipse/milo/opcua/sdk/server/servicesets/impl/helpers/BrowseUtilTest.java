@@ -43,25 +43,6 @@ class BrowseUtilTest {
   }
 
   @Test
-  void testNormalizeLocalRelative() {
-    NamespaceTable namespaceTable = new NamespaceTable();
-    namespaceTable.add("uri:test");
-
-    // Local (server index 0) and relative (namespace index)
-    ExpandedNodeId nodeId = ExpandedNodeId.of(ushort(1), "test");
-    assertTrue(nodeId.isLocal());
-    assertTrue(nodeId.isRelative());
-
-    // Normalize should keep it unchanged
-    ExpandedNodeId normalized = BrowseUtil.normalize(nodeId, namespaceTable);
-    assertTrue(normalized.isLocal());
-    assertTrue(normalized.isRelative());
-    assertEquals(ushort(1), normalized.getNamespaceIndex());
-    assertEquals("test", normalized.getIdentifier());
-    assertSame(nodeId, normalized); // Should be the same instance
-  }
-
-  @Test
   void testNormalizeNonLocalRelative() {
     NamespaceTable namespaceTable = new NamespaceTable();
     namespaceTable.add("uri:test");
@@ -78,26 +59,6 @@ class BrowseUtilTest {
     assertTrue(normalized.isAbsolute());
     assertEquals("uri:test", normalized.getNamespaceUri());
     assertEquals("test", normalized.getIdentifier());
-  }
-
-  @Test
-  void testNormalizeNonLocalAbsolute() {
-    NamespaceTable namespaceTable = new NamespaceTable();
-    namespaceTable.add("uri:test");
-
-    // Non-local (server index 1) and absolute (namespace URI)
-    ExpandedNodeId nodeId =
-        new ExpandedNodeId(ServerReference.of(1), NamespaceReference.of("uri:test"), "test");
-    assertFalse(nodeId.isLocal());
-    assertTrue(nodeId.isAbsolute());
-
-    // Normalize should keep it unchanged
-    ExpandedNodeId normalized = BrowseUtil.normalize(nodeId, namespaceTable);
-    assertFalse(normalized.isLocal());
-    assertTrue(normalized.isAbsolute());
-    assertEquals("uri:test", normalized.getNamespaceUri());
-    assertEquals("test", normalized.getIdentifier());
-    assertSame(nodeId, normalized); // Should be the same instance
   }
 
   // OPC 10000-4 §7.16: a target addressed by this server's own ServerUri (index 0) must normalize

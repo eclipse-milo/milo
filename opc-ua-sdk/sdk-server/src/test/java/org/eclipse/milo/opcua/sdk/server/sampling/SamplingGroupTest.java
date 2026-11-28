@@ -37,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -266,9 +267,28 @@ class SamplingGroupTest {
   void aCycleAndAnInitialSampleTakeTurnsAtRefreshAndSample() throws Exception {
     ExecutorService pool = Executors.newCachedThreadPool();
     try {
-      when(server.getExecutorService()).thenReturn(pool);
+      var initialSampleDeferred = new CountDownLatch(1);
+      var dispatches = new AtomicInteger();
+      Executor trackingExecutor =
+          command -> {
+            int dispatch = dispatches.incrementAndGet();
+            pool.execute(
+                () -> {
+                  try {
+                    command.run();
+                  } finally {
+                    if (dispatch == 2) {
+                      initialSampleDeferred.countDown();
+                    }
+                  }
+                });
+          };
+
       group = new RecordingGroup(server, INTERVAL, events);
-      group.configure(SamplingManagerConfig.defaults().withReadAccessPolicy(policy));
+      group.configure(
+          SamplingManagerConfig.defaults()
+              .withReadAccessPolicy(policy)
+              .withExecutor(trackingExecutor));
 
       var refreshStarted = new CountDownLatch(1);
       var releaseRefresh = new CountDownLatch(1);
@@ -294,7 +314,8 @@ class SamplingGroupTest {
       group.addItems(List.of(b));
       runInitialSample(); // due now, but the cycle holds the turn
 
-      assertFalse(sampled.await(300, TimeUnit.MILLISECONDS));
+      assertTrue(initialSampleDeferred.await(5, TimeUnit.SECONDS));
+      assertEquals(2, sampled.getCount(), "neither turn has sampled yet");
       assertEquals(0, policy.refreshes.size(), "the initial sample has not refreshed yet");
 
       releaseRefresh.countDown();
@@ -457,25 +478,6 @@ class SamplingGroupTest {
     runCycle();
 
     assertEquals(2, group.samples.size(), "the turn was released");
-  }
-
-  // The initial sample's turn is watched like a cycle's: a first debounced sample that blocks
-  // would otherwise hold the turn forever with no warning.
-  @Test
-  void theOverrunWatchdogIsArmedForAnInitialSample() {
-    var watchdogsAtSample = new CopyOnWriteArrayList<Integer>();
-    group.sampler =
-        items -> {
-          watchdogsAtSample.add(pendingWatchdogs());
-          return CompletableFuture.completedFuture(null);
-        };
-    group.startup();
-    group.addItems(List.of(a));
-
-    runInitialSample();
-
-    assertEquals(List.of(1), watchdogsAtSample);
-    assertEquals(0, pendingWatchdogs());
   }
 
   // An initial sample that was deferred and then finds nothing to do, because its items were
@@ -709,7 +711,7 @@ class SamplingGroupTest {
   }
 
   // A synchronous read that blocks is the overrun the watchdog exists for, so it must be armed
-  // before the read starts, not after it returns.
+  // before the read starts — for both an initial sample and a regular cycle — not after it returns.
   @Test
   void theOverrunWatchdogIsArmedBeforeSampleRuns() {
     var watchdogsAtSample = new CopyOnWriteArrayList<Integer>();
@@ -718,12 +720,13 @@ class SamplingGroupTest {
           watchdogsAtSample.add(pendingWatchdogs());
           return CompletableFuture.completedFuture(null);
         };
-    group.addItems(List.of(a));
     group.startup();
+    group.addItems(List.of(a));
 
+    runInitialSample();
     runCycle();
 
-    assertEquals(List.of(1), watchdogsAtSample);
+    assertEquals(List.of(1, 1), watchdogsAtSample);
     assertEquals(0, pendingWatchdogs(), "and disarmed once the stage completes");
   }
 
@@ -811,6 +814,7 @@ class SamplingGroupTest {
    */
   @Test
   void deliverKeepsOnlyTheTimestampsTheItemAskedFor() throws Exception {
+    MonitoredDataItem both = SamplingTestItems.item(server, session, "both");
     MonitoredDataItem sourceOnly = SamplingTestItems.item(server, session, "s");
     sourceOnly.modify(
         TimestampsToReturn.Source,
@@ -822,46 +826,33 @@ class SamplingGroupTest {
     MonitoredDataItem nonValue =
         SamplingTestItems.item(server, session, "d", AttributeId.DisplayName, 100.0);
 
-    var read = new DataValue(new Variant(1), StatusCode.GOOD, new DateTime(), new DateTime());
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime batchTime = new DateTime(2_000L);
+    var read = new DataValue(new Variant(1), StatusCode.GOOD, sourceTime, new DateTime(1_500L));
 
     SamplingGroup.deliver(sourceOnly, read);
     SamplingGroup.deliver(nonValue, read);
 
     DataValue sourceOnlyDelivered = SamplingTestItems.drain(sourceOnly).get(0);
-    assertEquals(read.sourceTime(), sourceOnlyDelivered.sourceTime());
+    assertEquals(sourceTime, sourceOnlyDelivered.sourceTime());
     assertNull(sourceOnlyDelivered.serverTime(), "Server timestamps were not asked for");
 
     DataValue nonValueDelivered = SamplingTestItems.drain(nonValue).get(0);
     assertNull(nonValueDelivered.sourceTime(), "a non-Value attribute has no source timestamp");
     assertNotNull(nonValueDelivered.serverTime(), "Both were asked for");
-  }
 
-  @Test
-  void deliverWithBatchServerTimeSharesTimestampAndRespectsTimestampsToReturn() throws Exception {
-    MonitoredDataItem both = SamplingTestItems.item(server, session, "both");
-    MonitoredDataItem sourceOnly = SamplingTestItems.item(server, session, "src");
-    sourceOnly.modify(
-        TimestampsToReturn.Source,
-        uint(2),
-        100.0,
-        MonitoredDataItem.DEFAULT_FILTER,
-        uint(10),
-        true);
-
-    DateTime sourceTime = new DateTime(1_000L);
-    DateTime batchTime = new DateTime(2_000L);
-    var read = new DataValue(new Variant(7), StatusCode.GOOD, sourceTime, new DateTime(1_500L));
-
-    SamplingGroup.deliver(both, read, batchTime);
-    SamplingGroup.deliver(sourceOnly, read, batchTime);
+    var batchRead =
+        new DataValue(new Variant(7), StatusCode.GOOD, sourceTime, new DateTime(1_500L));
+    SamplingGroup.deliver(both, batchRead, batchTime);
+    SamplingGroup.deliver(sourceOnly, batchRead, batchTime);
 
     DataValue bothDelivered = SamplingTestItems.drain(both).get(0);
     assertEquals(sourceTime, bothDelivered.sourceTime());
     assertEquals(batchTime, bothDelivered.serverTime());
 
-    DataValue srcDelivered = SamplingTestItems.drain(sourceOnly).get(0);
-    assertEquals(sourceTime, srcDelivered.sourceTime());
-    assertNull(srcDelivered.serverTime());
+    DataValue batchSrcDelivered = SamplingTestItems.drain(sourceOnly).get(0);
+    assertEquals(sourceTime, batchSrcDelivered.sourceTime());
+    assertNull(batchSrcDelivered.serverTime());
   }
 
   @Test
@@ -891,12 +882,9 @@ class SamplingGroupTest {
 
   /** Wait for a handoff to be scheduled by another thread, then run it. */
   private void runHandoffsWhenScheduled() throws InterruptedException {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-    while (!scheduler.pendingDelays().contains(0L)) {
-      assertTrue(System.nanoTime() < deadline, "no handoff was scheduled");
-      //noinspection BusyWait
-      Thread.sleep(10);
-    }
+    assertTrue(
+        scheduler.awaitPending(delay -> delay == 0L, 5, TimeUnit.SECONDS),
+        "no handoff was scheduled");
     runHandoffs();
   }
 
