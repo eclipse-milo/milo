@@ -27,6 +27,8 @@
 
   <properties>
     <javaModuleName>org.eclipse.milo.guava</javaModuleName>
+    <maven.javadoc.skip>true</maven.javadoc.skip>
+    <gpg.skip>true</gpg.skip>
   </properties>
 
   <build>

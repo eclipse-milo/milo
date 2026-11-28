@@ -27,6 +27,8 @@
 
   <properties>
     <javaModuleName>org.eclipse.milo.opcua.sdk.codec.json</javaModuleName>
+    <maven.javadoc.skip>true</maven.javadoc.skip>
+    <gpg.skip>true</gpg.skip>
   </properties>
 
   <build>

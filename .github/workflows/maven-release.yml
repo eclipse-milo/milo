@@ -70,6 +70,7 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: maven
           overwrite-settings: false
 
       - name: Install GPG secret key
@@ -80,7 +81,7 @@ jobs:
       - name: Publish package
         run: |
           mvn -B --version
-          mvn -B --settings .github/maven-settings.xml clean deploy -P release
+          mvn -B -ntp --settings .github/maven-settings.xml clean deploy -P release
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_SONATYPE_TOKEN_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_SONATYPE_TOKEN_PASSWORD }}

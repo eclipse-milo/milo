@@ -8,12 +8,21 @@ on:
       - "main"
       - "integration/1.2"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            maven_args: ""
+          - os: windows-latest
+            # Formatting is OS-independent and verified by ubuntu-latest and google-java-format.
+            maven_args: "-Dspotless.check.skip=true"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -26,4 +35,4 @@ jobs:
           cache: maven
 
       - name: Build and Verify with Maven
-        run: mvn -B verify
+        run: mvn -B -ntp -T 1C -Dmaven.source.skip=true ${{ matrix.maven_args }} verify
