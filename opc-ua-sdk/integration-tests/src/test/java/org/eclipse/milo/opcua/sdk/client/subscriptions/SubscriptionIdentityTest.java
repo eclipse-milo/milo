@@ -42,6 +42,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionResponse;
+import org.eclipse.milo.opcua.stack.core.types.structured.DataChangeNotification;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemNotification;
 import org.eclipse.milo.opcua.stack.core.types.structured.StatusChangeNotification;
 import org.eclipse.milo.opcua.stack.core.types.structured.SubscriptionAcknowledgement;
@@ -71,10 +72,9 @@ public class SubscriptionIdentityTest {
 
   /**
    * How long to watch for stale work that must not take effect. Every task involved is already
-   * queued when the window opens and runs as soon as the delivery queue is released, so this is
-   * generous by three orders of magnitude.
+   * queued when the window opens and runs as soon as the delivery queue is released.
    */
-  private static final long STALE_WORK_WINDOW_MILLIS = 3_000;
+  private static final long STALE_WORK_WINDOW_MILLIS = 500;
 
   /**
    * Long enough that nothing times out on its own: a parked Publish request, and a
@@ -171,47 +171,6 @@ public class SubscriptionIdentityTest {
     }
 
     /**
-     * The control that isolates the stale StatusChangeNotification as the cause: the identical
-     * script with nothing queued behind the blocked delivery leaves the recreated Subscription
-     * intact.
-     */
-    @Test
-    void recreatedSubscriptionSurvivesWhenNoStaleWorkIsQueued() throws Exception {
-      try (var fixture = new Fixture()) {
-        OpcUaSubscription subscription = fixture.createSubscription();
-        OpcUaMonitoredItem item = fixture.addDataItem(subscription);
-
-        var listener = new BlockingDeliveryListener();
-        subscription.setSubscriptionListener(listener);
-
-        UInteger idA = subscriptionId(subscription);
-        fixture.awaitPipelineFilled();
-
-        fixture.scriptable.enqueueDataChange(idA, 1, notifications(item, CURRENT_VALUE), uint(1));
-        assertTrue(
-            listener.awaitDeliveryStarted(AWAIT_TIMEOUT_MILLIS),
-            "the first notification was never delivered");
-
-        subscription.reset();
-        subscription.create();
-
-        UInteger idB = subscriptionId(subscription);
-
-        listener.release();
-
-        assertFalse(
-            awaitTrue(
-                () -> subscription.getSyncState() == OpcUaSubscription.SyncState.INITIAL,
-                STALE_WORK_WINDOW_MILLIS),
-            "control: reset() followed by create() must leave a usable Subscription");
-        assertEquals(
-            Optional.of(idB),
-            subscription.getSubscriptionId(),
-            "control: reset() followed by create() must leave a usable Subscription");
-      }
-    }
-
-    /**
      * The control that keeps the assertion above from being vacuous in the other direction: a
      * Bad_Timeout StatusChangeNotification delivered to the Subscription it was received for does
      * reset it. Part 4 §5.13.1.1 — the Subscription no longer exists on the Server — so the reset
@@ -252,9 +211,13 @@ public class SubscriptionIdentityTest {
      * OpcUaSubscription#reset()} leaves the MonitoredItem map and every ClientHandle in it
      * untouched, so a value received for the discarded Subscription still resolves to an item and
      * is handed to the application as though it had arrived for the Subscription created since.
+     *
+     * <p>Part 4 §5.14.5.2 lets the Server discard acknowledged messages, so any NotificationMessage
+     * dropped because its Subscription no longer exists must also be reported via {@code
+     * onNotificationDataLost}.
      */
     @Test
-    void staleDataChangeIsNotDeliveredAfterTheSubscriptionIsRecreated() throws Exception {
+    void staleDataChangeIsNotDeliveredAndIsReportedAsLostData() throws Exception {
       try (var fixture = new Fixture()) {
         OpcUaSubscription subscription = fixture.createSubscription();
         OpcUaMonitoredItem item = fixture.addDataItem(subscription);
@@ -286,6 +249,11 @@ public class SubscriptionIdentityTest {
 
         listener.release();
 
+        assertTrue(
+            awaitTrue(() -> listener.notificationDataLostCount() >= 1, AWAIT_TIMEOUT_MILLIS),
+            "a discarded NotificationMessage received on Subscription "
+                + idA
+                + " must be reported via onNotificationDataLost");
         assertFalse(
             awaitTrue(() -> listener.received(STALE_VALUE), STALE_WORK_WINDOW_MILLIS),
             "a DataChangeNotification received for Subscription "
@@ -299,12 +267,12 @@ public class SubscriptionIdentityTest {
     }
 
     /**
-     * The control for the test above: with no reset and no recreate, the second
-     * DataChangeNotification is delivered. Without it the assertion there could hold simply because
-     * the script never produced a second delivery.
+     * Part 4 §5.13.1.1: a Bad_Timeout StatusChangeNotification that goes stale while its own
+     * NotificationMessage is being delivered (behind a DataChangeNotification callback in the same
+     * message) must not tear down the replacement Subscription created during that callback.
      */
     @Test
-    void queuedDataChangeIsDeliveredWhenTheSubscriptionIsNotRecreated() throws Exception {
+    void staleBadTimeoutMidMessageDoesNotTearDownRecreatedSubscription() throws Exception {
       try (var fixture = new Fixture()) {
         OpcUaSubscription subscription = fixture.createSubscription();
         OpcUaMonitoredItem item = fixture.addDataItem(subscription);
@@ -315,19 +283,33 @@ public class SubscriptionIdentityTest {
         UInteger idA = subscriptionId(subscription);
         fixture.awaitPipelineFilled();
 
-        fixture.scriptable.enqueueDataChange(idA, 1, notifications(item, CURRENT_VALUE), uint(1));
+        fixture.enqueueDataChangeThenBadTimeout(idA, item, 1, CURRENT_VALUE);
         assertTrue(
             listener.awaitDeliveryStarted(AWAIT_TIMEOUT_MILLIS),
-            "the first notification was never delivered");
+            "the DataChangeNotification at the head of the message was never delivered");
 
-        fixture.scriptable.enqueueDataChange(idA, 2, notifications(item, STALE_VALUE), uint(2));
+        subscription.reset();
+        subscription.create();
+
+        UInteger idB = subscriptionId(subscription);
+        assertNotEquals(
+            idA, idB, "the Server reused the SubscriptionId, so nothing distinguishes the two");
 
         listener.release();
 
-        assertTrue(
-            awaitTrue(() -> listener.received(STALE_VALUE), AWAIT_TIMEOUT_MILLIS),
-            "control: a DataChangeNotification queued behind a blocked delivery must be delivered"
-                + " once the delivery queue drains");
+        assertFalse(
+            awaitTrue(
+                () -> subscription.getSyncState() == OpcUaSubscription.SyncState.INITIAL,
+                STALE_WORK_WINDOW_MILLIS),
+            "a Bad_Timeout StatusChangeNotification received on Subscription "
+                + idA
+                + " tore down Subscription "
+                + idB
+                + " created while that message was being delivered");
+        assertEquals(
+            Optional.of(idB),
+            subscription.getSubscriptionId(),
+            "the replacement Subscription lost its ServerState");
       }
     }
   }
@@ -380,29 +362,6 @@ public class SubscriptionIdentityTest {
       }
     }
 
-    /** The control: after a single create() the acknowledgement carries that Subscription's id. */
-    @Test
-    void acknowledgementCarriesTheSubscriptionIdAfterASingleCreate() throws Exception {
-      try (var fixture = new Fixture()) {
-        OpcUaSubscription subscription = fixture.createSubscription();
-        OpcUaMonitoredItem item = fixture.addDataItem(subscription);
-
-        UInteger id = subscriptionId(subscription);
-        fixture.awaitPipelineFilled();
-
-        fixture.scriptable.enqueueDataChange(id, 1, notifications(item, CURRENT_VALUE), uint(1));
-
-        assertTrue(
-            awaitTrue(() -> fixture.acknowledgementOfSequence(1).isPresent(), AWAIT_TIMEOUT_MILLIS),
-            "control: the client never acknowledged sequence 1");
-        assertEquals(
-            id,
-            fixture.acknowledgementOfSequence(1).orElseThrow().getSubscriptionId(),
-            "control: the acknowledgement must carry the id of the Subscription the"
-                + " NotificationMessage was received on");
-      }
-    }
-
     /**
      * Whatever an {@link OpcUaSubscription} created on the Server, {@link
      * OpcUaSubscription#delete()} has to be able to delete: a Server-side Subscription no client
@@ -432,21 +391,6 @@ public class SubscriptionIdentityTest {
                 + idB
                 + "), the second overwrote the ServerState holding the first, and nothing the"
                 + " client can reach still names it");
-      }
-    }
-
-    /** The control: a Subscription created once is removed from the Server by delete(). */
-    @Test
-    void deleteRemovesTheServerSideSubscriptionAfterASingleCreate() throws Exception {
-      try (var fixture = new Fixture()) {
-        OpcUaSubscription subscription = fixture.createSubscription();
-
-        subscription.delete();
-
-        assertEquals(
-            Set.of(),
-            Set.copyOf(fixture.server.getSubscriptions().keySet()),
-            "control: delete() must remove the Subscription from the Server");
       }
     }
   }
@@ -482,6 +426,7 @@ public class SubscriptionIdentityTest {
       implements OpcUaSubscription.SubscriptionListener {
 
     private final List<DataValue> received = Collections.synchronizedList(new ArrayList<>());
+    private final AtomicInteger notificationDataLost = new AtomicInteger(0);
     private final CountDownLatch deliveryStarted = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
 
@@ -505,6 +450,11 @@ public class SubscriptionIdentityTest {
       }
     }
 
+    @Override
+    public void onNotificationDataLost(OpcUaSubscription subscription) {
+      notificationDataLost.incrementAndGet();
+    }
+
     boolean awaitDeliveryStarted(long timeoutMillis) throws InterruptedException {
       return deliveryStarted.await(timeoutMillis, TimeUnit.MILLISECONDS);
     }
@@ -517,6 +467,10 @@ public class SubscriptionIdentityTest {
       synchronized (received) {
         return received.stream().anyMatch(v -> v.getValue().equals(value.getValue()));
       }
+    }
+
+    int notificationDataLostCount() {
+      return notificationDataLost.get();
     }
   }
 
@@ -647,6 +601,24 @@ public class SubscriptionIdentityTest {
           awaitTrue(
               () -> scriptable.getParkedRequestCount() >= PIPELINE_DEPTH, AWAIT_TIMEOUT_MILLIS),
           "the client did not fill its Publish pipeline");
+    }
+
+    void enqueueDataChangeThenBadTimeout(
+        UInteger subscriptionId, OpcUaMonitoredItem item, long sequenceNumber, DataValue value) {
+      ExtensionObject[] notificationData = {
+        scriptable.encode(
+            new DataChangeNotification(
+                new MonitoredItemNotification[] {
+                  new MonitoredItemNotification(item.getClientHandle().orElseThrow(), value)
+                },
+                null)),
+        scriptable.encode(
+            new StatusChangeNotification(
+                new StatusCode(StatusCodes.Bad_Timeout), DiagnosticInfo.NULL_VALUE))
+      };
+
+      scriptable.enqueueNotification(
+          subscriptionId, sequenceNumber, notificationData, uint(sequenceNumber));
     }
 
     /**

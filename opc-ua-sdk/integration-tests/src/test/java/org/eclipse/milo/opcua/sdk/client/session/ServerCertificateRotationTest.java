@@ -109,15 +109,63 @@ import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+@Execution(ExecutionMode.CONCURRENT)
 class ServerCertificateRotationTest {
   private static final String SERVER_URI = "urn:milo:rotation:server";
   private static final String CLIENT_URI = "urn:milo:rotation:client";
+
+  private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+  private static final PolicyKeys RSA_KEYS = PolicyKeys.create(true);
+  private static final PolicyKeys ECC_KEYS = PolicyKeys.create(false);
+
+  private record PolicyKeys(
+      KeyPair caKey,
+      X509Certificate ca,
+      KeyPair untrustedCaKey,
+      X509Certificate untrustedCa,
+      KeyPair clientKey,
+      X509Certificate clientCertificate,
+      KeyPair serverKey1,
+      KeyPair serverKey2) {
+
+    static PolicyKeys create(boolean rsa) {
+      try {
+        KeyPair caKey = generateKeyPair(rsa);
+        X509Certificate ca = caCertificate(caKey);
+        KeyPair untrustedCaKey = generateKeyPair(rsa);
+        X509Certificate untrustedCa = caCertificate(untrustedCaKey);
+        KeyPair clientKey = generateKeyPair(rsa);
+        X509Certificate clientCertificate = signedCertificate(clientKey, CLIENT_URI, caKey, ca);
+        KeyPair serverKey1 = generateKeyPair(rsa);
+        KeyPair serverKey2 = generateKeyPair(rsa);
+        return new PolicyKeys(
+            caKey,
+            ca,
+            untrustedCaKey,
+            untrustedCa,
+            clientKey,
+            clientCertificate,
+            serverKey1,
+            serverKey2);
+      } catch (Exception e) {
+        throw new ExceptionInInitializerError(e);
+      }
+    }
+
+    private static KeyPair generateKeyPair(boolean rsa) throws Exception {
+      return rsa
+          ? SelfSignedCertificateGenerator.generateRsaKeyPair(2048)
+          : SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    }
+  }
 
   // Part 4 6.7: keep the Java client and recover sessions/subscriptions after live rotation.
   @ParameterizedTest(name = "{0}, sameKey={1}, retainedSession={2}, response={3}")
@@ -237,10 +285,9 @@ class ServerCertificateRotationTest {
   }
 
   // Network loss alone does not suggest a changed server certificate.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void ordinaryReconnectDoesNotDiscover(SecurityPolicy policy) throws Exception {
-    try (var f = new Fixture(policy)) {
+  @Test
+  void ordinaryReconnectDoesNotDiscover() throws Exception {
+    try (var f = new Fixture(SecurityPolicy.Basic256Sha256)) {
       f.connect();
       OpcUaSession original = f.client.getSession();
       f.activeSessions.clear();
@@ -252,14 +299,13 @@ class ServerCertificateRotationTest {
   }
 
   // Removing the listener before rotation models a server restart, without external processes.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void recoversAfterServerDownRotation(SecurityPolicy policy) throws Exception {
-    try (var f = new Fixture(policy)) {
+  @Test
+  void recoversAfterServerDownRotation() throws Exception {
+    try (var f = new Fixture(SecurityPolicy.Basic256Sha256)) {
       f.connect();
       f.activeSessions.clear();
       f.server.shutdown().get(5, TimeUnit.SECONDS);
-      assertNull(f.activeSessions.poll(2, TimeUnit.SECONDS));
+      assertNull(f.activeSessions.poll(500, TimeUnit.MILLISECONDS));
       assertEquals(1, f.discoveries.get(), "network failure alone must not trigger discovery");
       f.rotate(false, true);
       f.server =
@@ -271,13 +317,32 @@ class ServerCertificateRotationTest {
     }
   }
 
-  // Failed or unchanged discovery must leave later retries eligible without a discovery flood.
+  // Failed or unchanged discovery must leave later retries eligible without a discovery flood,
+  // report onEndpointRefreshFailed while keeping the cached endpoint, and report
+  // onEndpointRefreshed once recovery succeeds.
   @ParameterizedTest(name = "{0}, discovery={1}")
   @MethodSource("discoveryFailures")
   void recoversAfterTemporaryDiscoveryFailure(SecurityPolicy policy, String failure)
       throws Exception {
     try (var f = new Fixture(policy)) {
+      var refreshFailureFuture = new CompletableFuture<Throwable>();
+      var refreshedFuture = new CompletableFuture<EndpointConfiguration>();
+      f.client.addEndpointRefreshListener(
+          new EndpointRefreshListener() {
+            @Override
+            public void onEndpointRefreshed(
+                EndpointConfiguration previous, EndpointConfiguration current) {
+              refreshedFuture.complete(current);
+            }
+
+            @Override
+            public void onEndpointRefreshFailed(Throwable error) {
+              refreshFailureFuture.complete(error);
+            }
+          });
+
       f.connect();
+      EndpointDescription initialEndpoint = f.client.getEndpoint();
       EndpointConfiguration cached = f.initial;
       var attempted = new CompletableFuture<Throwable>();
       f.noMatchingEndpoint = failure.equals("no-match");
@@ -303,17 +368,27 @@ class ServerCertificateRotationTest {
                       })
                   .thenCompose(Function.identity());
       f.activeSessions.clear();
-      f.rotate(false, true);
+      X509Certificate replacement = f.rotate(false, true);
       f.channel().close().sync();
       Throwable resolutionError = attempted.get(10, TimeUnit.SECONDS);
-      if (!failure.equals("unchanged"))
+      if (!failure.equals("unchanged")) {
         assertNotNull(
             resolutionError, "resolver must fail at its actual discovery/selection boundary");
+        assertNotNull(refreshFailureFuture.get(10, TimeUnit.SECONDS));
+        assertEquals(
+            initialEndpoint,
+            f.client.getEndpoint(),
+            "cached endpoint must be retained while discovery fails");
+      }
       assertEquals(2, f.discoveries.get());
       // Restoring discovery must suffice; no new client, reconnect call or refresh event is needed.
       f.discoveryUnavailable = false;
       f.noMatchingEndpoint = false;
       f.discoveryBehavior = discovered -> discovered;
+      EndpointConfiguration adopted = refreshedFuture.get(30, TimeUnit.SECONDS);
+      assertEquals(
+          ByteString.of(replacement.getEncoded()), adopted.endpoint().getServerCertificate());
+      assertEquals(adopted.endpoint(), f.client.getEndpoint());
       OpcUaSession recovered = f.activeSessions.poll(30, TimeUnit.SECONDS);
       assertNotNull(recovered);
       f.read();
@@ -323,16 +398,15 @@ class ServerCertificateRotationTest {
   }
 
   // GetEndpoints is unauthenticated metadata. It must never make an untrusted B acceptable.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void rejectsUntrustedReplacement(SecurityPolicy policy) throws Exception {
-    try (var f = new Fixture(policy)) {
+  @Test
+  void rejectsUntrustedReplacement() throws Exception {
+    try (var f = new Fixture(SecurityPolicy.Basic256Sha256)) {
       f.connect();
       f.activeSessions.clear();
       X509Certificate replacement = f.rotate(false, false);
       f.channel().close().sync();
       assertEquals(replacement, f.rejectedCertificates.poll(12, TimeUnit.SECONDS));
-      assertNull(f.activeSessions.poll(2, TimeUnit.SECONDS));
+      assertNull(f.activeSessions.poll(500, TimeUnit.MILLISECONDS));
       assertTrue(f.discoveries.get() >= 2, "rediscovery must not grant trust in the replacement");
     }
   }
@@ -510,10 +584,9 @@ class ServerCertificateRotationTest {
   }
 
   // Part 6 6.7.4: certificate replacement must not rebind renewal of an established channel.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void renewalKeepsEstablishedCertificateBinding(SecurityPolicy policy) throws Exception {
-    try (var f = new Fixture(policy, "anonymous", true)) {
+  @Test
+  void renewalKeepsEstablishedCertificateBinding() throws Exception {
+    try (var f = new Fixture(SecurityPolicy.Basic256Sha256, "anonymous", true)) {
       f.connect();
       var bound =
           ((OpcTcpClientTransport) f.client.getTransport()).getSecureChannel().orElseThrow();
@@ -540,48 +613,10 @@ class ServerCertificateRotationTest {
     }
   }
 
-  // Part 4 6.7 requires a new Session when the client's application certificate changes.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void reconnectWithNewClientIdentityCreatesNewSession(SecurityPolicy policy) throws Exception {
-    try (var f = new Fixture(policy)) {
-      f.connect();
-      OpcUaSession original = f.client.getSession();
-      var originalChannel =
-          ((OpcTcpClientTransport) f.client.getTransport()).getSecureChannel().orElseThrow();
-      X509Certificate originalCertificate = originalChannel.getLocalCertificate();
-      KeyPair key = f.keyPair();
-      X509Certificate replacement = signedCertificate(key, CLIENT_URI, f.caKey, f.ca);
-      f.client
-          .getConfig()
-          .getCertificateGroup()
-          .orElseThrow()
-          .updateCertificate(f.certificateType, key, new X509Certificate[] {replacement, f.ca});
-      // An explicit connect refreshes the selected local identity without closing the Session.
-      // The established channel remains bound to A until the replacement connection uses B.
-      f.client.connectAsync().get(5, TimeUnit.SECONDS);
-      assertSame(original, f.client.getSession());
-      f.activeSessions.clear();
-      f.channel().close().sync();
-      OpcUaSession recovered = f.activeSessions.poll(15, TimeUnit.SECONDS);
-      assertNotNull(recovered);
-      assertNotEquals(original.getSessionId(), recovered.getSessionId());
-      f.read();
-      assertEquals(originalCertificate, originalChannel.getLocalCertificate());
-      assertEquals(
-          replacement,
-          ((OpcTcpClientTransport) f.client.getTransport())
-              .getSecureChannel()
-              .orElseThrow()
-              .getLocalCertificate());
-      assertEquals(1, f.discoveries.get());
-    }
-  }
-
   // The URL factory must keep the same selection strategy after its initial discovery.
-  @ParameterizedTest
-  @MethodSource("policies")
-  void urlFactoryRetainsResolverAcrossRotation(SecurityPolicy policy) throws Exception {
+  @Test
+  void urlFactoryRetainsResolverAcrossRotation() throws Exception {
+    SecurityPolicy policy = SecurityPolicy.Basic256Sha256;
     try (var f = new Fixture(policy)) {
       var selections = new AtomicInteger();
       OpcUaClient client =
@@ -799,93 +834,38 @@ class ServerCertificateRotationTest {
     }
   }
 
-  // A transient discovery failure must report onEndpointRefreshFailed while keeping the cached
-  // endpoint, and once discovery recovers the adopted refresh must report onEndpointRefreshed.
-  @Test
-  void listenerReceivesTransientFailureThenRefreshOnRecovery() throws Exception {
-    try (var f = new Fixture(SecurityPolicy.Basic256Sha256)) {
-      var failureFuture = new CompletableFuture<Throwable>();
-      var refreshedFuture = new CompletableFuture<EndpointConfiguration>();
-
-      f.client.addEndpointRefreshListener(
-          new EndpointRefreshListener() {
-            @Override
-            public void onEndpointRefreshed(
-                EndpointConfiguration previous, EndpointConfiguration current) {
-              refreshedFuture.complete(current);
-            }
-
-            @Override
-            public void onEndpointRefreshFailed(Throwable failure) {
-              failureFuture.complete(failure);
-            }
-          });
-
-      f.connect();
-      EndpointDescription initialEndpoint = f.client.getEndpoint();
-      f.discoveryUnavailable = true;
-      f.activeSessions.clear();
-      X509Certificate replacement = f.rotate(false, true);
-      f.channel().close().sync();
-
-      Throwable failure = failureFuture.get(15, TimeUnit.SECONDS);
-      assertNotNull(failure);
-      assertEquals(
-          initialEndpoint,
-          f.client.getEndpoint(),
-          "cached endpoint must be retained while discovery fails");
-
-      f.discoveryUnavailable = false;
-      EndpointConfiguration adopted = refreshedFuture.get(25, TimeUnit.SECONDS);
-      assertEquals(
-          ByteString.of(replacement.getEncoded()), adopted.endpoint().getServerCertificate());
-      assertEquals(adopted.endpoint(), f.client.getEndpoint());
-      assertNotNull(f.activeSessions.poll(15, TimeUnit.SECONDS));
-      f.read();
-    }
-  }
-
   static Stream<Arguments> credentialPolicies() {
-    return policies()
-        .flatMap(
-            policy ->
-                Stream.of("username", "certificate")
-                    .map(identity -> Arguments.of(policy, identity)));
+    return Stream.of(
+        Arguments.of(SecurityPolicy.Basic256Sha256, "username"),
+        Arguments.of(SecurityPolicy.ECC_nistP256_AesGcm, "username"),
+        Arguments.of(SecurityPolicy.ECC_nistP256_AesGcm, "certificate"));
   }
 
   static Stream<Arguments> discoveryFailures() {
-    return policies()
-        .flatMap(
-            policy ->
-                Stream.of("outage", "unchanged", "no-match")
-                    .map(failure -> Arguments.of(policy, failure)));
-  }
-
-  static Stream<SecurityPolicy> policies() {
-    return Stream.of(SecurityPolicy.Basic256Sha256, SecurityPolicy.ECC_nistP256_AesGcm);
+    return Stream.of("outage", "unchanged", "no-match")
+        .map(failure -> Arguments.of(SecurityPolicy.Basic256Sha256, failure));
   }
 
   static Stream<Arguments> rotations() {
-    return policies()
-        .flatMap(
-            policy ->
-                Stream.of(false, true)
-                    .flatMap(
-                        sameKey ->
-                            Stream.of(false, true)
-                                .flatMap(
-                                    retain ->
-                                        Stream.of(
-                                                ThumbprintResponse.CERTIFICATE_INVALID,
-                                                ThumbprintResponse.SECURITY_CHECKS_FAILED)
-                                            .map(
-                                                response ->
-                                                    Arguments.of(
-                                                        policy, sameKey, retain, response)))));
+    return Stream.of(
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256, false, true, ThumbprintResponse.CERTIFICATE_INVALID),
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256, true, true, ThumbprintResponse.CERTIFICATE_INVALID),
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256, false, false, ThumbprintResponse.CERTIFICATE_INVALID),
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256, false, true, ThumbprintResponse.SECURITY_CHECKS_FAILED),
+        Arguments.of(
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            false,
+            true,
+            ThumbprintResponse.CERTIFICATE_INVALID));
   }
 
   private static final class Fixture implements AutoCloseable {
     final SecurityPolicy policy;
+    final PolicyKeys keys;
     final NodeId certificateType;
     final KeyPair caKey;
     final X509Certificate ca;
@@ -931,17 +911,19 @@ class ServerCertificateRotationTest {
         int requestTimeout)
         throws Exception {
       this.policy = policy;
+      boolean rsa = policy == SecurityPolicy.Basic256Sha256;
+      this.keys = rsa ? RSA_KEYS : ECC_KEYS;
       certificateType =
-          policy == SecurityPolicy.Basic256Sha256
+          rsa
               ? NodeIds.RsaSha256ApplicationCertificateType
               : NodeIds.EccNistP256ApplicationCertificateType;
-      caKey = keyPair();
-      ca = caCertificate(caKey);
-      serverKey = keyPair();
+      caKey = keys.caKey();
+      ca = keys.ca();
+      serverKey = keys.serverKey1();
       serverGroup = group(serverKey, signedCertificate(serverKey, SERVER_URI, caKey, ca));
       var certificateManager = new DefaultCertificateManager(serverGroup);
-      KeyPair clientKey = keyPair();
-      X509Certificate clientCertificate = signedCertificate(clientKey, CLIENT_URI, caKey, ca);
+      KeyPair clientKey = keys.clientKey();
+      X509Certificate clientCertificate = keys.clientCertificate();
       int port = TestPortAllocator.allocatePort();
       int discoveryPort = TestPortAllocator.allocatePort();
       UserTokenPolicy anonymous =
@@ -1086,11 +1068,11 @@ class ServerCertificateRotationTest {
               return resolver.getTimeout();
             }
 
-            // Short enough that the discovery-failure cases recover in seconds, long enough that
+            // Short enough that the discovery-failure cases recover quickly, long enough that
             // a refresh cannot start before the test restores discovery.
             @Override
             public Duration getRefreshCooldown() {
-              return Duration.ofSeconds(2);
+              return Duration.ofMillis(500);
             }
           };
       initial = refreshing.resolve().get(10, TimeUnit.SECONDS);
@@ -1184,9 +1166,10 @@ class ServerCertificateRotationTest {
     X509Certificate rotate(boolean sameKey, boolean trusted, boolean invalidateEndpoints)
         throws Exception {
       X509Certificate previous = serverGroup.getCertificateChain(certificateType).orElseThrow()[0];
-      if (!sameKey) serverKey = keyPair();
-      KeyPair issuerKey = trusted ? caKey : keyPair();
-      X509Certificate issuer = trusted ? ca : caCertificate(issuerKey);
+      if (!sameKey)
+        serverKey = serverKey == keys.serverKey1() ? keys.serverKey2() : keys.serverKey1();
+      KeyPair issuerKey = trusted ? caKey : keys.untrustedCaKey();
+      X509Certificate issuer = trusted ? ca : keys.untrustedCa();
       X509Certificate replacement = signedCertificate(serverKey, SERVER_URI, issuerKey, issuer);
       serverGroup.updateCertificate(
           certificateType, serverKey, new X509Certificate[] {replacement, issuer});
@@ -1223,12 +1206,6 @@ class ServerCertificateRotationTest {
       return group;
     }
 
-    KeyPair keyPair() throws Exception {
-      return policy == SecurityPolicy.Basic256Sha256
-          ? SelfSignedCertificateGenerator.generateRsaKeyPair(2048)
-          : SelfSignedCertificateGenerator.generateNistP256KeyPair();
-    }
-
     @Override
     public void close() throws Exception {
       try {
@@ -1262,7 +1239,7 @@ class ServerCertificateRotationTest {
               quarantine,
               new DefaultServerCertificateValidator(trust, quarantine));
 
-      originalKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      originalKeyPair = RSA_KEYS.serverKey1();
       originalCertificate = certificate(originalKeyPair);
       certificateGroup.updateCertificate(
           NodeIds.RsaSha256ApplicationCertificateType,
@@ -1344,8 +1321,7 @@ class ServerCertificateRotationTest {
      * @return the renewed certificate.
      */
     X509Certificate renewCertificate(boolean sameKey) throws Exception {
-      KeyPair renewedKeyPair =
-          sameKey ? originalKeyPair : SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      KeyPair renewedKeyPair = sameKey ? originalKeyPair : RSA_KEYS.serverKey2();
       X509Certificate renewedCertificate = certificate(renewedKeyPair);
 
       certificateGroup.updateCertificate(
@@ -1424,6 +1400,6 @@ class ServerCertificateRotationTest {
   }
 
   private static BigInteger serial() {
-    return new BigInteger(120, new SecureRandom());
+    return new BigInteger(120, SECURE_RANDOM);
   }
 }

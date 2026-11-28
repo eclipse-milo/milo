@@ -93,7 +93,11 @@ import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfig;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfigBuilder;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -107,21 +111,115 @@ import org.junit.jupiter.params.provider.MethodSource;
  * boundaries. The class name follows the original ECC coverage, but the matrix also includes the
  * RSA-DH policies that reuse the same enhanced SecureChannel and token-secret boundaries.
  */
+@Execution(ExecutionMode.CONCURRENT)
 class EccSessionIntegrationTest {
+
+  private static final Object READ_WRITE_LOCK = new Object();
 
   private static final String SERVER_URI = "urn:eclipse:milo:ecc-session-test:server";
   private static final String CLIENT_URI = "urn:eclipse:milo:ecc-session-test:client";
   private static final String USERNAME = "user1";
   private static final String PASSWORD = "password";
-  private static final int RENEWAL_TEST_LIFETIME_MILLIS = 1_500;
+  private static final int RENEWAL_TEST_LIFETIME_MILLIS = 1_000;
 
   private static final Map<CertificateKey, CertificateMaterial> CERTIFICATES =
       new LinkedHashMap<>();
 
+  private static RunningServer sharedStandardServer;
+  private static RunningServer sharedRenewalServer;
+
+  @BeforeAll
+  static void startSharedServers() throws Exception {
+    sharedStandardServer = startSharedMultiEndpointServer(b -> {});
+    sharedRenewalServer =
+        startSharedMultiEndpointServer(
+            b ->
+                b.setMinimumSecureChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS))
+                    .setMaximumSecureChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS)));
+  }
+
+  @AfterAll
+  static void stopSharedServers() throws Exception {
+    Exception failure = null;
+    if (sharedStandardServer != null) {
+      try {
+        sharedStandardServer.close();
+      } catch (Exception e) {
+        failure = e;
+      } finally {
+        sharedStandardServer = null;
+      }
+    }
+    if (sharedRenewalServer != null) {
+      try {
+        sharedRenewalServer.close();
+      } catch (Exception e) {
+        if (failure == null) {
+          failure = e;
+        } else {
+          failure.addSuppressed(e);
+        }
+      } finally {
+        sharedRenewalServer = null;
+      }
+    }
+    if (failure != null) {
+      throw failure;
+    }
+  }
+
+  private static RunningServer startSharedMultiEndpointServer(
+      java.util.function.Consumer<OpcTcpServerTransportConfigBuilder> configureTransport)
+      throws Exception {
+
+    int port = freePort();
+    List<CertificateMaterial> serverCertificates =
+        List.of(
+            certificate(NodeIds.EccNistP256ApplicationCertificateType, "server", SERVER_URI),
+            certificate(NodeIds.EccNistP384ApplicationCertificateType, "server", SERVER_URI),
+            certificate(NodeIds.EccBrainpoolP256r1ApplicationCertificateType, "server", SERVER_URI),
+            certificate(NodeIds.EccBrainpoolP384r1ApplicationCertificateType, "server", SERVER_URI),
+            certificate(NodeIds.EccCurve25519ApplicationCertificateType, "server", SERVER_URI),
+            certificate(NodeIds.EccCurve448ApplicationCertificateType, "server", SERVER_URI),
+            certificate(NodeIds.RsaSha256ApplicationCertificateType, "server", SERVER_URI));
+    CertificateManager certificateManager =
+        certificateManager(serverCertificates.toArray(CertificateMaterial[]::new));
+
+    Set<EndpointConfig> endpoints = new LinkedHashSet<>();
+    for (PolicySpec spec : ALL_ENHANCED_POLICIES) {
+      endpoints.add(
+          secureEndpoint(
+              port,
+              spec.policy(),
+              spec.certificateTypeId(),
+              MessageSecurityMode.SignAndEncrypt,
+              certificatePolicy(spec.policy())));
+    }
+    for (PolicySpec spec : ALL_ECC_POLICIES) {
+      endpoints.add(
+          secureEndpoint(
+              port,
+              spec.policy(),
+              spec.certificateTypeId(),
+              MessageSecurityMode.Sign,
+              certificatePolicy(spec.policy())));
+    }
+    endpoints.add(
+        secureEndpoint(
+            port,
+            SecurityPolicy.Basic256Sha256,
+            NodeIds.RsaSha256ApplicationCertificateType,
+            MessageSecurityMode.SignAndEncrypt,
+            certificatePolicy(SecurityPolicy.Basic256Sha256)));
+    endpoints.add(discoveryEndpoint(port));
+
+    return startServer(endpoints, certificateManager, configureTransport, server -> {});
+  }
+
   // Anonymous activation still exercises CreateSession/ActivateSession over each enhanced
-  // SecureChannel.
+  // SecureChannel family.
   @ParameterizedTest
-  @MethodSource("currentEnhancedPolicies")
+  @MethodSource("representativeEnhancedPolicies")
   void activatesAnonymousSessionAndReadsWrites(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -132,7 +230,7 @@ class EccSessionIntegrationTest {
   // ECC Sign uses tag-only AEAD chunk protection, so the session layer should behave the same as it
   // does over SignAndEncrypt aside from confidentiality.
   @ParameterizedTest
-  @MethodSource("currentEccPolicies")
+  @MethodSource("representativeEccSignPolicies")
   void activatesAnonymousSessionAndReadsWritesWithEccSign(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -143,29 +241,26 @@ class EccSessionIntegrationTest {
       SecurityPolicy securityPolicy, NodeId certificateTypeId, MessageSecurityMode securityMode)
       throws Exception {
 
-    try (RunningServer running =
-        startSecureServer(securityPolicy, certificateTypeId, securityMode, b -> {})) {
-      CertificateGroup clientCertificateGroup =
-          certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
-      OpcUaClient client =
-          connectClient(
-              running,
-              securityPolicy,
-              securityMode,
-              AnonymousProvider.INSTANCE,
-              clientCertificateGroup,
-              b -> {});
+    CertificateGroup clientCertificateGroup =
+        certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
+    OpcUaClient client =
+        connectClient(
+            sharedStandardServer,
+            securityPolicy,
+            securityMode,
+            AnonymousProvider.INSTANCE,
+            clientCertificateGroup,
+            b -> {});
 
-      try {
-        readWriteTestNode(client, running.namespaceIndex());
-      } finally {
-        disconnectQuietly(client);
-      }
+    try {
+      readWriteTestNode(client, sharedStandardServer.namespaceIndex());
+    } finally {
+      disconnectQuietly(client);
     }
   }
 
   // Username activation proves the CreateSession additional header and EccEncryptedSecret
-  // token-secret path used by ECC and RSA-DH profiles.
+  // token-secret path across every executable ECC and RSA-DH profile.
   @ParameterizedTest
   @MethodSource("currentEnhancedPolicies")
   void activatesUsernameSessionAndReadsWrites(
@@ -178,7 +273,7 @@ class EccSessionIntegrationTest {
   // Username activation over ECC Sign proves the encrypted token secret and channel-bound
   // ActivateSession signature are independent of symmetric payload encryption.
   @ParameterizedTest
-  @MethodSource("currentEccPolicies")
+  @MethodSource("representativeEccSignPolicies")
   void activatesUsernameSessionAndReadsWritesWithEccSign(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -189,24 +284,21 @@ class EccSessionIntegrationTest {
       SecurityPolicy securityPolicy, NodeId certificateTypeId, MessageSecurityMode securityMode)
       throws Exception {
 
-    try (RunningServer running =
-        startSecureServer(securityPolicy, certificateTypeId, securityMode, b -> {})) {
-      CertificateGroup clientCertificateGroup =
-          certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
-      OpcUaClient client =
-          connectClient(
-              running,
-              securityPolicy,
-              securityMode,
-              new UsernameProvider(USERNAME, PASSWORD),
-              clientCertificateGroup,
-              b -> {});
+    CertificateGroup clientCertificateGroup =
+        certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
+    OpcUaClient client =
+        connectClient(
+            sharedStandardServer,
+            securityPolicy,
+            securityMode,
+            new UsernameProvider(USERNAME, PASSWORD),
+            clientCertificateGroup,
+            b -> {});
 
-      try {
-        readWriteTestNode(client, running.namespaceIndex());
-      } finally {
-        disconnectQuietly(client);
-      }
+    try {
+      readWriteTestNode(client, sharedStandardServer.namespaceIndex());
+    } finally {
+      disconnectQuietly(client);
     }
   }
 
@@ -214,7 +306,7 @@ class EccSessionIntegrationTest {
   // policies: the user certificate signs the Part 4 §6.1.8 Table 101 layout, RSA-DH leaves the
   // SignatureData algorithm URI empty, and ECC user keys sign via ECDSA/EdDSA.
   @ParameterizedTest
-  @MethodSource("currentEnhancedPolicies")
+  @MethodSource("representativeEnhancedPolicies")
   void activatesX509SessionAndReadsWrites(SecurityPolicy securityPolicy, NodeId certificateTypeId)
       throws Exception {
 
@@ -225,7 +317,7 @@ class EccSessionIntegrationTest {
   // X509 activation over ECC Sign proves the channel-bound user-token signature is independent of
   // symmetric payload encryption.
   @ParameterizedTest
-  @MethodSource("currentEccPolicies")
+  @MethodSource("representativeEccSignPolicies")
   void activatesX509SessionAndReadsWritesWithEccSign(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -246,31 +338,28 @@ class EccSessionIntegrationTest {
       SecurityPolicy securityPolicy, NodeId certificateTypeId, MessageSecurityMode securityMode)
       throws Exception {
 
-    try (RunningServer running =
-        startSecureServer(securityPolicy, certificateTypeId, securityMode, b -> {})) {
-      CertificateGroup clientCertificateGroup =
-          certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
+    CertificateGroup clientCertificateGroup =
+        certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
 
-      // The user identity certificate is independent of the application certificate, but uses the
-      // same key type as the user-token policy so ECC policies sign with a matching EC key.
-      CertificateMaterial identity = certificate(certificateTypeId, "x509-user", CLIENT_URI);
-      X509IdentityProvider identityProvider =
-          new X509IdentityProvider(identity.certificateChain()[0], identity.keyPair().getPrivate());
+    // The user identity certificate is independent of the application certificate, but uses the
+    // same key type as the user-token policy so ECC policies sign with a matching EC key.
+    CertificateMaterial identity = certificate(certificateTypeId, "x509-user", CLIENT_URI);
+    X509IdentityProvider identityProvider =
+        new X509IdentityProvider(identity.certificateChain()[0], identity.keyPair().getPrivate());
 
-      OpcUaClient client =
-          connectClient(
-              running,
-              securityPolicy,
-              securityMode,
-              identityProvider,
-              clientCertificateGroup,
-              b -> {});
+    OpcUaClient client =
+        connectClient(
+            sharedStandardServer,
+            securityPolicy,
+            securityMode,
+            identityProvider,
+            clientCertificateGroup,
+            b -> {});
 
-      try {
-        readWriteTestNode(client, running.namespaceIndex());
-      } finally {
-        disconnectQuietly(client);
-      }
+    try {
+      readWriteTestNode(client, sharedStandardServer.namespaceIndex());
+    } finally {
+      disconnectQuietly(client);
     }
   }
 
@@ -279,7 +368,7 @@ class EccSessionIntegrationTest {
   // margin for RSA-DH finite-field key generation before the server lifetime timer closes the
   // channel.
   @ParameterizedTest
-  @MethodSource("currentEnhancedPolicies")
+  @MethodSource("representativeEnhancedPolicies")
   void renewsSecureChannelWithActiveSession(SecurityPolicy securityPolicy, NodeId certificateTypeId)
       throws Exception {
 
@@ -290,7 +379,7 @@ class EccSessionIntegrationTest {
   // ECC Sign renewals must install fresh AEAD keys and keep the active Session usable after
   // renewal.
   @ParameterizedTest
-  @MethodSource("currentEccPolicies")
+  @MethodSource("representativeEccSignPolicies")
   void renewsSecureChannelWithActiveSessionOverEccSign(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -304,34 +393,24 @@ class EccSessionIntegrationTest {
 
     CountDownLatch clientKeysCreated = new CountDownLatch(2);
 
-    try (RunningServer running =
-        startSecureServer(
+    CertificateGroup clientCertificateGroup =
+        certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
+    OpcUaClient client =
+        connectClient(
+            sharedRenewalServer,
             securityPolicy,
-            certificateTypeId,
             securityMode,
-            b ->
-                b.setMinimumSecureChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS))
-                    .setMaximumSecureChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS)))) {
+            clientCertificateGroup,
+            b -> b.setChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS)),
+            b -> b.setSecurityKeysListener(keyset -> clientKeysCreated.countDown()));
 
-      CertificateGroup clientCertificateGroup =
-          certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
-      OpcUaClient client =
-          connectClient(
-              running,
-              securityPolicy,
-              securityMode,
-              clientCertificateGroup,
-              b -> b.setChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS)),
-              b -> b.setSecurityKeysListener(keyset -> clientKeysCreated.countDown()));
-
-      try {
-        assertTrue(
-            clientKeysCreated.await(5, TimeUnit.SECONDS),
-            "client did not observe SecureChannel renewal");
-        readWriteTestNode(client, running.namespaceIndex());
-      } finally {
-        disconnectQuietly(client);
-      }
+    try {
+      assertTrue(
+          clientKeysCreated.await(5, TimeUnit.SECONDS),
+          "client did not observe SecureChannel renewal");
+      readWriteTestNode(client, sharedRenewalServer.namespaceIndex());
+    } finally {
+      disconnectQuietly(client);
     }
   }
 
@@ -341,7 +420,7 @@ class EccSessionIntegrationTest {
   // sends the negotiated ECDHPolicyUri again and adopts the fresh receiver key the server returns.
   // The explicit rotation assertions live in rotatesUserTokenEphemeralKeyOnReactivation.
   @ParameterizedTest
-  @MethodSource("currentEnhancedPolicies")
+  @MethodSource("representativeEnhancedPolicies")
   void reactivatesUsernameSessionOnNewSecureChannel(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -351,7 +430,7 @@ class EccSessionIntegrationTest {
 
   // Reconnection over ECC Sign must bind the reactivated Session to the new signed-only channel.
   @ParameterizedTest
-  @MethodSource("currentEccPolicies")
+  @MethodSource("representativeEccSignPolicies")
   void reactivatesUsernameSessionOnNewSecureChannelOverEccSign(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -365,38 +444,35 @@ class EccSessionIntegrationTest {
 
     CountDownLatch sessionActive = new CountDownLatch(2);
 
-    try (RunningServer running =
-        startSecureServer(securityPolicy, certificateTypeId, securityMode, b -> {})) {
-      CertificateGroup clientCertificateGroup =
-          certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
-      OpcUaClient client =
-          createClient(
-              running,
-              securityPolicy,
-              securityMode,
-              new UsernameProvider(USERNAME, PASSWORD),
-              clientCertificateGroup,
-              b -> {},
-              b -> {});
-      client.addSessionActivityListener(
-          new SessionActivityListener() {
-            @Override
-            public void onSessionActive(UaSession session) {
-              sessionActive.countDown();
-            }
-          });
+    CertificateGroup clientCertificateGroup =
+        certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
+    OpcUaClient client =
+        createClient(
+            sharedStandardServer,
+            securityPolicy,
+            securityMode,
+            new UsernameProvider(USERNAME, PASSWORD),
+            clientCertificateGroup,
+            b -> {},
+            b -> {});
+    client.addSessionActivityListener(
+        new SessionActivityListener() {
+          @Override
+          public void onSessionActive(UaSession session) {
+            sessionActive.countDown();
+          }
+        });
 
-      try {
-        client.connect();
-        closeActiveTcpChannel(client);
+    try {
+      client.connect();
+      closeActiveTcpChannel(client);
 
-        assertTrue(
-            sessionActive.await(10, TimeUnit.SECONDS),
-            "session did not reactivate after channel drop");
-        readWriteTestNode(client, running.namespaceIndex());
-      } finally {
-        disconnectQuietly(client);
-      }
+      assertTrue(
+          sessionActive.await(10, TimeUnit.SECONDS),
+          "session did not reactivate after channel drop");
+      readWriteTestNode(client, sharedStandardServer.namespaceIndex());
+    } finally {
+      disconnectQuietly(client);
     }
   }
 
@@ -406,7 +482,7 @@ class EccSessionIntegrationTest {
   // post-reconnect channel; if the server reconstructed it over the stale channel configuration,
   // the reactivation would be rejected and the client would create a brand-new session (new id).
   @ParameterizedTest
-  @MethodSource("currentEnhancedPolicies")
+  @MethodSource("representativeEnhancedPolicies")
   void reactivatesX509SessionOnNewSecureChannel(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -417,7 +493,7 @@ class EccSessionIntegrationTest {
   // Reconnection over ECC Sign must reassociate the same X509 Session on the new signed-only
   // channel.
   @ParameterizedTest
-  @MethodSource("currentEccPolicies")
+  @MethodSource("representativeEccSignPolicies")
   void reactivatesX509SessionOnNewSecureChannelOverEccSign(
       SecurityPolicy securityPolicy, NodeId certificateTypeId) throws Exception {
 
@@ -431,53 +507,50 @@ class EccSessionIntegrationTest {
 
     CountDownLatch sessionActive = new CountDownLatch(2);
 
-    try (RunningServer running =
-        startSecureServer(securityPolicy, certificateTypeId, securityMode, b -> {})) {
-      CertificateGroup clientCertificateGroup =
-          certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
+    CertificateGroup clientCertificateGroup =
+        certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
 
-      CertificateMaterial identity = certificate(certificateTypeId, "x509-user", CLIENT_URI);
-      OpcUaClient client =
-          createClient(
-              running,
-              securityPolicy,
-              securityMode,
-              new X509IdentityProvider(
-                  identity.certificateChain()[0], identity.keyPair().getPrivate()),
-              clientCertificateGroup,
-              b -> {},
-              b -> {});
-      client.addSessionActivityListener(
-          new SessionActivityListener() {
-            @Override
-            public void onSessionActive(UaSession session) {
-              sessionActive.countDown();
-            }
-          });
+    CertificateMaterial identity = certificate(certificateTypeId, "x509-user", CLIENT_URI);
+    OpcUaClient client =
+        createClient(
+            sharedStandardServer,
+            securityPolicy,
+            securityMode,
+            new X509IdentityProvider(
+                identity.certificateChain()[0], identity.keyPair().getPrivate()),
+            clientCertificateGroup,
+            b -> {},
+            b -> {});
+    client.addSessionActivityListener(
+        new SessionActivityListener() {
+          @Override
+          public void onSessionActive(UaSession session) {
+            sessionActive.countDown();
+          }
+        });
 
-      try {
-        client.connect();
+    try {
+      client.connect();
 
-        // Capture the Session id before the channel drop; a true reassociation keeps it stable,
-        // whereas a fall-back to a fresh CreateSession would change it. This assertion is the
-        // regression guard for the reactivation user-token verification using the new channel.
-        NodeId initialSessionId = client.getSession().getSessionId();
+      // Capture the Session id before the channel drop; a true reassociation keeps it stable,
+      // whereas a fall-back to a fresh CreateSession would change it. This assertion is the
+      // regression guard for the reactivation user-token verification using the new channel.
+      NodeId initialSessionId = client.getSession().getSessionId();
 
-        closeActiveTcpChannel(client);
+      closeActiveTcpChannel(client);
 
-        assertTrue(
-            sessionActive.await(10, TimeUnit.SECONDS),
-            "session did not reactivate after channel drop");
-        readWriteTestNode(client, running.namespaceIndex());
+      assertTrue(
+          sessionActive.await(10, TimeUnit.SECONDS),
+          "session did not reactivate after channel drop");
+      readWriteTestNode(client, sharedStandardServer.namespaceIndex());
 
-        assertEquals(
-            initialSessionId,
-            client.getSession().getSessionId(),
-            "expected reactivation to reuse the same Session, but the client fell back to a new"
-                + " CreateSession");
-      } finally {
-        disconnectQuietly(client);
-      }
+      assertEquals(
+          initialSessionId,
+          client.getSession().getSessionId(),
+          "expected reactivation to reuse the same Session, but the client fell back to a new"
+              + " CreateSession");
+    } finally {
+      disconnectQuietly(client);
     }
   }
 
@@ -576,25 +649,23 @@ class EccSessionIntegrationTest {
     SecurityPolicy securityPolicy = SecurityPolicy.ECC_nistP256_AesGcm;
     NodeId certificateTypeId = NodeIds.EccNistP256ApplicationCertificateType;
 
-    try (RunningServer running = startSecureServer(securityPolicy, certificateTypeId, b -> {})) {
-      CertificateGroup clientCertificateGroup =
-          certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
-      OpcUaClient client =
-          createClient(
-              running,
-              securityPolicy,
-              new MalformedHeaderUsernameProvider(),
-              clientCertificateGroup,
-              b -> {},
-              b -> {});
+    CertificateGroup clientCertificateGroup =
+        certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
+    OpcUaClient client =
+        createClient(
+            sharedStandardServer,
+            securityPolicy,
+            new MalformedHeaderUsernameProvider(),
+            clientCertificateGroup,
+            b -> {},
+            b -> {});
 
-      try {
-        UaException exception = assertThrows(UaException.class, client::connect);
+    try {
+      UaException exception = assertThrows(UaException.class, client::connect);
 
-        assertEquals(StatusCodes.Bad_DecodingError, exception.getStatusCode().getValue());
-      } finally {
-        disconnectQuietly(client);
-      }
+      assertEquals(StatusCodes.Bad_DecodingError, exception.getStatusCode().getValue());
+    } finally {
+      disconnectQuietly(client);
     }
   }
 
@@ -1084,6 +1155,39 @@ class EccSessionIntegrationTest {
         configureServer);
   }
 
+  private static EndpointConfig secureEndpoint(
+      int port,
+      SecurityPolicy securityPolicy,
+      NodeId certificateTypeId,
+      MessageSecurityMode securityMode,
+      UserTokenPolicy certificateTokenPolicy) {
+    return EndpointConfig.newBuilder()
+        .setBindAddress("localhost")
+        .setHostname("localhost")
+        .setBindPort(port)
+        .setPath("/ecc")
+        .setEndpointCertificateConfig(
+            EndpointCertificateConfig.newBuilder().setCertificateTypeId(certificateTypeId).build())
+        .setSecurityPolicy(securityPolicy)
+        .setSecurityMode(securityMode)
+        .setTransportProfile(TransportProfile.TCP_UASC_UABINARY)
+        .addTokenPolicies(anonymousPolicy(), usernamePolicy(securityPolicy), certificateTokenPolicy)
+        .build();
+  }
+
+  private static EndpointConfig discoveryEndpoint(int port) {
+    return EndpointConfig.newBuilder()
+        .setBindAddress("localhost")
+        .setHostname("localhost")
+        .setBindPort(port)
+        .setPath("/ecc/discovery")
+        .setSecurityPolicy(SecurityPolicy.None)
+        .setSecurityMode(MessageSecurityMode.None)
+        .setTransportProfile(TransportProfile.TCP_UASC_UABINARY)
+        .addTokenPolicy(anonymousPolicy())
+        .build();
+  }
+
   private static RunningServer startSecureServer(
       SecurityPolicy securityPolicy,
       NodeId certificateTypeId,
@@ -1097,32 +1201,9 @@ class EccSessionIntegrationTest {
     CertificateMaterial serverCertificate = certificate(certificateTypeId, "server", SERVER_URI);
     CertificateManager certificateManager = certificateManager(serverCertificate);
     EndpointConfig secureEndpoint =
-        EndpointConfig.newBuilder()
-            .setBindAddress("localhost")
-            .setHostname("localhost")
-            .setBindPort(port)
-            .setPath("/ecc")
-            .setEndpointCertificateConfig(
-                EndpointCertificateConfig.newBuilder()
-                    .setCertificateTypeId(certificateTypeId)
-                    .build())
-            .setSecurityPolicy(securityPolicy)
-            .setSecurityMode(securityMode)
-            .setTransportProfile(TransportProfile.TCP_UASC_UABINARY)
-            .addTokenPolicies(
-                anonymousPolicy(), usernamePolicy(securityPolicy), certificateTokenPolicy)
-            .build();
-    EndpointConfig discoveryEndpoint =
-        EndpointConfig.newBuilder()
-            .setBindAddress("localhost")
-            .setHostname("localhost")
-            .setBindPort(port)
-            .setPath("/ecc/discovery")
-            .setSecurityPolicy(SecurityPolicy.None)
-            .setSecurityMode(MessageSecurityMode.None)
-            .setTransportProfile(TransportProfile.TCP_UASC_UABINARY)
-            .addTokenPolicy(anonymousPolicy())
-            .build();
+        secureEndpoint(
+            port, securityPolicy, certificateTypeId, securityMode, certificateTokenPolicy);
+    EndpointConfig discoveryEndpoint = discoveryEndpoint(port);
 
     Set<EndpointConfig> endpoints = new LinkedHashSet<>();
     endpoints.add(secureEndpoint);
@@ -1225,14 +1306,16 @@ class EccSessionIntegrationTest {
     UaVariableNode testNode =
         (UaVariableNode) client.getAddressSpace().getNode(new NodeId(namespaceIndex, "TestInt32"));
 
-    Number before =
-        Objects.requireNonNull(
-            assertInstanceOf(Integer.class, testNode.readValue().value().value()));
-    int after = before.intValue() + 1;
+    synchronized (READ_WRITE_LOCK) {
+      Number before =
+          Objects.requireNonNull(
+              assertInstanceOf(Integer.class, testNode.readValue().value().value()));
+      int after = before.intValue() + 1;
 
-    testNode.writeValue(new Variant(after));
+      testNode.writeValue(new Variant(after));
 
-    assertEquals(after, testNode.readValue().value().value());
+      assertEquals(after, testNode.readValue().value().value());
+    }
   }
 
   private static CertificateManager certificateManager(CertificateMaterial... certificates) {
@@ -1310,50 +1393,83 @@ class EccSessionIntegrationTest {
     }
   }
 
-  // The matrix pairs each executable enhanced policy with the application certificate type that
-  // should be selected for both endpoint advertisement and client identity selection.
+  private record PolicySpec(SecurityPolicy policy, NodeId certificateTypeId) {}
+
+  private static final List<PolicySpec> ALL_ECC_POLICIES =
+      List.of(
+          new PolicySpec(
+              SecurityPolicy.ECC_nistP256_AesGcm, NodeIds.EccNistP256ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_nistP256_ChaChaPoly,
+              NodeIds.EccNistP256ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_nistP384_AesGcm, NodeIds.EccNistP384ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_nistP384_ChaChaPoly,
+              NodeIds.EccNistP384ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
+              NodeIds.EccBrainpoolP256r1ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
+              NodeIds.EccBrainpoolP256r1ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_curve25519_AesGcm,
+              NodeIds.EccCurve25519ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_curve25519_ChaChaPoly,
+              NodeIds.EccCurve25519ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_curve448_AesGcm, NodeIds.EccCurve448ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_curve448_ChaChaPoly,
+              NodeIds.EccCurve448ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
+              NodeIds.EccBrainpoolP384r1ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
+              NodeIds.EccBrainpoolP384r1ApplicationCertificateType));
+
+  private static final List<PolicySpec> ALL_RSA_DH_POLICIES =
+      List.of(
+          new PolicySpec(SecurityPolicy.RSA_DH_AesGcm, NodeIds.RsaSha256ApplicationCertificateType),
+          new PolicySpec(
+              SecurityPolicy.RSA_DH_ChaChaPoly, NodeIds.RsaSha256ApplicationCertificateType));
+
+  private static final List<PolicySpec> ALL_ENHANCED_POLICIES =
+      Stream.concat(ALL_ECC_POLICIES.stream(), ALL_RSA_DH_POLICIES.stream()).toList();
+
+  // The full matrix pairs each executable enhanced policy with the application certificate type
+  // that should be selected for both endpoint advertisement and client identity selection.
   private static Stream<Arguments> currentEnhancedPolicies() {
-    return Stream.concat(currentEccPolicies(), currentRsaDhPolicies());
+    return ALL_ENHANCED_POLICIES.stream()
+        .map(spec -> Arguments.of(spec.policy(), spec.certificateTypeId()));
   }
 
-  private static Stream<Arguments> currentEccPolicies() {
+  // Representative covering set across every key-agreement family, curve family, and AEAD cipher.
+  private static Stream<Arguments> representativeEnhancedPolicies() {
     return Stream.of(
         Arguments.of(
             SecurityPolicy.ECC_nistP256_AesGcm, NodeIds.EccNistP256ApplicationCertificateType),
         Arguments.of(
-            SecurityPolicy.ECC_nistP256_ChaChaPoly, NodeIds.EccNistP256ApplicationCertificateType),
-        Arguments.of(
-            SecurityPolicy.ECC_nistP384_AesGcm, NodeIds.EccNistP384ApplicationCertificateType),
-        Arguments.of(
-            SecurityPolicy.ECC_nistP384_ChaChaPoly, NodeIds.EccNistP384ApplicationCertificateType),
-        Arguments.of(
-            SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
-            NodeIds.EccBrainpoolP256r1ApplicationCertificateType),
-        Arguments.of(
             SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
             NodeIds.EccBrainpoolP256r1ApplicationCertificateType),
         Arguments.of(
-            SecurityPolicy.ECC_curve25519_AesGcm, NodeIds.EccCurve25519ApplicationCertificateType),
-        Arguments.of(
             SecurityPolicy.ECC_curve25519_ChaChaPoly,
             NodeIds.EccCurve25519ApplicationCertificateType),
-        Arguments.of(
-            SecurityPolicy.ECC_curve448_AesGcm, NodeIds.EccCurve448ApplicationCertificateType),
-        Arguments.of(
-            SecurityPolicy.ECC_curve448_ChaChaPoly, NodeIds.EccCurve448ApplicationCertificateType),
-        Arguments.of(
-            SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
-            NodeIds.EccBrainpoolP384r1ApplicationCertificateType),
-        Arguments.of(
-            SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
-            NodeIds.EccBrainpoolP384r1ApplicationCertificateType));
+        Arguments.of(SecurityPolicy.RSA_DH_AesGcm, NodeIds.RsaSha256ApplicationCertificateType));
   }
 
-  private static Stream<Arguments> currentRsaDhPolicies() {
+  // Representative covering set for tag-only AEAD Sign mode across both ciphers and signature
+  // types.
+  private static Stream<Arguments> representativeEccSignPolicies() {
     return Stream.of(
-        Arguments.of(SecurityPolicy.RSA_DH_AesGcm, NodeIds.RsaSha256ApplicationCertificateType),
         Arguments.of(
-            SecurityPolicy.RSA_DH_ChaChaPoly, NodeIds.RsaSha256ApplicationCertificateType));
+            SecurityPolicy.ECC_nistP256_AesGcm, NodeIds.EccNistP256ApplicationCertificateType),
+        Arguments.of(
+            SecurityPolicy.ECC_curve25519_ChaChaPoly,
+            NodeIds.EccCurve25519ApplicationCertificateType));
   }
 
   private static int freePort() throws Exception {

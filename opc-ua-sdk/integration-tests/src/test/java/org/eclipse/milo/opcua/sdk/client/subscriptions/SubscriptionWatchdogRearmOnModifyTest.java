@@ -52,30 +52,30 @@ public class SubscriptionWatchdogRearmOnModifyTest {
   private static final double WATCHDOG_MULTIPLIER = 1.5;
 
   private static final double FAST_PUBLISHING_INTERVAL = 100.0;
-  private static final double FAST_TARGET_KEEP_ALIVE_INTERVAL = 1_000.0;
+  private static final double FAST_TARGET_KEEP_ALIVE_INTERVAL = 200.0;
 
-  private static final double SLOW_PUBLISHING_INTERVAL = 2_000.0;
-  private static final double SLOW_TARGET_KEEP_ALIVE_INTERVAL = 20_000.0;
+  private static final double SLOW_PUBLISHING_INTERVAL = 1_000.0;
+  private static final double SLOW_TARGET_KEEP_ALIVE_INTERVAL = 2_000.0;
 
   /**
-   * ceil(1000 / 100) and ceil(20000 / 2000) both derive a MaxKeepAliveCount of 10, so the two
+   * ceil(200 / 100) and ceil(2000 / 1000) both derive a MaxKeepAliveCount of 2, so the two
    * configurations below differ only in their PublishingInterval and the Server revises neither
    * count.
    */
-  private static final UInteger EXPECTED_MAX_KEEP_ALIVE_COUNT = uint(10);
+  private static final UInteger EXPECTED_MAX_KEEP_ALIVE_COUNT = uint(2);
 
-  /** 100 * (10 + 1) * 1.5 — the watchdog delay implied by the fast configuration. */
-  private static final long FAST_WATCHDOG_DELAY_MILLIS = 1_650;
+  /** 100 * (2 + 1) * 1.5 — the watchdog delay implied by the fast configuration. */
+  private static final long FAST_WATCHDOG_DELAY_MILLIS = 450;
 
-  /** 2000 * (10 + 1) * 1.5 — the watchdog delay implied by the slow configuration. */
-  private static final long SLOW_WATCHDOG_DELAY_MILLIS = 33_000;
+  /** 1000 * (2 + 1) * 1.5 — the watchdog delay implied by the slow configuration. */
+  private static final long SLOW_WATCHDOG_DELAY_MILLIS = 4_500;
 
   /**
    * How long to watch for a watchdog expiry. Comfortably longer than {@link
    * #FAST_WATCHDOG_DELAY_MILLIS} and far shorter than {@link #SLOW_WATCHDOG_DELAY_MILLIS}, so the
    * two are never confused.
    */
-  private static final long OBSERVATION_WINDOW_MILLIS = 6_000;
+  private static final long OBSERVATION_WINDOW_MILLIS = 1_200;
 
   /**
    * Modifying to a slower PublishingInterval must push the watchdog out. If the timer is re-armed

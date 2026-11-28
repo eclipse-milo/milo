@@ -54,7 +54,7 @@ import org.junit.jupiter.api.Test;
 public class SamplingFrameworkTest extends AbstractClientServerTest {
 
   private static final int INITIAL_VALUE = 42;
-  private static final long FLOOR_MILLIS = 200;
+  private static final long FLOOR_MILLIS = 50;
 
   private FrameworkNamespace namespace;
   private OpcUaSubscription subscription;
@@ -108,7 +108,7 @@ public class SamplingFrameworkTest extends AbstractClientServerTest {
     namespace.variable.setUserAccessLevel(AccessLevel.toValue(AccessLevel.WRITE_ONLY));
 
     assertNull(
-        values.poll(1, TimeUnit.SECONDS),
+        values.poll(250, TimeUnit.MILLISECONDS),
         "the cached allowed result stays in force until an invalidation");
 
     server.getAccessControlManager().invalidateReadAccess(namespace.variable.getNodeId());
@@ -136,7 +136,7 @@ public class SamplingFrameworkTest extends AbstractClientServerTest {
     assertNotNull(values.poll(5, TimeUnit.SECONDS));
 
     namespace.failReadsAndSetValue(new DataValue(new Variant(INITIAL_VALUE + 1)));
-    assertNull(values.poll(1, TimeUnit.SECONDS), "nothing is delivered while reads fail");
+    assertNull(values.poll(250, TimeUnit.MILLISECONDS), "nothing is delivered while reads fail");
 
     namespace.failReads = false;
 

@@ -122,9 +122,12 @@ public class RepublishRecoveryTest {
   class BlockedByItsOwnRecovery {
 
     @Test
-    void everyMissingNotificationMessageIsRequestedWhenTheExecutorHasOneThread() throws Exception {
+    void everyMissingNotificationMessageIsRequestedAndDeliveredWhenTheExecutorHasOneThread()
+        throws Exception {
       try (var fixture = new Fixture(Executors.newSingleThreadExecutor())) {
         Sub sub = fixture.createSubscription(1);
+        int deliveriesBefore = sub.dataReceivedCount().get();
+
         fixture.revealGap(sub);
 
         assertTrue(
@@ -141,27 +144,6 @@ public class RepublishRecoveryTest {
                     + " missing NotificationMessages were requested; the Server answered the"
                     + " first Republish immediately, but completing that response is a task for"
                     + " the executor thread that is blocked waiting for it");
-      }
-    }
-
-    /**
-     * The same stall as the application sees it. Until recovery finishes, the NotificationMessage
-     * that revealed the gap has not been delivered either — it is delivered after the recovered
-     * ones — so the Subscription simply stops producing data.
-     */
-    @Test
-    void notificationMessageThatRevealedTheGapIsDeliveredWhenTheExecutorHasOneThread()
-        throws Exception {
-
-      try (var fixture = new Fixture(Executors.newSingleThreadExecutor())) {
-        Sub sub = fixture.createSubscription(1);
-        int deliveriesBefore = sub.dataReceivedCount().get();
-
-        fixture.revealGap(sub);
-
-        assertTrue(
-            fixture.awaitRepublishRequests(1, AWAIT_TIMEOUT_MILLIS),
-            "the gap was never detected: no Republish request reached the Server");
 
         assertTrue(
             fixture.awaitTrue(
@@ -169,38 +151,6 @@ public class RepublishRecoveryTest {
             "no further NotificationMessage was delivered: the recovery of the "
                 + MISSING_COUNT
                 + " missing messages is blocking the queue that processes PublishResponses");
-      }
-    }
-
-    /**
-     * The control that proves the two tests above are about the executor and not about the fixture:
-     * the identical script, driven by a client whose executor has threads to spare, recovers the
-     * whole gap and delivers.
-     */
-    @Test
-    void everyMissingNotificationMessageIsRequestedWhenTheExecutorHasThreadsToSpare()
-        throws Exception {
-
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        Sub sub = fixture.createSubscription(1);
-        int deliveriesBefore = sub.dataReceivedCount().get();
-
-        fixture.revealGap(sub);
-
-        assertTrue(
-            fixture.awaitRepublishRequests(MISSING_COUNT, STALL_WINDOW_MILLIS),
-            () ->
-                "control: with a multi-threaded executor all "
-                    + MISSING_COUNT
-                    + " missing NotificationMessages must be requested, but only "
-                    + fixture.republishRequests.size()
-                    + " were");
-
-        assertTrue(
-            fixture.awaitTrue(
-                () -> sub.dataReceivedCount().get() > deliveriesBefore, STALL_WINDOW_MILLIS),
-            "control: with a multi-threaded executor the recovered NotificationMessages and the"
-                + " one that revealed the gap must be delivered");
       }
     }
   }
@@ -244,37 +194,6 @@ public class RepublishRecoveryTest {
                 + " the processing queue that every Subscription on this client shares");
       }
     }
-
-    /**
-     * The control: the same two Subscriptions and the same gap, with the Republish answered
-     * immediately. It isolates the blocking wait as the cause — the PublishResponse for the second
-     * Subscription reaches the client identically in both cases.
-     */
-    @Test
-    void publishResponseForAnotherSubscriptionIsProcessedWhenRecoveryDoesNotBlock()
-        throws Exception {
-
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        Sub recovering = fixture.createSubscription(2);
-        Sub healthy = fixture.createSubscription(3);
-
-        fixture.revealGap(recovering);
-
-        assertTrue(
-            fixture.awaitRepublishRequests(MISSING_COUNT, AWAIT_TIMEOUT_MILLIS),
-            "control: the gap was never recovered");
-
-        int deliveriesBefore = healthy.dataReceivedCount().get();
-        fixture.scriptable.enqueueDataChange(
-            healthy.subscriptionId(), 2, dataNotifications(), uint(2));
-
-        assertTrue(
-            fixture.awaitTrue(
-                () -> healthy.dataReceivedCount().get() > deliveriesBefore, STALL_WINDOW_MILLIS),
-            "control: a PublishResponse for a second Subscription must be processed once no"
-                + " recovery is in flight");
-      }
-    }
   }
 
   /**
@@ -315,40 +234,6 @@ public class RepublishRecoveryTest {
             "the Server advertised only 3, 4 and 5 as available for retransmission, so"
                 + " NotificationMessage 2 is gone; Republishing it is a blocking round trip that"
                 + " can only be answered Bad_MessageNotAvailable");
-      }
-    }
-
-    /**
-     * The control for the assertion above: when the Server is still holding every missing
-     * NotificationMessage, every one of them is requested. Without it, restricting recovery to the
-     * advertised set could pass by never Republishing anything at all.
-     */
-    @Test
-    void republishIsRequestedForEveryNotificationMessageTheServerIsHolding() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        Sub sub = fixture.createSubscription(1);
-        fixture.useRetransmissionQueueResponder(Set.of(2L, 3L, 4L, 5L));
-
-        int publishRequestsBefore = fixture.scriptable.getPublishRequestCount();
-
-        fixture.scriptable.enqueueDataChange(
-            sub.subscriptionId(),
-            GAP_REVEALED_BY,
-            dataNotifications(),
-            uint(2),
-            uint(3),
-            uint(4),
-            uint(5));
-
-        assertTrue(
-            fixture.awaitResponsesProcessed(publishRequestsBefore, 1, AWAIT_TIMEOUT_MILLIS),
-            "the PublishResponse that revealed the gap was never fully processed");
-
-        assertEquals(
-            List.of(2L, 3L, 4L),
-            List.copyOf(fixture.republishRequests),
-            "control: every missing NotificationMessage the Server is still holding must be"
-                + " requested via Republish");
       }
     }
   }

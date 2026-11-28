@@ -90,6 +90,29 @@ class LegacyClientSignatureTest {
   private static final String SERVER_URI = "urn:eclipse:milo:test:legacy-signature-server";
   private static final String CLIENT_URI = "urn:eclipse:milo:test:legacy-signature-client";
 
+  private record Material(
+      X509Certificate ca,
+      KeyPair serverKey,
+      X509Certificate serverLeaf,
+      KeyPair clientKey,
+      X509Certificate clientCertificate) {}
+
+  private static final Material MATERIAL = createMaterial();
+
+  private static Material createMaterial() {
+    try {
+      KeyPair caKey = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      X509Certificate ca = caCertificate(caKey);
+      KeyPair serverKey = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      X509Certificate serverLeaf = issuedCertificate(serverKey, SERVER_URI, caKey, ca);
+      KeyPair clientKey = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      X509Certificate clientCertificate = issuedCertificate(clientKey, CLIENT_URI, caKey, ca);
+      return new Material(ca, serverKey, serverLeaf, clientKey, clientCertificate);
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
+
   /**
    * Part 4 §6.1.8 permits a legacy signature over the whole chain, but some servers verify only
    * {@code leaf | ServerNonce}. Milo's server accepts either, so this test checks the signatures
@@ -101,12 +124,11 @@ class LegacyClientSignatureTest {
   void legacyActivationAndReactivationSignServerLeafAndLatestNonce(boolean serverSendsChain)
       throws Exception {
 
-    KeyPair caKey = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate ca = caCertificate(caKey);
-    KeyPair serverKey = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate serverLeaf = issuedCertificate(serverKey, SERVER_URI, caKey, ca);
-    KeyPair clientKey = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate clientCertificate = issuedCertificate(clientKey, CLIENT_URI, caKey, ca);
+    X509Certificate ca = MATERIAL.ca();
+    KeyPair serverKey = MATERIAL.serverKey();
+    X509Certificate serverLeaf = MATERIAL.serverLeaf();
+    KeyPair clientKey = MATERIAL.clientKey();
+    X509Certificate clientCertificate = MATERIAL.clientCertificate();
 
     ByteString leafBytes = ByteString.of(serverLeaf.getEncoded());
     var chain = new ByteArrayOutputStream();

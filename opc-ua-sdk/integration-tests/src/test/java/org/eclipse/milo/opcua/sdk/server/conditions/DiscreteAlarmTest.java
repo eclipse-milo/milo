@@ -171,7 +171,7 @@ public class DiscreteAlarmTest extends AbstractClientServerTest {
 
   @Test
   void offNormalLifecycle() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -246,7 +246,7 @@ public class DiscreteAlarmTest extends AbstractClientServerTest {
 
   @Test
   void eachSubtypeFiresAsItsOwnEventType() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {

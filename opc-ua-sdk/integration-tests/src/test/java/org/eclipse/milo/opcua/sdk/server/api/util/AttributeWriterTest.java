@@ -488,6 +488,30 @@ public class AttributeWriterTest extends AbstractClientServerTest {
     assertEquals(new StatusCode(StatusCodes.Bad_IndexRangeNoData), statusCode);
   }
 
+  // Part 4 §7.38.2: Bad_IndexRangeNoData is the result when no data exists within the range, and a
+  // null Matrix stored by server code holds no data.
+  @Test
+  void indexRangeReadOfStoredNullMatrixReturnsIndexRangeNoData() throws Exception {
+    UaVariableNode node = (UaVariableNode) getManagedNode("NullableInt32Matrix");
+    node.setValue(new DataValue(new Variant(Matrix.ofNull())));
+
+    DataValue value =
+        client
+            .readAsync(
+                0.0,
+                TimestampsToReturn.Neither,
+                List.of(
+                    new ReadValueId(
+                        node.getNodeId(),
+                        AttributeId.Value.uid(),
+                        "0:1,0:1",
+                        QualifiedName.NULL_VALUE)))
+            .get(5, TimeUnit.SECONDS)
+            .getResults()[0];
+
+    assertEquals(new StatusCode(StatusCodes.Bad_IndexRangeNoData), value.statusCode());
+  }
+
   /**
    * Part 3 §5.6.2: ValueRank declares whether a Variable's value is a scalar or an array, and how
    * many dimensions an array has. A written value of another shape must be rejected and leave the

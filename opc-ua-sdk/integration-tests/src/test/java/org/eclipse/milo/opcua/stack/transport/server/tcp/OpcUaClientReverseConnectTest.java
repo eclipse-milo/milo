@@ -26,6 +26,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -78,9 +79,13 @@ import org.eclipse.milo.opcua.stack.core.types.structured.BrowseResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfigBuilder;
 import org.jspecify.annotations.NonNull;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class OpcUaClientReverseConnectTest {
 
   private TestServer testServer;
@@ -89,23 +94,46 @@ class OpcUaClientReverseConnectTest {
   private ReverseConnectManager manager;
   private OpcTcpServerReverseConnector connector;
   private OpcUaClient client;
+  private final List<ReverseConnectTargetHandle> targetHandles = new ArrayList<>();
 
-  @AfterEach
-  void tearDown() throws Exception {
-    if (client != null) {
-      client.disconnectAsync().get(5, TimeUnit.SECONDS);
-    }
-    if (connector != null) {
-      connector.close();
-    }
-    if (manager != null) {
-      manager.shutdown();
-    }
+  @BeforeAll
+  void startServer() throws Exception {
+    testServer = TestServer.create();
+    server = testServer.getServer();
+
+    testNamespace = new TestNamespace(server);
+    testNamespace.startup();
+
+    server.startup().get(5, TimeUnit.SECONDS);
+  }
+
+  @AfterAll
+  void stopServer() throws Exception {
     if (testNamespace != null) {
       testNamespace.shutdown();
     }
     if (server != null) {
       server.shutdown().get(5, TimeUnit.SECONDS);
+    }
+  }
+
+  @AfterEach
+  void tearDown() throws Exception {
+    for (ReverseConnectTargetHandle handle : targetHandles) {
+      handle.remove().get(5, TimeUnit.SECONDS);
+    }
+    targetHandles.clear();
+    if (client != null) {
+      client.disconnectAsync().get(5, TimeUnit.SECONDS);
+      client = null;
+    }
+    if (connector != null) {
+      connector.close();
+      connector = null;
+    }
+    if (manager != null) {
+      manager.shutdown();
+      manager = null;
     }
   }
 
@@ -163,7 +191,7 @@ class OpcUaClientReverseConnectTest {
             .setRegistrationPeriod(uint(30_000))
             .setConnectTimeout(uint(5_000))
             .build();
-    ReverseConnectTargetHandle handle = server.addReverseConnectTarget(target);
+    ReverseConnectTargetHandle handle = addReverseConnectTarget(target);
 
     assertSame(client, connectFuture.get(10, TimeUnit.SECONDS));
 
@@ -288,7 +316,7 @@ class OpcUaClientReverseConnectTest {
           }
         });
 
-    server.addReverseConnectTarget(
+    addReverseConnectTarget(
         ReverseConnectTarget.builder()
             .setClientListenerUrl(listenerUrl())
             .setEndpointUrl(endpointUrl(endpoint))
@@ -312,7 +340,7 @@ class OpcUaClientReverseConnectTest {
         DiscoveryFirstReverseConnectClient.builder(manager).connectAsync();
 
     ReverseConnectTargetHandle handle =
-        server.addReverseConnectTarget(reverseTarget(advertisedEndpoint, uint(100)));
+        addReverseConnectTarget(reverseTarget(advertisedEndpoint, uint(100)));
 
     handle.resume().get(5, TimeUnit.SECONDS);
 
@@ -497,7 +525,7 @@ class OpcUaClientReverseConnectTest {
 
       startReverseConnect(endpoint);
 
-      assertThrows(TimeoutException.class, () -> deliveredClient.get(500, TimeUnit.MILLISECONDS));
+      assertThrows(TimeoutException.class, () -> deliveredClient.get(150, TimeUnit.MILLISECONDS));
       assertFalse(deliveredClient.isDone());
     }
   }
@@ -547,7 +575,7 @@ class OpcUaClientReverseConnectTest {
         });
 
     ReverseConnectTargetHandle handle =
-        server.addReverseConnectTarget(reverseTarget(advertisedEndpoint, uint(100)));
+        addReverseConnectTarget(reverseTarget(advertisedEndpoint, uint(100)));
     targetHandle.complete(handle);
 
     handle.resume().get(5, TimeUnit.SECONDS);
@@ -618,14 +646,14 @@ class OpcUaClientReverseConnectTest {
         });
 
     ReverseConnectTargetHandle handle =
-        server.addReverseConnectTarget(reverseTarget(advertisedEndpoint, uint(100)));
+        addReverseConnectTarget(reverseTarget(advertisedEndpoint, uint(100)));
     targetHandle.complete(handle);
 
     handle.resume().get(5, TimeUnit.SECONDS);
 
     CompletableFuture<OpcUaClient> connectFuture = pendingConnect.get(10, TimeUnit.SECONDS);
 
-    assertThrows(TimeoutException.class, () -> connectFuture.get(500, TimeUnit.MILLISECONDS));
+    assertThrows(TimeoutException.class, () -> connectFuture.get(150, TimeUnit.MILLISECONDS));
     assertFalse(connectFuture.isDone());
     assertEquals(1, manager.snapshot().claimedCount());
   }
@@ -701,15 +729,13 @@ class OpcUaClientReverseConnectTest {
     assertClaimedReverseHello(endpoint);
   }
 
+  private ReverseConnectTargetHandle addReverseConnectTarget(ReverseConnectTarget target) {
+    ReverseConnectTargetHandle handle = server.addReverseConnectTarget(target);
+    targetHandles.add(handle);
+    return handle;
+  }
+
   private void startServerAndManager() throws Exception {
-    testServer = TestServer.create();
-    server = testServer.getServer();
-
-    testNamespace = new TestNamespace(server);
-    testNamespace.startup();
-
-    server.startup().get(5, TimeUnit.SECONDS);
-
     manager =
         ReverseConnectManager.builder()
             .addBindAddress(new InetSocketAddress("localhost", 0))

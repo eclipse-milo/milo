@@ -32,7 +32,6 @@ import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.UsernameIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.X509IdentityValidator;
-import org.eclipse.milo.opcua.sdk.server.util.HostnameUtil;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
@@ -350,7 +349,7 @@ public final class TestServer {
     var bindAddresses = new ArrayList<String>();
     bindAddresses.add("localhost");
 
-    Set<String> hostnames = HostnameUtil.getHostnames("localhost", true);
+    List<String> hostnames = List.of("localhost", "127.0.0.1");
 
     for (String bindAddress : bindAddresses) {
       for (String hostname : hostnames) {

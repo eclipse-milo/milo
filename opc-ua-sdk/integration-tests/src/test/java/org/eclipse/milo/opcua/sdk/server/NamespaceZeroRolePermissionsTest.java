@@ -61,6 +61,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseDirection;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseResultMask;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
@@ -70,6 +71,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.BrowseDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePath;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowseResult;
+import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReferenceDescription;
@@ -77,15 +79,24 @@ import org.eclipse.milo.opcua.stack.core.types.structured.RelativePath;
 import org.eclipse.milo.opcua.stack.core.types.structured.RelativePathElement;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 
 /**
  * End-to-end verification that standard namespace-0 nodes omit default role permission metadata
  * (OPC 10000-3 §5.2.9, §5.2.10; OPC 10000-5 §6.3.13) while keeping restricted session security
  * diagnostics fail-closed and customizable via explicit {@code RolePermissions}.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class NamespaceZeroRolePermissionsTest {
+
+  private static final double FAST_PUBLISHING_INTERVAL_MS = 50.0;
+
+  private static final RoleMapper DEFAULT_ROLE_MAPPER =
+      identity -> List.of(NodeIds.WellKnownRole_Anonymous);
 
   private static final List<NodeId> STANDARD_NODES =
       List.of(
@@ -96,11 +107,65 @@ class NamespaceZeroRolePermissionsTest {
           NodeIds
               .Server_ServerDiagnostics_SessionsDiagnosticsSummary_SessionSecurityDiagnosticsArray);
 
+  private static final List<NodeId> RESET_ROLE_PERMISSION_NODES =
+      List.of(
+          NodeIds.Server,
+          NodeIds.Server_ServerCapabilities,
+          NodeIds.Server_NamespaceArray,
+          NodeIds.Server_ServerDiagnostics_EnabledFlag,
+          NodeIds
+              .Server_ServerDiagnostics_SessionsDiagnosticsSummary_SessionSecurityDiagnosticsArray);
+
+  private final AtomicReference<RoleMapper> activeRoleMapper =
+      new AtomicReference<>(DEFAULT_ROLE_MAPPER);
   private final List<OpcUaClient> clients = new ArrayList<>();
-  private OpcUaServer server;
+  private final List<Runnable> cleanups = new ArrayList<>();
+
+  private TestServer unmappedTestServer;
+  private OpcUaServer unmappedServer;
+  private TestServer roleMappedTestServer;
+  private OpcUaServer roleMappedServer;
+
+  @BeforeAll
+  void setUpServers() throws Exception {
+    unmappedTestServer = TestServer.create();
+    unmappedServer = unmappedTestServer.getServer();
+    unmappedServer.startup().get(10, TimeUnit.SECONDS);
+
+    roleMappedTestServer =
+        TestServer.create(
+            cfg ->
+                cfg.setRoleMapper(
+                    new RoleMapper() {
+                      @Override
+                      public List<NodeId> getRoleIds(Identity identity) {
+                        return activeRoleMapper.get().getRoleIds(identity);
+                      }
+
+                      @Override
+                      public List<NodeId> getRoleIds(
+                          Identity identity, String applicationUri, EndpointDescription endpoint) {
+                        return activeRoleMapper
+                            .get()
+                            .getRoleIds(identity, applicationUri, endpoint);
+                      }
+                    }));
+    roleMappedServer = roleMappedTestServer.getServer();
+    roleMappedServer.startup().get(10, TimeUnit.SECONDS);
+  }
+
+  @AfterAll
+  void shutDownServers() throws Exception {
+    if (roleMappedServer != null) {
+      roleMappedServer.shutdown().get(10, TimeUnit.SECONDS);
+    }
+    if (unmappedServer != null) {
+      unmappedServer.shutdown().get(10, TimeUnit.SECONDS);
+    }
+  }
 
   @AfterEach
-  void tearDown() throws Exception {
+  void tearDown() {
     for (OpcUaClient client : clients) {
       try {
         client.disconnectAsync().get(5, TimeUnit.SECONDS);
@@ -110,10 +175,88 @@ class NamespaceZeroRolePermissionsTest {
     }
     clients.clear();
 
-    if (server != null) {
-      server.shutdown().get(10, TimeUnit.SECONDS);
-      server = null;
+    for (int i = cleanups.size() - 1; i >= 0; i--) {
+      try {
+        cleanups.get(i).run();
+      } catch (Exception ignored) {
+        // Ensure all cleanup hooks run so shared servers stay clean.
+      }
     }
+    cleanups.clear();
+
+    resetServerState(unmappedServer);
+    resetServerState(roleMappedServer);
+    activeRoleMapper.set(DEFAULT_ROLE_MAPPER);
+  }
+
+  private static void resetServerState(OpcUaServer targetServer) {
+    if (targetServer == null) {
+      return;
+    }
+
+    for (NodeId nodeId : RESET_ROLE_PERMISSION_NODES) {
+      targetServer
+          .getAddressSpaceManager()
+          .getManagedNode(nodeId)
+          .ifPresent(
+              node -> {
+                node.setRolePermissions(null);
+                node.setUserRolePermissions(null);
+              });
+    }
+
+    targetServer
+        .getAddressSpaceManager()
+        .getManagedNode(NodeIds.Server_ServerDiagnostics)
+        .map(ServerDiagnosticsTypeNode.class::cast)
+        .ifPresent(diagnosticsNode -> diagnosticsNode.setEnabledFlag(Boolean.FALSE));
+  }
+
+  private TestServer useRoleMappedServer(RoleMapper roleMapper) {
+    activeRoleMapper.set(roleMapper);
+    return roleMappedTestServer;
+  }
+
+  private void addFirstFilter(UaNode node, AttributeFilter filter) {
+    node.getFilterChain().addFirst(filter);
+    cleanups.add(() -> node.getFilterChain().remove(filter));
+  }
+
+  private void addLastFilter(UaNode node, AttributeFilter filter) {
+    node.getFilterChain().addLast(filter);
+    cleanups.add(() -> node.getFilterChain().remove(filter));
+  }
+
+  private void registerFirstFragment(OpcUaServer targetServer, AddressSpaceFragment fragment) {
+    targetServer.getAddressSpaceManager().registerFirst(fragment);
+    cleanups.add(() -> targetServer.getAddressSpaceManager().unregister(fragment));
+  }
+
+  private void setTemporaryWriteMasks(UaNode node, UInteger writeMask, UInteger userWriteMask) {
+    UInteger originalWriteMask = node.getWriteMask();
+    UInteger originalUserWriteMask = node.getUserWriteMask();
+    node.setWriteMask(writeMask);
+    node.setUserWriteMask(userWriteMask);
+    cleanups.add(
+        () -> {
+          node.setWriteMask(originalWriteMask);
+          node.setUserWriteMask(originalUserWriteMask);
+        });
+  }
+
+  private void setTemporaryDescription(UaNode node, LocalizedText description) {
+    LocalizedText originalDescription = node.getDescription();
+    node.setDescription(description);
+    cleanups.add(() -> node.setDescription(originalDescription));
+  }
+
+  private static Session findSession(OpcUaServer targetServer, OpcUaClient client)
+      throws UaException {
+    NodeId sessionId = client.getSession().getSessionId();
+    return targetServer.getSessionManager().getAllSessions().stream()
+        .filter(s -> sessionId.equals(s.getSessionId()))
+        .findFirst()
+        .orElseThrow();
   }
 
   // OPC 10000-3 §5.2.9 & §5.2.10: on a default server with no RoleMapper, standard namespace-0
@@ -122,9 +265,7 @@ class NamespaceZeroRolePermissionsTest {
   // restricted security diagnostics stay fail-closed.
   @Test
   void defaultServerOmitsRolePermissionsAndKeepsSecurityDiagnosticsRestricted() throws Exception {
-    TestServer testServer = TestServer.create();
-    server = testServer.getServer();
-    server.startup().get(10, TimeUnit.SECONDS);
+    TestServer testServer = unmappedTestServer;
 
     OpcUaClient anonymous = connectSecure(testServer, AnonymousProvider.INSTANCE);
 
@@ -186,9 +327,7 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
-    server.startup().get(10, TimeUnit.SECONDS);
+    TestServer testServer = useRoleMappedServer(roleMapper);
 
     OpcUaClient anonymous = connectSecure(testServer, AnonymousProvider.INSTANCE);
     OpcUaClient user1 = connectSecure(testServer, new UsernameProvider("user1", "password"));
@@ -382,8 +521,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -401,8 +540,6 @@ class NamespaceZeroRolePermissionsTest {
     var securityArrayPolicy = new RolePermissionType[] {customRolePermission};
     enabledFlagNode.setRolePermissions(enabledFlagPolicy);
     securityArrayNode.setRolePermissions(securityArrayPolicy);
-
-    server.startup().get(10, TimeUnit.SECONDS);
 
     OpcUaClient auditor = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient securityAdmin =
@@ -538,8 +675,8 @@ class NamespaceZeroRolePermissionsTest {
             NodeIds.WellKnownRole_Anonymous,
             PermissionType.of(PermissionType.Field.Browse, PermissionType.Field.Read));
 
-    TestServer testServer = TestServer.create();
-    server = testServer.getServer();
+    TestServer testServer = unmappedTestServer;
+    OpcUaServer server = unmappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -556,8 +693,6 @@ class NamespaceZeroRolePermissionsTest {
     enabledFlagNode.setRolePermissions(
         new RolePermissionType[] {anonymousReadOnly, customRolePermission});
     securityArrayNode.setRolePermissions(new RolePermissionType[] {customRolePermission});
-
-    server.startup().get(10, TimeUnit.SECONDS);
 
     OpcUaClient anonymous = connectSecure(testServer, AnonymousProvider.INSTANCE);
     NodeId enabledFlagId = NodeIds.Server_ServerDiagnostics_EnabledFlag;
@@ -630,8 +765,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -644,21 +779,18 @@ class NamespaceZeroRolePermissionsTest {
             .getSessionsDiagnosticsSummaryNode()
             .getSessionSecurityDiagnosticsArrayNode();
 
-    securityArrayNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
-                if (attributeId == AttributeId.RolePermissions) {
-                  return customPolicy;
-                } else {
-                  return ctx.getAttribute(attributeId);
-                }
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    addFirstFilter(
+        securityArrayNode,
+        new AttributeFilter() {
+          @Override
+          public Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
+            if (attributeId == AttributeId.RolePermissions) {
+              return customPolicy;
+            } else {
+              return ctx.getAttribute(attributeId);
+            }
+          }
+        });
 
     OpcUaClient auditor = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient securityAdmin =
@@ -741,8 +873,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -762,8 +894,6 @@ class NamespaceZeroRolePermissionsTest {
           new RolePermissionType(null, PermissionType.of(PermissionType.Field.Read)),
           null
         });
-
-    server.startup().get(10, TimeUnit.SECONDS);
 
     OpcUaClient brokenClient = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient validClient = connectSecure(testServer, new UsernameProvider("admin", "password"));
@@ -829,8 +959,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -843,22 +973,19 @@ class NamespaceZeroRolePermissionsTest {
             .getSessionsDiagnosticsSummaryNode()
             .getSessionSecurityDiagnosticsArrayNode();
 
-    securityArrayNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.RolePermissions) {
-                  return mixedFrontPolicy;
-                } else {
-                  return ctx.readAttribute(attributeId);
-                }
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    addFirstFilter(
+        securityArrayNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.RolePermissions) {
+              return mixedFrontPolicy;
+            } else {
+              return ctx.readAttribute(attributeId);
+            }
+          }
+        });
 
     OpcUaClient auditor = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient brokenClient = connectSecure(testServer, new UsernameProvider("user2", "password"));
@@ -970,8 +1097,8 @@ class NamespaceZeroRolePermissionsTest {
     var activePolicy =
         new AtomicReference<>(new RolePermissionType[] {anonymousReadOnly, customPermission});
 
-    TestServer testServer = TestServer.create();
-    server = testServer.getServer();
+    TestServer testServer = unmappedTestServer;
+    OpcUaServer server = unmappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -981,22 +1108,19 @@ class NamespaceZeroRolePermissionsTest {
                 .orElseThrow();
     PropertyTypeNode enabledFlagNode = diagnosticsNode.getEnabledFlagNode();
 
-    enabledFlagNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.RolePermissions) {
-                  return activePolicy.get();
-                } else {
-                  return ctx.readAttribute(attributeId);
-                }
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    addFirstFilter(
+        enabledFlagNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.RolePermissions) {
+              return activePolicy.get();
+            } else {
+              return ctx.readAttribute(attributeId);
+            }
+          }
+        });
 
     OpcUaClient anonymous = connectSecure(testServer, AnonymousProvider.INSTANCE);
     NodeId enabledFlagId = NodeIds.Server_ServerDiagnostics_EnabledFlag;
@@ -1056,8 +1180,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -1072,8 +1196,6 @@ class NamespaceZeroRolePermissionsTest {
 
     var initialPolicy = new RolePermissionType[] {auditorPermission};
     securityArrayNode.setRolePermissions(initialPolicy);
-
-    server.startup().get(10, TimeUnit.SECONDS);
 
     OpcUaClient auditor = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient securityAdmin =
@@ -1186,8 +1308,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -1201,25 +1323,22 @@ class NamespaceZeroRolePermissionsTest {
             .getSessionSecurityDiagnosticsArrayNode();
 
     securityArrayNode.setRolePermissions(new RolePermissionType[] {existingEntry});
-    securityArrayNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.RolePermissions) {
-                  var base = (RolePermissionType[]) ctx.readAttribute(AttributeId.RolePermissions);
-                  RolePermissionType[] augmented = Arrays.copyOf(base, base.length + 1);
-                  augmented[base.length] = appendedEntry;
-                  return augmented;
-                } else {
-                  return ctx.readAttribute(attributeId);
-                }
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    addFirstFilter(
+        securityArrayNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.RolePermissions) {
+              var base = (RolePermissionType[]) ctx.readAttribute(AttributeId.RolePermissions);
+              RolePermissionType[] augmented = Arrays.copyOf(base, base.length + 1);
+              augmented[base.length] = appendedEntry;
+              return augmented;
+            } else {
+              return ctx.readAttribute(attributeId);
+            }
+          }
+        });
 
     OpcUaClient appendedClient =
         connectSecure(testServer, new UsernameProvider("user1", "password"));
@@ -1279,8 +1398,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -1295,33 +1414,30 @@ class NamespaceZeroRolePermissionsTest {
 
     var filterCalls = new AtomicInteger(0);
     var mode = new AtomicReference<>("flipDenyToAllow");
-    securityArrayNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.RolePermissions) {
-                  int call = filterCalls.incrementAndGet();
-                  return switch (mode.get()) {
-                    case "flipDenyToAllow" ->
-                        call == 1
-                            ? new RolePermissionType[] {secretEntry}
-                            : new RolePermissionType[] {permissiveEntry};
-                    case "flipAllowToDeny" ->
-                        call == 1
-                            ? new RolePermissionType[] {permissiveEntry, secretEntry, null}
-                            : new RolePermissionType[0];
-                    default -> new RolePermissionType[] {secretEntry};
-                  };
-                } else {
-                  return ctx.readAttribute(attributeId);
-                }
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    addFirstFilter(
+        securityArrayNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.RolePermissions) {
+              int call = filterCalls.incrementAndGet();
+              return switch (mode.get()) {
+                case "flipDenyToAllow" ->
+                    call == 1
+                        ? new RolePermissionType[] {secretEntry}
+                        : new RolePermissionType[] {permissiveEntry};
+                case "flipAllowToDeny" ->
+                    call == 1
+                        ? new RolePermissionType[] {permissiveEntry, secretEntry, null}
+                        : new RolePermissionType[0];
+                default -> new RolePermissionType[] {secretEntry};
+              };
+            } else {
+              return ctx.readAttribute(attributeId);
+            }
+          }
+        });
 
     OpcUaClient user1 = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient owner = connectSecure(testServer, new UsernameProvider("admin", "password"));
@@ -1378,7 +1494,7 @@ class NamespaceZeroRolePermissionsTest {
 
     // MonitoredItems on RolePermissions still enforce DefaultAccessController.checkReadAccess().
     var deniedInitial = new CompletableFuture<DataValue>();
-    var deniedSub = new OpcUaSubscription(user1);
+    var deniedSub = new OpcUaSubscription(user1, FAST_PUBLISHING_INTERVAL_MS);
     deniedSub.create();
     try {
       var item = new OpcUaMonitoredItem(readId(securityArrayId, AttributeId.RolePermissions));
@@ -1395,7 +1511,7 @@ class NamespaceZeroRolePermissionsTest {
     }
 
     var allowedInitial = new CompletableFuture<DataValue>();
-    var allowedSub = new OpcUaSubscription(owner);
+    var allowedSub = new OpcUaSubscription(owner, FAST_PUBLISHING_INTERVAL_MS);
     allowedSub.create();
     try {
       var item = new OpcUaMonitoredItem(readId(securityArrayId, AttributeId.RolePermissions));
@@ -1439,8 +1555,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -1456,26 +1572,23 @@ class NamespaceZeroRolePermissionsTest {
     securityArrayNode.setRolePermissions(new RolePermissionType[] {fullEntry});
 
     var delegateFirst = new AtomicBoolean(true);
-    securityArrayNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.UserRolePermissions) {
-                  if (delegateFirst.get()) {
-                    // Delegate to Util first (populating RolePermissionsReadScope), then narrow.
-                    ctx.readAttribute(AttributeId.UserRolePermissions);
-                  }
-                  return new RolePermissionType[] {narrowedEntry};
-                } else {
-                  return ctx.readAttribute(attributeId);
-                }
+    addFirstFilter(
+        securityArrayNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.UserRolePermissions) {
+              if (delegateFirst.get()) {
+                // Delegate to Util first (populating RolePermissionsReadScope), then narrow.
+                ctx.readAttribute(AttributeId.UserRolePermissions);
               }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+              return new RolePermissionType[] {narrowedEntry};
+            } else {
+              return ctx.readAttribute(attributeId);
+            }
+          }
+        });
 
     OpcUaClient auditor = connectSecure(testServer, new UsernameProvider("admin", "password"));
     NodeId securityArrayId =
@@ -1501,7 +1614,7 @@ class NamespaceZeroRolePermissionsTest {
 
     // MonitoredItem on RolePermissions also denies consistently with wire Read.
     var deniedInitial = new CompletableFuture<DataValue>();
-    var sub = new OpcUaSubscription(auditor);
+    var sub = new OpcUaSubscription(auditor, FAST_PUBLISHING_INTERVAL_MS);
     sub.create();
     try {
       var item = new OpcUaMonitoredItem(readId(securityArrayId, AttributeId.RolePermissions));
@@ -1543,8 +1656,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     NodeId securityArrayId =
         NodeIds.Server_ServerDiagnostics_SessionsDiagnosticsSummary_SessionSecurityDiagnosticsArray;
@@ -1595,8 +1708,7 @@ class NamespaceZeroRolePermissionsTest {
           }
         };
 
-    server.getAddressSpaceManager().registerFirst(higherPriorityFragment);
-    server.startup().get(10, TimeUnit.SECONDS);
+    registerFirstFragment(server, higherPriorityFragment);
 
     OpcUaClient user1 = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient owner = connectSecure(testServer, new UsernameProvider("admin", "password"));
@@ -1650,8 +1762,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -1665,48 +1777,44 @@ class NamespaceZeroRolePermissionsTest {
             .getSessionSecurityDiagnosticsArrayNode();
 
     var filterCalls = new AtomicInteger(0);
-    protectedNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.RolePermissions) {
-                  filterCalls.incrementAndGet();
-                  return new RolePermissionType[] {protectedEntry};
-                } else {
-                  return ctx.readAttribute(attributeId);
-                }
-              }
-            });
+    addFirstFilter(
+        protectedNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.RolePermissions) {
+              filterCalls.incrementAndGet();
+              return new RolePermissionType[] {protectedEntry};
+            } else {
+              return ctx.readAttribute(attributeId);
+            }
+          }
+        });
 
     // Configure an ordinary node (no FallbackUserRolePermissionsFilter) with explicit
     // RolePermissions and UserRolePermissions.
     UaNode ordinaryNode =
         server.getAddressSpaceManager().getManagedNode(NodeIds.Server).orElseThrow();
     ordinaryNode.setRolePermissions(new RolePermissionType[] {ordinaryEntry});
-    ordinaryNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.UserRolePermissions) {
-                  return ctx.getSession()
-                          .flatMap(Session::getRoleIds)
-                          .map(roles -> roles.contains(ownerRole))
-                          .orElse(false)
-                      ? new RolePermissionType[] {ordinaryEntry}
-                      : new RolePermissionType[0];
-                } else {
-                  return ctx.readAttribute(attributeId);
-                }
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    addFirstFilter(
+        ordinaryNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.UserRolePermissions) {
+              return ctx.getSession()
+                      .flatMap(Session::getRoleIds)
+                      .map(roles -> roles.contains(ownerRole))
+                      .orElse(false)
+                  ? new RolePermissionType[] {ordinaryEntry}
+                  : new RolePermissionType[0];
+            } else {
+              return ctx.readAttribute(attributeId);
+            }
+          }
+        });
 
     OpcUaClient user1 = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient owner = connectSecure(testServer, new UsernameProvider("admin", "password"));
@@ -1825,8 +1933,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -1843,20 +1951,19 @@ class NamespaceZeroRolePermissionsTest {
 
     var filterFailureStatus =
         new AtomicReference<>(new StatusCode(StatusCodes.Bad_UserAccessDenied));
-    securityArrayNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.UserRolePermissions) {
-                  throw new UaException(filterFailureStatus.get());
-                } else {
-                  return ctx.readAttribute(attributeId);
-                }
-              }
-            });
+    addFirstFilter(
+        securityArrayNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.UserRolePermissions) {
+              throw new UaException(filterFailureStatus.get());
+            } else {
+              return ctx.readAttribute(attributeId);
+            }
+          }
+        });
 
     // Also register a higher-priority AddressSpaceFragment on EnabledFlag whose
     // UserRolePermissions lookup can be switched between Bad_UserAccessDenied and
@@ -1905,8 +2012,7 @@ class NamespaceZeroRolePermissionsTest {
           }
         };
 
-    server.getAddressSpaceManager().registerFirst(higherPriorityFragment);
-    server.startup().get(10, TimeUnit.SECONDS);
+    registerFirstFragment(server, higherPriorityFragment);
 
     OpcUaClient auditor = connectSecure(testServer, new UsernameProvider("admin", "password"));
     NodeId securityArrayId =
@@ -1921,7 +2027,7 @@ class NamespaceZeroRolePermissionsTest {
             + " Bad_UserAccessDenied");
 
     var filterDeniedInitial = new CompletableFuture<DataValue>();
-    var filterSub = new OpcUaSubscription(auditor);
+    var filterSub = new OpcUaSubscription(auditor, FAST_PUBLISHING_INTERVAL_MS);
     filterSub.create();
     try {
       var item = new OpcUaMonitoredItem(readId(securityArrayId, AttributeId.RolePermissions));
@@ -1959,7 +2065,7 @@ class NamespaceZeroRolePermissionsTest {
         "failed UserRolePermissions lookup must not reach fragment RolePermissions read");
 
     var fragmentDeniedInitial = new CompletableFuture<DataValue>();
-    var fragmentSub = new OpcUaSubscription(auditor);
+    var fragmentSub = new OpcUaSubscription(auditor, FAST_PUBLISHING_INTERVAL_MS);
     fragmentSub.create();
     try {
       var item = new OpcUaMonitoredItem(readId(enabledFlagId, AttributeId.RolePermissions));
@@ -2002,8 +2108,8 @@ class NamespaceZeroRolePermissionsTest {
                 PermissionType.Field.ReadRolePermissions));
     var fragmentSecretPolicy = new RolePermissionType[] {secretEntry};
 
-    TestServer testServer = TestServer.create();
-    server = testServer.getServer();
+    TestServer testServer = unmappedTestServer;
+    OpcUaServer server = unmappedServer;
 
     NodeId targetNodeId = NodeIds.Server_ServerDiagnostics_EnabledFlag;
     var userRolePermissionsResponse =
@@ -2048,8 +2154,7 @@ class NamespaceZeroRolePermissionsTest {
           }
         };
 
-    server.getAddressSpaceManager().registerFirst(higherPriorityFragment);
-    server.startup().get(10, TimeUnit.SECONDS);
+    registerFirstFragment(server, higherPriorityFragment);
 
     OpcUaClient anonymous = connectSecure(testServer, AnonymousProvider.INSTANCE);
 
@@ -2068,7 +2173,7 @@ class NamespaceZeroRolePermissionsTest {
         readAttribute(anonymous, targetNodeId, AttributeId.RolePermissions).statusCode());
     assertEquals(0, fragmentRolePermissionsReads.get());
 
-    var sub = new OpcUaSubscription(anonymous);
+    var sub = new OpcUaSubscription(anonymous, FAST_PUBLISHING_INTERVAL_MS);
     sub.create();
     try {
       var item = new OpcUaMonitoredItem(readId(targetNodeId, AttributeId.RolePermissions));
@@ -2111,8 +2216,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     NodeId targetNodeId = NodeIds.Server_ServerDiagnostics_EnabledFlag;
     ExtensionObject[] encodedOwnerPolicy =
@@ -2186,8 +2291,7 @@ class NamespaceZeroRolePermissionsTest {
           }
         };
 
-    server.getAddressSpaceManager().registerFirst(forwardingFragment);
-    server.startup().get(10, TimeUnit.SECONDS);
+    registerFirstFragment(server, forwardingFragment);
 
     OpcUaClient user1 = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient owner = connectSecure(testServer, new UsernameProvider("admin", "password"));
@@ -2274,8 +2378,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -2289,11 +2393,8 @@ class NamespaceZeroRolePermissionsTest {
             .getSessionSecurityDiagnosticsArrayNode();
 
     var writableRolePermsMask = uint(WriteMask.RolePermissions.getValue());
-    securityArrayNode.setWriteMask(writableRolePermsMask);
-    securityArrayNode.setUserWriteMask(writableRolePermsMask);
+    setTemporaryWriteMasks(securityArrayNode, writableRolePermsMask, writableRolePermsMask);
     securityArrayNode.setRolePermissions(auditorPolicy);
-
-    server.startup().get(10, TimeUnit.SECONDS);
 
     OpcUaClient admin = connectSecure(testServer, new UsernameProvider("admin", "password"));
     OpcUaClient auditor = connectSecure(testServer, new UsernameProvider("user1", "password"));
@@ -2425,7 +2526,7 @@ class NamespaceZeroRolePermissionsTest {
     // MonitoredItems on cleared writable diagnostics RolePermissions also deny unauthorized
     // clients and deliver Good empty RolePermissionType[0] to SecurityAdmin.
     var deniedInitial = new CompletableFuture<DataValue>();
-    var deniedSub = new OpcUaSubscription(auditor);
+    var deniedSub = new OpcUaSubscription(auditor, FAST_PUBLISHING_INTERVAL_MS);
     deniedSub.create();
     try {
       var item = new OpcUaMonitoredItem(readId(securityArrayId, AttributeId.RolePermissions));
@@ -2440,7 +2541,7 @@ class NamespaceZeroRolePermissionsTest {
     }
 
     var adminInitial = new CompletableFuture<DataValue>();
-    var adminSub = new OpcUaSubscription(admin);
+    var adminSub = new OpcUaSubscription(admin, FAST_PUBLISHING_INTERVAL_MS);
     adminSub.create();
     try {
       var item = new OpcUaMonitoredItem(readId(securityArrayId, AttributeId.RolePermissions));
@@ -2507,8 +2608,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -2524,38 +2625,34 @@ class NamespaceZeroRolePermissionsTest {
     var writableMask = uint(WriteMask.RolePermissions.getValue());
     var filterMode = new AtomicReference<>("clear-for-admin");
 
-    securityArrayNode.setWriteMask(writableMask);
-    securityArrayNode.setUserWriteMask(writableMask);
-    securityArrayNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.WriteMask) {
-                  boolean isAdmin =
-                      ctx.getSession()
-                          .flatMap(Session::getRoleIds)
-                          .map(roles -> roles.contains(NodeIds.WellKnownRole_SecurityAdmin))
-                          .orElse(false);
-                  return switch (filterMode.get()) {
-                    case "clear-for-admin" -> isAdmin ? uint(0) : writableMask;
-                    case "set-for-all" -> writableMask;
-                    case "return-null" -> null;
-                    case "fail-internal" -> throw new UaException(StatusCodes.Bad_InternalError);
-                    case "malformed" -> "not-a-mask";
-                    default -> ctx.readAttribute(attributeId);
-                  };
-                } else if (attributeId == AttributeId.UserWriteMask
-                    && "set-for-all".equals(filterMode.get())) {
-                  return writableMask;
-                }
-                return ctx.readAttribute(attributeId);
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    setTemporaryWriteMasks(securityArrayNode, writableMask, writableMask);
+    addFirstFilter(
+        securityArrayNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.WriteMask) {
+              boolean isAdmin =
+                  ctx.getSession()
+                      .flatMap(Session::getRoleIds)
+                      .map(roles -> roles.contains(NodeIds.WellKnownRole_SecurityAdmin))
+                      .orElse(false);
+              return switch (filterMode.get()) {
+                case "clear-for-admin" -> isAdmin ? uint(0) : writableMask;
+                case "set-for-all" -> writableMask;
+                case "return-null" -> null;
+                case "fail-internal" -> throw new UaException(StatusCodes.Bad_InternalError);
+                case "malformed" -> "not-a-mask";
+                default -> ctx.readAttribute(attributeId);
+              };
+            } else if (attributeId == AttributeId.UserWriteMask
+                && "set-for-all".equals(filterMode.get())) {
+              return writableMask;
+            }
+            return ctx.readAttribute(attributeId);
+          }
+        });
 
     OpcUaClient admin = connectSecure(testServer, new UsernameProvider("admin", "password"));
     OpcUaClient unprivileged = connectSecure(testServer, new UsernameProvider("user1", "password"));
@@ -2655,200 +2752,6 @@ class NamespaceZeroRolePermissionsTest {
         writeRolePermissions(admin, securityArrayId, adminOverridePolicy));
   }
 
-  // Setting RolePermissions on an ordinary namespace-0 node (such as Server i=2253) without also
-  // setting UserRolePermissions must automatically derive session-filtered UserRolePermissions and
-  // enforce ReadRolePermissions (for both mapped and unmapped sessions), while still preserving
-  // application-supplied UserRolePermissions filters and keeping unconfigured namespace-0 nodes
-  // returning Bad_AttributeIdInvalid.
-  @Test
-  void ordinaryNamespaceZeroNodeDerivesUserRolePermissionsAndEnforcesReadRolePermissions()
-      throws Exception {
-    var auditorRole = new NodeId(1, "ServerObjectAuditor");
-    var auditorEntry =
-        new RolePermissionType(
-            auditorRole,
-            PermissionType.of(
-                PermissionType.Field.Browse,
-                PermissionType.Field.Read,
-                PermissionType.Field.ReadRolePermissions,
-                PermissionType.Field.WriteRolePermissions));
-    var authenticatedEntry =
-        new RolePermissionType(
-            NodeIds.WellKnownRole_AuthenticatedUser,
-            PermissionType.of(PermissionType.Field.Browse, PermissionType.Field.Read));
-    var serverPolicy = new RolePermissionType[] {auditorEntry, authenticatedEntry};
-
-    RoleMapper roleMapper =
-        identity -> {
-          if (identity instanceof Identity.UsernameIdentity username) {
-            return switch (username.getUsername()) {
-              case "admin" -> List.of(auditorRole);
-              default -> List.of(NodeIds.WellKnownRole_AuthenticatedUser);
-            };
-          }
-          return List.of(NodeIds.WellKnownRole_Anonymous);
-        };
-
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
-
-    UaNode serverNode =
-        server.getAddressSpaceManager().getManagedNode(NodeIds.Server).orElseThrow();
-    serverNode.setRolePermissions(serverPolicy);
-
-    server.startup().get(10, TimeUnit.SECONDS);
-
-    OpcUaClient auditor = connectSecure(testServer, new UsernameProvider("admin", "password"));
-    OpcUaClient authenticated =
-        connectSecure(testServer, new UsernameProvider("user1", "password"));
-    OpcUaClient anonymous = connectSecure(testServer, AnonymousProvider.INSTANCE);
-
-    // 1. Unconfigured ordinary namespace-0 nodes continue returning Bad_AttributeIdInvalid.
-    assertRolePermissionsAbsent(auditor, List.of(NodeIds.Server_ServerCapabilities));
-    assertRolePermissionsAbsent(authenticated, List.of(NodeIds.Server_ServerCapabilities));
-
-    // 2. Authorized auditor reads full RolePermissions and its own filtered UserRolePermissions.
-    assertArrayEquals(
-        serverPolicy,
-        readDecodedRolePermissions(auditor, NodeIds.Server, AttributeId.RolePermissions));
-    assertArrayEquals(
-        new RolePermissionType[] {auditorEntry},
-        readDecodedRolePermissions(auditor, NodeIds.Server, AttributeId.UserRolePermissions));
-
-    // 3. Unauthorized AuthenticatedUser is denied RolePermissions and sees only its own entry in
-    // UserRolePermissions.
-    assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied),
-        readAttribute(authenticated, NodeIds.Server, AttributeId.RolePermissions).statusCode());
-    assertArrayEquals(
-        new RolePermissionType[] {authenticatedEntry},
-        readDecodedRolePermissions(authenticated, NodeIds.Server, AttributeId.UserRolePermissions));
-
-    // 4. Unlisted Anonymous role is denied RolePermissions and sees an empty UserRolePermissions.
-    assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied),
-        readAttribute(anonymous, NodeIds.Server, AttributeId.RolePermissions).statusCode());
-    assertArrayEquals(
-        new RolePermissionType[0],
-        readDecodedRolePermissions(anonymous, NodeIds.Server, AttributeId.UserRolePermissions));
-
-    // 5. An application-supplied downstream (addLast) UserRolePermissions filter takes precedence
-    // over the derived fallback.
-    var narrowDownstream = new AtomicBoolean(true);
-    AttributeFilter appDownstreamUrpFilter =
-        new AttributeFilter() {
-          @Override
-          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-              throws UaException {
-            if (attributeId == AttributeId.UserRolePermissions && narrowDownstream.get()) {
-              return new RolePermissionType[0];
-            }
-            return ctx.readAttribute(attributeId);
-          }
-        };
-    serverNode.getFilterChain().addLast(appDownstreamUrpFilter);
-    try {
-      assertEquals(
-          new StatusCode(StatusCodes.Bad_UserAccessDenied),
-          readAttribute(auditor, NodeIds.Server, AttributeId.RolePermissions).statusCode());
-      assertArrayEquals(
-          new RolePermissionType[0],
-          readDecodedRolePermissions(auditor, NodeIds.Server, AttributeId.UserRolePermissions));
-    } finally {
-      narrowDownstream.set(false);
-    }
-
-    // 6. Clearing RolePermissions reverts Server back to Bad_AttributeIdInvalid for both
-    // attributes; supplying RolePermissions via a front AttributeFilter derives UserRolePermissions
-    // and enforces ReadRolePermissions identically.
-    serverNode.setRolePermissions(null);
-    assertRolePermissionsAbsent(auditor, List.of(NodeIds.Server));
-    assertRolePermissionsAbsent(authenticated, List.of(NodeIds.Server));
-
-    var frontFilterActive = new AtomicBoolean(true);
-    serverNode
-        .getFilterChain()
-        .addFirst(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.RolePermissions && frontFilterActive.get()) {
-                  return serverPolicy;
-                }
-                return ctx.readAttribute(attributeId);
-              }
-            });
-
-    assertArrayEquals(
-        serverPolicy,
-        readDecodedRolePermissions(auditor, NodeIds.Server, AttributeId.RolePermissions));
-    assertArrayEquals(
-        new RolePermissionType[] {auditorEntry},
-        readDecodedRolePermissions(auditor, NodeIds.Server, AttributeId.UserRolePermissions));
-    assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied),
-        readAttribute(authenticated, NodeIds.Server, AttributeId.RolePermissions).statusCode());
-    assertArrayEquals(
-        new RolePermissionType[] {authenticatedEntry},
-        readDecodedRolePermissions(authenticated, NodeIds.Server, AttributeId.UserRolePermissions));
-
-    // 7. Even without a RoleMapper, explicit RolePermissions on Server (i=2253) must deny an
-    // unmapped anonymous client lacking Anonymous.ReadRolePermissions while leaving unconfigured
-    // ordinary ns=0 nodes absent.
-    tearDown();
-    TestServer unmappedTestServer = TestServer.create();
-    server = unmappedTestServer.getServer();
-    UaNode unmappedServerNode =
-        server.getAddressSpaceManager().getManagedNode(NodeIds.Server).orElseThrow();
-    unmappedServerNode.setRolePermissions(new RolePermissionType[] {auditorEntry});
-    server.startup().get(10, TimeUnit.SECONDS);
-
-    OpcUaClient unmappedAnonymous = connectSecure(unmappedTestServer, AnonymousProvider.INSTANCE);
-    assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied),
-        readAttribute(unmappedAnonymous, NodeIds.Server, AttributeId.RolePermissions).statusCode());
-    assertArrayEquals(
-        new RolePermissionType[0],
-        readDecodedRolePermissions(
-            unmappedAnonymous, NodeIds.Server, AttributeId.UserRolePermissions));
-    assertRolePermissionsAbsent(unmappedAnonymous, List.of(NodeIds.Server_ServerCapabilities));
-
-    // 8. Without a RoleMapper, an ordinary namespace-0 node (carrying
-    // RolePermissionsSupport.derivedUserRolePermissionsFilter) with RolePermissions == null,
-    // writable WriteMask/UserWriteMask for RolePermissions, and an explicit empty
-    // UserRolePermissions override must deny unmapped writes and reads of RolePermissions until
-    // the explicit UserRolePermissions override is cleared.
-    unmappedServerNode.setRolePermissions(null);
-    var rolePermissionsWritableMask = uint(WriteMask.RolePermissions.getValue());
-    unmappedServerNode.setWriteMask(rolePermissionsWritableMask);
-    unmappedServerNode.setUserWriteMask(rolePermissionsWritableMask);
-    unmappedServerNode.setUserRolePermissions(new RolePermissionType[0]);
-
-    assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied),
-        writeRolePermissions(
-            unmappedAnonymous, NodeIds.Server, new RolePermissionType[] {auditorEntry}),
-        "explicit empty UserRolePermissions must deny unmapped RolePermissions writes");
-    assertEquals(
-        null,
-        unmappedServerNode.getRolePermissions(),
-        "denied unmapped RolePermissions write must leave stored RolePermissions null");
-    assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied),
-        readAttribute(unmappedAnonymous, NodeIds.Server, AttributeId.RolePermissions).statusCode(),
-        "explicit empty UserRolePermissions must deny unmapped RolePermissions reads");
-
-    unmappedServerNode.setUserRolePermissions(null);
-    assertEquals(
-        StatusCode.GOOD,
-        writeRolePermissions(
-            unmappedAnonymous, NodeIds.Server, new RolePermissionType[] {auditorEntry}),
-        "clearing explicit empty UserRolePermissions restores unmapped RolePermissions write");
-    assertArrayEquals(
-        new RolePermissionType[] {auditorEntry}, unmappedServerNode.getRolePermissions());
-  }
-
   // Built-in filters installed on namespace-0 nodes (RolePermissionsSupport) and diagnostics nodes
   // (Util, including diagnosticValueFilter) must forward both readAttribute() and writeAttribute()
   // rather than falling back to getAttribute()/setAttribute(), so application filters appended via
@@ -2865,32 +2768,30 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     // 1. Ordinary namespace-0 node (Server i=2253) with writable Description and an addLast
     // writeAttribute filter that rejects writes with Bad_OutOfRange.
     UaNode serverNode =
         server.getAddressSpaceManager().getManagedNode(NodeIds.Server).orElseThrow();
     LocalizedText originalDescription = LocalizedText.english("Original Server Description");
-    serverNode.setDescription(originalDescription);
+    setTemporaryDescription(serverNode, originalDescription);
     var descWritableMask = uint(WriteMask.Description.getValue());
-    serverNode.setWriteMask(descWritableMask);
-    serverNode.setUserWriteMask(descWritableMask);
-    serverNode
-        .getFilterChain()
-        .addLast(
-            new AttributeFilter() {
-              @Override
-              public void writeAttribute(
-                  AttributeFilterContext ctx, AttributeId attributeId, Object value)
-                  throws UaException {
-                if (attributeId == AttributeId.Description) {
-                  throw new UaException(StatusCodes.Bad_OutOfRange);
-                }
-                ctx.writeAttribute(attributeId, value);
-              }
-            });
+    setTemporaryWriteMasks(serverNode, descWritableMask, descWritableMask);
+    addLastFilter(
+        serverNode,
+        new AttributeFilter() {
+          @Override
+          public void writeAttribute(
+              AttributeFilterContext ctx, AttributeId attributeId, Object value)
+              throws UaException {
+            if (attributeId == AttributeId.Description) {
+              throw new UaException(StatusCodes.Bad_OutOfRange);
+            }
+            ctx.writeAttribute(attributeId, value);
+          }
+        });
 
     // 2. Diagnostics node (ServerDiagnostics.EnabledFlag) with an addLast writeAttribute filter
     // that rejects Value writes once enabled.
@@ -2902,22 +2803,19 @@ class NamespaceZeroRolePermissionsTest {
                 .orElseThrow();
     PropertyTypeNode enabledFlagNode = diagnosticsNode.getEnabledFlagNode();
     var vetoEnabledFlagWrite = new AtomicBoolean(false);
-    enabledFlagNode
-        .getFilterChain()
-        .addLast(
-            new AttributeFilter() {
-              @Override
-              public void writeAttribute(
-                  AttributeFilterContext ctx, AttributeId attributeId, Object value)
-                  throws UaException {
-                if (attributeId == AttributeId.Value && vetoEnabledFlagWrite.get()) {
-                  throw new UaException(StatusCodes.Bad_OutOfRange);
-                }
-                ctx.writeAttribute(attributeId, value);
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    addLastFilter(
+        enabledFlagNode,
+        new AttributeFilter() {
+          @Override
+          public void writeAttribute(
+              AttributeFilterContext ctx, AttributeId attributeId, Object value)
+              throws UaException {
+            if (attributeId == AttributeId.Value && vetoEnabledFlagWrite.get()) {
+              throw new UaException(StatusCodes.Bad_OutOfRange);
+            }
+            ctx.writeAttribute(attributeId, value);
+          }
+        });
 
     OpcUaClient admin = connectSecure(testServer, new UsernameProvider("admin", "password"));
 
@@ -2973,35 +2871,33 @@ class NamespaceZeroRolePermissionsTest {
       UaNode diagNode =
           server.getAddressSpaceManager().getManagedNode(diagnosticNodeId).orElseThrow();
       LocalizedText origDiagDesc = LocalizedText.english("Original Diag Description");
-      diagNode.setDescription(origDiagDesc);
-      diagNode.setWriteMask(descWritableMask);
-      diagNode.setUserWriteMask(descWritableMask);
+      setTemporaryDescription(diagNode, origDiagDesc);
+      setTemporaryWriteMasks(diagNode, descWritableMask, descWritableMask);
 
       var restrictUserRolePermissions = new AtomicBoolean(false);
-      diagNode
-          .getFilterChain()
-          .addLast(
-              new AttributeFilter() {
-                @Override
-                public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                    throws UaException {
-                  if (attributeId == AttributeId.UserRolePermissions
-                      && restrictUserRolePermissions.get()) {
-                    return new RolePermissionType[0];
-                  }
-                  return ctx.readAttribute(attributeId);
-                }
+      addLastFilter(
+          diagNode,
+          new AttributeFilter() {
+            @Override
+            public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+                throws UaException {
+              if (attributeId == AttributeId.UserRolePermissions
+                  && restrictUserRolePermissions.get()) {
+                return new RolePermissionType[0];
+              }
+              return ctx.readAttribute(attributeId);
+            }
 
-                @Override
-                public void writeAttribute(
-                    AttributeFilterContext ctx, AttributeId attributeId, Object value)
-                    throws UaException {
-                  if (attributeId == AttributeId.Description) {
-                    throw new UaException(StatusCodes.Bad_OutOfRange);
-                  }
-                  ctx.writeAttribute(attributeId, value);
-                }
-              });
+            @Override
+            public void writeAttribute(
+                AttributeFilterContext ctx, AttributeId attributeId, Object value)
+                throws UaException {
+              if (attributeId == AttributeId.Description) {
+                throw new UaException(StatusCodes.Bad_OutOfRange);
+              }
+              ctx.writeAttribute(attributeId, value);
+            }
+          });
 
       StatusCode diagDescWrite =
           admin.write(
@@ -3056,8 +2952,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -3068,21 +2964,18 @@ class NamespaceZeroRolePermissionsTest {
     PropertyTypeNode enabledFlagNode = diagnosticsNode.getEnabledFlagNode();
 
     var failureCode = new AtomicReference<>(new StatusCode(StatusCodes.Bad_UserAccessDenied));
-    enabledFlagNode
-        .getFilterChain()
-        .addLast(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.UserAccessLevel) {
-                  throw new UaException(failureCode.get());
-                }
-                return ctx.readAttribute(attributeId);
-              }
-            });
-
-    server.startup().get(10, TimeUnit.SECONDS);
+    addLastFilter(
+        enabledFlagNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.UserAccessLevel) {
+              throw new UaException(failureCode.get());
+            }
+            return ctx.readAttribute(attributeId);
+          }
+        });
 
     OpcUaClient nonAdmin = connectSecure(testServer, new UsernameProvider("user1", "password"));
 
@@ -3140,8 +3033,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     ServerDiagnosticsTypeNode diagnosticsNode =
         (ServerDiagnosticsTypeNode)
@@ -3151,8 +3044,6 @@ class NamespaceZeroRolePermissionsTest {
                 .orElseThrow();
     PropertyTypeNode enabledFlagNode = diagnosticsNode.getEnabledFlagNode();
     enabledFlagNode.setUserRolePermissions(new RolePermissionType[0]);
-
-    server.startup().get(10, TimeUnit.SECONDS);
 
     OpcUaClient user = connectSecure(testServer, new UsernameProvider("user1", "password"));
     OpcUaClient admin = connectSecure(testServer, new UsernameProvider("admin", "password"));
@@ -3226,9 +3117,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_AuthenticatedUser);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
-    server.startup().get(10, TimeUnit.SECONDS);
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     OpcUaClient admin = connectSecure(testServer, new UsernameProvider("admin", "password"));
 
@@ -3315,8 +3205,8 @@ class NamespaceZeroRolePermissionsTest {
           return List.of(NodeIds.WellKnownRole_Anonymous);
         };
 
-    TestServer testServer = TestServer.create(cfg -> cfg.setRoleMapper(roleMapper));
-    server = testServer.getServer();
+    TestServer testServer = useRoleMappedServer(roleMapper);
+    OpcUaServer server = roleMappedServer;
 
     var anonymousReadRp =
         new RolePermissionType[] {
@@ -3335,18 +3225,12 @@ class NamespaceZeroRolePermissionsTest {
         server.getAddressSpaceManager().getManagedNode(NodeIds.Server).orElseThrow();
     serverNode.setRolePermissions(anonymousReadRp);
 
-    server.startup().get(10, TimeUnit.SECONDS);
-
     OpcUaClient anonymous = connectSecure(testServer, AnonymousProvider.INSTANCE);
-    Session anonymousSession = server.getSessionManager().getAllSessions().iterator().next();
+    Session anonymousSession = findSession(server, anonymous);
     AccessContext anonymousContext = () -> Optional.of(anonymousSession);
 
     OpcUaClient admin = connectSecure(testServer, new UsernameProvider("admin", "password"));
-    Session adminSession =
-        server.getSessionManager().getAllSessions().stream()
-            .filter(s -> s != anonymousSession)
-            .findFirst()
-            .orElseThrow();
+    Session adminSession = findSession(server, admin);
     AccessContext adminContext = () -> Optional.of(adminSession);
 
     // 1. Baseline: no explicit UserRolePermissions -> both wire and direct reads succeed.
@@ -3422,9 +3306,8 @@ class NamespaceZeroRolePermissionsTest {
   @Test
   void namespaceArrayDownstreamReadAttributeUserRolePermissionsDeniesDirectAndWireReads()
       throws Exception {
-    TestServer testServer = TestServer.create();
-    server = testServer.getServer();
-    server.startup().get(10, TimeUnit.SECONDS);
+    TestServer testServer = unmappedTestServer;
+    OpcUaServer server = unmappedServer;
 
     var anonymousReadRp =
         new RolePermissionType[] {
@@ -3437,39 +3320,37 @@ class NamespaceZeroRolePermissionsTest {
         server.getAddressSpaceManager().getManagedNode(NodeIds.Server_NamespaceArray).orElseThrow();
     namespaceArrayNode.setRolePermissions(anonymousReadRp);
     LocalizedText originalDescription = LocalizedText.english("Original NamespaceArray Desc");
-    namespaceArrayNode.setDescription(originalDescription);
+    setTemporaryDescription(namespaceArrayNode, originalDescription);
     var descWritableMask = uint(WriteMask.Description.getValue());
-    namespaceArrayNode.setWriteMask(descWritableMask);
-    namespaceArrayNode.setUserWriteMask(descWritableMask);
+    setTemporaryWriteMasks(namespaceArrayNode, descWritableMask, descWritableMask);
 
     var restrictUserRolePermissions = new AtomicBoolean(false);
-    namespaceArrayNode
-        .getFilterChain()
-        .addLast(
-            new AttributeFilter() {
-              @Override
-              public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                  throws UaException {
-                if (attributeId == AttributeId.UserRolePermissions
-                    && restrictUserRolePermissions.get()) {
-                  return new RolePermissionType[0];
-                }
-                return ctx.readAttribute(attributeId);
-              }
+    addLastFilter(
+        namespaceArrayNode,
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.UserRolePermissions
+                && restrictUserRolePermissions.get()) {
+              return new RolePermissionType[0];
+            }
+            return ctx.readAttribute(attributeId);
+          }
 
-              @Override
-              public void writeAttribute(
-                  AttributeFilterContext ctx, AttributeId attributeId, Object value)
-                  throws UaException {
-                if (attributeId == AttributeId.Description) {
-                  throw new UaException(StatusCodes.Bad_OutOfRange);
-                }
-                ctx.writeAttribute(attributeId, value);
-              }
-            });
+          @Override
+          public void writeAttribute(
+              AttributeFilterContext ctx, AttributeId attributeId, Object value)
+              throws UaException {
+            if (attributeId == AttributeId.Description) {
+              throw new UaException(StatusCodes.Bad_OutOfRange);
+            }
+            ctx.writeAttribute(attributeId, value);
+          }
+        });
 
     OpcUaClient anonymous = connectSecure(testServer, AnonymousProvider.INSTANCE);
-    Session anonymousSession = server.getSessionManager().getAllSessions().iterator().next();
+    Session anonymousSession = findSession(server, anonymous);
     AccessContext anonymousContext = () -> Optional.of(anonymousSession);
 
     // Baseline: AttributeFilters.getValue still serves Value; wire and direct RolePermissions reads
@@ -3608,14 +3489,16 @@ class NamespaceZeroRolePermissionsTest {
   private OpcUaClient connectSecure(TestServer testServer, IdentityProvider identityProvider)
       throws Exception {
 
+    OpcUaServer targetServer = testServer.getServer();
+
     //noinspection resource
     var trustList = new MemoryTrustListManager();
     trustList.addTrustedCertificate(
-        server.getConfig().getEndpoints().iterator().next().getCertificate());
+        targetServer.getConfig().getEndpoints().iterator().next().getCertificate());
 
     OpcUaClient client =
         OpcUaClient.create(
-            server.getConfig().getEndpoints().iterator().next().getEndpointUrl(),
+            targetServer.getConfig().getEndpoints().iterator().next().getEndpointUrl(),
             endpoints ->
                 endpoints.stream()
                     .filter(

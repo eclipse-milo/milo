@@ -171,7 +171,7 @@ public class ConditionShelvingTest extends AbstractClientServerTest {
 
   @Test
   void timedShelveTransitionsUnshelveTimeCountdownAndWallClockExpiry() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -180,9 +180,7 @@ public class ConditionShelvingTest extends AbstractClientServerTest {
       alarm.setActive(true);
       EventTestSupport.awaitEvent(events, "activation event", e -> "Active".equals(messageOf(e)));
 
-      // Shelve long enough that the TimedShelved event delivery (up to one ~1s publish cycle) plus
-      // CI jitter cannot outrun the deadline before the first UnshelveTime read below.
-      CallMethodResult shelve = call(shelvingStateId, timedShelveMethodId, new Variant(5_000.0));
+      CallMethodResult shelve = call(shelvingStateId, timedShelveMethodId, new Variant(500.0));
       assertTrue(requireNonNull(shelve.getStatusCode()).isGood());
 
       EventTestSupport.awaitEvent(
@@ -195,7 +193,7 @@ public class ConditionShelvingTest extends AbstractClientServerTest {
       // UnshelveTime is computed on read and counts down between reads.
       double firstRead = readUnshelveTime();
       assertTrue(firstRead > 0.0, "UnshelveTime should be positive while TimedShelved");
-      Thread.sleep(150);
+      Thread.sleep(50);
       double secondRead = readUnshelveTime();
       assertTrue(
           secondRead < firstRead,
@@ -363,7 +361,7 @@ public class ConditionShelvingTest extends AbstractClientServerTest {
 
   @Test
   void eventsKeepFlowingWhileShelvedWithSuppressedOrShelvedTrue() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {

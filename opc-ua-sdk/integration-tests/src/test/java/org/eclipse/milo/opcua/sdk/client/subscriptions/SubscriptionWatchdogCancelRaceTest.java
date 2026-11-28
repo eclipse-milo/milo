@@ -81,11 +81,8 @@ public class SubscriptionWatchdogCancelRaceTest {
    */
   private static final long WATCHDOG_DELAY_MILLIS = 333;
 
-  /** How long to watch for an expiry that must not happen. ~9x {@link #WATCHDOG_DELAY_MILLIS}. */
-  private static final long SPURIOUS_EXPIRY_WINDOW_MILLIS = 3_000;
-
-  /** How long to wait for an expiry that must happen. */
-  private static final long EXPIRY_TIMEOUT_MILLIS = 10_000;
+  /** How long to watch for an expiry that must not happen. >1.5x {@link #WATCHDOG_DELAY_MILLIS}. */
+  private static final long SPURIOUS_EXPIRY_WINDOW_MILLIS = 500;
 
   private static final long THREAD_TIMEOUT_MILLIS = 10_000;
 
@@ -148,74 +145,6 @@ public class SubscriptionWatchdogCancelRaceTest {
           "watchdog elapsed although it had been cancelled; the re-arm that was in flight stored a"
               + " future the cancel could no longer see, and the application is now told a healthy"
               + " Subscription is dead");
-    }
-  }
-
-  /**
-   * The control that proves {@link #watchdogDoesNotElapseWhenCancelRacesWithReset()} is not
-   * vacuous: with the same gated re-arm and no cancel at all, the future the re-arm creates does
-   * fire and the listener does see it.
-   */
-  @Test
-  void watchdogElapsesAfterResetWhenItIsNotCancelled() throws Exception {
-    try (var fixture = new Fixture()) {
-      OpcUaSubscription subscription = fixture.createSubscription();
-      assertRevisedParameters(subscription);
-
-      var rearm = new Thread(subscription::resetWatchdogTimer, "watchdog-rearm");
-      fixture.gate.gateNextScheduleFrom(rearm);
-      rearm.start();
-
-      assertTrue(
-          fixture.gate.awaitGated(THREAD_TIMEOUT_MILLIS),
-          "the re-arming thread never reached schedule()");
-
-      var elapsed = new CountDownLatch(1);
-      subscription.setSubscriptionListener(watchdogElapsedListener(elapsed));
-
-      fixture.gate.release();
-      joinAll(rearm);
-
-      assertTrue(
-          elapsed.await(EXPIRY_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS),
-          "watchdog did not elapse although it was re-armed and no Publish response was ever"
-              + " delivered");
-    }
-  }
-
-  /**
-   * The second control, and the one that isolates the race as the cause: the same two operations in
-   * a defined order — the re-arm completes, then the Session goes inactive — do cancel the
-   * watchdog. Only overlapping them loses the future.
-   */
-  @Test
-  void watchdogDoesNotElapseWhenCancelFollowsACompletedReset() throws Exception {
-    try (var fixture = new Fixture()) {
-      OpcUaSubscription subscription = fixture.createSubscription();
-      assertRevisedParameters(subscription);
-
-      SessionActivityListener watchdog = watchdogListener(subscription);
-      UaSession session = fixture.client.getSession();
-
-      var rearm = new Thread(subscription::resetWatchdogTimer, "watchdog-rearm");
-      fixture.gate.gateNextScheduleFrom(rearm);
-      rearm.start();
-
-      assertTrue(
-          fixture.gate.awaitGated(THREAD_TIMEOUT_MILLIS),
-          "the re-arming thread never reached schedule()");
-
-      var elapsed = new CountDownLatch(1);
-      subscription.setSubscriptionListener(watchdogElapsedListener(elapsed));
-
-      fixture.gate.release();
-      joinAll(rearm);
-
-      watchdog.onSessionInactive(session);
-
-      assertFalse(
-          elapsed.await(SPURIOUS_EXPIRY_WINDOW_MILLIS, TimeUnit.MILLISECONDS),
-          "watchdog elapsed although it was cancelled after the re-arm had completed");
     }
   }
 

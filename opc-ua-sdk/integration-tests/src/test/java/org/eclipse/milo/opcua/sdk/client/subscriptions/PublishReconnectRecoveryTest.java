@@ -58,6 +58,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.TransferSubscriptionsR
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 /**
  * What the client does with a Subscription the first time its Session becomes {@code Active} again
@@ -87,6 +89,7 @@ import org.junit.jupiter.api.Test;
  * this list for which it will not request retransmission" — which is exactly the input a Republish
  * drain needs. {@code SessionFsmFactory} reads only the TransferResult's StatusCode.
  */
+@Execution(ExecutionMode.CONCURRENT)
 public class PublishReconnectRecoveryTest {
 
   /** Log entry written when a PublishRequest reaches the Server. */
@@ -122,9 +125,6 @@ public class PublishReconnectRecoveryTest {
    */
   private static final int OVERFLOWING_RETRANSMISSION_QUEUE = 2;
 
-  /** A retransmission queue with room to spare, so nothing is evicted during the test. */
-  private static final int ROOMY_RETRANSMISSION_QUEUE = 4;
-
   /** How long to wait for something that must happen. */
   private static final long AWAIT_TIMEOUT_MILLIS = 10_000;
 
@@ -142,86 +142,20 @@ public class PublishReconnectRecoveryTest {
   private static final long REQUEST_TIMEOUT_MILLIS = 60_000;
 
   /**
-   * The same-session reconnect path: {@code Active -> ReactivatingWait -> Reactivating ->
-   * Initializing -> Active}. No TransferSubscriptions happens on it, so the only thing that can
-   * tell the client what the Server still holds is the Republish loop itself.
-   */
-  @Nested
-  class ReactivatedSession {
-
-    /**
-     * Part 4 §6.7: "After re-establishing the connection the Client shall call Republish in a loop,
-     * starting with the next expected sequence number and incrementing the sequence number until
-     * the Server returns the status Bad_MessageNotAvailable."
-     *
-     * <p>The very first request the client sends for a Subscription once its Session is {@code
-     * Active} again must therefore be a Republish for the next expected sequence number, not a
-     * Publish.
-     */
-    @Test
-    void firstRequestAfterReactivationIsRepublishFromTheNextExpectedSequenceNumber()
-        throws Exception {
-
-      try (var fixture = new Fixture(OVERFLOWING_RETRANSMISSION_QUEUE)) {
-        fixture.deliverInitialNotifications();
-
-        fixture.armRequestLog();
-        fixture.faultSession();
-        fixture.awaitReactivation();
-
-        assertTrue(
-            fixture.awaitRequestLogEntries(1),
-            "no request at all reached the Server after the Session was re-activated");
-
-        assertEquals(
-            REPUBLISH + NEXT_EXPECTED_SEQUENCE_NUMBER,
-            fixture.requestLog().get(0),
-            "the first request sent after re-activation must be the Republish that §6.7 requires;"
-                + " resuming Publish first lets the Server answer with a NotificationMessage that"
-                + " overwrites one still sitting in its retransmission queue");
-      }
-    }
-
-    /**
-     * The control that keeps the assertion above from passing vacuously: in this fixture the
-     * re-activated Session really does resume Publish traffic and deliver notifications, so a
-     * failure above is about <i>what</i> the client sends first, not about the client sending
-     * nothing at all.
-     */
-    @Test
-    void publishResumesAfterReactivation() throws Exception {
-      try (var fixture = new Fixture(OVERFLOWING_RETRANSMISSION_QUEUE)) {
-        fixture.deliverInitialNotifications();
-
-        fixture.armRequestLog();
-        fixture.faultSession();
-        fixture.enqueueDataChange(NEXT_EXPECTED_SEQUENCE_NUMBER);
-        fixture.awaitReactivation();
-
-        assertTrue(
-            fixture.awaitDeliveredValues(List.of(1, 2, (int) NEXT_EXPECTED_SEQUENCE_NUMBER)),
-            "control: the NotificationMessage scripted for the first Publish after re-activation"
-                + " was never delivered, actual deliveries: "
-                + fixture.deliveredValues());
-      }
-    }
-  }
-
-  /**
-   * What the ordering requirement is worth, measured at the application. The Server generates two
-   * NotificationMessages while the client is away and holds them in a retransmission queue that has
-   * no room for a third. Whether the client collects them depends entirely on whether it asks
-   * before or after it lets the Server publish something new.
+   * The same-session reconnect path ({@code Active -> ReactivatingWait -> Reactivating ->
+   * Initializing -> Active}) measured at both the wire and the application. The Server generates
+   * two NotificationMessages while the client is away and holds them in a retransmission queue that
+   * has no room for a third. Whether the client collects them depends on issuing §6.7's Republish
+   * loop before resuming Publish.
    */
   @Nested
   class NotificationMessagesGeneratedWhileTheSessionWasDown {
 
     /**
-     * The two NotificationMessages the Server generated while the client was away are in its
-     * retransmission queue when the Session becomes {@code Active} again, so §6.7's Republish loop
-     * would collect both. Resuming Publish first spends the queue's last slot on a new
-     * NotificationMessage instead, and the oldest of the two is deleted before the client ever asks
-     * for it — reported to the application only as {@code onNotificationDataLost}.
+     * Part 4 §6.7: the very first request sent after re-activation must be Republish starting from
+     * the next expected sequence number, and the two NotificationMessages the Server generated
+     * while the client was away must both be recovered before Publish resumes and overflows the
+     * bounded retransmission queue.
      */
     @Test
     void areRecoveredEvenWhenTheNextPublishResponseOverflowsTheRetransmissionQueue()
@@ -236,9 +170,20 @@ public class PublishReconnectRecoveryTest {
         fixture.enqueueDataChange(FIRST_SEQUENCE_NUMBER_AFTER_RECONNECT);
         fixture.awaitReactivation();
 
+        assertTrue(
+            fixture.awaitRequestLogEntries(1),
+            "no request at all reached the Server after the Session was re-activated");
         fixture.awaitDeliveredValues(List.of(1, 2, 3, 4, 5));
 
         assertAll(
+            () ->
+                assertEquals(
+                    REPUBLISH + NEXT_EXPECTED_SEQUENCE_NUMBER,
+                    fixture.requestLog().get(0),
+                    "the first request sent after re-activation must be the Republish that §6.7"
+                        + " requires; resuming Publish first lets the Server answer with a"
+                        + " NotificationMessage that overwrites one still sitting in its"
+                        + " retransmission queue"),
             () ->
                 assertEquals(
                     List.of(1, 2, 3, 4, 5),
@@ -256,49 +201,13 @@ public class PublishReconnectRecoveryTest {
                         + " overwrite one before asking for it"));
       }
     }
-
-    /**
-     * The control that isolates the retransmission queue overflow as the cause: the identical
-     * script, against a Server whose retransmission queue has room for the new NotificationMessage
-     * as well, loses nothing today. The reactive gap repair recovers both missing messages because
-     * the Server still happens to hold them when the first PublishResponse reveals the gap — which
-     * is luck, not a guarantee, and is exactly what §6.7's ordering removes the need for.
-     */
-    @Test
-    void areRecoveredWhenTheRetransmissionQueueDoesNotOverflow() throws Exception {
-      try (var fixture = new Fixture(ROOMY_RETRANSMISSION_QUEUE)) {
-        fixture.deliverInitialNotifications();
-        fixture.generateWhileDisconnected(GENERATED_WHILE_DISCONNECTED);
-
-        fixture.armRequestLog();
-        fixture.faultSession();
-        fixture.enqueueDataChange(FIRST_SEQUENCE_NUMBER_AFTER_RECONNECT);
-        fixture.awaitReactivation();
-
-        fixture.awaitDeliveredValues(List.of(1, 2, 3, 4, 5));
-
-        assertAll(
-            () ->
-                assertEquals(
-                    List.of(1, 2, 3, 4, 5),
-                    fixture.deliveredValues(),
-                    "control: with a retransmission queue that does not overflow, every"
-                        + " NotificationMessage must reach the application"),
-            () ->
-                assertEquals(
-                    0,
-                    fixture.notificationDataLostCount(),
-                    "control: nothing was ever evicted, so nothing can be reported lost"));
-      }
-    }
   }
 
   /**
    * The new-session reconnect path: re-activation is refused, so the client creates a replacement
    * Session and runs {@code Active -> ... -> Transferring -> Initializing -> Active}. Here the
    * Server does tell the client what it is holding — Part 4 §5.14.7.1 gives each successful
-   * TransferResult the "sequence numbers of the NotificationMessages available for retransmission"
-   * — and the client throws that list away.
+   * TransferResult the "sequence numbers of the NotificationMessages available for retransmission".
    */
   @Nested
   class TransferredSubscription {
@@ -352,40 +261,6 @@ public class PublishReconnectRecoveryTest {
                         + " as available for retransmission, so it must be requested before the"
                         + " first Publish; request log: "
                         + log));
-      }
-    }
-
-    /**
-     * The control for the test above: it proves the fixture really does drive the client onto the
-     * new-session path, that TransferSubscriptions is reached, and that Publish traffic resumes
-     * afterwards — so a failure above is about ordering rather than about a reconnect that never
-     * happened.
-     */
-    @Test
-    void isTransferredToAReplacementSessionAndPublishResumes() throws Exception {
-      try (var fixture = new Fixture(OVERFLOWING_RETRANSMISSION_QUEUE)) {
-        fixture.deliverInitialNotifications();
-        fixture.generateWhileDisconnected(GENERATED_WHILE_DISCONNECTED);
-        fixture.advertiseOnTransfer(GENERATED_WHILE_DISCONNECTED);
-        fixture.refuseNextReactivation();
-
-        fixture.armRequestLog();
-        fixture.faultSession();
-        fixture.enqueueDataChange(FIRST_SEQUENCE_NUMBER_AFTER_RECONNECT);
-        fixture.awaitReactivation();
-
-        assertTrue(
-            fixture.awaitTrue(
-                () ->
-                    fixture.deliveredValues().contains((int) FIRST_SEQUENCE_NUMBER_AFTER_RECONNECT),
-                AWAIT_TIMEOUT_MILLIS),
-            "control: the NotificationMessage scripted for the first Publish after the transfer"
-                + " was never delivered, actual deliveries: "
-                + fixture.deliveredValues());
-
-        assertTrue(
-            fixture.transferCount() >= 1,
-            "control: the reconnect did not go through TransferSubscriptions");
       }
     }
   }

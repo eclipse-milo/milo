@@ -222,48 +222,70 @@ public class ConditionMethodsTest extends AbstractClientServerTest {
 
   @Test
   void addCommentBothPathsNullConventionAndEventIdUnknown() throws Exception {
-    condition.setAcked(false);
-    ByteString eventId = condition.currentBranch().getLastEventId();
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
+    subscription.create();
 
-    NodeId instanceMethodId =
-        requireNonNull(condition.getNode().getAddCommentMethodNode()).getNodeId();
+    try {
+      List<Variant[]> events = monitorEvents(subscription);
 
-    CallMethodResult viaInstance =
-        call(
-            conditionId,
-            instanceMethodId,
-            new Variant(eventId),
-            new Variant(LocalizedText.english("comment 1")));
-    assertTrue(requireNonNull(viaInstance.getStatusCode()).isGood());
-    assertEquals("comment 1", commentText());
+      condition.setAcked(false);
+      awaitEvent(
+          events, "initial unacknowledged event", e -> "Unacknowledged".equals(messageOf(e)));
+      ByteString eventId = condition.currentBranch().getLastEventId();
 
-    CallMethodResult viaType =
-        call(
-            conditionId,
-            NodeIds.ConditionType_AddComment,
-            new Variant(eventId),
-            new Variant(LocalizedText.english("comment 2")));
-    assertTrue(requireNonNull(viaType.getStatusCode()).isGood());
-    assertEquals("comment 2", commentText());
+      NodeId instanceMethodId =
+          requireNonNull(condition.getNode().getAddCommentMethodNode()).getNodeId();
 
-    // Unlike Acknowledge and Confirm, AddComment rejects a NULL comment (§5.5.6).
-    CallMethodResult nullComment =
-        call(
-            conditionId,
-            NodeIds.ConditionType_AddComment,
-            new Variant(eventId),
-            new Variant(LocalizedText.NULL_VALUE));
-    assertEquals(StatusCode.of(StatusCodes.Bad_InvalidArgument), nullComment.getStatusCode());
-    assertEquals("comment 2", commentText());
+      CallMethodResult viaInstance =
+          call(
+              conditionId,
+              instanceMethodId,
+              new Variant(eventId),
+              new Variant(LocalizedText.english("comment 1")));
+      assertTrue(requireNonNull(viaInstance.getStatusCode()).isGood());
+      assertEquals("comment 1", commentText());
+      awaitEvent(events, "comment added event", e -> "Comment added".equals(messageOf(e)));
+      events.clear();
 
-    CallMethodResult unknown =
-        call(
-            conditionId,
-            NodeIds.ConditionType_AddComment,
-            new Variant(ByteString.of(new byte[] {9, 9, 9})),
-            new Variant(LocalizedText.english("comment 3")));
-    assertEquals(StatusCode.of(StatusCodes.Bad_EventIdUnknown), unknown.getStatusCode());
-    assertEquals("comment 2", commentText());
+      CallMethodResult viaType =
+          call(
+              conditionId,
+              NodeIds.ConditionType_AddComment,
+              new Variant(eventId),
+              new Variant(LocalizedText.english("comment 2")));
+      assertTrue(requireNonNull(viaType.getStatusCode()).isGood());
+      assertEquals("comment 2", commentText());
+      awaitEvent(events, "second comment added event", e -> "Comment added".equals(messageOf(e)));
+      events.clear();
+
+      condition.setComment(LocalizedText.english("existing"), "original-user");
+      awaitEvent(events, "existing comment event", e -> "Comment changed".equals(messageOf(e)));
+      events.clear();
+
+      // Unlike Acknowledge and Confirm, AddComment rejects a NULL comment (§5.5.6) without
+      // mutating comment/clientUserId or emitting an event.
+      CallMethodResult nullComment =
+          call(
+              conditionId,
+              NodeIds.ConditionType_AddComment,
+              new Variant(eventId),
+              new Variant(LocalizedText.NULL_VALUE));
+      assertEquals(StatusCode.of(StatusCodes.Bad_InvalidArgument), nullComment.getStatusCode());
+      assertEquals("existing", commentText());
+      assertEquals("original-user", condition.getNode().getClientUserId());
+      EventTestSupport.assertNoEvent(events, "NULL AddComment condition event", event -> true);
+
+      CallMethodResult unknown =
+          call(
+              conditionId,
+              NodeIds.ConditionType_AddComment,
+              new Variant(ByteString.of(new byte[] {9, 9, 9})),
+              new Variant(LocalizedText.english("comment 3")));
+      assertEquals(StatusCode.of(StatusCodes.Bad_EventIdUnknown), unknown.getStatusCode());
+      assertEquals("existing", commentText());
+    } finally {
+      subscription.delete();
+    }
   }
 
   @Test
@@ -336,38 +358,6 @@ public class ConditionMethodsTest extends AbstractClientServerTest {
   }
 
   @Test
-  void nullAddCommentReturnsInvalidArgumentWithoutMutationOrEvent() throws Exception {
-    condition.setComment(LocalizedText.english("existing"), "original-user");
-
-    var subscription = new OpcUaSubscription(client);
-    subscription.create();
-
-    try {
-      List<Variant[]> events = monitorEvents(subscription);
-
-      condition.setAcked(false);
-      awaitEvent(
-          events, "initial unacknowledged event", e -> "Unacknowledged".equals(messageOf(e)));
-      events.clear();
-
-      ByteString eventId = condition.currentBranch().getLastEventId();
-      CallMethodResult result =
-          call(
-              conditionId,
-              NodeIds.ConditionType_AddComment,
-              new Variant(eventId),
-              new Variant(LocalizedText.NULL_VALUE));
-
-      assertEquals(StatusCode.of(StatusCodes.Bad_InvalidArgument), result.getStatusCode());
-      assertEquals("existing", commentText());
-      assertEquals("original-user", condition.getNode().getClientUserId());
-      EventTestSupport.assertNoEvent(events, "NULL AddComment condition event", event -> true);
-    } finally {
-      subscription.delete();
-    }
-  }
-
-  @Test
   void clientUserIdCapturedFromSession() throws Exception {
     condition.setAcked(false);
     ByteString eventId = condition.currentBranch().getLastEventId();
@@ -428,7 +418,7 @@ public class ConditionMethodsTest extends AbstractClientServerTest {
 
   @Test
   void disableRetractionDisabledReadsAndEnableReassertion() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -546,7 +536,7 @@ public class ConditionMethodsTest extends AbstractClientServerTest {
 
   @Test
   void rapidTransitionsDeliverInternallyConsistentNotifications() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -560,7 +550,7 @@ public class ConditionMethodsTest extends AbstractClientServerTest {
       long deadline = System.currentTimeMillis() + 5_000;
       while (events.size() < 20 && System.currentTimeMillis() < deadline) {
         //noinspection BusyWait
-        Thread.sleep(50);
+        Thread.sleep(10);
       }
       assertEquals(20, events.size());
 

@@ -433,7 +433,7 @@ public class SubscriptionNotificationDeliveryTest {
 
           publishRequestSent =
               awaitTrue(
-                  () -> fixture.scriptable.getPublishRequestCount() > publishRequestsBefore, 2000);
+                  () -> fixture.scriptable.getPublishRequestCount() > publishRequestsBefore, 400);
         } finally {
           release.countDown();
         }

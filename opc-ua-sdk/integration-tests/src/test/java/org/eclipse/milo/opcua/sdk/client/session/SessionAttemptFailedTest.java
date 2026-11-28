@@ -54,6 +54,8 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 /**
  * Failed attempts to establish or recover a Session are reported to {@link
@@ -74,6 +76,7 @@ import org.junit.jupiter.api.Test;
  * afterward. Listeners hear about it after anything reported before it, so its {@code
  * onSessionActive} shows, without waiting for a timeout, that nothing else was reported.
  */
+@Execution(ExecutionMode.CONCURRENT)
 class SessionAttemptFailedTest {
 
   /** How a listener records the rejection of the client's identity by the Server. */

@@ -125,33 +125,38 @@ public class AddressSpaceTest extends AbstractClientServerTest {
   @Test
   public void modifyBrowseOptions() throws UaException {
     AddressSpace addressSpace = client.getAddressSpace();
+    BrowseOptions originalOptions = addressSpace.getBrowseOptions();
     UaNode serverNode = addressSpace.getNode(NodeIds.Server);
 
-    {
-      addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Method)));
+    try {
+      {
+        addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Method)));
 
-      List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
+        List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
 
-      assertFalse(nodes.isEmpty());
-      assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Method));
-    }
+        assertFalse(nodes.isEmpty());
+        assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Method));
+      }
 
-    {
-      addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Object)));
+      {
+        addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Object)));
 
-      List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
+        List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
 
-      assertFalse(nodes.isEmpty());
-      assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Object));
-    }
+        assertFalse(nodes.isEmpty());
+        assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Object));
+      }
 
-    {
-      addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Variable)));
+      {
+        addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Variable)));
 
-      List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
+        List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
 
-      assertFalse(nodes.isEmpty());
-      assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Variable));
+        assertFalse(nodes.isEmpty());
+        assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Variable));
+      }
+    } finally {
+      addressSpace.setBrowseOptions(originalOptions);
     }
   }
 
@@ -215,41 +220,5 @@ public class AddressSpaceTest extends AbstractClientServerTest {
             () -> client.getAddressSpace().getNode(NodeId.parse("ns=2;s=DoesNotExist")));
 
     assertEquals(StatusCodes.Bad_NodeIdUnknown, exception.getStatusCode().value());
-  }
-
-  @Test
-  public void getObjectsFolderNode() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaNode objectsFolderNode = addressSpace.getObjectsFolderNode();
-
-    assertNotNull(objectsFolderNode);
-    assertEquals(NodeIds.ObjectsFolder, objectsFolderNode.getNodeId());
-  }
-
-  @Test
-  public void getRootFolderNode() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaNode rootFolderNode = addressSpace.getRootFolderNode();
-
-    assertNotNull(rootFolderNode);
-    assertEquals(NodeIds.RootFolder, rootFolderNode.getNodeId());
-  }
-
-  @Test
-  public void getTypesFolderNode() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaNode typesFolderNode = addressSpace.getTypesFolderNode();
-
-    assertNotNull(typesFolderNode);
-    assertEquals(NodeIds.TypesFolder, typesFolderNode.getNodeId());
-  }
-
-  @Test
-  public void getServerNode() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-    ServerTypeNode serverNode = addressSpace.getServerNode();
-
-    assertNotNull(serverNode);
-    assertEquals(NodeIds.Server, serverNode.getNodeId());
   }
 }

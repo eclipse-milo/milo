@@ -58,6 +58,8 @@ import org.eclipse.milo.opcua.stack.transport.client.SecureChannelHandshakeExcep
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 /**
  * Each failed attempt to establish or recover a Session is reported with the step that failed, to
@@ -73,6 +75,7 @@ import org.junit.jupiter.api.Test;
  * Listeners hear about that Session after anything reported before it, so its {@code
  * onSessionActive} shows, without waiting for a timeout, that nothing else was reported.
  */
+@Execution(ExecutionMode.CONCURRENT)
 class SessionAttemptStepTest {
 
   // A Server can refuse a client application it does not trust at CreateSession, with
@@ -387,6 +390,22 @@ class SessionAttemptStepTest {
    */
   private static final class UntrustedClientFixture implements AutoCloseable {
 
+    private static final KeyPair UNTRUSTED_KEY_PAIR;
+    private static final X509Certificate UNTRUSTED_CERTIFICATE;
+
+    static {
+      try {
+        UNTRUSTED_KEY_PAIR = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+        UNTRUSTED_CERTIFICATE =
+            new SelfSignedCertificateBuilder(UNTRUSTED_KEY_PAIR)
+                .setCommonName("UntrustedClient")
+                .setApplicationUri("urn:eclipse:milo:test:untrusted-client")
+                .build();
+      } catch (Exception e) {
+        throw new ExceptionInInitializerError(e);
+      }
+    }
+
     final OpcUaServer server;
     final OpcUaClient client;
 
@@ -402,13 +421,6 @@ class SessionAttemptStepTest {
 
       var serverTrustList = new MemoryTrustListManager();
       serverTrustList.addTrustedCertificate(secured.getCertificate());
-
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-      X509Certificate certificate =
-          new SelfSignedCertificateBuilder(keyPair)
-              .setCommonName("UntrustedClient")
-              .setApplicationUri("urn:eclipse:milo:test:untrusted-client")
-              .build();
 
       client =
           OpcUaClient.create(
@@ -426,7 +438,8 @@ class SessionAttemptStepTest {
               config ->
                   config
                       .setApplicationUri("urn:eclipse:milo:test:untrusted-client")
-                      .setCertificateIdentity(keyPair, new X509Certificate[] {certificate})
+                      .setCertificateIdentity(
+                          UNTRUSTED_KEY_PAIR, new X509Certificate[] {UNTRUSTED_CERTIFICATE})
                       .setCertificateValidator(
                           new DefaultClientCertificateValidator(
                               serverTrustList, new MemoryCertificateQuarantine()))
