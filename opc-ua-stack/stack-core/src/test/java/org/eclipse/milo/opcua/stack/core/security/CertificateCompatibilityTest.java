@@ -407,11 +407,11 @@ class CertificateCompatibilityTest {
 
   private static X509Certificate buildDsaCertificate() throws Exception {
     KeyPairGenerator generator = KeyPairGenerator.getInstance("DSA");
-    generator.initialize(1024);
+    generator.initialize(2048);
     KeyPair keyPair = generator.generateKeyPair();
 
     return new SelfSignedCertificateBuilder(keyPair)
-        .setSignatureAlgorithm("SHA1withDSA")
+        .setSignatureAlgorithm("SHA256withDSA")
         .setApplicationUri("urn:eclipse:milo:test")
         .addDnsName("localhost")
         .build();

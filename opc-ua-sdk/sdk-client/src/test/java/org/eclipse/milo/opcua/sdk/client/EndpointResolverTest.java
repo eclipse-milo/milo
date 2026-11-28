@@ -39,7 +39,7 @@ class EndpointResolverTest {
               "opc.tcp://localhost:" + listener.getLocalPort() + "/discovery",
               endpoints -> Optional.empty(),
               b -> b.setConnectTimeout(uint(2000)).setAcknowledgeTimeout(uint(5000)),
-              Duration.ofMillis(150));
+              cancel ? Duration.ofSeconds(10) : Duration.ofMillis(150));
       CompletableFuture<EndpointConfiguration> operation = resolver.resolve();
       try (Socket accepted = listener.accept()) {
         accepted.setSoTimeout(3000);

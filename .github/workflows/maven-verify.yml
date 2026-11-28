@@ -35,4 +35,6 @@ jobs:
           cache: maven
 
       - name: Build and Verify with Maven
+        # Use bash on all runners so PowerShell on Windows does not split dotted -D properties.
+        shell: bash
         run: mvn -B -ntp -T 1C -Dmaven.source.skip=true ${{ matrix.maven_args }} verify
