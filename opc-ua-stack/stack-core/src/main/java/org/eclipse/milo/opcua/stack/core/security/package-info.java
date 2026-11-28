@@ -138,7 +138,9 @@
  * do not share a write lock, so applications must coordinate writes that overlap. When file
  * watching is enabled, the store observes both the configured path and its resolved target.
  * Replacing the configured symbolic link updates the target registration while retaining
- * observation of the link itself.
+ * observation of the link itself. Loading and reloading fail on a damaged file or wrong KeyStore
+ * password, while individual unreadable key entries are logged and skipped so healthy entries
+ * remain usable and presence checks still prevent provisioning from overwriting them.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.FileBasedTrustListManager} accepts imported
  * certificate and CRL files independently of their names. Removal finds those files by their
