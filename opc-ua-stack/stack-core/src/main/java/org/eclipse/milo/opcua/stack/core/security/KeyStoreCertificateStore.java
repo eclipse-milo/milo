@@ -101,6 +101,12 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
 
   private final Map<String, Entry> entries = new HashMap<>();
 
+  // Guarded by keyStoreLock. Captures the failing alias during loadEntries() so preload warnings
+  // name the exact alias resolved by get() without invoking getAlias() twice or leaking a private
+  // exception subtype to callers of get().
+  private boolean preloadingEntries = false;
+  private @Nullable FailedEntryLoad lastFailedEntryLoad;
+
   private KeyStore keyStore;
   private Thread watchThread;
   private WatchService watchService;
@@ -242,7 +248,12 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
           Key key = keyStore.getKey(alias, settings.getAliasPassword.apply(alias));
           return loadEntry(alias, key);
         } catch (Exception e) {
-          throw new KeyStoreException("Failed to load KeyStore entry for alias '" + alias + "'", e);
+          var keyStoreException =
+              new KeyStoreException("Failed to load KeyStore entry for alias '" + alias + "'", e);
+          if (preloadingEntries) {
+            lastFailedEntryLoad = new FailedEntryLoad(alias, keyStoreException);
+          }
+          throw keyStoreException;
         }
       } else {
         return null;
@@ -361,23 +372,42 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
       throw new IllegalStateException("not initialized");
     }
 
-    for (NodeId certificateTypeId : getPreloadedCertificateTypeIds()) {
-      String alias = null;
-      try {
-        alias = getAlias(certificateTypeId);
-        get(certificateTypeId);
-      } catch (Exception e) {
-        if (alias != null) {
-          logger.warn(
-              "Failed to load KeyStore entry for alias '{}' (certificateTypeId={})",
-              alias,
-              certificateTypeId,
-              e);
-        } else {
-          logger.warn(
-              "Failed to load KeyStore entry for certificateTypeId={}", certificateTypeId, e);
+    keyStoreLock.lock();
+    boolean previousPreloading = preloadingEntries;
+    preloadingEntries = true;
+    try {
+      for (NodeId certificateTypeId : getPreloadedCertificateTypeIds()) {
+        lastFailedEntryLoad = null;
+        try {
+          get(certificateTypeId);
+        } catch (Exception e) {
+          FailedEntryLoad failed = lastFailedEntryLoad;
+          lastFailedEntryLoad = null;
+
+          // Omit exception messages and stack traces here: a password callback may include
+          // secret material in its error message, and callers that need full diagnostics get the
+          // original cause from get().
+          if (failed != null && (failed.exception() == e || failed.exception() == e.getCause())) {
+            Throwable cause =
+                failed.exception().getCause() != null ? failed.exception().getCause() : e;
+            logger.warn(
+                "Failed to load KeyStore entry for alias '{}' (certificateTypeId={}, cause={})",
+                failed.alias(),
+                certificateTypeId,
+                cause.getClass().getName());
+          } else {
+            logger.warn(
+                "Failed to load KeyStore entry for certificateTypeId={} (cause={})",
+                certificateTypeId,
+                e.getClass().getName());
+          }
+        } finally {
+          lastFailedEntryLoad = null;
         }
       }
+    } finally {
+      preloadingEntries = previousPreloading;
+      keyStoreLock.unlock();
     }
   }
 
@@ -735,6 +765,8 @@ public class KeyStoreCertificateStore implements CertificateStore, Closeable {
           && events.stream().anyMatch(event -> isKeyStoreEvent(event, path.getParent(), path));
     }
   }
+
+  private record FailedEntryLoad(String alias, KeyStoreException exception) {}
 
   /**
    * Determine whether {@code event} refers to the KeyStore file.

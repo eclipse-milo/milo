@@ -34,6 +34,7 @@ import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -386,11 +387,14 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
     private static final NodeId ECC_P384 = NodeIds.EccNistP384ApplicationCertificateType;
     private static final char[] PASSWORD = "password".toCharArray();
     private static final char[] OTHER_PASSWORD = "other-password".toCharArray();
+    private static final String CALLBACK_ERROR_MARKER = "CALLBACK_SECRET_MARKER_DO_NOT_LOG";
 
     // Regression for #2301: one unreadable standard entry (wrong entry password, a throwing
     // per-alias password function, or a null alias password) must not abort initialize() and
-    // disable healthy identities. The bad alias must be logged, named in the error from get(),
-    // reported present by contains()/hasCertificate(), and left untouched by provisioning.
+    // disable healthy identities. The automatic preload WARN must name the alias and type without
+    // logging exception messages/stacks from password callbacks, while direct get() preserves the
+    // original cause and names the alias, contains()/hasCertificate() still report present, and
+    // provisioning leaves the unreadable entry untouched.
     @ParameterizedTest(name = "{0}")
     @MethodSource("unreadableEccEntryCases")
     void initializeSkipsUnreadableEntryAndKeepsHealthyEntries(
@@ -423,9 +427,12 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
 
       try {
         String logs = captureStderr(store::initialize);
-        assertTrue(
-            logs.contains("server-ecc-nistp256"),
-            "initialize() warning should name the unreadable alias, got: " + logs);
+        assertWarnLineContains(logs, "server-ecc-nistp256", ECC_P256);
+        assertFalse(
+            logs.contains(CALLBACK_ERROR_MARKER),
+            "preload warning must not log password callback exception messages, got:\n" + logs);
+        assertFalse(
+            logs.contains("\tat "), "preload warning must not log stack traces, got:\n" + logs);
 
         // Both an RSA-only group and a multi-type group keep serving the healthy RSA identity.
         DefaultCertificateGroup rsaOnlyGroup = newGroup(store, List.of(RSA));
@@ -437,13 +444,19 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
         assertTrue(multiTypeGroup.getKeyPair(RSA).isPresent());
         assertTrue(multiTypeGroup.getKeyPair(ECC_P256).isEmpty());
 
-        // Direct get() for the unreadable type must still fail and name the alias.
+        // Direct get() for the unreadable type must still fail, name the alias, and preserve the
+        // original cause.
         KeyStoreException getError =
             assertThrows(KeyStoreException.class, () -> store.get(ECC_P256));
         assertTrue(
             getError.getMessage().contains("server-ecc-nistp256"),
             "get() error should name the unreadable alias: " + getError.getMessage());
         assertInstanceOf(expectedCause, getError.getCause());
+        if (expectedCause == IllegalStateException.class) {
+          assertTrue(
+              getError.getCause().getMessage().contains(CALLBACK_ERROR_MARKER),
+              "direct get() caller should still receive the original callback cause message");
+        }
 
         // The unreadable entry still counts as present so provisioning never overwrites it.
         assertTrue(store.contains(ECC_P256));
@@ -468,7 +481,7 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
               (Function<String, char[]>)
                   alias -> {
                     if ("server-ecc-nistp256".equals(alias)) {
-                      throw new IllegalStateException("no secret configured for " + alias);
+                      throw new IllegalStateException(CALLBACK_ERROR_MARKER);
                     }
                     return PASSWORD.clone();
                   },
@@ -482,8 +495,8 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
     }
 
     // Regression for #2301: preload must continue past an unreadable first entry so later entries
-    // in preload order still load, and provisioning a genuinely missing type must preserve the
-    // unreadable entry's key material during the whole-file rewrite.
+    // in preload order are eagerly cached during initialize(), and provisioning a genuinely missing
+    // type must preserve the unreadable entry's key material during the whole-file rewrite.
     @Test
     void initializeContinuesPastUnreadableFirstEntryAndProvisioningPreservesIt() throws Exception {
       var factory = new EccCapableTestCertificateFactory();
@@ -503,11 +516,27 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
         keyStore.store(out, PASSWORD);
       }
 
-      try (var store =
-          KeyStoreCertificateStore.createAndInitialize(
-              new KeyStoreCertificateStore.Settings(
-                  keyStorePath, PASSWORD::clone, alias -> PASSWORD.clone()))) {
+      var allowEccP256Password = new AtomicBoolean(true);
+      Function<String, char[]> aliasPasswords =
+          alias -> {
+            if ("server-ecc-nistp256".equals(alias) && !allowEccP256Password.get()) {
+              throw new AssertionError(
+                  "server-ecc-nistp256 password requested after initialize() preload");
+            }
+            return PASSWORD.clone();
+          };
 
+      try (var store =
+          new KeyStoreCertificateStore(
+              new KeyStoreCertificateStore.Settings(
+                  keyStorePath, PASSWORD::clone, aliasPasswords))) {
+
+        String logs = captureStderr(store::initialize);
+        // Disable the later healthy entry's password before the first lookup so succeeding proves
+        // initialize() cached it rather than stopping early and falling back to lazy loading.
+        allowEccP256Password.set(false);
+
+        assertWarnLineContains(logs, "server-rsa-sha256", RSA);
         assertNotNull(store.get(ECC_P256));
 
         DefaultCertificateGroup group = newGroup(store, List.of(RSA, ECC_P256, ECC_P384));
@@ -516,8 +545,9 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
         assertTrue(group.hasCertificate(ECC_P256));
         assertFalse(group.hasCertificate(ECC_P384));
 
-        // Provisioning creates only the absent P-384 type and leaves the unreadable RSA entry
-        // untouched on disk.
+        // Provisioning creates only the absent P-384 type (whose write clears the cache) and
+        // leaves the unreadable RSA entry untouched on disk.
+        allowEccP256Password.set(true);
         assertEquals(List.of(ECC_P384), factory.createMissingCertificates(group));
         assertEquals(List.of(ECC_P256, ECC_P384), groupTypes(group));
 
@@ -530,8 +560,8 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
     }
 
     // Regression for #2301: reloading a KeyStore that contains an unreadable entry must log a
-    // per-entry warning naming the alias, keep loading healthy entries after it, avoid logging a
-    // whole-store reload failure, and match what a fresh initialize() observes after a restart.
+    // per-entry WARN naming the alias and type, keep eagerly caching healthy entries after it,
+    // avoid logging a whole-store reload failure, and match a fresh initialize() after a restart.
     @Test
     void reloadLogsUnreadableEntryByAliasAndMatchesFreshInitialize() throws Exception {
       var factory = new TestCertificateFactory();
@@ -547,9 +577,17 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
         initial.store(out, PASSWORD);
       }
 
+      var allowEccP384Password = new AtomicBoolean(true);
       var settings =
           new KeyStoreCertificateStore.Settings(
-              keyStorePath, PASSWORD::clone, alias -> PASSWORD.clone());
+              keyStorePath,
+              PASSWORD::clone,
+              alias -> {
+                if ("server-ecc-nistp384".equals(alias) && !allowEccP384Password.get()) {
+                  throw new AssertionError("server-ecc-nistp384 password requested after preload");
+                }
+                return PASSWORD.clone();
+              });
 
       try (var store = KeyStoreCertificateStore.createAndInitialize(settings)) {
         CertificateStore.Entry badEcc = newEccP256Entry();
@@ -565,25 +603,99 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
         }
 
         String logs = captureStderr(() -> store.reload(keyStorePath));
-        assertTrue(
-            logs.contains("server-ecc-nistp256"),
-            "reload() warning should name the unreadable alias, got: " + logs);
+        // Disable P-384's password before the first lookup so succeeding proves reload() continued
+        // preloading past the unreadable P-256 entry.
+        allowEccP384Password.set(false);
+
+        assertWarnLineContains(logs, "server-ecc-nistp256", ECC_P256);
         assertFalse(
             logs.contains("Error reloading KeyStore"),
-            "reload() must not report a whole-store reload error when the KeyStore loaded, got: "
+            "reload() must not report a whole-store reload error when the KeyStore loaded, got:\n"
                 + logs);
 
+        assertNotNull(store.get(ECC_P384));
         DefaultCertificateGroup reloadedGroup = newGroup(store, List.of(RSA, ECC_P256, ECC_P384));
         assertEquals(List.of(RSA, ECC_P384), groupTypes(reloadedGroup));
         assertTrue(reloadedGroup.hasCertificate(ECC_P256));
 
-        // Restarting a fresh store over the same file must see the exact same identities.
-        try (var restarted = KeyStoreCertificateStore.createAndInitialize(settings)) {
+        // Restarting a fresh store over the same file must eagerly cache the exact same entries.
+        allowEccP384Password.set(true);
+        try (var restarted = new KeyStoreCertificateStore(settings)) {
+          String restartLogs = captureStderr(restarted::initialize);
+          allowEccP384Password.set(false);
+
+          assertWarnLineContains(restartLogs, "server-ecc-nistp256", ECC_P256);
+          assertNotNull(restarted.get(ECC_P384));
           DefaultCertificateGroup restartedGroup =
               newGroup(restarted, List.of(RSA, ECC_P256, ECC_P384));
           assertEquals(List.of(RSA, ECC_P384), groupTypes(restartedGroup));
           assertTrue(restartedGroup.hasCertificate(ECC_P256));
         }
+      }
+    }
+
+    // Preload must resolve each alias once (inside get()), preserve dispatch to an overridden
+    // get(), and omit throwable messages on the fallback warning branch too.
+    @Test
+    void preloadResolvesEachAliasOnceAndFallbackWarningOmitsExceptionMessage() throws Exception {
+      var factory = new TestCertificateFactory();
+      KeyPair rsaKeyPair = factory.createRsaSha256KeyPair();
+      KeyStore keyStore = KeyStore.getInstance("pkcs12");
+      keyStore.load(null, PASSWORD);
+      keyStore.setKeyEntry(
+          "server-rsa-sha256",
+          rsaKeyPair.getPrivate(),
+          OTHER_PASSWORD,
+          factory.createRsaSha256CertificateChain(rsaKeyPair));
+      try (var out = Files.newOutputStream(keyStorePath)) {
+        keyStore.store(out, PASSWORD);
+      }
+
+      var rsaAliasLookups = new AtomicInteger(0);
+      var overriddenGetDispatched = new AtomicBoolean(false);
+
+      try (var store =
+          new KeyStoreCertificateStore(
+              new KeyStoreCertificateStore.Settings(
+                  keyStorePath, PASSWORD::clone, alias -> PASSWORD.clone())) {
+
+            @Override
+            protected @Nullable String getAlias(NodeId certificateTypeId) {
+              if (RSA.equals(certificateTypeId)) {
+                return rsaAliasLookups.getAndIncrement() == 0
+                    ? "server-rsa-sha256"
+                    : "unexpected-second-alias";
+              }
+              return super.getAlias(certificateTypeId);
+            }
+
+            @Override
+            public Entry get(NodeId certificateTypeId) throws Exception {
+              if (ECC_P256.equals(certificateTypeId)) {
+                overriddenGetDispatched.set(true);
+                throw new IllegalStateException(CALLBACK_ERROR_MARKER);
+              }
+              return super.get(certificateTypeId);
+            }
+          }) {
+
+        String logs = captureStderr(store::initialize);
+
+        assertEquals(1, rsaAliasLookups.get(), "preload must resolve each alias only once");
+        assertTrue(
+            overriddenGetDispatched.get(),
+            "preload must preserve dispatch to an overridden get(NodeId)");
+        assertWarnLineContains(logs, "server-rsa-sha256", RSA);
+        assertFalse(
+            logs.contains("unexpected-second-alias"),
+            "warning must name the alias that actually failed, got:\n" + logs);
+        assertWarnLineContains(logs, IllegalStateException.class.getName(), ECC_P256);
+        assertFalse(
+            logs.contains(CALLBACK_ERROR_MARKER),
+            "fallback preload warning must not log exception messages, got:\n" + logs);
+        assertFalse(
+            logs.contains("\tat "),
+            "fallback preload warning must not log stack traces, got:\n" + logs);
       }
     }
 
@@ -660,6 +772,27 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
       return group.getCertificateEntries().stream()
           .map(CertificateGroup.Entry::certificateTypeId)
           .toList();
+    }
+
+    private static void assertWarnLineContains(
+        String logs, String aliasOrToken, NodeId certificateTypeId) {
+
+      boolean matched =
+          logs.lines()
+              .anyMatch(
+                  line ->
+                      line.contains("WARN")
+                          && line.contains(aliasOrToken)
+                          && line.contains(certificateTypeId.toString()));
+
+      assertTrue(
+          matched,
+          "expected a WARN line naming '"
+              + aliasOrToken
+              + "' and certificateTypeId="
+              + certificateTypeId
+              + ", got:\n"
+              + logs);
     }
 
     private static String captureStderr(ThrowingRunnable action) throws Exception {
