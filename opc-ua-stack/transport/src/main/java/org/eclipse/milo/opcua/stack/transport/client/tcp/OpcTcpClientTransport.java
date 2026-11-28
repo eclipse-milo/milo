@@ -87,6 +87,7 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
 
   private final OpcTcpClientTransportConfig config;
   private volatile ClientSecureChannel secureChannel;
+  private volatile @Nullable Channel activeChannel;
 
   // The ChannelFsm shelves Disconnect while an attempt is in progress, so disconnect() aborts the
   // in-flight socket and handshake itself rather than waiting for a peer or a handshake timeout.
@@ -136,8 +137,10 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
             notifyConnectFailure(connectFailure.failure);
           }
           if (from != State.Connected && to == State.Connected) {
+            activeChannel = getCurrentChannel();
             notifyTransitionListeners(true);
           } else if (from == State.Connected && to != State.Connected) {
+            activeChannel = null;
             notifyTransitionListeners(false);
           }
         });
@@ -159,6 +162,7 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
   @Override
   public CompletableFuture<Unit> disconnect() {
     connectionRequested = false;
+    activeChannel = null;
     Channel connecting = connectingChannel.getAndSet(null);
     if (connecting != null) connecting.close();
     CompletableFuture<ClientSecureChannel> handshake = pendingHandshake.getAndSet(null);
@@ -183,6 +187,12 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
   @Override
   protected CompletableFuture<Channel> getChannel() {
     return channelFsm.getChannel();
+  }
+
+  @Override
+  protected @Nullable Channel getChannelOrNull() {
+    Channel ch = activeChannel;
+    return (ch != null && ch.isActive()) ? ch : null;
   }
 
   public ChannelFsm getChannelFsm() {

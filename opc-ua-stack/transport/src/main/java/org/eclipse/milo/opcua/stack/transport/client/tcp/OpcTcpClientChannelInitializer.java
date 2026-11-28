@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.stack.transport.client.tcp;
 import io.netty.channel.Channel;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
+import org.eclipse.milo.opcua.stack.transport.CoalescingFlushHandler;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.InboundUascResponseHandler.DelegatingUascResponseHandler;
@@ -117,5 +118,6 @@ public final class OpcTcpClientChannelInitializer {
     channel.pipeline().addLast(acknowledgeHandler);
     config.getChannelPipelineCustomizer().accept(channel.pipeline());
     acknowledgeHandler.sendHelloIfChannelActive();
+    channel.pipeline().addFirst(new CoalescingFlushHandler());
   }
 }

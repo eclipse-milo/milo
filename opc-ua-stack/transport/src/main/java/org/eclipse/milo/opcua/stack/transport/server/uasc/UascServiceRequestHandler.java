@@ -40,12 +40,26 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
     CompletableFuture<UaResponseMessageType> future =
         applicationContext.handleServiceRequest(serviceRequest, serviceRequest.getRequestMessage());
 
+    if (future.isDone() && !future.isCompletedExceptionally()) {
+      UaResponseMessageType response = future.join();
+      if (response != null) {
+        var serviceResponse = new UascServiceResponse(response, serviceRequest.getRequestId());
+
+        serviceRequest
+            .getChannel()
+            .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
+        return;
+      }
+    }
+
     future.whenComplete(
         ((response, ex) -> {
           if (response != null) {
             var serviceResponse = new UascServiceResponse(response, serviceRequest.getRequestId());
 
-            serviceRequest.getChannel().pipeline().writeAndFlush(serviceResponse);
+            serviceRequest
+                .getChannel()
+                .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
           } else {
             StatusCode serviceResult =
                 UaException.extractStatusCode(ex)
@@ -63,7 +77,9 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
             var serviceResponse =
                 new UascServiceResponse(new ServiceFault(header), serviceRequest.getRequestId());
 
-            serviceRequest.getChannel().writeAndFlush(serviceResponse);
+            serviceRequest
+                .getChannel()
+                .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
           }
         }));
   }
