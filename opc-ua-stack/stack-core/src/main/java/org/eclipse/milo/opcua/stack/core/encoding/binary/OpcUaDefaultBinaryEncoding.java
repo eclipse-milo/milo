@@ -10,8 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.core.encoding.binary;
 
-import static io.netty.buffer.Unpooled.buffer;
-
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
@@ -26,6 +24,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
+import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
 
 public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
 
@@ -63,7 +62,7 @@ public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
           "no codec registered for encodingId=" + encodingId.toParseableString());
     }
 
-    ByteBuf buffer = buffer();
+    ByteBuf buffer = BufferUtil.pooledBuffer();
 
     try {
       OpcUaBinaryEncoder encoder = new OpcUaBinaryEncoder(context);

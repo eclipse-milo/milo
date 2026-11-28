@@ -17,7 +17,11 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import io.netty.buffer.ByteBuf;
 import io.netty.util.ByteProcessor;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.lang.reflect.Array;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -65,7 +69,59 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   /** The most elements an array is allocated room for before any of them have been decoded. */
   private static final int MAX_INITIAL_ARRAY_CAPACITY = 1024;
 
+  /** Bytes read per block by fixed-width array decoders. */
+  private static final int ARRAY_BLOCK_SIZE = 8192;
+
+  /** Arrays up to this byte size read directly from the buffer without allocating a block array. */
+  private static final int SMALL_ARRAY_DIRECT_BYTES = 64;
+
+  /** Minimum byte size before using a single-pass read-only NIO ByteBuffer view. */
+  private static final int DIRECT_NIO_ARRAY_BYTES = 256;
+
+  private static final VarHandle SHORT_LE =
+      MethodHandles.byteArrayViewVarHandle(short[].class, ByteOrder.LITTLE_ENDIAN);
+  private static final VarHandle INT_LE =
+      MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
+  private static final VarHandle LONG_LE =
+      MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+  private static final VarHandle FLOAT_LE =
+      MethodHandles.byteArrayViewVarHandle(float[].class, ByteOrder.LITTLE_ENDIAN);
+  private static final VarHandle DOUBLE_LE =
+      MethodHandles.byteArrayViewVarHandle(double[].class, ByteOrder.LITTLE_ENDIAN);
+
+  private static final Double DOUBLE_ZERO = 0.0d;
+  private static final ExtensionObject NULL_EXTENSION_OBJECT =
+      ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
+
+  private static final Boolean[] EMPTY_BOOLEANS = new Boolean[0];
+  private static final Byte[] EMPTY_SBYTES = new Byte[0];
+  private static final UByte[] EMPTY_BYTES = new UByte[0];
+  private static final Short[] EMPTY_INT16S = new Short[0];
+  private static final UShort[] EMPTY_UINT16S = new UShort[0];
+  private static final Integer[] EMPTY_INT32S = new Integer[0];
+  private static final UInteger[] EMPTY_UINT32S = new UInteger[0];
+  private static final Long[] EMPTY_INT64S = new Long[0];
+  private static final ULong[] EMPTY_UINT64S = new ULong[0];
+  private static final Float[] EMPTY_FLOATS = new Float[0];
+  private static final Double[] EMPTY_DOUBLES = new Double[0];
+  private static final String[] EMPTY_STRINGS = new String[0];
+  private static final DateTime[] EMPTY_DATE_TIMES = new DateTime[0];
+  private static final UUID[] EMPTY_GUIDS = new UUID[0];
+  private static final ByteString[] EMPTY_BYTE_STRINGS = new ByteString[0];
+  private static final XmlElement[] EMPTY_XML_ELEMENTS = new XmlElement[0];
+  private static final NodeId[] EMPTY_NODE_IDS = new NodeId[0];
+  private static final ExpandedNodeId[] EMPTY_EXPANDED_NODE_IDS = new ExpandedNodeId[0];
+  private static final StatusCode[] EMPTY_STATUS_CODES = new StatusCode[0];
+  private static final QualifiedName[] EMPTY_QUALIFIED_NAMES = new QualifiedName[0];
+  private static final LocalizedText[] EMPTY_LOCALIZED_TEXTS = new LocalizedText[0];
+  private static final ExtensionObject[] EMPTY_EXTENSION_OBJECTS = new ExtensionObject[0];
+  private static final DataValue[] EMPTY_DATA_VALUES = new DataValue[0];
+  private static final Variant[] EMPTY_VARIANTS = new Variant[0];
+  private static final DiagnosticInfo[] EMPTY_DIAGNOSTIC_INFOS = new DiagnosticInfo[0];
+
   private ByteBuf buffer;
+
+  private byte @Nullable [] arrayBlockBytes;
 
   private int currentByte = 0;
   private int bitsRemaining = 0;
@@ -188,11 +244,13 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   }
 
   public Double decodeDouble() throws UaSerializationException {
-    return buffer.readDoubleLE();
+    double value = buffer.readDoubleLE();
+    return Double.doubleToRawLongBits(value) == 0L ? DOUBLE_ZERO : value;
   }
 
   public DateTime decodeDateTime() throws UaSerializationException {
-    return new DateTime(buffer.readLongLE());
+    long utcTime = buffer.readLongLE();
+    return utcTime == 0L ? DateTime.MIN_VALUE : new DateTime(utcTime);
   }
 
   public ByteString decodeByteString() throws UaSerializationException {
@@ -314,6 +372,15 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   }
 
   public ExtensionObject decodeExtensionObject() throws UaSerializationException {
+    int readerIndex = buffer.readerIndex();
+    if (buffer.readableBytes() >= 3
+        && buffer.getByte(readerIndex) == 0
+        && buffer.getByte(readerIndex + 1) == 0
+        && buffer.getByte(readerIndex + 2) == 0) {
+      buffer.readerIndex(readerIndex + 3);
+      return NULL_EXTENSION_OBJECT;
+    }
+
     NodeId encodingTypeId = decodeNodeId();
     int encoding = buffer.readByte();
 
@@ -355,7 +422,8 @@ public class OpcUaBinaryDecoder implements UaDecoder {
 
     if (format == 0x00) {
       /* Two-byte format */
-      return new NodeId(UShort.MIN, uint(buffer.readUnsignedByte()));
+      int id = buffer.readUnsignedByte();
+      return id == 0 ? NodeId.NULL_NUMERIC : new NodeId(UShort.MIN, uint(id));
     } else if (format == 0x01) {
       /* Four-byte format */
       return new NodeId(ushort(buffer.readUnsignedByte()), uint(buffer.readUnsignedShortLE()));
@@ -370,7 +438,9 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       return new NodeId(decodeUInt16(), decodeGuid());
     } else if (format == 0x05) {
       /* Opaque format */
-      return new NodeId(decodeUInt16(), decodeByteString());
+      UShort ns = decodeUInt16();
+      ByteString bs = decodeByteString();
+      return (ns.intValue() == 0 && bs.isNull()) ? NodeId.NULL_OPAQUE : new NodeId(ns, bs);
     } else {
       throw new UaSerializationException(
           StatusCodes.Bad_DecodingError, "invalid NodeId format: " + format);
@@ -386,11 +456,16 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       name = null;
     }
 
+    if (name == null && namespaceIndex.intValue() == 0) {
+      return QualifiedName.NULL_VALUE;
+    }
+
     return new QualifiedName(namespaceIndex, name);
   }
 
   public StatusCode decodeStatusCode() throws UaSerializationException {
-    return new StatusCode(buffer.readUnsignedIntLE());
+    long value = buffer.readUnsignedIntLE();
+    return value == 0L ? StatusCode.GOOD : new StatusCode(value);
   }
 
   public String decodeString() throws UaSerializationException {
@@ -409,7 +484,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       int encodingMask = buffer.readByte();
 
       if (encodingMask == 0) {
-        return new Variant(null);
+        return Variant.NULL_VALUE;
       } else {
         int typeId = encodingMask & 0x3F;
         boolean dimensionsEncoded = (encodingMask & 0x40) == 0x40;
@@ -423,17 +498,20 @@ public class OpcUaBinaryDecoder implements UaDecoder {
               // consume ArrayDimensions so the read position stays aligned
               decodeDimensions();
             }
-            return new Variant(null);
+            return Variant.NULL_VALUE;
           } else {
             checkArrayLength(length);
             checkRemainingBytes(length, MIN_BUILTIN_ELEMENT_SIZE);
 
             Object flatArray = decodeBuiltinTypeArray(typeId, length);
 
-            int[] dimensions = dimensionsEncoded ? decodeDimensions() : new int[] {length};
+            if (!dimensionsEncoded) {
+              return new Variant(flatArray);
+            }
 
-            Object value;
-            if (dimensionsEncoded && dimensions.length > 0) {
+            int[] dimensions = decodeDimensions();
+
+            if (dimensions.length > 0) {
               int dimensionsLength = calculateMatrixLength(dimensions);
               if (dimensionsLength != length) {
                 throw new UaSerializationException(
@@ -445,11 +523,10 @@ public class OpcUaBinaryDecoder implements UaDecoder {
               }
             }
 
-            if (dimensions.length > 1) {
-              value = new Matrix(flatArray, dimensions, OpcUaDataType.fromTypeId(typeId));
-            } else {
-              value = flatArray;
-            }
+            Object value =
+                dimensions.length > 1
+                    ? new Matrix(flatArray, dimensions, OpcUaDataType.fromTypeId(typeId))
+                    : flatArray;
 
             return new Variant(value);
           }
@@ -569,35 +646,531 @@ public class OpcUaBinaryDecoder implements UaDecoder {
    */
   private Object decodeBuiltinTypeArray(int typeId, int length) throws UaSerializationException {
     return switch (typeId) {
-      case 1 -> decodeElements(length, Boolean[]::new, this::decodeBoolean);
-      case 2 -> decodeElements(length, Byte[]::new, this::decodeSByte);
-      case 3 -> decodeElements(length, UByte[]::new, this::decodeByte);
-      case 4 -> decodeElements(length, Short[]::new, this::decodeInt16);
-      case 5 -> decodeElements(length, UShort[]::new, this::decodeUInt16);
-      case 6 -> decodeElements(length, Integer[]::new, this::decodeInt32);
-      case 7 -> decodeElements(length, UInteger[]::new, this::decodeUInt32);
-      case 8 -> decodeElements(length, Long[]::new, this::decodeInt64);
-      case 9 -> decodeElements(length, ULong[]::new, this::decodeUInt64);
-      case 10 -> decodeElements(length, Float[]::new, this::decodeFloat);
-      case 11 -> decodeElements(length, Double[]::new, this::decodeDouble);
-      case 12 -> decodeElements(length, String[]::new, this::decodeString);
-      case 13 -> decodeElements(length, DateTime[]::new, this::decodeDateTime);
-      case 14 -> decodeElements(length, UUID[]::new, this::decodeGuid);
-      case 15 -> decodeElements(length, ByteString[]::new, this::decodeByteString);
-      case 16 -> decodeElements(length, XmlElement[]::new, this::decodeXmlElement);
-      case 17 -> decodeElements(length, NodeId[]::new, this::decodeNodeId);
-      case 18 -> decodeElements(length, ExpandedNodeId[]::new, this::decodeExpandedNodeId);
-      case 19 -> decodeElements(length, StatusCode[]::new, this::decodeStatusCode);
-      case 20 -> decodeElements(length, QualifiedName[]::new, this::decodeQualifiedName);
-      case 21 -> decodeElements(length, LocalizedText[]::new, this::decodeLocalizedText);
-      case 22 -> decodeElements(length, ExtensionObject[]::new, this::decodeExtensionObject);
-      case 23 -> decodeElements(length, DataValue[]::new, this::decodeDataValue);
-      case 24 -> decodeElements(length, Variant[]::new, this::decodeVariant);
-      case 25 -> decodeElements(length, DiagnosticInfo[]::new, this::decodeDiagnosticInfo);
+      case 1 -> decodeBooleanArrayElements(length);
+      case 2 -> decodeSByteArrayElements(length);
+      case 3 -> decodeByteArrayElements(length);
+      case 4 -> decodeInt16ArrayElements(length);
+      case 5 -> decodeUInt16ArrayElements(length);
+      case 6 -> decodeInt32ArrayElements(length);
+      case 7 -> decodeUInt32ArrayElements(length);
+      case 8 -> decodeInt64ArrayElements(length);
+      case 9 -> decodeUInt64ArrayElements(length);
+      case 10 -> decodeFloatArrayElements(length);
+      case 11 -> decodeDoubleArrayElements(length);
+      case 12 ->
+          decodeVariableArrayElements(length, EMPTY_STRINGS, String[]::new, this::decodeString);
+      case 13 -> decodeDateTimeArrayElements(length);
+      case 14 -> decodeVariableArrayElements(length, EMPTY_GUIDS, UUID[]::new, this::decodeGuid);
+      case 15 ->
+          decodeVariableArrayElements(
+              length, EMPTY_BYTE_STRINGS, ByteString[]::new, this::decodeByteString);
+      case 16 ->
+          decodeVariableArrayElements(
+              length, EMPTY_XML_ELEMENTS, XmlElement[]::new, this::decodeXmlElement);
+      case 17 ->
+          decodeVariableArrayElements(length, EMPTY_NODE_IDS, NodeId[]::new, this::decodeNodeId);
+      case 18 ->
+          decodeVariableArrayElements(
+              length, EMPTY_EXPANDED_NODE_IDS, ExpandedNodeId[]::new, this::decodeExpandedNodeId);
+      case 19 -> decodeStatusCodeArrayElements(length);
+      case 20 ->
+          decodeVariableArrayElements(
+              length, EMPTY_QUALIFIED_NAMES, QualifiedName[]::new, this::decodeQualifiedName);
+      case 21 ->
+          decodeVariableArrayElements(
+              length, EMPTY_LOCALIZED_TEXTS, LocalizedText[]::new, this::decodeLocalizedText);
+      case 22 ->
+          decodeVariableArrayElements(
+              length, EMPTY_EXTENSION_OBJECTS, ExtensionObject[]::new, this::decodeExtensionObject);
+      case 23 -> decodeDataValueArrayElements(length);
+      case 24 -> decodeVariantArrayElements(length);
+      case 25 -> decodeDiagnosticInfoArrayElements(length);
       default ->
           throw new UaSerializationException(
               StatusCodes.Bad_DecodingError, "unknown builtin type: " + typeId);
     };
+  }
+
+  private byte[] arrayBlockBytes() {
+    byte[] bytes = arrayBlockBytes;
+    if (bytes == null) {
+      bytes = new byte[ARRAY_BLOCK_SIZE];
+      arrayBlockBytes = bytes;
+    }
+    return bytes;
+  }
+
+  private int readArrayLength() throws UaSerializationException {
+    int length = buffer.readIntLE();
+    if (length != -1) {
+      checkArrayLength(length);
+    }
+    return length;
+  }
+
+  private Boolean[] decodeBooleanArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Byte.BYTES);
+    if (length == 0) return EMPTY_BOOLEANS;
+    Boolean[] values = new Boolean[length];
+    if (length <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = buffer.readBoolean();
+      }
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(ARRAY_BLOCK_SIZE, length - offset);
+      buffer.readBytes(bytes, 0, count);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = bytes[i] != 0;
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private Byte[] decodeSByteArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Byte.BYTES);
+    if (length == 0) return EMPTY_SBYTES;
+    Byte[] values = new Byte[length];
+    if (length <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = buffer.readByte();
+      }
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(ARRAY_BLOCK_SIZE, length - offset);
+      buffer.readBytes(bytes, 0, count);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = bytes[i];
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private UByte[] decodeByteArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Byte.BYTES);
+    if (length == 0) return EMPTY_BYTES;
+    UByte[] values = new UByte[length];
+    if (length <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = ubyte(buffer.readUnsignedByte());
+      }
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(ARRAY_BLOCK_SIZE, length - offset);
+      buffer.readBytes(bytes, 0, count);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = ubyte(bytes[i] & 0xFF);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private Short[] decodeInt16ArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Short.BYTES);
+    if (length == 0) return EMPTY_INT16S;
+    Short[] values = new Short[length];
+    int byteLength = length << 1;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = buffer.readShortLE();
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        values[i] = nio.getShort(base + (i << 1));
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Short.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 1);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = (short) SHORT_LE.get(bytes, i << 1);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private UShort[] decodeUInt16ArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Short.BYTES);
+    if (length == 0) return EMPTY_UINT16S;
+    UShort[] values = new UShort[length];
+    int byteLength = length << 1;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = ushort(buffer.readUnsignedShortLE());
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        values[i] = ushort(nio.getShort(base + (i << 1)) & 0xFFFF);
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Short.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 1);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = ushort(((short) SHORT_LE.get(bytes, i << 1)) & 0xFFFF);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private Integer[] decodeInt32ArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Integer.BYTES);
+    if (length == 0) return EMPTY_INT32S;
+    Integer[] values = new Integer[length];
+    int byteLength = length << 2;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = buffer.readIntLE();
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        values[i] = nio.getInt(base + (i << 2));
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Integer.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 2);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = (int) INT_LE.get(bytes, i << 2);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private UInteger[] decodeUInt32ArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Integer.BYTES);
+    if (length == 0) return EMPTY_UINT32S;
+    UInteger[] values = new UInteger[length];
+    int byteLength = length << 2;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = uint(buffer.readUnsignedIntLE());
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        values[i] = uint(nio.getInt(base + (i << 2)) & 0xFFFFFFFFL);
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Integer.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 2);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = uint(((int) INT_LE.get(bytes, i << 2)) & 0xFFFFFFFFL);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private Long[] decodeInt64ArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Long.BYTES);
+    if (length == 0) return EMPTY_INT64S;
+    Long[] values = new Long[length];
+    int byteLength = length << 3;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = buffer.readLongLE();
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        values[i] = nio.getLong(base + (i << 3));
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Long.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 3);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = (long) LONG_LE.get(bytes, i << 3);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private ULong[] decodeUInt64ArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Long.BYTES);
+    if (length == 0) return EMPTY_UINT64S;
+    ULong[] values = new ULong[length];
+    int byteLength = length << 3;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = ulong(buffer.readLongLE());
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        values[i] = ulong(nio.getLong(base + (i << 3)));
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Long.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 3);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = ulong((long) LONG_LE.get(bytes, i << 3));
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private Float[] decodeFloatArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Float.BYTES);
+    if (length == 0) return EMPTY_FLOATS;
+    Float[] values = new Float[length];
+    int byteLength = length << 2;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = buffer.readFloatLE();
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        values[i] = nio.getFloat(base + (i << 2));
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Float.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 2);
+      for (int i = 0; i < count; i++) {
+        values[offset + i] = (float) FLOAT_LE.get(bytes, i << 2);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private Double[] decodeDoubleArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Double.BYTES);
+    if (length == 0) return EMPTY_DOUBLES;
+    Double[] values = new Double[length];
+    int byteLength = length << 3;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        double v = buffer.readDoubleLE();
+        values[i] = Double.doubleToRawLongBits(v) == 0L ? DOUBLE_ZERO : v;
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        double v = nio.getDouble(base + (i << 3));
+        values[i] = Double.doubleToRawLongBits(v) == 0L ? DOUBLE_ZERO : v;
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Double.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 3);
+      for (int i = 0; i < count; i++) {
+        double v = (double) DOUBLE_LE.get(bytes, i << 3);
+        values[offset + i] = Double.doubleToRawLongBits(v) == 0L ? DOUBLE_ZERO : v;
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private DateTime[] decodeDateTimeArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Long.BYTES);
+    if (length == 0) return EMPTY_DATE_TIMES;
+    DateTime[] values = new DateTime[length];
+    int byteLength = length << 3;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        long utc = buffer.readLongLE();
+        values[i] = utc == 0L ? DateTime.MIN_VALUE : new DateTime(utc);
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        long utc = nio.getLong(base + (i << 3));
+        values[i] = utc == 0L ? DateTime.MIN_VALUE : new DateTime(utc);
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Long.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 3);
+      for (int i = 0; i < count; i++) {
+        long utc = (long) LONG_LE.get(bytes, i << 3);
+        values[offset + i] = utc == 0L ? DateTime.MIN_VALUE : new DateTime(utc);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private StatusCode[] decodeStatusCodeArrayElements(int length) throws UaSerializationException {
+    checkRemainingBytes(length, Integer.BYTES);
+    if (length == 0) return EMPTY_STATUS_CODES;
+    if (length == 1) {
+      return new StatusCode[] {decodeStatusCode()};
+    }
+    StatusCode[] values = new StatusCode[length];
+    int byteLength = length << 2;
+    if (byteLength <= SMALL_ARRAY_DIRECT_BYTES) {
+      for (int i = 0; i < length; i++) {
+        values[i] = decodeStatusCode();
+      }
+      return values;
+    }
+    if (byteLength >= DIRECT_NIO_ARRAY_BYTES && buffer.nioBufferCount() == 1) {
+      int readerIndex = buffer.readerIndex();
+      ByteBuffer nio = buffer.nioBuffer(readerIndex, byteLength).order(ByteOrder.LITTLE_ENDIAN);
+      int base = nio.position();
+      for (int i = 0; i < length; i++) {
+        int raw = nio.getInt(base + (i << 2));
+        values[i] = raw == 0 ? StatusCode.GOOD : new StatusCode(raw & 0xFFFFFFFFL);
+      }
+      buffer.readerIndex(readerIndex + byteLength);
+      return values;
+    }
+    byte[] bytes = arrayBlockBytes();
+    int perBlock = ARRAY_BLOCK_SIZE / Integer.BYTES;
+    for (int offset = 0; offset < length; ) {
+      int count = Math.min(perBlock, length - offset);
+      buffer.readBytes(bytes, 0, count << 2);
+      for (int i = 0; i < count; i++) {
+        int raw = (int) INT_LE.get(bytes, i << 2);
+        values[offset + i] = raw == 0 ? StatusCode.GOOD : new StatusCode(raw & 0xFFFFFFFFL);
+      }
+      offset += count;
+    }
+    return values;
+  }
+
+  private DataValue[] decodeDataValueArrayElements(int length) throws UaSerializationException {
+    if (length == 0) return EMPTY_DATA_VALUES;
+    if (length == 1) return new DataValue[] {decodeDataValue()};
+    DataValue[] values = new DataValue[Math.min(length, MAX_INITIAL_ARRAY_CAPACITY)];
+    for (int i = 0; i < length; i++) {
+      if (i == values.length) {
+        values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
+      }
+      values[i] = decodeDataValue();
+    }
+    return values;
+  }
+
+  private Variant[] decodeVariantArrayElements(int length) throws UaSerializationException {
+    if (length == 0) return EMPTY_VARIANTS;
+    if (length == 1) return new Variant[] {decodeVariant()};
+    Variant[] values = new Variant[Math.min(length, MAX_INITIAL_ARRAY_CAPACITY)];
+    for (int i = 0; i < length; i++) {
+      if (i == values.length) {
+        values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
+      }
+      values[i] = decodeVariant();
+    }
+    return values;
+  }
+
+  private DiagnosticInfo[] decodeDiagnosticInfoArrayElements(int length)
+      throws UaSerializationException {
+    if (length == 0) return EMPTY_DIAGNOSTIC_INFOS;
+    if (length == 1) return new DiagnosticInfo[] {decodeDiagnosticInfo()};
+    DiagnosticInfo[] values = new DiagnosticInfo[Math.min(length, MAX_INITIAL_ARRAY_CAPACITY)];
+    for (int i = 0; i < length; i++) {
+      if (i == values.length) {
+        values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
+      }
+      values[i] = decodeDiagnosticInfo();
+    }
+    return values;
+  }
+
+  private static <T> T[] decodeVariableArrayElements(
+      int length, T[] empty, IntFunction<T[]> newArray, Supplier<T> decodeElement) {
+    if (length == 0) {
+      return empty;
+    }
+    return decodeElements(length, newArray, decodeElement);
   }
 
   @Override
@@ -781,133 +1354,172 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   }
 
   @Override
-  public Boolean[] decodeBooleanArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(Boolean[]::new, () -> decodeBoolean(field));
+  public Boolean @Nullable [] decodeBooleanArray(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeBooleanArrayElements(length);
   }
 
   @Override
-  public Byte[] decodeSByteArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(Byte[]::new, () -> decodeSByte(field));
+  public Byte @Nullable [] decodeSByteArray(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeSByteArrayElements(length);
   }
 
   @Override
-  public Short[] decodeInt16Array(String field) throws UaSerializationException {
-    return decodeBuiltinArray(Short[]::new, () -> decodeInt16(field));
+  public Short @Nullable [] decodeInt16Array(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeInt16ArrayElements(length);
   }
 
   @Override
-  public Integer[] decodeInt32Array(String field) throws UaSerializationException {
-    return decodeBuiltinArray(Integer[]::new, () -> decodeInt32(field));
+  public Integer @Nullable [] decodeInt32Array(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeInt32ArrayElements(length);
   }
 
   @Override
-  public Long[] decodeInt64Array(String field) throws UaSerializationException {
-    return decodeBuiltinArray(Long[]::new, () -> decodeInt64(field));
+  public Long @Nullable [] decodeInt64Array(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeInt64ArrayElements(length);
   }
 
   @Override
-  public UByte[] decodeByteArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(UByte[]::new, () -> decodeByte(field));
+  public UByte @Nullable [] decodeByteArray(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeByteArrayElements(length);
   }
 
   @Override
-  public UShort[] decodeUInt16Array(String field) throws UaSerializationException {
-    return decodeBuiltinArray(UShort[]::new, () -> decodeUInt16(field));
+  public UShort @Nullable [] decodeUInt16Array(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeUInt16ArrayElements(length);
   }
 
   @Override
-  public UInteger[] decodeUInt32Array(String field) throws UaSerializationException {
-    return decodeBuiltinArray(UInteger[]::new, () -> decodeUInt32(field));
+  public UInteger @Nullable [] decodeUInt32Array(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeUInt32ArrayElements(length);
   }
 
   @Override
-  public ULong[] decodeUInt64Array(String field) throws UaSerializationException {
-    return decodeBuiltinArray(ULong[]::new, () -> decodeUInt64(field));
+  public ULong @Nullable [] decodeUInt64Array(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeUInt64ArrayElements(length);
   }
 
   @Override
-  public Float[] decodeFloatArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(Float[]::new, () -> decodeFloat(field));
+  public Float @Nullable [] decodeFloatArray(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeFloatArrayElements(length);
   }
 
   @Override
-  public Double[] decodeDoubleArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(Double[]::new, () -> decodeDouble(field));
+  public Double @Nullable [] decodeDoubleArray(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeDoubleArrayElements(length);
   }
 
   @Override
-  public String[] decodeStringArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(String[]::new, () -> decodeString(field));
+  public String @Nullable [] decodeStringArray(String field) throws UaSerializationException {
+    return decodeBuiltinArray(EMPTY_STRINGS, String[]::new, this::decodeString);
   }
 
   @Override
-  public DateTime[] decodeDateTimeArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(DateTime[]::new, () -> decodeDateTime(field));
+  public DateTime @Nullable [] decodeDateTimeArray(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeDateTimeArrayElements(length);
   }
 
   @Override
-  public UUID[] decodeGuidArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(UUID[]::new, () -> decodeGuid(field));
+  public UUID @Nullable [] decodeGuidArray(String field) throws UaSerializationException {
+    return decodeBuiltinArray(EMPTY_GUIDS, UUID[]::new, this::decodeGuid);
   }
 
   @Override
-  public ByteString[] decodeByteStringArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(ByteString[]::new, () -> decodeByteString(field));
-  }
-
-  @Override
-  public XmlElement[] decodeXmlElementArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(XmlElement[]::new, () -> decodeXmlElement(field));
-  }
-
-  @Override
-  public NodeId[] decodeNodeIdArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(NodeId[]::new, () -> decodeNodeId(field));
-  }
-
-  @Override
-  public ExpandedNodeId[] decodeExpandedNodeIdArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(ExpandedNodeId[]::new, () -> decodeExpandedNodeId(field));
-  }
-
-  @Override
-  public StatusCode[] decodeStatusCodeArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(StatusCode[]::new, () -> decodeStatusCode(field));
-  }
-
-  @Override
-  public QualifiedName[] decodeQualifiedNameArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(QualifiedName[]::new, () -> decodeQualifiedName(field));
-  }
-
-  @Override
-  public LocalizedText[] decodeLocalizedTextArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(LocalizedText[]::new, () -> decodeLocalizedText(field));
-  }
-
-  @Override
-  public ExtensionObject[] decodeExtensionObjectArray(String field)
+  public ByteString @Nullable [] decodeByteStringArray(String field)
       throws UaSerializationException {
-    return decodeBuiltinArray(ExtensionObject[]::new, () -> decodeExtensionObject(field));
+    return decodeBuiltinArray(EMPTY_BYTE_STRINGS, ByteString[]::new, this::decodeByteString);
   }
 
   @Override
-  public DataValue[] decodeDataValueArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(DataValue[]::new, () -> decodeDataValue(field));
+  public XmlElement @Nullable [] decodeXmlElementArray(String field)
+      throws UaSerializationException {
+    return decodeBuiltinArray(EMPTY_XML_ELEMENTS, XmlElement[]::new, this::decodeXmlElement);
   }
 
   @Override
-  public Variant[] decodeVariantArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(Variant[]::new, () -> decodeVariant(field));
+  public NodeId @Nullable [] decodeNodeIdArray(String field) throws UaSerializationException {
+    return decodeBuiltinArray(EMPTY_NODE_IDS, NodeId[]::new, this::decodeNodeId);
   }
 
   @Override
-  public DiagnosticInfo[] decodeDiagnosticInfoArray(String field) throws UaSerializationException {
-    return decodeBuiltinArray(DiagnosticInfo[]::new, () -> decodeDiagnosticInfo(field));
+  public ExpandedNodeId @Nullable [] decodeExpandedNodeIdArray(String field)
+      throws UaSerializationException {
+    return decodeBuiltinArray(
+        EMPTY_EXPANDED_NODE_IDS, ExpandedNodeId[]::new, this::decodeExpandedNodeId);
   }
 
   @Override
-  public Integer[] decodeEnumArray(String field) throws UaSerializationException {
+  public StatusCode @Nullable [] decodeStatusCodeArray(String field)
+      throws UaSerializationException {
+    int length = readArrayLength();
+    return length == -1 ? null : decodeStatusCodeArrayElements(length);
+  }
+
+  @Override
+  public QualifiedName @Nullable [] decodeQualifiedNameArray(String field)
+      throws UaSerializationException {
+    return decodeBuiltinArray(
+        EMPTY_QUALIFIED_NAMES, QualifiedName[]::new, this::decodeQualifiedName);
+  }
+
+  @Override
+  public LocalizedText @Nullable [] decodeLocalizedTextArray(String field)
+      throws UaSerializationException {
+    return decodeBuiltinArray(
+        EMPTY_LOCALIZED_TEXTS, LocalizedText[]::new, this::decodeLocalizedText);
+  }
+
+  @Override
+  public ExtensionObject @Nullable [] decodeExtensionObjectArray(String field)
+      throws UaSerializationException {
+    return decodeBuiltinArray(
+        EMPTY_EXTENSION_OBJECTS, ExtensionObject[]::new, this::decodeExtensionObject);
+  }
+
+  @Override
+  public DataValue @Nullable [] decodeDataValueArray(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    if (length == -1) {
+      return null;
+    }
+    checkRemainingBytes(length, MIN_BUILTIN_ELEMENT_SIZE);
+    return decodeDataValueArrayElements(length);
+  }
+
+  @Override
+  public Variant @Nullable [] decodeVariantArray(String field) throws UaSerializationException {
+    int length = readArrayLength();
+    if (length == -1) {
+      return null;
+    }
+    checkRemainingBytes(length, MIN_BUILTIN_ELEMENT_SIZE);
+    return decodeVariantArrayElements(length);
+  }
+
+  @Override
+  public DiagnosticInfo @Nullable [] decodeDiagnosticInfoArray(String field)
+      throws UaSerializationException {
+    int length = readArrayLength();
+    if (length == -1) {
+      return null;
+    }
+    checkRemainingBytes(length, MIN_BUILTIN_ELEMENT_SIZE);
+    return decodeDiagnosticInfoArrayElements(length);
+  }
+
+  @Override
+  public Integer @Nullable [] decodeEnumArray(String field) throws UaSerializationException {
     return decodeInt32Array(field);
   }
 
@@ -930,10 +1542,17 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       }
 
       // No remaining-bytes check: a structure with no fields encodes as zero bytes.
-      return decodeElements(
-          length,
-          n -> (UaStructuredType[]) Array.newInstance(codec.getType(), n),
-          () -> codec.decode(context, this));
+      int capacity = Math.min(length, MAX_INITIAL_ARRAY_CAPACITY);
+      UaStructuredType[] values = (UaStructuredType[]) Array.newInstance(codec.getType(), capacity);
+
+      for (int i = 0; i < length; i++) {
+        if (i == values.length) {
+          values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
+        }
+        values[i] = codec.decode(context, this);
+      }
+
+      return values;
     }
   }
 
@@ -997,12 +1616,15 @@ public class OpcUaBinaryDecoder implements UaDecoder {
    * @return the decoded array, or {@code null} if the encoded length is -1.
    */
   private <T> T @Nullable [] decodeBuiltinArray(
-      IntFunction<T[]> newArray, Supplier<T> decodeElement) throws UaSerializationException {
+      T[] empty, IntFunction<T[]> newArray, Supplier<T> decodeElement)
+      throws UaSerializationException {
 
     int length = buffer.readIntLE();
 
     if (length == -1) {
       return null;
+    } else if (length == 0) {
+      return empty;
     } else {
       checkArrayLength(length);
       checkRemainingBytes(length, MIN_BUILTIN_ELEMENT_SIZE);
