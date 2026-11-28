@@ -18,9 +18,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import java.security.AlgorithmParameters;
+import java.security.Key;
 import java.security.KeyPair;
+import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
+import java.security.spec.AlgorithmParameterSpec;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.crypto.Cipher;
+import javax.crypto.CipherSpi;
+import javax.crypto.ShortBufferException;
+import javax.crypto.spec.SecretKeySpec;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
@@ -224,6 +233,169 @@ class SymmetricChunkCodecTest {
 
     // The very next valid chunk from the real encoder must still decrypt and verify cleanly.
     assertSingleRoundTrip(encoder, decoder, pair, 11L, patternBytes(128, 3));
+  }
+
+  @Test
+  void cipherFailureAfterUpdateEvictsCachedCipherForBothEncodeAndDecode() throws Exception {
+    // Payloads > 4 KB force SymmetricCryptoScratch.cipherDoFinalBlocked to invoke cipher.update()
+    // before cipher.doFinal(), exercising the GeneralSecurityException cache-invalidation path.
+    byte[] body = patternBytes(6_000, 17);
+
+    // 1. Encode recovery: inject a failing Cipher after warming up token 1.
+    ChannelPair encodePair =
+        createChannelPair(SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt, 1L);
+    var encoder = new ChunkEncoder(PARAMETERS);
+    var warmupDecoder = new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT);
+    assertSingleRoundTrip(encoder, warmupDecoder, encodePair, 1L, body);
+
+    var encodeUpdateCalls = new AtomicInteger();
+    encoder.setSymmetricCipherForTest(newFailAfterUpdateCipher(encodeUpdateCalls), 1L);
+
+    ByteBuf failedEncodeBuf = Unpooled.buffer(8192);
+    try {
+      failedEncodeBuf.writerIndex(ChunkEncoder.SYMMETRIC_HEADER_SIZE);
+      failedEncodeBuf.writeBytes(body);
+      assertThrows(
+          MessageEncodeException.class,
+          () ->
+              encoder.finishSymmetricSingleChunk(
+                  encodePair.client, 2L, failedEncodeBuf, MessageType.SecureMessage));
+      assertTrue(encodeUpdateCalls.get() > 0, "cipher.update() must run before doFinal() throws");
+    } finally {
+      failedEncodeBuf.release();
+    }
+
+    int updateCallsAfterEncodeFailure = encodeUpdateCalls.get();
+    // Next encode on the same encoder must re-initialize a fresh cipher and decode cleanly.
+    byte[] recoveryBody = patternBytes(6_000, 29);
+    var freshDecoder = new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT);
+    assertSingleRoundTrip(encoder, freshDecoder, encodePair, 3L, recoveryBody);
+    assertEquals(
+        updateCallsAfterEncodeFailure,
+        encodeUpdateCalls.get(),
+        "evicted cipher must not be reused after GeneralSecurityException");
+
+    // 2. Decode recovery: warm up decoder on token 1, inject failing Cipher, then verify recovery.
+    ChannelPair decodePair =
+        createChannelPair(SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt, 1L);
+    var decodeEncoder = new ChunkEncoder(PARAMETERS);
+    var decoder = new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT);
+    assertSingleRoundTrip(decodeEncoder, decoder, decodePair, 10L, body);
+
+    ByteBuf nextValidChunk = Unpooled.buffer(8192);
+    try {
+      nextValidChunk.writerIndex(ChunkEncoder.SYMMETRIC_HEADER_SIZE);
+      nextValidChunk.writeBytes(recoveryBody);
+      decodeEncoder.finishSymmetricSingleChunk(
+          decodePair.client, 11L, nextValidChunk, MessageType.SecureMessage);
+
+      var decodeUpdateCalls = new AtomicInteger();
+      decoder.setSymmetricCipherForTest(newFailAfterUpdateCipher(decodeUpdateCalls), 1L);
+
+      ByteBuf failingCopy = nextValidChunk.copy();
+      try {
+        assertThrows(
+            MessageDecodeException.class,
+            () -> decoder.decodeSymmetricSingleChunkInPlace(decodePair.server, failingCopy));
+        assertTrue(decodeUpdateCalls.get() > 0, "cipher.update() must run before doFinal() throws");
+      } finally {
+        failingCopy.release();
+      }
+
+      int updateCallsAfterDecodeFailure = decodeUpdateCalls.get();
+      // The next valid decode on the same decoder must obtain a fresh cipher and succeed.
+      ByteBuf recoveryCopy = nextValidChunk.copy();
+      try {
+        long decodedReqId =
+            decoder.decodeSymmetricSingleChunkInPlace(decodePair.server, recoveryCopy);
+        assertEquals(11L, decodedReqId);
+        byte[] actual = new byte[recoveryCopy.readableBytes()];
+        recoveryCopy.readBytes(actual);
+        assertArrayEquals(recoveryBody, actual);
+      } finally {
+        recoveryCopy.release();
+      }
+      assertEquals(
+          updateCallsAfterDecodeFailure,
+          decodeUpdateCalls.get(),
+          "evicted cipher must not be reused after GeneralSecurityException");
+    } finally {
+      nextValidChunk.release();
+    }
+  }
+
+  private static Cipher newFailAfterUpdateCipher(AtomicInteger updateCalls) throws Exception {
+    CipherSpi spi =
+        new CipherSpi() {
+          @Override
+          protected void engineSetMode(String mode) {}
+
+          @Override
+          protected void engineSetPadding(String padding) {}
+
+          @Override
+          protected int engineGetBlockSize() {
+            return 16;
+          }
+
+          @Override
+          protected int engineGetOutputSize(int inputLen) {
+            return inputLen;
+          }
+
+          @Override
+          protected byte[] engineGetIV() {
+            return new byte[16];
+          }
+
+          @Override
+          protected AlgorithmParameters engineGetParameters() {
+            return null;
+          }
+
+          @Override
+          protected void engineInit(int opmode, Key key, SecureRandom random) {}
+
+          @Override
+          protected void engineInit(
+              int opmode, Key key, AlgorithmParameterSpec params, SecureRandom random) {}
+
+          @Override
+          protected void engineInit(
+              int opmode, Key key, AlgorithmParameters params, SecureRandom random) {}
+
+          @Override
+          protected byte[] engineUpdate(byte[] input, int inputOffset, int inputLen) {
+            updateCalls.incrementAndGet();
+            return new byte[inputLen];
+          }
+
+          @Override
+          protected int engineUpdate(
+              byte[] input, int inputOffset, int inputLen, byte[] output, int outputOffset) {
+            updateCalls.incrementAndGet();
+            System.arraycopy(input, inputOffset, output, outputOffset, inputLen);
+            return inputLen;
+          }
+
+          @Override
+          protected byte[] engineDoFinal(byte[] input, int inputOffset, int inputLen) {
+            throw new AssertionError("unexpected single-array doFinal");
+          }
+
+          @Override
+          protected int engineDoFinal(
+              byte[] input, int inputOffset, int inputLen, byte[] output, int outputOffset)
+              throws ShortBufferException {
+            throw new ShortBufferException("simulated cipher failure after update");
+          }
+        };
+
+    Cipher failing =
+        new Cipher(
+            spi, Cipher.getInstance("AES/CBC/NoPadding").getProvider(), "AES/CBC/NoPadding") {};
+    failing.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(new byte[16], "AES"));
+    return failing;
   }
 
   @Test

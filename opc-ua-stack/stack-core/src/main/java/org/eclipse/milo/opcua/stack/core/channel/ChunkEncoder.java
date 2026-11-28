@@ -78,6 +78,11 @@ public final class ChunkEncoder {
   private final AsymmetricEncoder asymmetricEncoder = new AsymmetricEncoder();
   private final SymmetricEncoder symmetricEncoder = new SymmetricEncoder();
 
+  void setSymmetricCipherForTest(Cipher cipher, long tokenId) {
+    symmetricEncoder.cipher = cipher;
+    symmetricEncoder.cipherId = tokenId;
+  }
+
   // The SequenceNumber shall monotonically increase for all Messages and shall not wrap around
   // until it is greater than 4_294_966_271 (UInt32.MaxValue – 1024). The first number after the
   // wrap around shall be less than 1024.

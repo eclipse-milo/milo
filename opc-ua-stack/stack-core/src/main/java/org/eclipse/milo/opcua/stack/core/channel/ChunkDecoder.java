@@ -66,6 +66,11 @@ public final class ChunkDecoder {
   private final AsymmetricDecoder asymmetricDecoder = new AsymmetricDecoder();
   private final SymmetricDecoder symmetricDecoder = new SymmetricDecoder();
 
+  void setSymmetricCipherForTest(Cipher cipher, long tokenId) {
+    symmetricDecoder.cipher = cipher;
+    symmetricDecoder.cipherId = tokenId;
+  }
+
   private volatile long lastSequenceNumber = -1L;
 
   private final ChannelParameters parameters;
