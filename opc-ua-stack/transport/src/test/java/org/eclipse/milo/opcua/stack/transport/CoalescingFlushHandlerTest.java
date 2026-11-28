@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.stack.transport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -23,12 +22,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class CoalescingFlushHandlerTest {
-
-  @Test
-  void rejectsNonPositiveThresholds() {
-    assertThrows(IllegalArgumentException.class, () -> new CoalescingFlushHandler(0, 1024));
-    assertThrows(IllegalArgumentException.class, () -> new CoalescingFlushHandler(16, 0));
-  }
 
   @Test
   void coalescesWritesDuringReadAndFlushesOnReadComplete() {

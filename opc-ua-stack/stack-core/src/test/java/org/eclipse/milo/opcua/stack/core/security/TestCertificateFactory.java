@@ -13,12 +13,38 @@ package org.eclipse.milo.opcua.stack.core.security;
 import java.security.KeyPair;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.X509Certificate;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 
 public class TestCertificateFactory extends AbstractCertificateFactory {
+
+  private static final AtomicLong CERTIFICATE_COUNTER = new AtomicLong();
+
+  private static final class RsaKeyPool {
+    private static final KeyPair[] KEYS = createKeys();
+    private static final AtomicInteger NEXT = new AtomicInteger();
+
+    private static KeyPair[] createKeys() {
+      try {
+        return new KeyPair[] {
+          SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
+          SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
+          SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
+          SelfSignedCertificateGenerator.generateRsaKeyPair(2048)
+        };
+      } catch (NoSuchAlgorithmException e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    static KeyPair next() {
+      return KEYS[Math.floorMod(NEXT.getAndIncrement(), KEYS.length)];
+    }
+  }
 
   @Override
   public KeyPair createKeyPair(NodeId nodeId) {
@@ -36,11 +62,7 @@ public class TestCertificateFactory extends AbstractCertificateFactory {
 
   @Override
   public KeyPair createRsaSha256KeyPair() {
-    try {
-      return SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    } catch (NoSuchAlgorithmException e) {
-      throw new RuntimeException(e);
-    }
+    return RsaKeyPool.next();
   }
 
   @Override
@@ -49,7 +71,8 @@ public class TestCertificateFactory extends AbstractCertificateFactory {
 
     SelfSignedCertificateBuilder builder =
         new SelfSignedCertificateBuilder(keyPair)
-            .setCommonName("Eclipse Milo OPC UA Test Server")
+            .setCommonName(
+                "Eclipse Milo OPC UA Test Server " + CERTIFICATE_COUNTER.incrementAndGet())
             .setOrganization("digitalpetri")
             .setOrganizationalUnit("dev")
             .setLocalityName("Folsom")

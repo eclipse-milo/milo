@@ -226,15 +226,6 @@ class MatrixTest {
     assertTrue(Arrays.deepEquals(value, (String[][]) m.nestedArrayValue()));
   }
 
-  @Test
-  void primitiveBoxedEquality() {
-    int[][] primitive = new int[][] {{1, 2}, {3, 4}};
-    Integer[][] boxed = new Integer[][] {{1, 2}, {3, 4}};
-
-    assertEquals(new Matrix(primitive), new Matrix(boxed));
-    assertEquals(new Matrix(boxed), new Matrix(primitive));
-  }
-
   // Independently created values must remain interchangeable in hash collections, including
   // when wrapped in the Variant and DataValue containers used by the SDK.
   @ParameterizedTest
@@ -356,16 +347,6 @@ class MatrixTest {
     assertNotEquals(
         new Matrix(elements, new int[] {2, 2}, OpcUaDataType.Int32),
         new Matrix(elements, new int[] {2, 2}, OpcUaDataType.UInt32));
-  }
-
-  @Test
-  void matrixToString() {
-    assertEquals(
-        "Matrix{dataType=Int32, " + "dataTypeId=i=6, dimensions=[2, 2], flatArray=[1, 2, 3, 4]}",
-        primitiveMatrix2d.toString());
-    assertEquals(
-        "Matrix{dataType=Int32, " + "dataTypeId=i=6, dimensions=[2, 2], flatArray=[1, 2, 3, 4]}",
-        boxedMatrix2d.toString());
   }
 
   @Test

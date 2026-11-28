@@ -53,7 +53,7 @@ class TaskQueueTest {
     try {
       assertThrows(
           TimeoutException.class,
-          () -> completion.toCompletableFuture().get(100, TimeUnit.MILLISECONDS));
+          () -> completion.toCompletableFuture().get(40, TimeUnit.MILLISECONDS));
     } finally {
       heldTask.trigger();
     }
@@ -204,6 +204,7 @@ class TaskQueueTest {
     var triggeredTask = new TriggeredTestTask();
 
     taskExecutor.execute(triggeredTask);
+    triggeredTask.awaitEntered();
     taskExecutor.execute(new TestTask());
 
     // 1 task not executed, stuck behind still-executing but un-triggered task
@@ -235,7 +236,7 @@ class TaskQueueTest {
     try {
       assertThrows(
           TimeoutException.class,
-          () -> shutdown.get(100, TimeUnit.MILLISECONDS),
+          () -> shutdown.get(40, TimeUnit.MILLISECONDS),
           "shutdown must wait while a task is held");
     } finally {
       triggeredTask.trigger();

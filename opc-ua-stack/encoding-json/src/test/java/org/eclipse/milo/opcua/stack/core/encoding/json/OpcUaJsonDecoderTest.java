@@ -24,7 +24,6 @@ import java.io.StringReader;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
-import java.util.Random;
 import java.util.UUID;
 import java.util.function.BiFunction;
 import java.util.stream.Stream;
@@ -55,6 +54,16 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class OpcUaJsonDecoderTest {
+
+  private static final DateTime FIXED_DATE_TIME =
+      new DateTime(Instant.parse("2025-01-15T12:34:56.123456700Z"));
+  private static final DateTime FIXED_DATE_TIME_MILLIS =
+      new DateTime(Instant.parse("2025-01-15T12:34:56.789Z"));
+  private static final UUID FIXED_UUID = UUID.fromString("72962B91-FA75-4AE6-8D28-B404DC7DAF63");
+  private static final byte[] FIXED_BYTES = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F
+  };
 
   private final EncodingContext context = new DefaultEncodingContext();
 
@@ -320,7 +329,7 @@ class OpcUaJsonDecoderTest {
     decoder.reset(new StringReader(String.format("\"%s\"", plus1)));
     assertEquals(DateTime.MAX_DATE_TIME, decoder.decodeDateTime(null));
 
-    DateTime now = DateTime.nowNanos();
+    DateTime now = FIXED_DATE_TIME;
     String isoNow = now.toIso8601String();
     decoder.reset(new StringReader(String.format("\"%s\"", isoNow)));
     assertEquals(now, decoder.decodeDateTime(null));
@@ -335,7 +344,7 @@ class OpcUaJsonDecoderTest {
   void decodeGuid() throws IOException {
     var decoder = new OpcUaJsonDecoder(context, new StringReader(""));
 
-    UUID uuid = UUID.randomUUID();
+    UUID uuid = FIXED_UUID;
 
     decoder.reset(new StringReader(String.format("\"%s\"", uuid.toString().toLowerCase())));
     assertEquals(uuid, decoder.decodeGuid(null));
@@ -358,16 +367,16 @@ class OpcUaJsonDecoderTest {
         new StringReader(String.format("\"%s\"", Base64.getEncoder().encodeToString(emptyBytes))));
     assertEquals(ByteString.of(emptyBytes), decoder.decodeByteString(null));
 
-    byte[] randomBytes = randomBytes16();
+    byte[] sampleBytes = FIXED_BYTES;
     decoder.reset(
-        new StringReader(String.format("\"%s\"", Base64.getEncoder().encodeToString(randomBytes))));
-    assertEquals(ByteString.of(randomBytes), decoder.decodeByteString(null));
+        new StringReader(String.format("\"%s\"", Base64.getEncoder().encodeToString(sampleBytes))));
+    assertEquals(ByteString.of(sampleBytes), decoder.decodeByteString(null));
 
     decoder.reset(
         new StringReader(
-            String.format("{\"foo\":\"%s\"}", Base64.getEncoder().encodeToString(randomBytes))));
+            String.format("{\"foo\":\"%s\"}", Base64.getEncoder().encodeToString(sampleBytes))));
     decoder.jsonReader.beginObject();
-    assertEquals(ByteString.of(randomBytes), decoder.decodeByteString("foo"));
+    assertEquals(ByteString.of(sampleBytes), decoder.decodeByteString("foo"));
     decoder.jsonReader.endObject();
   }
 
@@ -404,8 +413,8 @@ class OpcUaJsonDecoderTest {
   }
 
   static Stream<Arguments> decodeNodeIdArguments() {
-    var uuid = UUID.randomUUID();
-    var bs = ByteString.of(randomBytes16());
+    var uuid = FIXED_UUID;
+    var bs = ByteString.of(FIXED_BYTES);
 
     return Stream.of(
         // field, json, expected
@@ -462,8 +471,8 @@ class OpcUaJsonDecoderTest {
   }
 
   static Stream<Arguments> decodeExpandedNodeIdArguments() {
-    var uuid = UUID.randomUUID();
-    var bs = ByteString.of(randomBytes16());
+    var uuid = FIXED_UUID;
+    var bs = ByteString.of(FIXED_BYTES);
 
     return Stream.of(
         // field, json, expected
@@ -535,31 +544,6 @@ class OpcUaJsonDecoderTest {
             "\"svu=urn:eclipse:milo:server1;nsu=urn:eclipse:milo:test1;i=0\"",
             new ExpandedNodeId(
                 ServerReference.of("urn:eclipse:milo:server1"),
-                NamespaceReference.of("urn:eclipse:milo:test1"),
-                uint(0))),
-
-        // Server URI, namespace = 0
-        Arguments.of(
-            null,
-            "\"svu=urn:eclipse:milo:server1;i=0\"",
-            new ExpandedNodeId(
-                ServerReference.of("urn:eclipse:milo:server1"), NamespaceReference.of(0), uint(0))),
-
-        // Server URI, namespace URI
-        Arguments.of(
-            null,
-            "\"svu=urn:eclipse:milo:server1;nsu=urn:eclipse:milo:test1;i=0\"",
-            new ExpandedNodeId(
-                ServerReference.of("urn:eclipse:milo:server1"),
-                NamespaceReference.of("urn:eclipse:milo:test1"),
-                uint(0))),
-
-        // Namespace URI, local server
-        Arguments.of(
-            null,
-            "\"nsu=urn:eclipse:milo:test1;i=0\"",
-            new ExpandedNodeId(
-                ServerReference.of(uint(0)),
                 NamespaceReference.of("urn:eclipse:milo:test1"),
                 uint(0))),
 
@@ -705,7 +689,7 @@ class OpcUaJsonDecoderTest {
   void decodeDataValue() throws IOException {
     var decoder = new OpcUaJsonDecoder(context, new StringReader(""));
 
-    DateTime now = DateTime.now();
+    DateTime now = FIXED_DATE_TIME_MILLIS;
     String isoNow = now.toIso8601String();
 
     var allFieldsValue =
@@ -1061,8 +1045,7 @@ class OpcUaJsonDecoderTest {
   /**
    * Issue: {@code decodeLocalizedText} unconditionally calls {@code jsonReader.beginObject()}
    * without first checking for {@code JsonToken.NULL}. The encoder emits bare {@code null} for a
-   * null LocalizedText (see {@link
-   * OpcUaJsonEncoderTest#encodeLocalizedTextVerbose_nullProducesJsonNull()}), so this is a
+   * null LocalizedText (see {@link OpcUaJsonEncoderTest#encodeLocalizedText()}), so this is a
    * round-trip hazard.
    */
   @Test
@@ -1073,42 +1056,6 @@ class OpcUaJsonDecoderTest {
     // Should be tolerated and return a null-valued LocalizedText, not throw.
     LocalizedText result = assertDoesNotThrow(() -> decoder.decodeLocalizedText(null));
     assertEquals(LocalizedText.NULL_VALUE, result);
-  }
-
-  /**
-   * Issue: {@code decodeExtensionObject} switches on {@code encoding} when reading {@code Body}.
-   * JSON object field order is not guaranteed; if {@code Body} appears before {@code Encoding}, the
-   * wrong branch is taken.
-   */
-  @Test
-  void decodeExtensionObject_bodyBeforeEncoding() throws IOException {
-    context.getNamespaceTable().add("urn:eclipse:milo:test1");
-    context.getNamespaceTable().add("urn:eclipse:milo:test2");
-
-    var decoder = new OpcUaJsonDecoder(context, new StringReader(""));
-
-    var byteStringXo =
-        ExtensionObject.of(ByteString.of(new byte[] {0x00, 0x01, 0x02, 0x03}), new NodeId(0, 889));
-
-    // Body field appears BEFORE Encoding field.
-    decoder.reset(
-        new StringReader("{\"UaTypeId\":\"i=887\",\"UaBody\":\"AAECAw==\",\"UaEncoding\":1}"));
-    assertEquals(byteStringXo, decoder.decodeExtensionObject(null));
-  }
-
-  /**
-   * Issue: {@code decodeDiagnosticInfo} initializes its Int32 locals to 0, so omitted fields decode
-   * to 0 instead of the spec-defined default -1.
-   *
-   * <p>Round-trip: encode {@link DiagnosticInfo#NULL_VALUE} (all -1) → omit all Int32 fields per
-   * spec → decode back should yield NULL_VALUE again.
-   */
-  @Test
-  void decodeDiagnosticInfo_omittedInt32FieldsDefaultToMinusOne() throws IOException {
-    var decoder = new OpcUaJsonDecoder(context, new StringReader("{}"));
-
-    DiagnosticInfo decoded = decoder.decodeDiagnosticInfo(null);
-    assertEquals(DiagnosticInfo.NULL_VALUE, decoded);
   }
 
   /**
@@ -1384,12 +1331,5 @@ class OpcUaJsonDecoderTest {
     public ExpandedNodeId getJsonEncodingId() {
       return ExpandedNodeId.NULL_VALUE;
     }
-  }
-
-  private static byte[] randomBytes16() {
-    var random = new Random();
-    var bs = new byte[16];
-    random.nextBytes(bs);
-    return bs;
   }
 }

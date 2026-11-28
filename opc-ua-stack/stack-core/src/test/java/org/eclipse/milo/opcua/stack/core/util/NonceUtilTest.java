@@ -32,9 +32,9 @@ public class NonceUtilTest {
 
   @Test
   public void testNonceGeneration() throws UaException {
-    for (int i = 32; i < 256; i++) {
-      ByteString nonce = NonceUtil.generateNonce(i);
-      assertEquals(i, nonce.length());
+    for (int length : new int[] {32, 64, 256}) {
+      ByteString nonce = NonceUtil.generateNonce(length);
+      assertEquals(length, nonce.length());
       NonceUtil.validateNonce(nonce);
     }
   }

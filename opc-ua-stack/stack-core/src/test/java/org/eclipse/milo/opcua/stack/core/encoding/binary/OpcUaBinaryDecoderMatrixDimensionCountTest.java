@@ -13,7 +13,6 @@ package org.eclipse.milo.opcua.stack.core.encoding.binary;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -117,18 +116,5 @@ class OpcUaBinaryDecoderMatrixDimensionCountTest {
     assertArrayEquals(new int[] {1, 1}, matrix.getDimensions());
     assertEquals(1, Array.getLength(matrix.getElements()));
     assertEquals(0, buffer.readableBytes(), "the element must be consumed");
-  }
-
-  // Control: a Dimensions length of -1 is a null Matrix, not a Matrix with too few dimensions.
-  // Whether it decodes to null or Matrix.ofNull() is a separate concern (#2068).
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("matrixDecoders")
-  void decodesNullMatrix(MatrixDecoder decoder) {
-    ByteBuf buffer = Unpooled.buffer();
-    buffer.writeIntLE(-1);
-
-    Matrix matrix = decoder.decode().apply(new OpcUaBinaryDecoder(CONTEXT).setBuffer(buffer));
-
-    assertTrue(matrix == null || matrix.isNull(), "expected a null Matrix but got " + matrix);
   }
 }

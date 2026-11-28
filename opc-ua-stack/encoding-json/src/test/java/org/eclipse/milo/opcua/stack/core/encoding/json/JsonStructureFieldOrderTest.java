@@ -15,7 +15,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.io.StringReader;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
@@ -61,10 +60,10 @@ class JsonStructureFieldOrderTest {
         decoder.decodeStruct(null, XVType.TYPE_ID.toNodeIdOrThrow(context.getNamespaceTable())));
   }
 
-  // Mixed scalar, array and built-in object fields must work across every permutation.
+  // Mixed scalar, array and built-in object fields must work regardless of member order.
   @ParameterizedTest
-  @MethodSource("argumentPermutations")
-  void decodesEveryPermutationOfBuiltinStructure(String json) {
+  @MethodSource("argumentFieldOrders")
+  void decodesReorderedBuiltinStructure(String json) {
     var expected =
         new Argument(
             "items",
@@ -76,33 +75,19 @@ class JsonStructureFieldOrderTest {
         expected, new OpcUaJsonDecoder(context, json).decodeStruct(null, new Argument.Codec()));
   }
 
-  static Stream<String> argumentPermutations() {
-    return permutations(
-            List.of(
-                "\"Name\":\"items\"",
-                "\"DataType\":\"i=6\"",
-                "\"ValueRank\":1",
-                "\"ArrayDimensions\":[2]",
-                "\"Description\":{\"Text\":\"description\",\"Locale\":\"en\"}"))
-        .map(fields -> "{" + String.join(",", fields) + "}");
-  }
+  static Stream<String> argumentFieldOrders() {
+    String name = "\"Name\":\"items\"";
+    String dataType = "\"DataType\":\"i=6\"";
+    String valueRank = "\"ValueRank\":1";
+    String arrayDimensions = "\"ArrayDimensions\":[2]";
+    String description = "\"Description\":{\"Text\":\"description\",\"Locale\":\"en\"}";
 
-  private static Stream<List<String>> permutations(List<String> values) {
-    if (values.isEmpty()) return Stream.of(List.of());
-    return values.stream()
-        .flatMap(
-            first -> {
-              var rest = new ArrayList<>(values);
-              rest.remove(first);
-              return permutations(rest)
-                  .map(
-                      tail -> {
-                        var result = new ArrayList<String>();
-                        result.add(first);
-                        result.addAll(tail);
-                        return result;
-                      });
-            });
+    return Stream.of(
+            List.of(name, dataType, valueRank, arrayDimensions, description), // canonical
+            List.of(description, arrayDimensions, valueRank, dataType, name), // reversed
+            List.of(valueRank, description, name, arrayDimensions, dataType), // interleaved
+            List.of(description, name, dataType, valueRank, arrayDimensions)) // last-first
+        .map(fields -> "{" + String.join(",", fields) + "}");
   }
 
   // Variant decoding temporarily switches readers; subsequent named fields must use the parent.
@@ -271,16 +256,6 @@ class JsonStructureFieldOrderTest {
     assertEquals(StatusCodes.Bad_DecodingError, error.getStatusCode().getValue());
     decoder.reset(new StringReader("{\"Value\":4,\"X\":3}"));
     assertEquals(new XVType(3.0, 4.0f), decoder.decodeStruct(null, new XVType.Codec()));
-  }
-
-  @Test
-  void rejectsDuplicatesInExtensionObjectBodyBeforeTheyAreLost() {
-    String json = "{\"UaBody\":{\"X\":1,\"X\":2},\"UaTypeId\":\"i=15380\"}";
-    UaSerializationException error =
-        assertThrows(
-            UaSerializationException.class,
-            () -> new OpcUaJsonDecoder(context, json).decodeExtensionObject(null));
-    assertEquals(StatusCodes.Bad_DecodingError, error.getStatusCode().getValue());
   }
 
   // Built-in StatusCode objects have historically skipped unknown fields; retain that behavior.

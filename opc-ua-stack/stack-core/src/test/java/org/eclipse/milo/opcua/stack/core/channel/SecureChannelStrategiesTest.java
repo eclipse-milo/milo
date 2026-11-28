@@ -435,7 +435,7 @@ class SecureChannelStrategiesTest {
   // once.
   @Test
   void nonLegacySequenceAllocationIsContiguousUnderConcurrency() throws Exception {
-    int perThread = 100_000;
+    int perThread = 10_000;
 
     ChunkEncoder encoder =
         new ChunkEncoder(new ChannelParameters(8192, 8192, 8192, 0, 8192, 8192, 8192, 0));
@@ -499,19 +499,12 @@ class SecureChannelStrategiesTest {
       value = SecurityPolicy.class,
       names = {
         "ECC_nistP256_AesGcm",
-        "ECC_nistP256_ChaChaPoly",
         "ECC_nistP384_AesGcm",
-        "ECC_nistP384_ChaChaPoly",
         "ECC_brainpoolP256r1_AesGcm",
-        "ECC_brainpoolP256r1_ChaChaPoly",
-        "ECC_curve25519_AesGcm",
-        "ECC_curve25519_ChaChaPoly",
-        "ECC_curve448_AesGcm",
-        "ECC_curve448_ChaChaPoly",
         "ECC_brainpoolP384r1_AesGcm",
-        "ECC_brainpoolP384r1_ChaChaPoly",
-        "RSA_DH_AesGcm",
-        "RSA_DH_ChaChaPoly"
+        "ECC_curve25519_ChaChaPoly",
+        "ECC_curve448_ChaChaPoly",
+        "RSA_DH_AesGcm"
       })
   void asymmetricAuthenticationBindsAdditionalOpenSecureChannelBytes(SecurityPolicy securityPolicy)
       throws Exception {

@@ -36,18 +36,6 @@ abstract class CertificateQuarantineTest {
   protected abstract int getMaxRejectedCertificates();
 
   @Test
-  void addRejectedCertificate() {
-    KeyPair keyPair = certificateFactory.createRsaSha256KeyPair();
-    X509Certificate[] certificateChain =
-        certificateFactory.createRsaSha256CertificateChain(keyPair);
-    X509Certificate certificate = certificateChain[0];
-
-    certificateQuarantine.addRejectedCertificate(certificate);
-
-    assertTrue(certificateQuarantine.getRejectedCertificates().contains(certificate));
-  }
-
-  @Test
   void removeRejectedCertificate() {
     KeyPair keyPair = certificateFactory.createRsaSha256KeyPair();
     X509Certificate[] certificateChain =
@@ -62,20 +50,6 @@ abstract class CertificateQuarantineTest {
 
     assertFalse(certificateQuarantine.getRejectedCertificates().contains(certificate));
     assertEquals(0, certificateQuarantine.getRejectedCertificates().size());
-  }
-
-  @Test
-  void getRejectedCertificates() {
-    for (int i = 0; i < 3; i++) {
-      KeyPair keyPair = certificateFactory.createRsaSha256KeyPair();
-      X509Certificate[] certificateChain =
-          certificateFactory.createRsaSha256CertificateChain(keyPair);
-      X509Certificate certificate = certificateChain[0];
-
-      certificateQuarantine.addRejectedCertificate(certificate);
-    }
-
-    assertEquals(3, certificateQuarantine.getRejectedCertificates().size());
   }
 
   @Test

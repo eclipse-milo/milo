@@ -495,20 +495,32 @@ class UascChunkRecoveryTest {
       };
 
   private static class Fixture {
+    private static final KeyPair SHARED_KEY_PAIR;
+    private static final X509Certificate SHARED_CERTIFICATE;
+    private static final byte[] SHARED_CERTIFICATE_BYTES;
+
+    static {
+      try {
+        SHARED_KEY_PAIR = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+        SHARED_CERTIFICATE =
+            new SelfSignedCertificateBuilder(SHARED_KEY_PAIR)
+                .setCommonName("chunk-test")
+                .setApplicationUri("urn:test:server")
+                .build();
+        SHARED_CERTIFICATE_BYTES = SHARED_CERTIFICATE.getEncoded();
+      } catch (Exception e) {
+        throw new ExceptionInInitializerError(e);
+      }
+    }
+
     final SecurityPolicy policy;
-    final KeyPair keyPair;
-    final X509Certificate certificate;
+    final KeyPair keyPair = SHARED_KEY_PAIR;
+    final X509Certificate certificate = SHARED_CERTIFICATE;
     final ServerSecureChannel server = new ServerSecureChannel();
     final ClientSecureChannel client;
 
     Fixture(SecurityPolicy policy) throws Exception {
       this.policy = policy;
-      keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
-      certificate =
-          new SelfSignedCertificateBuilder(keyPair)
-              .setCommonName("chunk-test")
-              .setApplicationUri("urn:test:server")
-              .build();
       MessageSecurityMode mode =
           policy == SecurityPolicy.None
               ? MessageSecurityMode.None
@@ -516,18 +528,22 @@ class UascChunkRecoveryTest {
       server.setChannelId(1);
       server.setSecurityPolicy(policy);
       server.setMessageSecurityMode(mode);
-      server.setKeyPair(keyPair);
-      server.setLocalCertificate(certificate);
-      server.setRemoteCertificate(certificate.getEncoded());
-      client =
-          new ClientSecureChannel(
-              keyPair,
-              certificate,
-              List.of(certificate),
-              certificate,
-              List.of(certificate),
-              policy,
-              mode);
+      if (policy != SecurityPolicy.None) {
+        server.setKeyPair(keyPair);
+        server.setLocalCertificate(certificate);
+        server.setRemoteCertificate(SHARED_CERTIFICATE_BYTES);
+        client =
+            new ClientSecureChannel(
+                keyPair,
+                certificate,
+                List.of(certificate),
+                certificate,
+                List.of(certificate),
+                policy,
+                mode);
+      } else {
+        client = new ClientSecureChannel(policy, mode);
+      }
       client.setChannelId(1);
       server.setChannelSecurity(security());
       client.setChannelSecurity(security());

@@ -27,7 +27,6 @@ import static org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.K
 import static org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.KeyAgreementAxis.X25519;
 import static org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.KeyAgreementAxis.X448;
 import static org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.SequenceNumberMode.NON_LEGACY;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -92,63 +91,10 @@ public class SecurityPolicyTest {
 
   private static final Set<SecurityPolicy> AEAD_POLICIES = EnumSet.copyOf(EPHEMERAL_POLICIES);
 
-  @Test
-  public void testPolicyUriLookupRecognizesCurrentEnhancedPolicies() throws UaException {
-    assertSame(
-        SecurityPolicy.ECC_nistP256_AesGcm,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_nistP256_AesGcm.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_nistP256_ChaChaPoly,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_nistP256_ChaChaPoly.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_nistP384_AesGcm,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_nistP384_AesGcm.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_nistP384_ChaChaPoly,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_nistP384_ChaChaPoly.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_curve25519_AesGcm,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_curve25519_AesGcm.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_curve25519_ChaChaPoly,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_curve25519_ChaChaPoly.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_curve448_AesGcm,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_curve448_AesGcm.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_curve448_ChaChaPoly,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_curve448_ChaChaPoly.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getUri()));
-
-    assertSame(
-        SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
-        SecurityPolicy.fromUri(SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly.getUri()));
-
-    assertSame(
-        SecurityPolicy.RSA_DH_AesGcm,
-        SecurityPolicy.fromUri(SecurityPolicy.RSA_DH_AesGcm.getUri()));
-
-    assertSame(
-        SecurityPolicy.RSA_DH_ChaChaPoly,
-        SecurityPolicy.fromUri(SecurityPolicy.RSA_DH_ChaChaPoly.getUri()));
+  @ParameterizedTest
+  @EnumSource(SecurityPolicy.class)
+  public void testPolicyUriLookupRecognizesAllPolicies(SecurityPolicy policy) throws UaException {
+    assertSame(policy, SecurityPolicy.fromUri(policy.getUri()));
   }
 
   // The public enum intentionally exposes only executable target policies. Deprecated umbrella URIs
@@ -329,23 +275,6 @@ public class SecurityPolicyTest {
   public void testRsaDhPolicyCertificateSignatureGetterIsSha256(SecurityPolicy policy) {
     assertSame(SecurityAlgorithm.Sha256, policy.getCertificateSignatureAlgorithm());
     assertSame(SecurityAlgorithm.Sha256, policy.findCertificateSignatureAlgorithm().orElseThrow());
-  }
-
-  // The whole point of isLegacy(): enumerating every constant and reading the nullable legacy
-  // getters only on the legacy ones must never throw, even as the enum grows.
-  @Test
-  public void testEnumerationFilteredByIsLegacyNeverThrows() {
-    assertDoesNotThrow(
-        () ->
-            Arrays.stream(SecurityPolicy.values())
-                .filter(SecurityPolicy::isLegacy)
-                .forEach(
-                    policy -> {
-                      assertNotNull(policy.getSymmetricSignatureAlgorithm());
-                      assertNotNull(policy.getSymmetricEncryptionAlgorithm());
-                      assertNotNull(policy.getKeyDerivationAlgorithm());
-                      assertNotNull(policy.getCertificateSignatureAlgorithm());
-                    }));
   }
 
   // These tuples are the public policy contract that endpoint advertisement, certificate

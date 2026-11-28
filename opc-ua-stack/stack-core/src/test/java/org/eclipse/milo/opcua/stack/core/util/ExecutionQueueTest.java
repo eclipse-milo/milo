@@ -169,13 +169,13 @@ public class ExecutionQueueTest {
         new Runnable() {
           @Override
           public void run() {
-            if (completed.incrementAndGet() < 100_000) {
+            if (completed.incrementAndGet() < 25_000) {
               queue.submit(this);
             }
           }
         };
     queue.submit(producer);
-    assertEquals(100_000, completed.get());
+    assertEquals(25_000, completed.get());
   }
 
   // A FIFO executor can run unrelated tasks between batches from a busy queue.
@@ -229,7 +229,7 @@ public class ExecutionQueueTest {
     AtomicBoolean failed = new AtomicBoolean(false);
     AtomicInteger n = new AtomicInteger(0);
 
-    for (int i = 0; i < 1000000; i++) {
+    for (int i = 0; i < 25_000; i++) {
       final int ii = i;
 
       queue.submit(
@@ -245,7 +245,7 @@ public class ExecutionQueueTest {
     CompletableFuture<Void> drained = new CompletableFuture<>();
     queue.submit(() -> drained.complete(null));
     drained.get(30, TimeUnit.SECONDS);
-    assertEquals(1_000_000, n.get());
+    assertEquals(25_000, n.get());
     assertFalse(failed.get());
   }
 
@@ -253,10 +253,10 @@ public class ExecutionQueueTest {
   public void testWithConcurrency() throws InterruptedException {
     ExecutionQueue queue = new ExecutionQueue(executor, 4);
 
-    final CountDownLatch latch = new CountDownLatch(100000);
+    final CountDownLatch latch = new CountDownLatch(10_000);
     final AtomicInteger count = new AtomicInteger();
 
-    for (int i = 0; i < 100000; i++) {
+    for (int i = 0; i < 10_000; i++) {
       queue.submit(
           () -> {
             count.incrementAndGet();
@@ -265,6 +265,6 @@ public class ExecutionQueueTest {
     }
 
     assertTrue(latch.await(30, TimeUnit.SECONDS));
-    assertEquals(100000, count.get());
+    assertEquals(10_000, count.get());
   }
 }

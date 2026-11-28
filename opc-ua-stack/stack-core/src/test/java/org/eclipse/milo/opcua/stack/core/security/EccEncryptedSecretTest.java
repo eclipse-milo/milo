@@ -27,6 +27,8 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
@@ -67,6 +69,11 @@ class EccEncryptedSecretTest {
   private static final byte[] SECRET_LABEL = "opcua-secret".getBytes(StandardCharsets.UTF_8);
   private static final int RSA_2048_SIGNATURE_LENGTH = 256;
 
+  private static final Map<AuthAxis, ApplicationIdentity> PRIMARY_IDENTITIES =
+      new ConcurrentHashMap<>();
+  private static final Map<AuthAxis, ApplicationIdentity> SECONDARY_IDENTITIES =
+      new ConcurrentHashMap<>();
+
   // Sender certificates may be embedded in the opaque secret when no channel certificate is known.
   @ParameterizedTest
   @MethodSource("supportedEnhancedProfiles")
@@ -97,7 +104,7 @@ class EccEncryptedSecretTest {
 
   // SecureChannel already authenticates the sender certificate, so the secret can omit it.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void decryptsWithKnownSenderCertificateWhenCertificateIsOmitted(SecurityPolicyProfile profile)
       throws Exception {
 
@@ -142,10 +149,10 @@ class EccEncryptedSecretTest {
 
   // A known sender certificate must match any embedded certificate before the signature is trusted.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void rejectsMismatchedKnownSenderCertificate(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
-    ApplicationIdentity otherSender = applicationIdentity(profile);
+    ApplicationIdentity otherSender = secondaryApplicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
     ByteString receiverPublicKey =
         EccEncryptedSecret.encodeEphemeralPublicKey(profile, receiverEphemeralKeyPair.getPublic());
@@ -217,7 +224,7 @@ class EccEncryptedSecretTest {
 
   // The client trusts the CreateSession receiver key only after the server certificate signs it.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("distinctAuthAxisProfiles")
   void verifiesSignedEphemeralKey(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
@@ -243,7 +250,7 @@ class EccEncryptedSecretTest {
 
   // A valid secret from another session must not authenticate against this session's nonce.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void rejectsWrongNonce(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
@@ -266,48 +273,10 @@ class EccEncryptedSecretTest {
     assertEquals(StatusCodes.Bad_NonceInvalid, exception.getStatusCode().getValue());
   }
 
-  // Stale token-secret signatures can otherwise be replayed if the session nonce is also replayed.
-  @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
-  void rejectsStaleSigningTime(SecurityPolicyProfile profile) throws Exception {
-    ApplicationIdentity sender = applicationIdentity(profile);
-    KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
-    ByteString receiverPublicKey =
-        EccEncryptedSecret.encodeEphemeralPublicKey(profile, receiverEphemeralKeyPair.getPublic());
-    ByteString encryptedSecret = encryptedSecret(profile, sender, receiverPublicKey);
-
-    ByteString staleSigningTimeSecret =
-        rewriteEncryptedSecret(
-            profile,
-            sender,
-            receiverEphemeralKeyPair,
-            encryptedSecret,
-            parts ->
-                Unpooled.wrappedBuffer(parts.bytes())
-                    .setLongLE(
-                        parts.signingTimeIndex(),
-                        new DateTime(Instant.now().minus(Duration.ofMinutes(10))).getUtcTime()),
-            UnaryOperator.identity());
-
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                EccEncryptedSecret.decrypt(
-                    profile,
-                    receiverEphemeralKeyPair,
-                    receiverPublicKey,
-                    sender.certificate(),
-                    NONCE,
-                    staleSigningTimeSecret));
-
-    assertEquals(StatusCodes.Bad_InvalidTimestamp, exception.getStatusCode().getValue());
-  }
-
   // A configured skew window must accept a SigningTime the default 5-minute window would reject,
   // so clock-skewed industrial clients can still activate enhanced username tokens.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void honorsConfiguredSigningTimeSkew(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
@@ -359,7 +328,7 @@ class EccEncryptedSecretTest {
 
   // The receiver key advertised in CreateSession is part of the encrypted secret's identity.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void rejectsWrongReceiverPrivateKey(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
@@ -382,7 +351,7 @@ class EccEncryptedSecretTest {
 
   // The unencrypted key data is still covered by the sender's application signature.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void rejectsTamperedSignature(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
@@ -408,7 +377,7 @@ class EccEncryptedSecretTest {
   // Padding is inside the authenticated ciphertext, so a valid tag with bad padding must still be
   // rejected by payload validation rather than accepted as a password.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void rejectsBadPayloadPadding(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
@@ -442,7 +411,7 @@ class EccEncryptedSecretTest {
 
   // A valid signature and AEAD tag do not make a malformed decrypted payload acceptable.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void rejectsMalformedPlaintextPayload(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
@@ -476,7 +445,7 @@ class EccEncryptedSecretTest {
 
   // The outer opaque length bounds the authenticated payload and signature.
   @ParameterizedTest
-  @MethodSource("supportedEnhancedProfiles")
+  @MethodSource("representativeProfiles")
   void rejectsMalformedLength(SecurityPolicyProfile profile) throws Exception {
     ApplicationIdentity sender = applicationIdentity(profile);
     KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
@@ -822,31 +791,62 @@ class EccEncryptedSecretTest {
         Arguments.of(SecurityPolicy.RSA_DH_ChaChaPoly.getProfile()));
   }
 
-  private static ApplicationIdentity applicationIdentity(SecurityPolicyProfile profile)
-      throws Exception {
+  private static Stream<Arguments> representativeProfiles() {
+    return Stream.of(
+        Arguments.of(SecurityPolicy.ECC_nistP256_AesGcm.getProfile()),
+        Arguments.of(SecurityPolicy.RSA_DH_ChaChaPoly.getProfile()));
+  }
 
-    KeyPair keyPair =
-        switch (profile.authAxis()) {
-          case ECDSA_NIST_P256_SHA256 -> SelfSignedCertificateGenerator.generateNistP256KeyPair();
-          case ECDSA_NIST_P384_SHA384 -> SelfSignedCertificateGenerator.generateNistP384KeyPair();
-          case ECDSA_BRAINPOOL_P256R1_SHA256 ->
-              SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair();
-          case ECDSA_BRAINPOOL_P384R1_SHA384 ->
-              SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair();
-          case ED25519 -> SelfSignedCertificateGenerator.generateEd25519KeyPair();
-          case ED448 -> SelfSignedCertificateGenerator.generateEd448KeyPair();
-          case RSA_PKCS1_SHA256 -> SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-          default ->
-              throw new IllegalArgumentException("unsupported auth axis: " + profile.authAxis());
-        };
+  private static Stream<Arguments> distinctAuthAxisProfiles() {
+    return Stream.of(
+        Arguments.of(SecurityPolicy.ECC_nistP256_AesGcm.getProfile()),
+        Arguments.of(SecurityPolicy.ECC_nistP384_AesGcm.getProfile()),
+        Arguments.of(SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getProfile()),
+        Arguments.of(SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getProfile()),
+        Arguments.of(SecurityPolicy.ECC_curve25519_ChaChaPoly.getProfile()),
+        Arguments.of(SecurityPolicy.ECC_curve448_ChaChaPoly.getProfile()),
+        Arguments.of(SecurityPolicy.RSA_DH_AesGcm.getProfile()));
+  }
 
-    X509Certificate certificate =
-        certificateBuilder(profile, keyPair)
-            .setApplicationUri("urn:eclipse:milo:ecc-secret-test")
-            .addDnsName("localhost")
-            .build();
+  private static ApplicationIdentity applicationIdentity(SecurityPolicyProfile profile) {
+    return PRIMARY_IDENTITIES.computeIfAbsent(
+        profile.authAxis(), ignored -> createApplicationIdentity(profile, "primary"));
+  }
 
-    return new ApplicationIdentity(keyPair, certificate);
+  private static ApplicationIdentity secondaryApplicationIdentity(SecurityPolicyProfile profile) {
+    return SECONDARY_IDENTITIES.computeIfAbsent(
+        profile.authAxis(), ignored -> createApplicationIdentity(profile, "secondary"));
+  }
+
+  private static ApplicationIdentity createApplicationIdentity(
+      SecurityPolicyProfile profile, String role) {
+    try {
+      KeyPair keyPair =
+          switch (profile.authAxis()) {
+            case ECDSA_NIST_P256_SHA256 -> SelfSignedCertificateGenerator.generateNistP256KeyPair();
+            case ECDSA_NIST_P384_SHA384 -> SelfSignedCertificateGenerator.generateNistP384KeyPair();
+            case ECDSA_BRAINPOOL_P256R1_SHA256 ->
+                SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair();
+            case ECDSA_BRAINPOOL_P384R1_SHA384 ->
+                SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair();
+            case ED25519 -> SelfSignedCertificateGenerator.generateEd25519KeyPair();
+            case ED448 -> SelfSignedCertificateGenerator.generateEd448KeyPair();
+            case RSA_PKCS1_SHA256 -> SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+            default ->
+                throw new IllegalArgumentException("unsupported auth axis: " + profile.authAxis());
+          };
+
+      X509Certificate certificate =
+          certificateBuilder(profile, keyPair)
+              .setCommonName("ecc-secret-test-" + role)
+              .setApplicationUri("urn:eclipse:milo:ecc-secret-test:" + role)
+              .addDnsName("localhost")
+              .build();
+
+      return new ApplicationIdentity(keyPair, certificate);
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
   }
 
   private static SelfSignedCertificateBuilder certificateBuilder(

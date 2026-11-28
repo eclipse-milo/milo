@@ -17,9 +17,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.netty.bootstrap.Bootstrap;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
 import io.netty.util.HashedWheelTimer;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -127,13 +130,18 @@ class OpcWebSocketClientTransportTest {
 
   /** An endpoint at a local port that was free a moment ago, so a connection to it is refused. */
   private static EndpointDescription endpointNothingListensAt() throws Exception {
+    InetAddress loopback = InetAddress.getLoopbackAddress();
     int port;
-    try (var socket = new ServerSocket(0)) {
+    try (var socket = new ServerSocket(0, 1, loopback)) {
       port = socket.getLocalPort();
     }
+    String host =
+        loopback instanceof Inet6Address
+            ? "[" + loopback.getHostAddress() + "]"
+            : loopback.getHostAddress();
 
     return new EndpointDescription(
-        "opc.ws://localhost:%d/".formatted(port),
+        "opc.ws://%s:%d/".formatted(host, port),
         null,
         ByteString.NULL_VALUE,
         MessageSecurityMode.None,
@@ -177,7 +185,7 @@ class OpcWebSocketClientTransportTest {
 
     @Override
     public Consumer<Bootstrap> getBootstrapCustomizer() {
-      return bootstrap -> {};
+      return bootstrap -> bootstrap.option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 1_000);
     }
 
     @Override

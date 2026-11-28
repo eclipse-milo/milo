@@ -82,13 +82,36 @@ public class TestCertificateGenerator {
     }
   }
 
+  private static volatile TestCertificates cached;
+
   /**
    * Generate all test certificates needed for {@link CertificateValidationUtilTest}.
+   *
+   * <p>The generated certificates are immutable and cached statically so multiple test classes
+   * share the same RSA key generation work.
    *
    * @return {@link TestCertificates} containing all generated certificates and keys
    * @throws Exception if certificate generation fails
    */
   public static TestCertificates generateAll() throws Exception {
+    TestCertificates instance = cached;
+    if (instance != null) {
+      return instance;
+    }
+
+    synchronized (TestCertificateGenerator.class) {
+      instance = cached;
+      if (instance != null) {
+        return instance;
+      }
+
+      instance = generateFresh();
+      cached = instance;
+      return instance;
+    }
+  }
+
+  private static TestCertificates generateFresh() throws Exception {
     TestCertificates testCerts = new TestCertificates();
 
     // Generate ca-root (self-signed root CA)
@@ -154,46 +177,43 @@ public class TestCertificateGenerator {
         leafIntermediateSigned,
         leafIntermediateSignedKeyPair.getPrivate());
 
+    // Share one RSA key pair across the standalone KeyUsage/CA-flag and URI fixtures where
+    // distinct keys are not required.
+    KeyPair miscKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+
     // Generate uri-with-spaces
-    KeyPair uriWithSpacesKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate uriWithSpaces =
-        new SelfSignedCertificateBuilder(uriWithSpacesKeyPair)
+        new SelfSignedCertificateBuilder(miscKeyPair)
             .setCommonName("Test URI with Spaces")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("this URI has spaces")
             .build();
 
-    testCerts.put(ALIAS_URI_WITH_SPACES, uriWithSpaces, uriWithSpacesKeyPair.getPrivate());
+    testCerts.put(ALIAS_URI_WITH_SPACES, uriWithSpaces, miscKeyPair.getPrivate());
 
     // Generate yes-key-usage-yes-ca
-    KeyPair yesKeyUsageYesCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate yesKeyUsageYesCa =
-        createSelfSignedCertificate(
-            yesKeyUsageYesCaKeyPair, "Test Yes-KeyUsage Yes-CA", true, true);
+        createSelfSignedCertificate(miscKeyPair, "Test Yes-KeyUsage Yes-CA", true, true);
 
-    testCerts.put(
-        ALIAS_YES_KEY_USAGE_YES_CA, yesKeyUsageYesCa, yesKeyUsageYesCaKeyPair.getPrivate());
+    testCerts.put(ALIAS_YES_KEY_USAGE_YES_CA, yesKeyUsageYesCa, miscKeyPair.getPrivate());
 
     // Generate no-key-usage-yes-ca
-    KeyPair noKeyUsageYesCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate noKeyUsageYesCa =
-        createSelfSignedCertificate(noKeyUsageYesCaKeyPair, "Test No-KeyUsage Yes-CA", false, true);
+        createSelfSignedCertificate(miscKeyPair, "Test No-KeyUsage Yes-CA", false, true);
 
-    testCerts.put(ALIAS_NO_KEY_USAGE_YES_CA, noKeyUsageYesCa, noKeyUsageYesCaKeyPair.getPrivate());
+    testCerts.put(ALIAS_NO_KEY_USAGE_YES_CA, noKeyUsageYesCa, miscKeyPair.getPrivate());
 
     // Generate yes-key-usage-no-ca
-    KeyPair yesKeyUsageNoCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate yesKeyUsageNoCa =
-        createSelfSignedCertificate(yesKeyUsageNoCaKeyPair, "Test Yes-KeyUsage No-CA", true, false);
+        createSelfSignedCertificate(miscKeyPair, "Test Yes-KeyUsage No-CA", true, false);
 
-    testCerts.put(ALIAS_YES_KEY_USAGE_NO_CA, yesKeyUsageNoCa, yesKeyUsageNoCaKeyPair.getPrivate());
+    testCerts.put(ALIAS_YES_KEY_USAGE_NO_CA, yesKeyUsageNoCa, miscKeyPair.getPrivate());
 
     // Generate no-key-usage-no-ca
-    KeyPair noKeyUsageNoCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate noKeyUsageNoCa =
-        createSelfSignedCertificate(noKeyUsageNoCaKeyPair, "Test No-KeyUsage No-CA", false, false);
+        createSelfSignedCertificate(miscKeyPair, "Test No-KeyUsage No-CA", false, false);
 
-    testCerts.put(ALIAS_NO_KEY_USAGE_NO_CA, noKeyUsageNoCa, noKeyUsageNoCaKeyPair.getPrivate());
+    testCerts.put(ALIAS_NO_KEY_USAGE_NO_CA, noKeyUsageNoCa, miscKeyPair.getPrivate());
 
     return testCerts;
   }

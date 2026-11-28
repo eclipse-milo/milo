@@ -13,11 +13,14 @@ package org.eclipse.milo.opcua.stack.core.types;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,8 +31,22 @@ class DefaultDataTypeManagerTest {
   private static final NodeId BINARY = new NodeId(2, 2);
   private static final NodeId XML = new NodeId(2, 3);
   private static final NodeId JSON = new NodeId(2, 4);
+
+  private static ExecutorService executor;
+
   private final DefaultDataTypeManager manager = new DefaultDataTypeManager();
   private final DataTypeCodec codec = new Range.Codec();
+
+  @BeforeAll
+  static void createExecutor() {
+    executor = Executors.newFixedThreadPool(3);
+  }
+
+  @AfterAll
+  static void shutdownExecutor() throws InterruptedException {
+    executor.shutdownNow();
+    assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+  }
 
   @Test
   void lastReleaseRemovesEveryLookupAndAllowsReacquisition() {
@@ -187,70 +204,60 @@ class DefaultDataTypeManagerTest {
   // Competing acquisitions must share one lifetime, regardless of which wins installation.
   @Test
   void concurrentAcquisitionsRetainRegistrationUntilLastRelease() throws Exception {
-    var executor = Executors.newFixedThreadPool(2);
     var start = new CountDownLatch(1);
-    try {
-      var first =
-          executor.submit(
-              () -> {
-                start.await();
-                return acquire();
-              });
-      var second =
-          executor.submit(
-              () -> {
-                start.await();
-                return acquire();
-              });
-      start.countDown();
-      var firstHandle = first.get(5, TimeUnit.SECONDS);
-      var secondHandle = second.get(5, TimeUnit.SECONDS);
-      firstHandle.close();
-      assertInstalled(codec);
-      secondHandle.close();
-      assertRemoved();
-    } finally {
-      executor.shutdownNow();
-    }
+    var first =
+        executor.submit(
+            () -> {
+              start.await();
+              return acquire();
+            });
+    var second =
+        executor.submit(
+            () -> {
+              start.await();
+              return acquire();
+            });
+    start.countDown();
+    var firstHandle = first.get(5, TimeUnit.SECONDS);
+    var secondHandle = second.get(5, TimeUnit.SECONDS);
+    firstHandle.close();
+    assertInstalled(codec);
+    secondHandle.close();
+    assertRemoved();
   }
 
   // Exercise all three operations together, including replacement with the same codec identity.
   @RepeatedTest(100)
   void concurrentAcquisitionReleaseAndReplacementPreserveApplicationRegistration()
       throws Exception {
-    var executor = Executors.newFixedThreadPool(3);
-    try {
-      var initial = acquire();
-      var start = new CountDownLatch(1);
-      var release =
-          executor.submit(
-              () -> {
-                start.await();
-                initial.close();
-                return null;
-              });
-      var replacement =
-          executor.submit(
-              () -> {
-                start.await();
-                register(codec);
-                return null;
-              });
-      var acquisition =
-          executor.submit(
-              () -> {
-                start.await();
-                acquire().close();
-                return null;
-              });
-      start.countDown();
-      release.get(5, TimeUnit.SECONDS);
-      replacement.get(5, TimeUnit.SECONDS);
-      acquisition.get(5, TimeUnit.SECONDS);
-      assertInstalled(codec);
-    } finally {
-      executor.shutdownNow();
-    }
+    var initial = acquire();
+    var start = new CountDownLatch(1);
+    var release =
+        executor.submit(
+            () -> {
+              start.await();
+              initial.close();
+              return null;
+            });
+    var replacement =
+        executor.submit(
+            () -> {
+              start.await();
+              register(codec);
+              return null;
+            });
+    var acquisition =
+        executor.submit(
+            () -> {
+              start.await();
+              acquire().close();
+              return null;
+            });
+    start.countDown();
+    release.get(5, TimeUnit.SECONDS);
+    replacement.get(5, TimeUnit.SECONDS);
+    acquisition.get(5, TimeUnit.SECONDS);
+    assertInstalled(codec);
   }
 
   // Closing one handle from multiple threads must not consume another holder's reference.
@@ -258,32 +265,27 @@ class DefaultDataTypeManagerTest {
   void concurrentCloseIsIdempotent() throws Exception {
     var released = acquire();
     var retained = acquire();
-    var executor = Executors.newFixedThreadPool(2);
     var start = new CountDownLatch(1);
-    try {
-      var first =
-          executor.submit(
-              () -> {
-                start.await();
-                released.close();
-                return null;
-              });
-      var second =
-          executor.submit(
-              () -> {
-                start.await();
-                released.close();
-                return null;
-              });
-      start.countDown();
-      first.get(5, TimeUnit.SECONDS);
-      second.get(5, TimeUnit.SECONDS);
-      assertInstalled(codec);
-      retained.close();
-      assertRemoved();
-    } finally {
-      executor.shutdownNow();
-    }
+    var first =
+        executor.submit(
+            () -> {
+              start.await();
+              released.close();
+              return null;
+            });
+    var second =
+        executor.submit(
+            () -> {
+              start.await();
+              released.close();
+              return null;
+            });
+    start.countDown();
+    first.get(5, TimeUnit.SECONDS);
+    second.get(5, TimeUnit.SECONDS);
+    assertInstalled(codec);
+    retained.close();
+    assertRemoved();
   }
 
   private DataTypeManager.RegistrationHandle acquire() {
@@ -340,52 +342,47 @@ class DefaultDataTypeManagerTest {
     }
     register(codecs[0]);
 
-    var executor = Executors.newFixedThreadPool(2);
     var start = new CountDownLatch(1);
     var writerDone = new java.util.concurrent.atomic.AtomicBoolean(false);
-    try {
-      var writer =
-          executor.submit(
-              () -> {
-                start.await();
-                try {
-                  for (int i = 1; i <= iterations; i++) {
-                    register(codecs[i]);
-                  }
-                } finally {
-                  writerDone.set(true);
+    var writer =
+        executor.submit(
+            () -> {
+              start.await();
+              try {
+                for (int i = 1; i <= iterations; i++) {
+                  register(codecs[i]);
                 }
-                return null;
-              });
-      var reader =
-          executor.submit(
-              () -> {
-                start.await();
-                while (!writerDone.get()) {
-                  int vType = versions.get(manager.getCodec(TYPE));
-                  int vBinary = versions.get(manager.getCodec(BINARY));
-                  int vXml = versions.get(manager.getCodec(XML));
-                  int vJson = versions.get(manager.getCodec(JSON));
-                  assertTrue(
-                      vType <= vBinary && vBinary <= vXml && vXml <= vJson,
-                      "Observed out-of-order codec versions: type="
-                          + vType
-                          + " binary="
-                          + vBinary
-                          + " xml="
-                          + vXml
-                          + " json="
-                          + vJson);
-                }
-                return null;
-              });
+              } finally {
+                writerDone.set(true);
+              }
+              return null;
+            });
+    var reader =
+        executor.submit(
+            () -> {
+              start.await();
+              while (!writerDone.get()) {
+                int vType = versions.get(manager.getCodec(TYPE));
+                int vBinary = versions.get(manager.getCodec(BINARY));
+                int vXml = versions.get(manager.getCodec(XML));
+                int vJson = versions.get(manager.getCodec(JSON));
+                assertTrue(
+                    vType <= vBinary && vBinary <= vXml && vXml <= vJson,
+                    "Observed out-of-order codec versions: type="
+                        + vType
+                        + " binary="
+                        + vBinary
+                        + " xml="
+                        + vXml
+                        + " json="
+                        + vJson);
+              }
+              return null;
+            });
 
-      start.countDown();
-      writer.get(10, TimeUnit.SECONDS);
-      reader.get(10, TimeUnit.SECONDS);
-      assertInstalled(codecs[iterations]);
-    } finally {
-      executor.shutdownNow();
-    }
+    start.countDown();
+    writer.get(10, TimeUnit.SECONDS);
+    reader.get(10, TimeUnit.SECONDS);
+    assertInstalled(codecs[iterations]);
   }
 }

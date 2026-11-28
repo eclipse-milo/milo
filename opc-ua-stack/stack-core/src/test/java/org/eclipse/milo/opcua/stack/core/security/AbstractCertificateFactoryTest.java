@@ -29,6 +29,8 @@ import org.junit.jupiter.api.Test;
 
 class AbstractCertificateFactoryTest {
 
+  private static final BouncyCastleProvider BOUNCY_CASTLE_PROVIDER = new BouncyCastleProvider();
+
   @SuppressWarnings("deprecation")
   @Test
   void rsaSha256CompatibilityFactoryRejectsEccCertificateTypes() throws Exception {
@@ -103,7 +105,7 @@ class AbstractCertificateFactoryTest {
     assertTrue(
         csr.isSignatureValid(
             new JcaContentVerifierProviderBuilder()
-                .setProvider(new BouncyCastleProvider())
+                .setProvider(BOUNCY_CASTLE_PROVIDER)
                 .build(csr.getSubjectPublicKeyInfo())));
   }
 
@@ -127,7 +129,7 @@ class AbstractCertificateFactoryTest {
     assertTrue(
         csr.isSignatureValid(
             new JcaContentVerifierProviderBuilder()
-                .setProvider(new BouncyCastleProvider())
+                .setProvider(BOUNCY_CASTLE_PROVIDER)
                 .build(csr.getSubjectPublicKeyInfo())));
   }
 
@@ -151,7 +153,7 @@ class AbstractCertificateFactoryTest {
     assertTrue(
         csr.isSignatureValid(
             new JcaContentVerifierProviderBuilder()
-                .setProvider(new BouncyCastleProvider())
+                .setProvider(BOUNCY_CASTLE_PROVIDER)
                 .build(csr.getSubjectPublicKeyInfo())));
   }
 }

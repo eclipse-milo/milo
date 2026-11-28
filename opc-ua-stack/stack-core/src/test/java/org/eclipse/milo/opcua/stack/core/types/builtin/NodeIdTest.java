@@ -17,7 +17,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Random;
 import java.util.UUID;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
@@ -53,18 +52,23 @@ public class NodeIdTest {
 
   @Test
   public void testParseInvalidInt() {
-    assertThrows(UaRuntimeException.class, () -> NodeId.parse("ns=0;i=" + UInteger.MAX_VALUE + 1));
+    assertThrows(
+        UaRuntimeException.class, () -> NodeId.parse("ns=0;i=" + (UInteger.MAX_VALUE + 1L)));
     assertThrows(UaRuntimeException.class, () -> NodeId.parse("ns=0;i=" + -1));
   }
 
   @Test
   public void testParseNamespaceIndex() {
-    for (int i = 0; i < UShort.MAX_VALUE; i++) {
+    int[] indices = {0, 1, 255, 256, UShort.MAX_VALUE};
+
+    for (int i : indices) {
       NodeId nodeId = NodeId.parseOrNull("ns=" + i + ";i=" + i);
       assertNotNull(nodeId);
       assertEquals(ushort(i), nodeId.getNamespaceIndex());
       assertEquals(uint(i), nodeId.getIdentifier());
     }
+
+    assertNull(NodeId.parseOrNull("ns=" + (UShort.MAX_VALUE + 1) + ";i=0"));
   }
 
   @Test
@@ -87,8 +91,13 @@ public class NodeIdTest {
 
   @Test
   public void testParseGuid() {
-    for (int i = 0; i < 100; i++) {
-      UUID uuid = UUID.randomUUID();
+    UUID[] uuids = {
+      UUID.fromString("00000000-0000-0000-0000-000000000000"),
+      UUID.fromString("72962b91-fa75-4ae6-8d28-b404dc7daf63"),
+      UUID.fromString("c496578a-0dfe-4b8f-870a-745238c6aeae")
+    };
+
+    for (UUID uuid : uuids) {
       {
         NodeId nodeId = NodeId.parseOrNull("g=" + uuid);
         assertNotNull(nodeId);
@@ -104,11 +113,13 @@ public class NodeIdTest {
 
   @Test
   public void testParseByteString() {
-    Random r = new Random();
+    byte[][] vectors = {
+      new byte[] {0x00},
+      new byte[] {0x01, 0x02, 0x03, 0x04, (byte) 0xFF},
+      new byte[] {0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, (byte) 0x80, (byte) 0x90}
+    };
 
-    for (int i = 0; i < 100; i++) {
-      byte[] bs = new byte[r.nextInt(64) + 1];
-      r.nextBytes(bs);
+    for (byte[] bs : vectors) {
       String bss = Base64.getEncoder().encodeToString(bs);
 
       {

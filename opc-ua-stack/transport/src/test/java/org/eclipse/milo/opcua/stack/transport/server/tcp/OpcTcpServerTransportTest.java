@@ -63,7 +63,7 @@ class OpcTcpServerTransportTest {
 
     try (ServerSocket listener = new ServerSocket()) {
       listener.bind(new InetSocketAddress("127.0.0.1", 0));
-      listener.setSoTimeout(200);
+      listener.setSoTimeout(50);
 
       transport.unbind();
 

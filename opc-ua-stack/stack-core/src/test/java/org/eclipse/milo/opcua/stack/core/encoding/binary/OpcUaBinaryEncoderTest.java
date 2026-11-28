@@ -97,11 +97,13 @@ public class OpcUaBinaryEncoderTest {
   @Test
   public void encodeOptionSet() {
     AccessLevelType accessLevelType =
-        AccessLevelType.of(AccessLevelType.Field.CurrentRead, AccessLevelType.Field.CurrentWrite);
+        AccessLevelType.of(AccessLevelType.Field.CurrentRead, AccessLevelType.Field.HistoryRead);
 
     encoder.encodeVariant(new Variant(accessLevelType));
 
+    assertEquals(OpcUaDataType.Byte.getTypeId(), buffer.readUnsignedByte());
     assertEquals(accessLevelType.getValue(), ubyte(buffer.readUnsignedByte()));
+    assertEquals(0, buffer.readableBytes());
   }
 
   @Test
@@ -394,7 +396,7 @@ public class OpcUaBinaryEncoderTest {
   }
 
   @Test
-  void dataValueEncodingMaskValueBit() {
+  void dataValueEncodingMaskValueBitAndDefaultGoodStatusCode() {
     DataValue dataValue = new DataValue(Variant.ofBoolean(true), StatusCode.GOOD, null);
     encoder.encodeDataValue(dataValue);
 
@@ -402,11 +404,12 @@ public class OpcUaBinaryEncoderTest {
     byte encodingMask = buffer.getByte(buffer.readerIndex());
     assertEquals(0b00000001, encodingMask);
 
-    // decode the DataValue and ensure we decoded the value as true
+    // decode the DataValue and ensure we decoded the value as true and StatusCode as GOOD
     var decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer);
     DataValue decodedDataValue = decoder.decodeDataValue();
 
     assertEquals(Variant.ofBoolean(true), decodedDataValue.value());
+    assertEquals(StatusCode.GOOD, decodedDataValue.statusCode());
   }
 
   @Test
@@ -423,22 +426,6 @@ public class OpcUaBinaryEncoderTest {
     DataValue decodedDataValue = decoder.decodeDataValue();
 
     assertTrue(decodedDataValue.value().isNull());
-  }
-
-  @Test
-  void dataValueEncodingMaskStatusCodeBit() {
-    DataValue dataValue = new DataValue(Variant.ofBoolean(true), StatusCode.GOOD, null);
-    encoder.encodeDataValue(dataValue);
-
-    // get the EncodingMask byte out of the buffer and ensure only the Value bit is set
-    byte encodingMask = buffer.getByte(buffer.readerIndex());
-    assertEquals(0b00000001, encodingMask);
-
-    // decode the DataValue and ensure we decoded the StatusCode as GOOD
-    var decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer);
-    DataValue decodedDataValue = decoder.decodeDataValue();
-
-    assertEquals(StatusCode.GOOD, decodedDataValue.statusCode());
   }
 
   @Test
