@@ -699,6 +699,67 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
       }
     }
 
+    // Carrying the resolved alias on the failure itself keeps a nested loadEntries() invocation
+    // from clearing the outer failure's alias diagnostic.
+    @Test
+    void nestedLoadEntriesPreservesOuterFailureAliasInWarning() throws Exception {
+      var factory = new TestCertificateFactory();
+      KeyPair rsaKeyPair = factory.createRsaSha256KeyPair();
+      KeyStore keyStore = KeyStore.getInstance("pkcs12");
+      keyStore.load(null, PASSWORD);
+      keyStore.setKeyEntry(
+          "server-rsa-sha256",
+          rsaKeyPair.getPrivate(),
+          OTHER_PASSWORD,
+          factory.createRsaSha256CertificateChain(rsaKeyPair));
+      try (var out = Files.newOutputStream(keyStorePath)) {
+        keyStore.store(out, PASSWORD);
+      }
+
+      var nestedTriggered = new AtomicBoolean(false);
+
+      try (var store =
+          new KeyStoreCertificateStore(
+              new KeyStoreCertificateStore.Settings(
+                  keyStorePath, PASSWORD::clone, alias -> PASSWORD.clone())) {
+
+            @Override
+            public Entry get(NodeId certificateTypeId) throws Exception {
+              try {
+                return super.get(certificateTypeId);
+              } catch (KeyStoreException e) {
+                if (RSA.equals(certificateTypeId) && nestedTriggered.compareAndSet(false, true)) {
+                  loadEntries();
+                }
+                throw e;
+              }
+            }
+          }) {
+
+        String logs = captureStderr(store::initialize);
+
+        assertTrue(nestedTriggered.get(), "nested loadEntries() should have been triggered");
+        long rsaWarnLines =
+            logs.lines()
+                .filter(
+                    line ->
+                        line.contains("WARN")
+                            && line.contains("server-rsa-sha256")
+                            && line.contains(RSA.toString())
+                            && line.contains(UnrecoverableKeyException.class.getName()))
+                .count();
+        assertEquals(
+            2,
+            rsaWarnLines,
+            "both nested and outer preload warnings should name the failing alias, type, and"
+                + " cause class, got:\n"
+                + logs);
+        assertFalse(
+            logs.contains("\tat "),
+            "nested preload warnings must not log stack traces, got:\n" + logs);
+      }
+    }
+
     // Per-entry fault tolerance must not hide store-level failures: a wrong KeyStore password or a
     // corrupt file must still fail initialize() and leave the store uninitialized.
     @ParameterizedTest(name = "{0}")
