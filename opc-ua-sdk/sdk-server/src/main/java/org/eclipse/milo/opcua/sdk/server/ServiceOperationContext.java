@@ -86,6 +86,12 @@ public class ServiceOperationContext<T> implements AccessContext {
     return Optional.ofNullable(session);
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public @Nullable Session getSessionOrNull() {
+    return session;
+  }
+
   /**
    * Get the collector for the diagnostics of the operations in this context.
    *

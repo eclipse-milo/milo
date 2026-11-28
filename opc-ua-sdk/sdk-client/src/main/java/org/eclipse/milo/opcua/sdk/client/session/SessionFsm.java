@@ -22,6 +22,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.OpcUaSession;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener;
@@ -30,6 +31,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionResponse;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
+import org.jspecify.annotations.Nullable;
 
 public class SessionFsm {
 
@@ -37,11 +39,17 @@ public class SessionFsm {
 
   private final List<SessionInitializer> sessionInitializers;
   private final List<SessionActivityListener> sessionActivityListeners;
+  private final AtomicReference<@Nullable CompletableFuture<OpcUaSession>> activeSessionFutureRef;
 
   private final Fsm<State, Event> fsm;
 
-  SessionFsm(Fsm<State, Event> fsm, Executor executor, IdentityProvider initialIdentityProvider) {
+  SessionFsm(
+      Fsm<State, Event> fsm,
+      Executor executor,
+      IdentityProvider initialIdentityProvider,
+      AtomicReference<@Nullable CompletableFuture<OpcUaSession>> activeSessionFutureRef) {
     this.fsm = fsm;
+    this.activeSessionFutureRef = activeSessionFutureRef;
 
     sessionInitializers =
         fsm.getFromContext(
@@ -102,6 +110,11 @@ public class SessionFsm {
   }
 
   public CompletableFuture<OpcUaSession> getSession() {
+    CompletableFuture<OpcUaSession> cached = activeSessionFutureRef.get();
+    if (cached != null) {
+      return cached;
+    }
+
     CompletableFuture<OpcUaSession> future =
         fsm.getFromContext(
             ctx -> {

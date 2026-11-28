@@ -184,7 +184,9 @@ public class SessionFsmFactory {
             client.getTransport().getConfig().getExecutor(),
             instanceId);
 
-    configureSessionFsm(builder, client, endpoints);
+    var activeSessionFutureRef = new AtomicReference<CompletableFuture<OpcUaSession>>();
+
+    configureSessionFsm(builder, client, endpoints, activeSessionFutureRef);
 
     Fsm<State, Event> fsm = builder.build(State.Inactive);
 
@@ -193,18 +195,22 @@ public class SessionFsmFactory {
     return new SessionFsm(
         fsm,
         client.getTransport().getConfig().getExecutor(),
-        client.getConfig().getIdentityProvider());
+        client.getConfig().getIdentityProvider(),
+        activeSessionFutureRef);
   }
 
   private static void configureSessionFsm(
-      FsmBuilder<State, Event> fb, OpcUaClient client, Supplier<EndpointConfiguration> endpoints) {
+      FsmBuilder<State, Event> fb,
+      OpcUaClient client,
+      Supplier<EndpointConfiguration> endpoints,
+      AtomicReference<CompletableFuture<OpcUaSession>> activeSessionFutureRef) {
     configureInactiveState(fb, client);
     configureCreatingWaitState(fb, client);
     configureCreatingState(fb, client, endpoints);
     configureActivatingState(fb, client);
     configureTransferringState(fb, client);
     configureInitializingState(fb, client);
-    configureActiveState(fb, client);
+    configureActiveState(fb, client, activeSessionFutureRef);
     configureChangingIdentityState(fb, client);
     configureClosingState(fb, client);
     configureReactivatingWaitState(fb, client);
@@ -718,7 +724,10 @@ public class SessionFsmFactory {
                     client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
-  private static void configureActiveState(FsmBuilder<State, Event> fb, OpcUaClient client) {
+  private static void configureActiveState(
+      FsmBuilder<State, Event> fb,
+      OpcUaClient client,
+      AtomicReference<CompletableFuture<OpcUaSession>> activeSessionFutureRef) {
     /* Transitions */
 
     fb.when(State.Active).on(Event.ChangeIdentity.class).transitionTo(State.ChangingIdentity);
@@ -866,6 +875,8 @@ public class SessionFsmFactory {
         .viaAny()
         .execute(
             ctx -> {
+              activeSessionFutureRef.set(null);
+
               ScheduledFuture<?> scheduledFuture = KEY_KEEP_ALIVE_SCHEDULED_FUTURE.remove(ctx);
 
               if (scheduledFuture != null) {
@@ -888,6 +899,9 @@ public class SessionFsmFactory {
         .viaAny()
         .execute(
             ctx -> {
+              SessionFuture sf = KEY_SESSION_FUTURE.get(ctx);
+              activeSessionFutureRef.set(sf != null ? sf.future : null);
+
               OpcUaSession session = KEY_SESSION.get(ctx);
 
               notifySessionActivityListeners(ctx, listener -> listener.onSessionActive(session));

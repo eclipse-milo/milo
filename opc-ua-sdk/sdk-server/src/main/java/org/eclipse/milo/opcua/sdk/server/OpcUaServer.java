@@ -21,6 +21,7 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -196,6 +197,9 @@ public class OpcUaServer extends AbstractServiceHandler {
 
   private final Lazy<List<ResolvedEndpoint>> resolvedEndpoints = new Lazy<>();
   private final Lazy<EndpointSelectionIndex> endpointSelectionIndex = new Lazy<>();
+  private final Lazy<NoneEndpointKey[]> noneEndpointKeys = new Lazy<>();
+
+  private record NoneEndpointKey(String transportProfileUri, String path) {}
 
   private final List<EndpointConfig> boundEndpoints = new CopyOnWriteArrayList<>();
   private final CertificateIdentitySelector endpointCertificateIdentitySelector =
@@ -1275,6 +1279,34 @@ public class OpcUaServer extends AbstractServiceHandler {
   public void resetEndpointDescriptionCache() {
     resolvedEndpoints.reset();
     endpointSelectionIndex.reset();
+    noneEndpointKeys.reset();
+  }
+
+  private boolean hasNoneEndpoint(String transportProfileUri, String path) {
+    NoneEndpointKey[] keys =
+        noneEndpointKeys.get(
+            () -> {
+              var set = new HashSet<NoneEndpointKey>();
+              for (ResolvedEndpoint resolved : getResolvedEndpoints()) {
+                EndpointDescription e = resolved.endpointDescription();
+                if (Objects.equals(e.getSecurityPolicyUri(), SecurityPolicy.None.getUri())
+                    && e.getTransportProfileUri() != null) {
+                  set.add(
+                      new NoneEndpointKey(
+                          e.getTransportProfileUri(), EndpointUtil.getPath(e.getEndpointUrl())));
+                }
+              }
+              return set.toArray(NoneEndpointKey[]::new);
+            });
+    if (keys == null) {
+      return false;
+    }
+    for (NoneEndpointKey key : keys) {
+      if (key.transportProfileUri().equals(transportProfileUri) && key.path().equals(path)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private EndpointSelectionIndex getEndpointSelectionIndex() {
@@ -1676,18 +1708,10 @@ public class OpcUaServer extends AbstractServiceHandler {
 
       if (context.getSecureChannel().getSecurityPolicy() == SecurityPolicy.None) {
         // An unsecured channel is discovery-only unless an explicit SecurityPolicy.None endpoint
-        // currently exists for this transport and path. The current endpoint descriptions are
-        // re-checked on every request, rather than trusting a selection captured at
-        // OpenSecureChannel time, so that removing the None endpoint and resetting the endpoint
-        // description cache locks down already-open unsecured channels.
-        if (getEndpointDescriptions().stream()
-            .filter(e -> EndpointUtil.getPath(e.getEndpointUrl()).equals(path))
-            .filter(
-                e ->
-                    Objects.equals(
-                        e.getTransportProfileUri(), context.getTransportProfile().getUri()))
-            .noneMatch(
-                e -> Objects.equals(e.getSecurityPolicyUri(), SecurityPolicy.None.getUri()))) {
+        // currently exists for this transport and path. The cached set is reset whenever
+        // resetEndpointDescriptionCache() is called, so removing the None endpoint and resetting
+        // the cache still locks down already-open unsecured channels.
+        if (!hasNoneEndpoint(context.getTransportProfile().getUri(), path)) {
 
           if (!isDiscoveryService(requestMessage)) {
             var errorMessage =

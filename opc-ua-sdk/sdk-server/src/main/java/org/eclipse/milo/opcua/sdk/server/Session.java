@@ -14,6 +14,7 @@ import java.net.InetAddress;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -121,7 +122,7 @@ public class Session {
   private volatile SecurityConfiguration securityConfiguration;
   private volatile InetAddress clientAddress;
   private volatile String[] localeIds;
-  private volatile DateTime lastContactTime;
+  private volatile long lastContactEpochMillis = Long.MIN_VALUE;
 
   private final DateTime connectTime = DateTime.now();
   private final SessionDiagnostics sessionDiagnostics;
@@ -523,7 +524,7 @@ public class Session {
 
   void updateLastActivity() {
     lastActivityNanos = System.nanoTime();
-    lastContactTime = DateTime.now();
+    lastContactEpochMillis = System.currentTimeMillis();
   }
 
   public ApplicationDescription getClientDescription() {
@@ -547,7 +548,8 @@ public class Session {
   }
 
   public DateTime getLastContactTime() {
-    return lastContactTime;
+    long millis = lastContactEpochMillis;
+    return millis == Long.MIN_VALUE ? null : new DateTime(Instant.ofEpochMilli(millis));
   }
 
   void setLastNonce(ByteString lastNonce) {

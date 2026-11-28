@@ -13,7 +13,6 @@ package org.eclipse.milo.opcua.sdk.server.nodes.filters;
 import static java.util.Objects.requireNonNull;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentLinkedDeque;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -22,7 +21,9 @@ import org.jspecify.annotations.Nullable;
 
 public class AttributeFilterChain {
 
-  private volatile @Nullable ConcurrentLinkedDeque<AttributeFilter> filterDeque = null;
+  private static final AttributeFilter[] EMPTY_FILTERS = new AttributeFilter[0];
+
+  private volatile AttributeFilter[] filters = EMPTY_FILTERS;
 
   /** Create an empty {@link AttributeFilterChain}. */
   public AttributeFilterChain() {}
@@ -33,8 +34,7 @@ public class AttributeFilterChain {
    * @param filter the filter to add.
    */
   public AttributeFilterChain(AttributeFilter filter) {
-    filterDeque = new ConcurrentLinkedDeque<>();
-    requireNonNull(filterDeque).add(filter);
+    filters = new AttributeFilter[] {requireNonNull(filter)};
   }
 
   /**
@@ -43,8 +43,22 @@ public class AttributeFilterChain {
    * @param filters the filters to add.
    */
   public AttributeFilterChain(List<AttributeFilter> filters) {
-    filterDeque = new ConcurrentLinkedDeque<>();
-    requireNonNull(filterDeque).addAll(filters);
+    if (!filters.isEmpty()) {
+      AttributeFilter[] copy = filters.toArray(new AttributeFilter[0]);
+      for (AttributeFilter filter : copy) {
+        requireNonNull(filter);
+      }
+      this.filters = copy;
+    }
+  }
+
+  /**
+   * Returns {@code true} if no {@link AttributeFilter}s are currently installed in this chain.
+   *
+   * @return {@code true} if this chain has no filters.
+   */
+  public boolean isEmpty() {
+    return filters.length == 0;
   }
 
   /**
@@ -69,20 +83,15 @@ public class AttributeFilterChain {
    * @return the value for the attribute identified by {@code attributeId} from {@code node}.
    */
   public Object getAttribute(@Nullable Session session, UaNode node, AttributeId attributeId) {
-    Deque<AttributeFilter> filters = filterDeque;
+    AttributeFilter[] current = filters;
 
-    if (filters == null || filters.isEmpty()) {
+    if (current.length == 0) {
       return node.getAttribute(attributeId);
     }
 
-    Iterator<AttributeFilter> filterIterator = filters.iterator();
+    var ctx = new AttributeFilterContext(session, node, current, 1);
 
-    AttributeFilter filter =
-        filterIterator.hasNext() ? filterIterator.next() : AttributeFilter.DEFAULT_INSTANCE;
-
-    var ctx = new AttributeFilterContext(session, node, filterIterator);
-
-    Object value = filter.getAttribute(ctx, attributeId);
+    Object value = current[0].getAttribute(ctx, attributeId);
 
     if (ctx.isObservable()) {
       node.fireAttributeChanged(attributeId, value);
@@ -103,20 +112,15 @@ public class AttributeFilterChain {
   public Object readAttribute(@Nullable Session session, UaNode node, AttributeId attributeId)
       throws UaException {
 
-    Deque<AttributeFilter> filters = filterDeque;
+    AttributeFilter[] current = filters;
 
-    if (filters == null || filters.isEmpty()) {
+    if (current.length == 0) {
       return node.getAttribute(attributeId);
     }
 
-    Iterator<AttributeFilter> filterIterator = filters.iterator();
+    var ctx = new AttributeFilterContext(session, node, current, 1);
 
-    AttributeFilter filter =
-        filterIterator.hasNext() ? filterIterator.next() : AttributeFilter.DEFAULT_INSTANCE;
-
-    var ctx = new AttributeFilterContext(session, node, filterIterator);
-
-    Object value = filter.readAttribute(ctx, attributeId);
+    Object value = current[0].readAttribute(ctx, attributeId);
 
     if (ctx.isObservable()) {
       node.fireAttributeChanged(attributeId, value);
@@ -147,21 +151,16 @@ public class AttributeFilterChain {
   public void setAttribute(
       @Nullable Session session, UaNode node, AttributeId attributeId, Object value) {
 
-    Deque<AttributeFilter> filters = filterDeque;
+    AttributeFilter[] current = filters;
 
-    if (filters == null || filters.isEmpty()) {
+    if (current.length == 0) {
       node.setAttribute(attributeId, value);
       return;
     }
 
-    Iterator<AttributeFilter> filterIterator = filters.iterator();
+    var ctx = new AttributeFilterContext(session, node, current, 1);
 
-    AttributeFilter filter =
-        filterIterator.hasNext() ? filterIterator.next() : AttributeFilter.DEFAULT_INSTANCE;
-
-    var ctx = new AttributeFilterContext(session, node, filterIterator);
-
-    filter.setAttribute(ctx, attributeId, value);
+    current[0].setAttribute(ctx, attributeId, value);
   }
 
   /**
@@ -177,21 +176,16 @@ public class AttributeFilterChain {
       @Nullable Session session, UaNode node, AttributeId attributeId, Object value)
       throws UaException {
 
-    Deque<AttributeFilter> filters = filterDeque;
+    AttributeFilter[] current = filters;
 
-    if (filters == null || filters.isEmpty()) {
+    if (current.length == 0) {
       node.setAttribute(attributeId, value);
       return;
     }
 
-    Iterator<AttributeFilter> filterIterator = filters.iterator();
+    var ctx = new AttributeFilterContext(session, node, current, 1);
 
-    AttributeFilter filter =
-        filterIterator.hasNext() ? filterIterator.next() : AttributeFilter.DEFAULT_INSTANCE;
-
-    var ctx = new AttributeFilterContext(session, node, filterIterator);
-
-    filter.writeAttribute(ctx, attributeId, value);
+    current[0].writeAttribute(ctx, attributeId, value);
   }
 
   /**
@@ -201,10 +195,12 @@ public class AttributeFilterChain {
    * @return this {@link AttributeFilterChain}.
    */
   public synchronized AttributeFilterChain addFirst(AttributeFilter attributeFilter) {
-    if (filterDeque == null) {
-      filterDeque = new ConcurrentLinkedDeque<>();
-    }
-    requireNonNull(filterDeque).addFirst(attributeFilter);
+    requireNonNull(attributeFilter);
+    AttributeFilter[] current = filters;
+    AttributeFilter[] updated = new AttributeFilter[current.length + 1];
+    updated[0] = attributeFilter;
+    System.arraycopy(current, 0, updated, 1, current.length);
+    filters = updated;
 
     return this;
   }
@@ -216,7 +212,9 @@ public class AttributeFilterChain {
    * @return this {@link AttributeFilterChain}.
    */
   public synchronized AttributeFilterChain addFirst(AttributeFilter... attributeFilters) {
-    Arrays.stream(attributeFilters).forEach(this::addFirst);
+    for (AttributeFilter filter : attributeFilters) {
+      addFirst(filter);
+    }
 
     return this;
   }
@@ -228,7 +226,9 @@ public class AttributeFilterChain {
    * @return this {@link AttributeFilterChain}.
    */
   public synchronized AttributeFilterChain addFirst(Collection<AttributeFilter> attributeFilters) {
-    attributeFilters.forEach(this::addFirst);
+    for (AttributeFilter filter : attributeFilters) {
+      addFirst(filter);
+    }
 
     return this;
   }
@@ -240,10 +240,11 @@ public class AttributeFilterChain {
    * @return this {@link AttributeFilterChain}.
    */
   public synchronized AttributeFilterChain addLast(AttributeFilter attributeFilter) {
-    if (filterDeque == null) {
-      filterDeque = new ConcurrentLinkedDeque<>();
-    }
-    requireNonNull(filterDeque).addLast(attributeFilter);
+    requireNonNull(attributeFilter);
+    AttributeFilter[] current = filters;
+    AttributeFilter[] updated = Arrays.copyOf(current, current.length + 1);
+    updated[current.length] = attributeFilter;
+    filters = updated;
 
     return this;
   }
@@ -255,7 +256,16 @@ public class AttributeFilterChain {
    * @return this {@link AttributeFilterChain}.
    */
   public synchronized AttributeFilterChain addLast(AttributeFilter... attributeFilters) {
-    Arrays.stream(attributeFilters).forEach(this::addLast);
+    if (attributeFilters.length == 0) {
+      return this;
+    }
+    for (AttributeFilter filter : attributeFilters) {
+      requireNonNull(filter);
+    }
+    AttributeFilter[] current = filters;
+    AttributeFilter[] updated = Arrays.copyOf(current, current.length + attributeFilters.length);
+    System.arraycopy(attributeFilters, 0, updated, current.length, attributeFilters.length);
+    filters = updated;
 
     return this;
   }
@@ -267,9 +277,11 @@ public class AttributeFilterChain {
    * @return this {@link AttributeFilterChain}.
    */
   public synchronized AttributeFilterChain addLast(Collection<AttributeFilter> attributeFilters) {
-    attributeFilters.forEach(this::addLast);
-
-    return this;
+    if (attributeFilters.isEmpty()) {
+      return this;
+    }
+    AttributeFilter[] added = attributeFilters.toArray(new AttributeFilter[0]);
+    return addLast(added);
   }
 
   /**
@@ -280,9 +292,23 @@ public class AttributeFilterChain {
    */
   public synchronized AttributeFilterChain remove(AttributeFilter attributeFilter) {
     requireNonNull(attributeFilter);
-    ConcurrentLinkedDeque<AttributeFilter> deque = filterDeque;
-    if (deque != null) {
-      deque.remove(attributeFilter);
+    AttributeFilter[] current = filters;
+    int index = -1;
+    for (int i = 0; i < current.length; i++) {
+      if (attributeFilter.equals(current[i])) {
+        index = i;
+        break;
+      }
+    }
+    if (index >= 0) {
+      if (current.length == 1) {
+        filters = EMPTY_FILTERS;
+      } else {
+        AttributeFilter[] updated = new AttributeFilter[current.length - 1];
+        System.arraycopy(current, 0, updated, 0, index);
+        System.arraycopy(current, index + 1, updated, index, current.length - index - 1);
+        filters = updated;
+      }
     }
     return this;
   }
@@ -292,12 +318,12 @@ public class AttributeFilterChain {
    *
    * @return a List containing all the {@link AttributeFilter}s belonging to this chain.
    */
-  public synchronized List<AttributeFilter> getFilters() {
-    Deque<AttributeFilter> filters = this.filterDeque;
-    if (filters == null) {
+  public List<AttributeFilter> getFilters() {
+    AttributeFilter[] current = filters;
+    if (current.length == 0) {
       return Collections.emptyList();
     } else {
-      return new ArrayList<>(filters);
+      return new ArrayList<>(Arrays.asList(current));
     }
   }
 }
