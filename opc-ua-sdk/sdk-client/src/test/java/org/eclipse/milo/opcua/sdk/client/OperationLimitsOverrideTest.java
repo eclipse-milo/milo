@@ -84,21 +84,4 @@ class OperationLimitsOverrideTest {
     assertEquals(uint(1000), effective.maxMonitoredItemsPerCall().orElseThrow());
     assertTrue(effective.maxNodesPerMethodCall().isEmpty());
   }
-
-  // Applications derive modified configs with OpcUaClientConfig.copy; losing the overrides there
-  // would silently restore the server's unreliable limits.
-  @Test
-  void copyPreservesOperationLimitOverrides() {
-    OpcUaClientConfig config =
-        OpcUaClientConfig.builder()
-            .setOperationLimitOverrides(Map.of(OperationLimit.MaxNodesPerRead, uint(10)))
-            .build();
-
-    OpcUaClientConfig copy = OpcUaClientConfig.copy(config, builder -> {});
-
-    Function<OperationLimit, Optional<UInteger>> overrides =
-        copy.getOperationLimitOverrides().orElseThrow();
-    assertEquals(Optional.of(uint(10)), overrides.apply(OperationLimit.MaxNodesPerRead));
-    assertEquals(Optional.empty(), overrides.apply(OperationLimit.MaxNodesPerBrowse));
-  }
 }

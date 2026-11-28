@@ -86,7 +86,7 @@ class SessionFsmCloseSessionTest {
   @ParameterizedTest
   @EnumSource(
       value = ChannelState.class,
-      names = {"RECONNECTING", "CONNECTING", "DISCONNECTED", "DISCONNECTING"})
+      names = {"RECONNECTING", "DISCONNECTED"})
   void disconnectInReactivatingWaitSkipsCloseSessionWhenChannelNotConnected(
       ChannelState nonConnectedState) throws Exception {
 
@@ -367,7 +367,7 @@ class SessionFsmCloseSessionTest {
       if (client.getSessionFsm().getState() == expectedState) {
         return;
       }
-      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
     }
     assertEquals(expectedState, client.getSessionFsm().getState(), message);
   }

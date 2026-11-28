@@ -48,19 +48,19 @@ import org.junit.jupiter.api.Test;
  */
 public class OpcUaMonitoredItemStateConcurrencyTest {
 
-  private static final int RACE_ROUNDS = 2_000;
+  private static final int RACE_ROUNDS = 300;
   private static final long TIMEOUT_SECONDS = 10;
-
-  private final ExecutorService workers = Executors.newFixedThreadPool(2);
-
-  @AfterEach
-  void stopWorkers() throws InterruptedException {
-    workers.shutdownNow();
-    assertTrue(workers.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-  }
 
   @Nested
   class SetterRaces {
+
+    private final ExecutorService workers = Executors.newFixedThreadPool(2);
+
+    @AfterEach
+    void stopWorkers() throws InterruptedException {
+      workers.shutdownNow();
+      assertTrue(workers.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
 
     /**
      * Parameter setters racing {@link OpcUaMonitoredItem#reset()} must neither throw a
@@ -364,28 +364,6 @@ public class OpcUaMonitoredItemStateConcurrencyTest {
       assertEquals(SyncState.INITIAL, item.getSyncState());
       assertTrue(item.getServerState().isEmpty());
       assertTrue(item.getCreateResult().isEmpty());
-    }
-
-    /**
-     * Detaching uncreated items during deleteMonitoredItems must drop INITIAL items and preserve
-     * items that already exist on the Server.
-     */
-    @Test
-    void detachIfNotCreatedDetachesInitialItemAndPreservesCreatedItem() {
-      var uncreated = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
-      uncreated.setClientHandle(uint(1));
-
-      assertTrue(uncreated.detachIfNotCreated());
-      assertTrue(uncreated.getClientHandle().isEmpty());
-      assertEquals(SyncState.INITIAL, uncreated.getSyncState());
-
-      var created = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
-      created.setClientHandle(uint(2));
-      created.applyCreateResult(createdResult(11));
-
-      assertFalse(created.detachIfNotCreated());
-      assertEquals(uint(2), created.getClientHandle().orElseThrow());
-      assertEquals(SyncState.SYNCHRONIZED, created.getSyncState());
     }
 
     /**

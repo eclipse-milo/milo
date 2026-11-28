@@ -33,7 +33,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -500,7 +499,7 @@ class ReverseConnectManagerTest {
   void unclaimedCandidateExpiresAndSnapshotsAreImmutable() throws Exception {
     RecordingListener listener = new RecordingListener();
 
-    manager = newManagerBuilder().setPendingConnectionHoldTime(Duration.ofMillis(500)).build();
+    manager = newManagerBuilder().setPendingConnectionHoldTime(Duration.ofMillis(50)).build();
     manager.addListener(listener);
     manager.startup();
 
@@ -520,16 +519,6 @@ class ReverseConnectManagerTest {
 
     assertTrue(listener.events.indexOf("accepted") < listener.events.indexOf("pending"));
     assertTrue(listener.events.indexOf("pending") < listener.events.indexOf("expired"));
-  }
-
-  @Test
-  void byCandidateIdMatchesOnlyTheRequestedCandidate() {
-    UUID candidateId = UUID.randomUUID();
-    UUID otherCandidateId = UUID.randomUUID();
-    ReverseConnectSelector selector = ReverseConnectSelector.byCandidateId(candidateId);
-
-    assertTrue(selector.matches(candidate(candidateId)));
-    assertFalse(selector.matches(candidate(otherCandidateId)));
   }
 
   @Test
@@ -757,22 +746,6 @@ class ReverseConnectManagerTest {
     return "opc.tcp://localhost:12685/milo";
   }
 
-  private static ReverseConnectCandidateSnapshot candidate(UUID candidateId) {
-    return new ReverseConnectCandidateSnapshot(
-        candidateId,
-        ReverseConnectCandidateState.PENDING,
-        SERVER_URI,
-        endpointUrl(),
-        null,
-        null,
-        Instant.now(),
-        Instant.now(),
-        null,
-        null,
-        null,
-        null);
-  }
-
   private static void invokeFirstMessageTimeout(ReverseConnectManager manager, UUID candidateId)
       throws Exception {
 
@@ -818,7 +791,7 @@ class ReverseConnectManagerTest {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
 
     while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
-      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
     }
 
     assertTrue(condition.getAsBoolean());

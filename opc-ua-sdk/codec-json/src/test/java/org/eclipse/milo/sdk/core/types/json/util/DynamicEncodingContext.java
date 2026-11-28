@@ -88,13 +88,6 @@ public class DynamicEncodingContext extends AbstractEncodingContext {
         structWithBuiltinScalarFields.getJsonEncodingId());
 
     dataTypeManager.registerType(
-        structWithBuiltinScalarFields.getNodeId(),
-        JsonCodecFactory.create(structWithBuiltinScalarFields, dataTypeTree),
-        structWithBuiltinScalarFields.getBinaryEncodingId(),
-        structWithBuiltinScalarFields.getXmlEncodingId(),
-        structWithBuiltinScalarFields.getJsonEncodingId());
-
-    dataTypeManager.registerType(
         structWithBuiltinScalarFieldsEx.getNodeId(),
         JsonCodecFactory.create(structWithBuiltinScalarFieldsEx, dataTypeTree),
         structWithBuiltinScalarFieldsEx.getBinaryEncodingId(),

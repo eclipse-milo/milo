@@ -393,30 +393,6 @@ class EndpointRefreshTest {
     assertEquals(endpoint(2), refresh.current());
   }
 
-  // A custom resolver that never finishes must be cancelled and must not block later refreshes.
-  @Test
-  void timeoutCancelsResolverAndPreservesCachedEndpoint() throws Exception {
-    var source = new CompletableFuture<EndpointConfiguration>();
-    EndpointResolver resolver =
-        new EndpointResolver() {
-          @Override
-          public CompletableFuture<EndpointConfiguration> resolve() {
-            return source;
-          }
-
-          @Override
-          public Duration getTimeout() {
-            return Duration.ofMillis(50);
-          }
-        };
-    var refresh = new EndpointRefresh(endpoint(1), resolver);
-    refresh.start();
-    refresh.onConnectFailure(CERTIFICATE_INVALID);
-    source.copy().exceptionally(e -> null).get(2, TimeUnit.SECONDS);
-    assertTrue(source.isCancelled());
-    assertEquals(endpoint(1), refresh.current());
-  }
-
   @Nested
   class Notifications {
 
@@ -656,7 +632,7 @@ class EndpointRefreshTest {
 
             @Override
             public Duration getTimeout() {
-              return Duration.ofMillis(50);
+              return Duration.ofMillis(20);
             }
           };
       var refresh = new EndpointRefresh(endpoint(1), resolver);

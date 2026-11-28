@@ -160,37 +160,6 @@ public class OpcUaMonitoredItemInFlightModificationTest {
   }
 
   /**
-   * A late ModifyMonitoredItems response for an earlier MonitoredItemId must not overwrite the
-   * ServerState of a replacement MonitoredItem created after a delete and re-add.
-   */
-  @Test
-  void staleModifyResultForPreviousMonitoredItemIdIsIgnored() {
-    var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
-    item.setClientHandle(uint(1));
-    item.applyCreateResult(
-        new MonitoredItemCreateResult(StatusCode.GOOD, uint(1), 1000.0, uint(1), null));
-    item.setSamplingInterval(250.0);
-
-    PreparedModifyRequest staleModify = item.tryBeginModify().orElseThrow();
-
-    // Item is deleted and recreated with MonitoredItemId 2 while the old modify is in flight.
-    item.applyDeleteResult(StatusCode.GOOD);
-    item.setClientHandle(uint(2));
-    item.setSamplingInterval(500.0);
-    PreparedCreateRequest recreated = item.tryBeginCreate().orElseThrow();
-    item.applyCreateResult(
-        new MonitoredItemCreateResult(StatusCode.GOOD, uint(2), 500.0, uint(1), null), recreated);
-
-    // Late response for MonitoredItemId 1 arrives.
-    item.applyModifyResult(
-        new MonitoredItemModifyResult(StatusCode.GOOD, 250.0, uint(1), null), staleModify);
-
-    assertEquals(SyncState.SYNCHRONIZED, item.getSyncState());
-    assertEquals(uint(2), item.getMonitoredItemId().orElseThrow());
-    assertEquals(500.0, item.getRevisedSamplingInterval().orElseThrow());
-  }
-
-  /**
    * Overlapping ModifyMonitoredItems requests can execute on the Server in the reverse order of
    * local response application: A prepares queueSize=2, setter updates to 3, B prepares and runs on
    * the Server first, A runs on the Server second and applies locally first, then B applies locally

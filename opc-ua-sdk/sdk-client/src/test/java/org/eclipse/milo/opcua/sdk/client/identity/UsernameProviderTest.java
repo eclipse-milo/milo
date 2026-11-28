@@ -24,7 +24,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import javax.crypto.Cipher;
@@ -49,6 +51,7 @@ import org.eclipse.milo.opcua.stack.core.util.CipherFactory;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -64,6 +67,25 @@ class UsernameProviderTest {
             0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
             0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F
           });
+
+  private static ApplicationIdentity cachedRsaIdentity;
+  private static ApplicationIdentity cachedRenewedRsaIdentity;
+  private static Map<SecurityPolicy, ApplicationIdentity> cachedProfileIdentities;
+
+  @BeforeAll
+  static void generateIdentities() throws Exception {
+    cachedRsaIdentity = createRsaApplicationIdentity("rsa-server");
+    cachedRenewedRsaIdentity = createRsaApplicationIdentity("rsa-server-renewed");
+
+    cachedProfileIdentities = new EnumMap<>(SecurityPolicy.class);
+    for (SecurityPolicy policy :
+        List.of(
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            SecurityPolicy.ECC_curve25519_ChaChaPoly,
+            SecurityPolicy.RSA_DH_AesGcm)) {
+      cachedProfileIdentities.put(policy, createApplicationIdentity(policy.getProfile()));
+    }
+  }
 
   // Enhanced username tokens must use the receiver key negotiated in CreateSession.
   @ParameterizedTest
@@ -466,8 +488,8 @@ class UsernameProviderTest {
   // the server renews its certificate with a new key, and then only the new key can decrypt it.
   @Test
   void rsaUsernameTokenOnNoneChannelEncryptsToCreateSessionCertificate() throws Exception {
-    ApplicationIdentity cachedIdentity = rsaApplicationIdentity();
-    ApplicationIdentity createSessionIdentity = rsaApplicationIdentity();
+    ApplicationIdentity cachedIdentity = cachedRsaIdentity;
+    ApplicationIdentity createSessionIdentity = cachedRenewedRsaIdentity;
     EndpointDescription endpoint = noneEndpointWithRsaUsernamePolicy(cachedIdentity.certificate());
 
     IdentityProviderContext context =
@@ -706,6 +728,15 @@ class UsernameProviderTest {
 
   private static ApplicationIdentity applicationIdentity(SecurityPolicyProfile profile)
       throws Exception {
+    ApplicationIdentity cached = cachedProfileIdentities.get(profile.securityPolicy());
+    if (cached != null) {
+      return cached;
+    }
+    return createApplicationIdentity(profile);
+  }
+
+  private static ApplicationIdentity createApplicationIdentity(SecurityPolicyProfile profile)
+      throws Exception {
 
     KeyPair keyPair =
         switch (profile.authAxis()) {
@@ -717,7 +748,10 @@ class UsernameProviderTest {
               SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair();
           case ED25519 -> SelfSignedCertificateGenerator.generateEd25519KeyPair();
           case ED448 -> SelfSignedCertificateGenerator.generateEd448KeyPair();
-          case RSA_PKCS1_SHA256 -> SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+          case RSA_PKCS1_SHA256 ->
+              cachedRsaIdentity != null
+                  ? cachedRsaIdentity.keyPair()
+                  : SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
           default ->
               throw new IllegalArgumentException("unsupported auth axis: " + profile.authAxis());
         };
@@ -748,8 +782,12 @@ class UsernameProviderTest {
     };
   }
 
-  private static ApplicationIdentity rsaApplicationIdentity() throws Exception {
-    String commonName = "rsa-server";
+  private static ApplicationIdentity rsaApplicationIdentity() {
+    return cachedRsaIdentity;
+  }
+
+  private static ApplicationIdentity createRsaApplicationIdentity(String commonName)
+      throws Exception {
     KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate certificate =
         new SelfSignedCertificateBuilder(keyPair)

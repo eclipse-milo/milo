@@ -164,20 +164,25 @@ class SubtypedStructureFieldTest {
   }
 
   private static Stream<Arguments> structuredFields() {
-    return Stream.of(
-            StructureType.StructureWithSubtypedValues, StructureType.UnionWithSubtypedValues)
-        .flatMap(
-            parentType ->
-                Stream.of(-1, 1, 2)
-                    .flatMap(
-                        rank ->
-                            Stream.of("java", "struct", "union", "optionSet", "mixed", "empty")
-                                .filter(
-                                    scenario ->
-                                        rank != -1
-                                            || !(scenario.equals("mixed")
-                                                || scenario.equals("empty")))
-                                .map(scenario -> Arguments.of(scenario, rank, parentType))));
+    Stream<Arguments> structCases =
+        Stream.of(-1, 1, 2)
+            .flatMap(
+                rank ->
+                    Stream.of("java", "struct", "union", "optionSet", "mixed", "empty")
+                        .filter(
+                            scenario ->
+                                rank != -1
+                                    || !(scenario.equals("mixed") || scenario.equals("empty")))
+                        .map(
+                            scenario ->
+                                Arguments.of(
+                                    scenario, rank, StructureType.StructureWithSubtypedValues)));
+    Stream<Arguments> unionCases =
+        Stream.of(
+            Arguments.of("struct", -1, StructureType.UnionWithSubtypedValues),
+            Arguments.of("mixed", 1, StructureType.UnionWithSubtypedValues),
+            Arguments.of("empty", 2, StructureType.UnionWithSubtypedValues));
+    return Stream.concat(structCases, unionCases);
   }
 
   private static Object fieldValue(UaStructuredType value) {

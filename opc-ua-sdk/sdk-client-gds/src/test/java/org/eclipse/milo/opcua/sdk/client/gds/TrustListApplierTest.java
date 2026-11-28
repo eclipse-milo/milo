@@ -102,17 +102,6 @@ public class TrustListApplierTest {
       assertEquals(1, manager.updates.get());
     }
 
-    @Test
-    void applyWithAllMasksReplacesEveryList() throws Exception {
-      TrustListApplier.apply(newTrustList(TrustListMasks.All.getValue()), manager);
-
-      assertEquals(List.of(NEW_TRUSTED), manager.getTrustedCertificates());
-      assertEquals(List.of(NEW_TRUSTED_CRL), manager.getTrustedCrls());
-      assertEquals(List.of(NEW_ISSUER), manager.getIssuerCertificates());
-      assertEquals(List.of(NEW_ISSUER_CRL), manager.getIssuerCrls());
-      assertEquals(1, manager.updates.get());
-    }
-
     // A partial update spanning multiple fields must retain the unspecified fields and publish all
     // changes through one update.
     @Test

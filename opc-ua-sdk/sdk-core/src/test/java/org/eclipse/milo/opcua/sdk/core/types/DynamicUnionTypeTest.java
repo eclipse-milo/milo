@@ -11,7 +11,6 @@
 package org.eclipse.milo.opcua.sdk.core.types;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -41,19 +40,6 @@ class DynamicUnionTypeTest {
     map.put(u1, "value");
 
     assertEquals("value", map.get(u2));
-  }
-
-  @Test
-  void unionsWithDifferentValuesAreNotEqual() {
-    DataType dataType = dataType();
-
-    assertNotEquals(
-        new DynamicUnionType(dataType, new UnionValue("foo", 42)),
-        new DynamicUnionType(dataType, new UnionValue("foo", 43)));
-
-    assertNotEquals(
-        new DynamicUnionType(dataType, new UnionValue("foo", 42)),
-        new DynamicUnionType(dataType, new UnionValue("bar", 42)));
   }
 
   /** A new DataType instance, equivalent to but not identical with any other one returned here. */

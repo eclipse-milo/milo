@@ -28,21 +28,24 @@ import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeDictionary;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
-import org.eclipse.milo.opcua.stack.core.types.OpcUaDataTypeManager;
+import org.eclipse.milo.opcua.stack.core.types.DefaultDataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.TestInstance;
 import org.opcfoundation.opcua.binaryschema.StructuredType;
 import org.opcfoundation.opcua.binaryschema.TypeDictionary;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public abstract class AbstractBsdCodecTest {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(AbstractBsdCodecTest.class);
 
   private static final String BSD_CODEC_TEST_NAMESPACE = "https://github.com/eclipse-milo/milo";
 
-  private final DataTypeManager dataTypeManager = OpcUaDataTypeManager.getInstance();
+  private final DataTypeManager dataTypeManager = new DefaultDataTypeManager();
   private final EncodingManager encodingManager = OpcUaEncodingManager.getInstance();
   private final NamespaceTable namespaceTable = new NamespaceTable();
   private final ServerTable serverTable = new ServerTable();
@@ -76,7 +79,8 @@ public abstract class AbstractBsdCodecTest {
         }
       };
 
-  public AbstractBsdCodecTest() throws JAXBException {
+  @BeforeAll
+  void setUp() throws JAXBException {
     new BinaryDataTypeDictionaryInitializer().initialize(namespaceTable, dataTypeManager);
 
     TypeDictionary typeDictionary =

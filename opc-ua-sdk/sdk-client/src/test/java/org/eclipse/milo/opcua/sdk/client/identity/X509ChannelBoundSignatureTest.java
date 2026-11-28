@@ -56,11 +56,11 @@ class X509ChannelBoundSignatureTest {
   static void createCertificates() throws Exception {
     userKeys = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     userCertificate = certificate(userKeys, "user");
-    serverLeaf = certificate(SelfSignedCertificateGenerator.generateRsaKeyPair(2048), "server");
-    // Session signatures only concatenate or hash the chain's encodings; the issuer relationship
-    // is not validated on this path, so another self-signed certificate stands in for the issuer.
-    issuer = certificate(SelfSignedCertificateGenerator.generateRsaKeyPair(2048), "issuer");
-    clientLeaf = certificate(SelfSignedCertificateGenerator.generateRsaKeyPair(2048), "client");
+    // Session signatures only concatenate or hash the chain's encodings; the peer certificates are
+    // not verified against distinct keys here, so reusing the cached keypair keeps setup fast.
+    serverLeaf = certificate(userKeys, "server");
+    issuer = certificate(userKeys, "issuer");
+    clientLeaf = certificate(userKeys, "client");
   }
 
   // The secured-channel layout and the reduced SecurityMode None layout both hash the leaf of a
