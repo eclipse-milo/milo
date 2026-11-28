@@ -10,6 +10,8 @@
 
 package org.eclipse.milo.opcua.sdk.server.items;
 
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+
 import com.google.common.primitives.Ints;
 import java.util.HashMap;
 import java.util.List;
@@ -34,8 +36,10 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
   protected volatile boolean triggered = false;
 
   protected volatile RingBuffer<T> queue;
+  private volatile boolean modifyingQueue = false;
 
   protected volatile long clientHandle;
+  private volatile UInteger cachedClientHandle;
   protected volatile int queueSize;
   protected volatile double samplingInterval;
   protected volatile boolean discardOldest;
@@ -69,6 +73,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     this.monitoringMode = monitoringMode;
     this.timestamps = timestamps;
     this.clientHandle = clientHandle.longValue();
+    this.cachedClientHandle = clientHandle;
     this.samplingInterval = samplingInterval;
     this.discardOldest = discardOldest;
 
@@ -101,8 +106,13 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     return queueIsEmpty;
   }
 
-  public synchronized boolean hasNotifications() {
-    return (!queue.isEmpty() && monitoringMode == MonitoringMode.Reporting);
+  public boolean hasNotifications() {
+    if (modifyingQueue) {
+      synchronized (this) {
+        return !queue.isEmpty() && monitoringMode == MonitoringMode.Reporting;
+      }
+    }
+    return !queue.isEmpty() && monitoringMode == MonitoringMode.Reporting;
   }
 
   public synchronized void modify(
@@ -118,6 +128,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
 
     this.timestamps = timestamps;
     this.clientHandle = clientHandle.longValue();
+    this.cachedClientHandle = clientHandle;
     this.samplingInterval = samplingInterval;
     this.discardOldest = discardOldest;
 
@@ -126,11 +137,16 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     setQueueSize(queueSize);
 
     if (this.queueSize != previousQueueSize) {
-      RingBuffer<T> oldQueue = queue;
-      queue = new RingBuffer<>(this.queueSize);
+      modifyingQueue = true;
+      try {
+        RingBuffer<T> oldQueue = queue;
+        queue = new RingBuffer<>(this.queueSize);
 
-      while (!oldQueue.isEmpty()) {
-        enqueue(oldQueue.remove());
+        while (!oldQueue.isEmpty()) {
+          enqueue(oldQueue.remove());
+        }
+      } finally {
+        modifyingQueue = false;
       }
     }
   }
@@ -178,6 +194,19 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     return clientHandle;
   }
 
+  /**
+   * Return the {@link UInteger} client handle, reusing the cached instance when {@link
+   * #getClientHandle()} matches it.
+   */
+  protected UInteger getClientHandleUInt() {
+    long handle = getClientHandle();
+    UInteger cached = cachedClientHandle;
+    if (cached != null && cached.longValue() == handle) {
+      return cached;
+    }
+    return uint(handle);
+  }
+
   public int getQueueSize() {
     return queueSize;
   }
@@ -200,7 +229,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     return triggeredItems;
   }
 
-  public synchronized boolean isTriggered() {
+  public boolean isTriggered() {
     return triggered;
   }
 

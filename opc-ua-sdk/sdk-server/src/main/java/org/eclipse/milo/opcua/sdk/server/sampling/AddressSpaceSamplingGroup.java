@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.server.sampling;
 
 import com.google.common.collect.Lists;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,8 +22,8 @@ import org.eclipse.milo.opcua.sdk.server.AddressSpace.ReadContext;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
-import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.jspecify.annotations.Nullable;
@@ -68,29 +67,34 @@ public class AddressSpaceSamplingGroup extends SamplingGroup {
       maxNodesPerRead = Integer.MAX_VALUE;
     }
 
-    var bySession = new LinkedHashMap<Session, List<DataItem>>();
-    for (DataItem item : items) {
-      bySession.computeIfAbsent(item.getSession(), s -> new ArrayList<>()).add(item);
+    int size = items.size();
+    if (size == 0) {
+      setRequestCount(0);
+      return CompletableFuture.completedFuture(null);
+    }
+
+    Session firstSession = items.get(0).getSession();
+    boolean singleSession = true;
+    for (int i = 1; i < size; i++) {
+      if (items.get(i).getSession() != firstSession) {
+        singleSession = false;
+        break;
+      }
     }
 
     int requestCount = 0;
 
-    for (Map.Entry<Session, List<DataItem>> entry : bySession.entrySet()) {
-      Session session = entry.getKey();
+    if (singleSession) {
+      requestCount = sampleSession(firstSession, items, maxNodesPerRead);
+    } else {
+      var bySession = new LinkedHashMap<Session, List<DataItem>>();
+      for (int i = 0; i < size; i++) {
+        DataItem item = items.get(i);
+        bySession.computeIfAbsent(item.getSession(), s -> new ArrayList<>()).add(item);
+      }
 
-      for (List<DataItem> request : Lists.partition(entry.getValue(), maxNodesPerRead)) {
-        requestCount++;
-
-        try {
-          read(session, request);
-        } catch (Throwable t) {
-          logger.warn(
-              "Read failed for the {} ms group, Session {}: {}",
-              getIntervalMillis(),
-              session.getSessionId(),
-              t.getMessage(),
-              t);
-        }
+      for (Map.Entry<Session, List<DataItem>> entry : bySession.entrySet()) {
+        requestCount += sampleSession(entry.getKey(), entry.getValue(), maxNodesPerRead);
       }
     }
 
@@ -99,18 +103,63 @@ public class AddressSpaceSamplingGroup extends SamplingGroup {
     return CompletableFuture.completedFuture(null);
   }
 
+  private int sampleSession(Session session, List<DataItem> sessionItems, int maxNodesPerRead) {
+    if (sessionItems.size() <= maxNodesPerRead) {
+      try {
+        read(session, sessionItems);
+      } catch (Throwable t) {
+        logger.warn(
+            "Read failed for the {} ms group, Session {}: {}",
+            getIntervalMillis(),
+            session.getSessionId(),
+            t.getMessage(),
+            t);
+      }
+      return 1;
+    }
+
+    int requestCount = 0;
+
+    for (List<DataItem> request : Lists.partition(sessionItems, maxNodesPerRead)) {
+      requestCount++;
+
+      try {
+        read(session, request);
+      } catch (Throwable t) {
+        logger.warn(
+            "Read failed for the {} ms group, Session {}: {}",
+            getIntervalMillis(),
+            session.getSessionId(),
+            t.getMessage(),
+            t);
+      }
+    }
+
+    return requestCount;
+  }
+
   private void read(Session session, List<DataItem> items) {
-    List<ReadValueId> readValueIds = items.stream().map(MonitoredItem::getReadValueId).toList();
+    int size = items.size();
+    var readValueIds = new ArrayList<ReadValueId>(size);
+    for (int i = 0; i < size; i++) {
+      readValueIds.add(items.get(i).getReadValueId());
+    }
 
     List<DataValue> values =
         addressSpace.read(
             new ReadContext(getServer(), session), 0d, TimestampsToReturn.Both, readValueIds);
 
-    Iterator<DataItem> ii = items.iterator();
-    Iterator<DataValue> vi = values.iterator();
+    DateTime deliveryTime = null;
+    int count = Math.min(size, values.size());
 
-    while (ii.hasNext() && vi.hasNext()) {
-      deliver(ii.next(), vi.next());
+    for (int i = 0; i < count; i++) {
+      DataItem item = items.get(i);
+      TimestampsToReturn timestamps = item.getTimestampsToReturn();
+      if (deliveryTime == null
+          && (timestamps == TimestampsToReturn.Server || timestamps == TimestampsToReturn.Both)) {
+        deliveryTime = DateTime.now();
+      }
+      deliver(item, values.get(i), deliveryTime);
     }
   }
 }

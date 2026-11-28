@@ -20,7 +20,8 @@ import org.jspecify.annotations.NonNull;
  * <p>Storage is allocated as elements arrive, so a buffer with a large maximum size that only ever
  * holds a few elements stays small.
  *
- * <p>Not thread-safe; callers must synchronize access.
+ * <p>Not thread-safe; callers must synchronize access, except {@link #size()} and {@link
+ * #isEmpty()}, which read a {@code volatile} element count for lock-free emptiness checks.
  *
  * @param <E> the type of element held by this buffer.
  */
@@ -30,7 +31,7 @@ public class RingBuffer<E> {
 
   private int read = 0;
   private int write = 0;
-  private int count = 0;
+  private volatile int count = 0;
 
   private E[] buffer;
   private final int maxSize;
@@ -84,17 +85,29 @@ public class RingBuffer<E> {
    * @param e element to add.
    */
   public void add(@NonNull E e) {
-    if (count == buffer.length && count < maxSize) {
+    if (maxSize == 1) {
+      buffer[0] = e;
+      if (count == 0) {
+        count = 1;
+      }
+      return;
+    }
+
+    int len = buffer.length;
+    if (count == len && count < maxSize) {
       grow();
+      len = buffer.length;
     }
 
     buffer[write] = e;
-    write = (write + 1) % buffer.length;
+    int nextWrite = write + 1;
+    write = nextWrite == len ? 0 : nextWrite;
 
     if (count == maxSize) {
-      read = (read + 1) % buffer.length;
+      int nextRead = read + 1;
+      read = nextRead == len ? 0 : nextRead;
     } else {
-      count += 1;
+      count = count + 1;
     }
   }
 
@@ -126,8 +139,9 @@ public class RingBuffer<E> {
     } else {
       final E e = buffer[read];
       buffer[read] = null;
-      read = (read + 1) % buffer.length;
-      count -= 1;
+      int nextRead = read + 1;
+      read = nextRead == buffer.length ? 0 : nextRead;
+      count = count - 1;
       return e;
     }
   }

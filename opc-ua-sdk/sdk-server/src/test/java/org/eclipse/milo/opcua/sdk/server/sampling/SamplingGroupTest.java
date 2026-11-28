@@ -825,6 +825,46 @@ class SamplingGroupTest {
     assertNotNull(nonValueDelivered.serverTime(), "Both were asked for");
   }
 
+  @Test
+  void deliverWithBatchServerTimeSharesTimestampAndRespectsTimestampsToReturn() throws Exception {
+    MonitoredDataItem both = SamplingTestItems.item(server, session, "both");
+    MonitoredDataItem sourceOnly = SamplingTestItems.item(server, session, "src");
+    sourceOnly.modify(
+        TimestampsToReturn.Source,
+        uint(2),
+        100.0,
+        MonitoredDataItem.DEFAULT_FILTER,
+        uint(10),
+        true);
+
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime batchTime = new DateTime(2_000L);
+    var read = new DataValue(new Variant(7), StatusCode.GOOD, sourceTime, new DateTime(1_500L));
+
+    SamplingGroup.deliver(both, read, batchTime);
+    SamplingGroup.deliver(sourceOnly, read, batchTime);
+
+    DataValue bothDelivered = SamplingTestItems.drain(both).get(0);
+    assertEquals(sourceTime, bothDelivered.sourceTime());
+    assertEquals(batchTime, bothDelivered.serverTime());
+
+    DataValue srcDelivered = SamplingTestItems.drain(sourceOnly).get(0);
+    assertEquals(sourceTime, srcDelivered.sourceTime());
+    assertNull(srcDelivered.serverTime());
+  }
+
+  @Test
+  void addItemsDeduplicatesDuplicatesInInputAndReusesSteadyStateSnapshot() {
+    group.addItems(List.of(a, b, a));
+    group.startup();
+
+    runCycle();
+    runCycle();
+
+    assertEquals(List.of(List.of(a, b)), group.added);
+    assertEquals(List.of(List.of(a, b), List.of(a, b)), group.samples);
+  }
+
   private void runCycle() {
     scheduler.run(delay -> delay > 500 && delay <= INTERVAL);
   }

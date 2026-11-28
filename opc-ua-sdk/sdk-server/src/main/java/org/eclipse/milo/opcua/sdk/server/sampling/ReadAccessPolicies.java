@@ -19,7 +19,6 @@ import java.util.function.BiFunction;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
-import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,36 +42,66 @@ final class ReadAccessPolicies {
       List<DataItem> items,
       BiFunction<Session, List<ReadValueId>, Map<ReadValueId, AccessResult>> check) {
 
-    var results = new IdentityHashMap<DataItem, AccessResult>(items.size());
+    int size = items.size();
+    if (size == 0) {
+      return Map.of();
+    }
 
-    groupBySession(items)
-        .forEach(
-            (session, sessionItems) -> {
-              List<ReadValueId> readValueIds =
-                  sessionItems.stream().map(MonitoredItem::getReadValueId).toList();
+    var results = new IdentityHashMap<DataItem, AccessResult>(size);
 
-              Map<ReadValueId, AccessResult> bySessionItem;
-              try {
-                bySessionItem = check.apply(session, readValueIds);
-              } catch (Exception e) {
-                logger.warn(
-                    "Read access check failed for Session {}: {}",
-                    session.getSessionId(),
-                    e.getMessage(),
-                    e);
-                return;
-              }
+    Session firstSession = items.get(0).getSession();
+    boolean singleOpenSession = firstSession != null && !firstSession.isClosed();
+    if (singleOpenSession) {
+      for (int i = 1; i < size; i++) {
+        if (items.get(i).getSession() != firstSession) {
+          singleOpenSession = false;
+          break;
+        }
+      }
+    }
 
-              for (DataItem item : sessionItems) {
-                AccessResult result = bySessionItem.get(item.getReadValueId());
+    if (singleOpenSession) {
+      checkSession(firstSession, items, check, results);
+      return results;
+    }
 
-                if (result != null) {
-                  results.put(item, result);
-                }
-              }
-            });
+    Map<Session, List<DataItem>> bySession = groupBySession(items);
+    for (Map.Entry<Session, List<DataItem>> entry : bySession.entrySet()) {
+      checkSession(entry.getKey(), entry.getValue(), check, results);
+    }
 
     return results;
+  }
+
+  private static void checkSession(
+      Session session,
+      List<DataItem> sessionItems,
+      BiFunction<Session, List<ReadValueId>, Map<ReadValueId, AccessResult>> check,
+      Map<DataItem, AccessResult> results) {
+
+    int count = sessionItems.size();
+    var readValueIds = new ArrayList<ReadValueId>(count);
+    for (int i = 0; i < count; i++) {
+      readValueIds.add(sessionItems.get(i).getReadValueId());
+    }
+
+    Map<ReadValueId, AccessResult> bySessionItem;
+    try {
+      bySessionItem = check.apply(session, readValueIds);
+    } catch (Exception e) {
+      logger.warn(
+          "Read access check failed for Session {}: {}", session.getSessionId(), e.getMessage(), e);
+      return;
+    }
+
+    for (int i = 0; i < count; i++) {
+      DataItem item = sessionItems.get(i);
+      AccessResult result = bySessionItem.get(readValueIds.get(i));
+
+      if (result != null) {
+        results.put(item, result);
+      }
+    }
   }
 
   private static Map<Session, List<DataItem>> groupBySession(List<DataItem> items) {

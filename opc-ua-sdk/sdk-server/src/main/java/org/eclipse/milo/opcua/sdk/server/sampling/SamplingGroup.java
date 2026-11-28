@@ -11,7 +11,7 @@
 package org.eclipse.milo.opcua.sdk.server.sampling;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,6 +31,7 @@ import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -92,6 +93,15 @@ public abstract class SamplingGroup {
   // result it got since.
   private final Map<DataItem, Long> items = new LinkedHashMap<>();
   private long nextToken = 1;
+  private long membershipVersion = 0;
+
+  // Cached steady-state snapshot of items and their tokens, rebuilt only when membership changes.
+  private List<DataItem> cachedItems = List.of();
+  private long[] cachedTokens = new long[0];
+
+  // Reused per-turn scratch buffers for refreshReadAccess (only one turn runs at a time).
+  private Session[] checkedSessions = new Session[0];
+  private long[] checkedEpochs = new long[0];
 
   private final Set<DataItem> pendingInitialSample = new LinkedHashSet<>();
   private boolean itemsChanged = false;
@@ -203,13 +213,38 @@ public abstract class SamplingGroup {
    * @param value the value read for it, with whatever timestamps the read produced.
    */
   protected static void deliver(DataItem item, DataValue value) {
+    deliver(item, value, null);
+  }
+
+  /**
+   * Deliver {@code value} to {@code item} with the timestamps the item asked for, using {@code
+   * batchServerTime} when supplied so a synchronous batch read does not invoke {@link
+   * DateTime#now()} once per item.
+   */
+  static void deliver(DataItem item, DataValue value, @Nullable DateTime batchServerTime) {
     TimestampsToReturn timestamps = item.getTimestampsToReturn();
 
     if (timestamps != null) {
-      value =
-          AttributeId.Value.isEqual(item.getReadValueId().getAttributeId())
-              ? DataValue.derivedValue(value, timestamps)
-              : DataValue.derivedNonValue(value, timestamps);
+      boolean isValue = AttributeId.Value.isEqual(item.getReadValueId().getAttributeId());
+      boolean includeSource =
+          isValue
+              && (timestamps == TimestampsToReturn.Source || timestamps == TimestampsToReturn.Both);
+      boolean includeServer =
+          timestamps == TimestampsToReturn.Server || timestamps == TimestampsToReturn.Both;
+
+      DateTime sourceTime = includeSource ? value.sourceTime() : null;
+      var sourcePicoseconds = includeSource ? value.sourcePicoseconds() : null;
+      DateTime serverTime =
+          includeServer ? (batchServerTime != null ? batchServerTime : DateTime.now()) : null;
+
+      if (sourceTime != value.sourceTime()
+          || sourcePicoseconds != value.sourcePicoseconds()
+          || serverTime != value.serverTime()
+          || value.serverPicoseconds() != null) {
+        value =
+            new DataValue(
+                value.value(), value.statusCode(), sourceTime, sourcePicoseconds, serverTime, null);
+      }
     }
 
     item.setValue(value);
@@ -288,18 +323,27 @@ public abstract class SamplingGroup {
   }
 
   final void addItems(List<DataItem> newItems) {
-    var added = new ArrayList<DataItem>(newItems.size());
+    List<DataItem> added;
 
     synchronized (lock) {
-      for (DataItem item : newItems) {
-        if (!items.containsKey(item) && !added.contains(item)) {
-          added.add(item);
+      if (newItems.size() <= 1) {
+        if (newItems.isEmpty() || items.containsKey(newItems.get(0))) {
+          return;
         }
+        added = List.of(newItems.get(0));
+      } else {
+        var addedSet =
+            new LinkedHashSet<DataItem>(Math.max(16, (int) (newItems.size() / 0.75f) + 1));
+        for (DataItem item : newItems) {
+          if (!items.containsKey(item)) {
+            addedSet.add(item);
+          }
+        }
+        if (addedSet.isEmpty()) {
+          return;
+        }
+        added = new ArrayList<>(addedSet);
       }
-    }
-
-    if (added.isEmpty()) {
-      return;
     }
 
     // The subclass sees the items before a cycle can, so whatever it acquires for them is in
@@ -314,6 +358,7 @@ public abstract class SamplingGroup {
       for (DataItem item : added) {
         items.put(item, nextToken++);
       }
+      membershipVersion++;
       itemsChanged = true;
       pendingInitialSample.addAll(added);
 
@@ -338,6 +383,7 @@ public abstract class SamplingGroup {
         return;
       }
 
+      membershipVersion++;
       itemsChanged = true;
     }
 
@@ -404,6 +450,11 @@ public abstract class SamplingGroup {
 
       removed = List.copyOf(items.keySet());
       items.clear();
+      cachedItems = List.of();
+      cachedTokens = new long[0];
+      checkedSessions = new Session[0];
+      checkedEpochs = new long[0];
+      membershipVersion++;
       pendingInitialSample.clear();
     }
 
@@ -465,13 +516,20 @@ public abstract class SamplingGroup {
     runTurn(
         "Sampling",
         () -> {
-          Map<DataItem, Long> snapshot;
+          List<DataItem> snapshotItems;
+          long[] snapshotTokens;
+          long versionBefore;
           boolean changed;
 
           synchronized (lock) {
-            snapshot = new LinkedHashMap<>(items);
             changed = itemsChanged;
-            itemsChanged = false;
+            if (changed) {
+              rebuildCachedSnapshotLocked();
+              itemsChanged = false;
+            }
+            snapshotItems = cachedItems;
+            snapshotTokens = cachedTokens;
+            versionBefore = membershipVersion;
 
             // This cycle samples every item, so a pending initial sample has nothing left to do.
             pendingInitialSample.clear();
@@ -479,9 +537,31 @@ public abstract class SamplingGroup {
             cancelInitialSampleTimer();
           }
 
-          return refreshAndSample(List.copyOf(snapshot.keySet()), changed, snapshot);
+          return refreshAndSample(
+              snapshotItems, changed, snapshotItems, snapshotTokens, versionBefore);
         },
         () -> scheduleNextCycle(startNanos));
+  }
+
+  /** Caller holds the lock. */
+  private void rebuildCachedSnapshotLocked() {
+    int size = items.size();
+    if (size == 0) {
+      cachedItems = List.of();
+      cachedTokens = new long[0];
+      return;
+    }
+
+    DataItem[] itemArray = new DataItem[size];
+    long[] tokenArray = new long[size];
+    int i = 0;
+    for (Map.Entry<DataItem, Long> entry : items.entrySet()) {
+      itemArray[i] = entry.getKey();
+      tokenArray[i] = entry.getValue();
+      i++;
+    }
+    cachedItems = List.of(itemArray);
+    cachedTokens = tokenArray;
   }
 
   /**
@@ -692,7 +772,11 @@ public abstract class SamplingGroup {
    * set first. Caller holds the turn.
    */
   private CompletionStage<@Nullable Void> refreshAndSample(
-      List<DataItem> allItems, boolean changed, Map<DataItem, Long> toSample) {
+      List<DataItem> allItems,
+      boolean changed,
+      List<DataItem> toSample,
+      long[] tokens,
+      long versionBefore) {
 
     if (changed) {
       try {
@@ -704,7 +788,7 @@ public abstract class SamplingGroup {
 
     List<DataItem> readable;
     try {
-      readable = refreshReadAccess(toSample);
+      readable = refreshReadAccess(toSample, tokens, versionBefore);
     } catch (Throwable t) {
       return CompletableFuture.failedStage(t);
     }
@@ -723,82 +807,111 @@ public abstract class SamplingGroup {
   }
 
   /**
-   * Check the read access of each of {@code toRefresh}, apply the results to the items that are
-   * still in the group with the token they were checked under and still on the Session, and at the
-   * access epoch, they were checked for, and return the ones whose Session may read them.
+   * Check the read access of each of {@code checked}, apply the results to the items that are still
+   * in the group with the token they were checked under and still on the Session, and at the access
+   * epoch, they were checked for, and return the ones whose Session may read them.
    */
-  private List<DataItem> refreshReadAccess(Map<DataItem, Long> toRefresh) {
-    List<DataItem> checked = List.copyOf(toRefresh.keySet());
+  private List<DataItem> refreshReadAccess(
+      List<DataItem> checked, long[] tokens, long versionBefore) {
+
+    int count = checked.size();
+    if (count == 0) {
+      return List.of();
+    }
 
     // Taken before the check, which resolves each item's Session itself. A transfer that moves an
     // item meanwhile, or an identity or endpoint change of its Session, applies a current answer
     // on its own, so this check's answer must not land over it, and the item is not read this turn.
-    var checkedFor = new HashMap<DataItem, CheckedFor>(checked.size());
-    checked.forEach(item -> checkedFor.put(item, CheckedFor.of(item)));
+    Session[] sessions = checkedSessions;
+    long[] epochs = checkedEpochs;
+    if (sessions.length < count) {
+      sessions = new Session[count];
+      epochs = new long[count];
+      checkedSessions = sessions;
+      checkedEpochs = epochs;
+    }
 
-    Map<DataItem, AccessResult> results;
     try {
-      results = readAccessPolicy.check(server, checked);
-    } catch (Throwable t) {
-      logger.warn("Read access check failed for the {} ms group", intervalMillis, t);
-      results = Map.of();
-    }
-
-    var readable = new ArrayList<DataItem>(checked.size());
-
-    // Applied under the lock and only to members whose token and Session are unchanged, so a
-    // result from a check that started before an item left the group, even if it has since come
-    // back, before its Session changed, or before shutdown, never lands over a newer one.
-    synchronized (lock) {
-      if (!running) {
-        return readable;
+      for (int i = 0; i < count; i++) {
+        Session session = checked.get(i).getSession();
+        sessions[i] = session;
+        epochs[i] = session.getAccessEpoch();
       }
 
-      for (DataItem item : checked) {
-        if (!toRefresh.get(item).equals(items.get(item))) {
-          continue;
+      Map<DataItem, AccessResult> results;
+      try {
+        results = readAccessPolicy.check(server, checked);
+      } catch (Throwable t) {
+        logger.warn("Read access check failed for the {} ms group", intervalMillis, t);
+        results = Map.of();
+      }
+
+      ArrayList<DataItem> readable = null;
+
+      // Applied under the lock and only to members whose token and Session are unchanged, so a
+      // result from a check that started before an item left the group, even if it has since come
+      // back, before its Session changed, or before shutdown, never lands over a newer one.
+      synchronized (lock) {
+        if (!running) {
+          return List.of();
         }
 
-        AccessResult result = results.get(item);
-        CheckedFor itemCheckedFor = checkedFor.get(item);
+        boolean membershipUnchanged = membershipVersion == versionBefore;
 
-        // A transfer or an identity or endpoint change moves the item or bumps the epoch, then
-        // applies its own answer. The conditional setter compares and applies in one step, so the
-        // answer for the Session as it was either lands first and is replaced, or is not applied.
-        boolean current =
-            result != null
-                ? item.setReadAccessResult(
-                    result, itemCheckedFor.session(), itemCheckedFor.accessEpoch())
-                : itemCheckedFor.isCurrent(item);
+        for (int i = 0; i < count; i++) {
+          DataItem item = checked.get(i);
+          boolean include = true;
 
-        if (!current) {
-          continue;
-        }
+          if (!membershipUnchanged) {
+            Long currentToken = items.get(item);
+            if (currentToken == null || currentToken.longValue() != tokens[i]) {
+              include = false;
+            }
+          }
 
-        AccessResult accessResult = item.getReadAccessResult();
+          if (include) {
+            AccessResult result = results.get(item);
+            Session expectedSession = sessions[i];
+            long expectedEpoch = epochs[i];
 
-        if (accessResult == null || !accessResult.isDenied()) {
-          readable.add(item);
+            // A transfer or an identity or endpoint change moves the item or bumps the epoch, then
+            // applies its own answer. The conditional setter compares and applies in one step, so
+            // the answer for the Session as it was either lands first and is replaced, or is not
+            // applied.
+            boolean current;
+            if (result != null) {
+              current = item.setReadAccessResult(result, expectedSession, expectedEpoch);
+            } else {
+              Session currentSession = item.getSession();
+              current =
+                  currentSession == expectedSession
+                      && currentSession.getAccessEpoch() == expectedEpoch;
+            }
+
+            if (!current) {
+              include = false;
+            } else {
+              AccessResult accessResult = item.getReadAccessResult();
+              include = accessResult == null || !accessResult.isDenied();
+            }
+          }
+
+          if (include) {
+            if (readable != null) {
+              readable.add(item);
+            }
+          } else if (readable == null) {
+            readable = new ArrayList<>(count - 1);
+            for (int j = 0; j < i; j++) {
+              readable.add(checked.get(j));
+            }
+          }
         }
       }
-    }
 
-    return readable;
-  }
-
-  /** The Session an item was checked for, and that Session's access epoch at the time. */
-  private record CheckedFor(Session session, long accessEpoch) {
-
-    static CheckedFor of(DataItem item) {
-      Session session = item.getSession();
-
-      return new CheckedFor(session, session.getAccessEpoch());
-    }
-
-    boolean isCurrent(DataItem item) {
-      Session current = item.getSession();
-
-      return current == session && current.getAccessEpoch() == accessEpoch;
+      return readable != null ? readable : checked;
+    } finally {
+      Arrays.fill(sessions, 0, count, null);
     }
   }
 
@@ -862,27 +975,58 @@ public abstract class SamplingGroup {
         "Initial sampling",
         () -> {
           List<DataItem> allItems;
-          Map<DataItem, Long> toSample;
+          List<DataItem> toSampleItems;
+          long[] toSampleTokens;
+          long versionBefore;
           boolean changed;
 
           synchronized (lock) {
-            toSample = new LinkedHashMap<>();
-            for (DataItem item : pendingInitialSample) {
-              toSample.put(item, items.get(item));
-            }
-            pendingInitialSample.clear();
-
-            if (toSample.isEmpty()) {
+            int pendingSize = pendingInitialSample.size();
+            if (pendingSize == 0) {
               // Nothing to sample, and the change flag stays for the next turn that samples.
               return DONE;
             }
 
-            allItems = List.copyOf(items.keySet());
+            DataItem[] itemArray = new DataItem[pendingSize];
+            long[] tokenArray = new long[pendingSize];
+            int idx = 0;
+            for (DataItem item : pendingInitialSample) {
+              Long token = items.get(item);
+              if (token != null) {
+                itemArray[idx] = item;
+                tokenArray[idx] = token;
+                idx++;
+              }
+            }
+            pendingInitialSample.clear();
+
+            if (idx == 0) {
+              return DONE;
+            }
+
+            if (idx == pendingSize) {
+              toSampleItems = List.of(itemArray);
+              toSampleTokens = tokenArray;
+            } else {
+              var shrunk = new ArrayList<DataItem>(idx);
+              toSampleTokens = new long[idx];
+              for (int i = 0; i < idx; i++) {
+                shrunk.add(itemArray[i]);
+                toSampleTokens[i] = tokenArray[i];
+              }
+              toSampleItems = shrunk;
+            }
+
             changed = itemsChanged;
-            itemsChanged = false;
+            if (changed) {
+              rebuildCachedSnapshotLocked();
+              itemsChanged = false;
+            }
+            allItems = cachedItems;
+            versionBefore = membershipVersion;
           }
 
-          return refreshAndSample(allItems, changed, toSample);
+          return refreshAndSample(allItems, changed, toSampleItems, toSampleTokens, versionBefore);
         },
         null);
   }

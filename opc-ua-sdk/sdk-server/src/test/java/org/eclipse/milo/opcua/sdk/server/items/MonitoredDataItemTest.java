@@ -370,6 +370,67 @@ class MonitoredDataItemTest {
     return item;
   }
 
+  @Test
+  void subclassOverrideOfGetClientHandleAndEnqueueArePreserved() throws Exception {
+    OpcUaServer mockServer = mock(OpcUaServer.class);
+    Session mockSession = mock(Session.class);
+    var enqueueCalls = new ArrayList<DataValue>();
+
+    var custom =
+        new MonitoredDataItem(
+            mockServer,
+            mockSession,
+            uint(1),
+            uint(1),
+            new ReadValueId(new NodeId(1, "custom"), AttributeId.Value.uid(), null, null),
+            MonitoringMode.Reporting,
+            TimestampsToReturn.Both,
+            uint(10),
+            100.0,
+            uint(1),
+            true) {
+          @Override
+          public long getClientHandle() {
+            return 99L;
+          }
+
+          @Override
+          protected synchronized void enqueue(DataValue value) {
+            enqueueCalls.add(value);
+            super.enqueue(value);
+          }
+        };
+    custom.installFilter(MonitoredDataItem.DEFAULT_FILTER);
+
+    custom.setValue(new DataValue(new Variant(42)));
+    assertEquals(1, enqueueCalls.size());
+    assertTrue(custom.hasNotifications());
+
+    var notifications = new ArrayList<UaStructuredType>();
+    assertTrue(custom.getNotifications(notifications, 10));
+    assertEquals(1, notifications.size());
+    var notification = (MonitoredItemNotification) notifications.get(0);
+    assertEquals(uint(99), notification.getClientHandle());
+  }
+
+  @Test
+  void modifyQueueResizePreservesQueuedValuesAndVisibility() throws Exception {
+    item.setValue(new DataValue(new Variant(1)));
+    item.setValue(new DataValue(new Variant(2)));
+    assertTrue(item.hasNotifications());
+
+    item.modify(
+        TimestampsToReturn.Both, uint(77), 100.0, MonitoredDataItem.DEFAULT_FILTER, uint(1), true);
+
+    assertTrue(item.hasNotifications());
+    var notifications = new ArrayList<UaStructuredType>();
+    assertTrue(item.getNotifications(notifications, 10));
+    assertEquals(1, notifications.size());
+    var notification = (MonitoredItemNotification) notifications.get(0);
+    assertEquals(uint(77), notification.getClientHandle());
+    assertEquals(2, notification.getValue().value().value());
+  }
+
   private void modifyQueueSize(UInteger queueSize) throws Exception {
     item.modify(
         TimestampsToReturn.Both, uint(1), 100.0, MonitoredDataItem.DEFAULT_FILTER, queueSize, true);

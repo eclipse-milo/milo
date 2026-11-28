@@ -236,6 +236,15 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
 
   @Override
   protected synchronized void enqueue(@NonNull DataValue value) {
+    if (queue.maxSize() == 1) {
+      StatusCode statusCode = value.statusCode();
+      if (statusCode.isOverflowSet()) {
+        value = value.withStatus(statusCode.withoutOverflow());
+      }
+      queue.add(value);
+      return;
+    }
+
     if (queue.size() < queue.maxSize()) {
       queue.add(value);
     } else {
@@ -367,6 +376,6 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
               serverPicoseconds);
     }
 
-    return new MonitoredItemNotification(uint(getClientHandle()), value);
+    return new MonitoredItemNotification(getClientHandleUInt(), value);
   }
 }
