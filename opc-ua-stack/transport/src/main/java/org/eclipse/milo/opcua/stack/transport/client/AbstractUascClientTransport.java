@@ -109,17 +109,16 @@ public abstract class AbstractUascClientTransport
   private PendingRequest addPendingRequest(UascRequest request) {
     long timeoutHint = getTimeoutHint(request);
 
+    long reqId = request.getRequestId();
     var pending =
         new PendingRequest(
-            request.getRequestId(),
-            request.getRequestMessage().getClass().getSimpleName(),
-            timeoutHint > 0);
+            reqId, request.getRequestMessage().getClass().getSimpleName(), timeoutHint > 0);
 
-    pendingRequests.put(request.getRequestId(), pending);
+    pendingRequests.put(reqId, pending);
     // Schedule the request timeout up front so a never-arriving channel (e.g., a reverse-connect
     // transport whose server is offline) still fails the future when the timeout hint elapses.
     // Without this, getChannel() can park forever waiting on the next claimed reverse connection.
-    scheduleRequestTimeout(pending, request, timeoutHint);
+    scheduleRequestTimeout(pending, reqId, timeoutHint);
 
     return pending;
   }
@@ -185,8 +184,7 @@ public abstract class AbstractUascClientTransport
     }
   }
 
-  private void scheduleRequestTimeout(
-      PendingRequest pending, UascRequest request, long timeoutHint) {
+  private void scheduleRequestTimeout(PendingRequest pending, long reqId, long timeoutHint) {
     if (timeoutHint <= 0) {
       return;
     }
@@ -199,11 +197,9 @@ public abstract class AbstractUascClientTransport
                   UaException exception =
                       new UaException(
                           StatusCodes.Bad_Timeout,
-                          String.format(
-                              "requestId=%s timed out after %sms",
-                              request.getRequestId(), timeoutHint));
+                          String.format("requestId=%s timed out after %sms", reqId, timeoutHint));
 
-                  failPendingRequest(request.getRequestId(), exception);
+                  failPendingRequest(reqId, exception);
                 },
                 timeoutHint,
                 TimeUnit.MILLISECONDS);

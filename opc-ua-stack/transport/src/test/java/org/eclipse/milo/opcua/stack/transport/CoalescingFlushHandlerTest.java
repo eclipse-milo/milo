@@ -120,7 +120,7 @@ class CoalescingFlushHandlerTest {
   }
 
   @Test
-  void flushesPendingWritesOnCloseAndHandlerRemoved() {
+  void flushesPendingWritesOnHandlerRemoved() {
     AtomicInteger flushCount = new AtomicInteger();
     var handler = new CoalescingFlushHandler(128, 32 * 1024);
     var channel = new EmbeddedChannel(flushCounter(flushCount), handler);
@@ -131,6 +131,50 @@ class CoalescingFlushHandlerTest {
 
     channel.pipeline().remove(handler);
     assertEquals(1, flushCount.get());
+
+    ByteBuf out = channel.readOutbound();
+    assertEquals(16, out.readableBytes());
+    out.release();
+
+    channel.finishAndReleaseAll();
+  }
+
+  @Test
+  void flushesPendingWritesOnClose() {
+    AtomicInteger flushCount = new AtomicInteger();
+    var channel =
+        new EmbeddedChannel(flushCounter(flushCount), new CoalescingFlushHandler(128, 32 * 1024));
+
+    channel.pipeline().fireChannelRead("req");
+    channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[16]));
+    assertEquals(0, flushCount.get());
+
+    channel.close();
+    assertEquals(1, flushCount.get(), "close must flush pending writes before closing");
+
+    ByteBuf out = channel.readOutbound();
+    assertEquals(16, out.readableBytes());
+    out.release();
+
+    channel.finishAndReleaseAll();
+  }
+
+  @Test
+  void flushesPendingWritesOnDisconnect() {
+    AtomicInteger flushCount = new AtomicInteger();
+    var channel =
+        new EmbeddedChannel(flushCounter(flushCount), new CoalescingFlushHandler(128, 32 * 1024));
+
+    channel.pipeline().fireChannelRead("req");
+    channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[16]));
+    assertEquals(0, flushCount.get());
+
+    channel.disconnect();
+    assertEquals(1, flushCount.get(), "disconnect must flush pending writes");
+
+    ByteBuf out = channel.readOutbound();
+    assertEquals(16, out.readableBytes());
+    out.release();
 
     channel.finishAndReleaseAll();
   }
