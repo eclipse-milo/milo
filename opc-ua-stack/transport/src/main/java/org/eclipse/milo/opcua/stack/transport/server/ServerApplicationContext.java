@@ -57,9 +57,9 @@ public interface ServerApplicationContext {
   CertificateManager getCertificateManager();
 
   /**
-   * Get the server's static {@link EncodingContext}.
+   * Get the {@link EncodingContext} the server decodes requests and encodes responses with.
    *
-   * @return the server's static {@link EncodingContext}.
+   * @return the {@link EncodingContext} the server decodes requests and encodes responses with.
    */
   EncodingContext getEncodingContext();
 

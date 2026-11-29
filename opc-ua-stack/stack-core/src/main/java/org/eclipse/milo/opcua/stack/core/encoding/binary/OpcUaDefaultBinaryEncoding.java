@@ -71,6 +71,9 @@ public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
       encoder.encodeStruct(null, struct, codec);
 
       return ExtensionObject.of(ByteString.of(ByteBufUtil.getBytes(buffer)), encodingId);
+    } catch (ClassCastException e) {
+      // A codec was handed a value of a class other than its own.
+      throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     } finally {
       buffer.release();
     }
@@ -98,8 +101,9 @@ public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
 
       try {
         return decoder.decodeStruct(null, codec);
-      } catch (IndexOutOfBoundsException e) {
-        // A truncated body may fail in a codec's primitive read.
+      } catch (IndexOutOfBoundsException | ClassCastException e) {
+        // A truncated body may fail in a codec's primitive read, and a codec fails its cast when
+        // a nested structure decodes to a class other than the one it expects.
         throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
       }
     } else {
