@@ -12,9 +12,14 @@ package org.eclipse.milo.opcua.sdk.server;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
@@ -29,13 +34,20 @@ import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaServerNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilters;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.sdk.test.TestNamespace;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
+import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
+import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncoding;
 import org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaDefaultJsonEncoding;
 import org.eclipse.milo.opcua.stack.core.encoding.xml.OpcUaDefaultXmlEncoding;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
@@ -43,6 +55,7 @@ import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
@@ -101,6 +114,17 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
   private NodeId altEncodedStructCustomEncodingId;
   private NodeId definitionOnlyStructVarId;
   private NodeId definitionOnlyStructEncodingId;
+  private NodeId compactStructTypeId;
+  private NodeId compactStructEncodingId;
+  private NodeId compactStructVarId;
+  private NodeId retainedStructTypeId;
+  private NodeId retainedStructOldEncodingId;
+  private NodeId retainedStructVarId;
+  private NodeId liveDefaultStructTypeId;
+  private NodeId liveDefaultStructInitialEncodingId;
+  private NodeId recursiveStructTypeId;
+  private NodeId recursiveStructEncodingId;
+  private NodeId recursiveStructVarId;
   private NodeId optionSetDataTypeId;
   private NodeId optionSetVarId;
   private NodeId uintOptionSetVarId;
@@ -111,6 +135,10 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
   private NodeId enumValuesOnlyVarId;
   private NodeId mutableEnumValuesTypeId;
   private NodeId mutableEnumValuesVarId;
+  private NodeId filteredEnumTypeId;
+  private NodeId filteredEnumVarId;
+  private byte[] filteredEnumBytes;
+  private AtomicReference<DataValue> filteredEnumValueRef;
   private NodeId unconstrainedEnumVarId;
   private NodeId writableNodeClassId;
 
@@ -140,12 +168,22 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     altEncodedStructCustomEncodingId = newNodeId("DataType.AltEncodedStruct.CustomBinary");
     NodeId definitionOnlyStructTypeId = newNodeId("DataType.DefinitionOnlyStruct");
     definitionOnlyStructEncodingId = newNodeId("DataType.DefinitionOnlyStruct.BinaryEncoding");
+    compactStructTypeId = newNodeId("DataType.CompactStruct");
+    compactStructEncodingId = newNodeId("DataType.CompactStruct.CompactBinary");
+    retainedStructTypeId = newNodeId("DataType.RetainedStruct");
+    retainedStructOldEncodingId = newNodeId("DataType.RetainedStruct.BinaryV1");
+    NodeId retainedStructNewEncodingId = newNodeId("DataType.RetainedStruct.BinaryV2");
+    liveDefaultStructTypeId = newNodeId("DataType.LiveDefaultIdStruct");
+    liveDefaultStructInitialEncodingId = newNodeId("DataType.LiveDefaultIdStruct.InitialBinary");
+    recursiveStructTypeId = newNodeId("DataType.RecursiveStruct");
+    recursiveStructEncodingId = newNodeId("DataType.RecursiveStruct.BinaryEncoding");
     optionSetDataTypeId = newNodeId("DataType.CustomOptionSet");
     NodeId optionSetEncodingId = newNodeId("DataType.CustomOptionSet.BinaryEncoding");
     NodeId uintOptionSetTypeId = newNodeId("DataType.CustomUInt32OptionSet");
     NodeId enumStringsTypeId = newNodeId("DataType.EnumStringsOnly");
     NodeId enumValuesTypeId = newNodeId("DataType.EnumValuesOnly");
     mutableEnumValuesTypeId = newNodeId("DataType.MutableEnumValues");
+    filteredEnumTypeId = newNodeId("DataType.FilteredEnum");
     NodeId unconstrainedEnumTypeId = newNodeId("DataType.UnconstrainedEnum");
     writableNodeClassId = newNodeId("WritableNodeClass");
 
@@ -200,6 +238,65 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
                   NodeIds.Structure,
                   StructureType.Structure,
                   new StructureField[] {intField}));
+
+          // Custom structure publishing an encoding Object whose BrowseName names a custom
+          // DataTypeEncoding provider registered in EncodingManager.
+          addCustomDataType(
+              context,
+              nodeManager,
+              compactStructTypeId,
+              "CompactStruct",
+              NodeIds.Structure,
+              new StructureDefinition(
+                  compactStructEncodingId,
+                  NodeIds.Structure,
+                  StructureType.Structure,
+                  new StructureField[] {intField}));
+          addEncodingNode(
+              context,
+              nodeManager,
+              compactStructTypeId,
+              compactStructEncodingId,
+              newQualifiedName("CompactBinary"));
+
+          // Custom structure whose earlier binary registration is superseded by a newer one
+          // without a managed encoding Object.
+          addCustomDataType(
+              context,
+              nodeManager,
+              retainedStructTypeId,
+              "RetainedStruct",
+              NodeIds.Structure,
+              new StructureDefinition(
+                  retainedStructNewEncodingId,
+                  NodeIds.Structure,
+                  StructureType.Structure,
+                  new StructureField[] {intField}));
+
+          // Custom subtype whose StructureDefinition.defaultEncodingId is replaced live after
+          // validation has warmed up on the Structure supertype.
+          addCustomDataType(
+              context,
+              nodeManager,
+              liveDefaultStructTypeId,
+              "LiveDefaultIdStruct",
+              NodeIds.Structure,
+              new StructureDefinition(
+                  liveDefaultStructInitialEncodingId,
+                  NodeIds.Structure,
+                  StructureType.Structure,
+                  new StructureField[] {intField}));
+
+          // Custom structure whose codec decodes a nested ExtensionObject to test recursion depth.
+          addCustomDataType(
+              context,
+              nodeManager,
+              recursiveStructTypeId,
+              "RecursiveStruct",
+              NodeIds.Structure,
+              null);
+          addBinaryEncodingNode(
+              context, nodeManager, recursiveStructTypeId, recursiveStructEncodingId);
 
           // Concrete subtype of OptionSet (i=12755) with EnumDefinition for bits 0 and 2.
           var optionSetDefinition =
@@ -279,6 +376,45 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
                 new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE)
               });
 
+          // Enumeration with a filter-backed binary-encoded EnumValues property whose bytes are
+          // edited in place while reusing the same DataValue wrapper.
+          UaDataTypeNode filteredEnumType =
+              addCustomDataType(
+                  context,
+                  nodeManager,
+                  filteredEnumTypeId,
+                  "FilteredEnum",
+                  NodeIds.Enumeration,
+                  null);
+          filteredEnumType.setEnumValues(
+              new EnumValueType[] {
+                new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE)
+              });
+          ExtensionObject.Binary encodedFour =
+              (ExtensionObject.Binary)
+                  ExtensionObject.encode(
+                      DefaultEncodingContext.INSTANCE,
+                      new EnumValueType(
+                          4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE));
+          filteredEnumBytes = encodedFour.getBody().bytesOrEmpty().clone();
+          ExtensionObject mutableEntry =
+              ExtensionObject.of(
+                  ByteString.of(filteredEnumBytes), encodedFour.getEncodingOrTypeId());
+          filteredEnumValueRef =
+              new AtomicReference<>(
+                  DataValue.valueOnly(new Variant(new ExtensionObject[] {mutableEntry})));
+          UaVariableNode filteredEnumValuesProp =
+              (UaVariableNode)
+                  filteredEnumType
+                      .getPropertyNode(new QualifiedName(0, "EnumValues"))
+                      .orElseThrow();
+          filteredEnumValuesProp
+              .getFilterChain()
+              .addLast(
+                  AttributeFilters.getSetValue(
+                      ctx -> filteredEnumValueRef.get(),
+                      (ctx, dv) -> filteredEnumValueRef.set(dv)));
+
           // Enumeration subtype with neither DataTypeDefinition nor EnumValues/EnumStrings.
           addCustomDataType(
               context,
@@ -324,6 +460,43 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
                   altEncodedStructCustomEncodingId,
                   null,
                   null);
+
+          DataType compactStructType = dataTypeTree.getDataType(compactStructTypeId);
+          assert compactStructType != null;
+          context
+              .getServer()
+              .getDynamicDataTypeManager()
+              .registerType(
+                  compactStructTypeId,
+                  DynamicCodecFactory.create(compactStructType, dataTypeTree),
+                  compactStructEncodingId,
+                  null,
+                  null);
+
+          DataType retainedStructType = dataTypeTree.getDataType(retainedStructTypeId);
+          assert retainedStructType != null;
+          DataTypeCodec retainedCodec =
+              DynamicCodecFactory.create(retainedStructType, dataTypeTree);
+          context
+              .getServer()
+              .getDynamicDataTypeManager()
+              .registerType(
+                  retainedStructTypeId, retainedCodec, retainedStructOldEncodingId, null, null);
+          context
+              .getServer()
+              .getDynamicDataTypeManager()
+              .registerType(
+                  retainedStructTypeId, retainedCodec, retainedStructNewEncodingId, null, null);
+
+          context
+              .getServer()
+              .getDynamicDataTypeManager()
+              .registerType(
+                  recursiveStructTypeId,
+                  new RecursiveStructCodec(recursiveStructTypeId, recursiveStructEncodingId),
+                  recursiveStructEncodingId,
+                  null,
+                  null);
         });
 
     opaqueStructId = addVariable(namespace, "OpaqueStruct", opaqueStructTypeId, ValueRanks.Scalar);
@@ -332,6 +505,12 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     definitionOnlyStructVarId =
         addVariable(
             namespace, "DefinitionOnlyStruct", definitionOnlyStructTypeId, ValueRanks.Scalar);
+    compactStructVarId =
+        addVariable(namespace, "CompactStruct", compactStructTypeId, ValueRanks.Scalar);
+    retainedStructVarId =
+        addVariable(namespace, "RetainedStruct", retainedStructTypeId, ValueRanks.Scalar);
+    recursiveStructVarId =
+        addVariable(namespace, "RecursiveStruct", recursiveStructTypeId, ValueRanks.Scalar);
     optionSetVarId =
         addVariable(namespace, "CustomOptionSet", optionSetDataTypeId, ValueRanks.Scalar);
     uintOptionSetVarId =
@@ -342,6 +521,8 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         addVariable(namespace, "EnumValuesOnly", enumValuesTypeId, ValueRanks.Scalar);
     mutableEnumValuesVarId =
         addVariable(namespace, "MutableEnumValues", mutableEnumValuesTypeId, ValueRanks.Scalar);
+    filteredEnumVarId =
+        addVariable(namespace, "FilteredEnum", filteredEnumTypeId, ValueRanks.Scalar);
     unconstrainedEnumVarId =
         addVariable(namespace, "UnconstrainedEnum", unconstrainedEnumTypeId, ValueRanks.Scalar);
   }
@@ -543,6 +724,147 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     assertEquals(
         StatusCodes.Bad_TypeMismatch,
         write(rangeId, Variant.ofExtensionObject(wrongFormat)).getValue());
+  }
+
+  // Part 3 §5.8.3: when a modeled encoding Object's BrowseName matches a DataTypeEncoding provider
+  // registered in EncodingManager, Write must decode through that provider rather than assuming
+  // Default Binary from the ByteString container.
+  @Test
+  void registeredNamedEncodingProviderIsAccepted() throws Exception {
+    QualifiedName encodingName = newQualifiedName("CompactBinary");
+    DataType compactType = server.getDataTypeTree().getDataType(compactStructTypeId);
+    assertNotNull(compactType);
+
+    DataTypeEncoding compactEncoding =
+        new DataTypeEncoding() {
+          @Override
+          public QualifiedName getEncodingName() {
+            return encodingName;
+          }
+
+          @Override
+          public ExtensionObject encode(EncodingContext context, UaStructuredType struct) {
+            int value = (Integer) ((DynamicStructType) struct).getMembers().get("Value");
+            return ExtensionObject.of(
+                ByteString.of(new byte[] {(byte) value}), compactStructEncodingId);
+          }
+
+          @Override
+          public UaStructuredType decode(EncodingContext context, ExtensionObject encoded) {
+            if (!(encoded instanceof ExtensionObject.Binary binary)) {
+              throw new UaSerializationException(
+                  StatusCodes.Bad_DecodingError, "expected binary container");
+            }
+            byte[] bytes = binary.getBody().bytesOrEmpty();
+            if (bytes.length != 1) {
+              throw new UaSerializationException(
+                  StatusCodes.Bad_DecodingError, "expected 1-byte compact body");
+            }
+            var members = new LinkedHashMap<String, Object>();
+            members.put("Value", (int) bytes[0]);
+            return new DynamicStructType(compactType, members);
+          }
+        };
+
+    server.getEncodingManager().registerEncoding(compactEncoding);
+    try {
+      var members = new LinkedHashMap<String, Object>();
+      members.put("Value", 7);
+      ExtensionObject compactXo =
+          compactEncoding.encode(
+              server.getDynamicEncodingContext(), new DynamicStructType(compactType, members));
+
+      assertEquals(
+          StatusCode.GOOD, write(compactStructVarId, Variant.ofExtensionObject(compactXo)));
+      assertEquals(
+          StatusCodes.Bad_TypeMismatch,
+          write(rangeId, Variant.ofExtensionObject(compactXo)).getValue());
+
+      ExtensionObject badCompact =
+          ExtensionObject.of(ByteString.of(new byte[] {1, 2}), compactStructEncodingId);
+      assertEquals(
+          StatusCodes.Bad_TypeMismatch,
+          write(compactStructVarId, Variant.ofExtensionObject(badCompact)).getValue());
+    } finally {
+      server.getEncodingManager().removeEncoding(encodingName);
+    }
+  }
+
+  // A retained earlier binary registration whose forward mapping was superseded by a newer
+  // registration still decodes through the server's DataTypeManager and must be accepted on Write.
+  @Test
+  void retainedBinaryRegistrationIsAccepted() throws Exception {
+    DataTypeManager dynamicManager = server.getDynamicDataTypeManager();
+    assertNotNull(dynamicManager.getCodec(retainedStructOldEncodingId));
+    assertNull(dynamicManager.getDataTypeId(retainedStructOldEncodingId));
+
+    ExtensionObject retainedXo =
+        ExtensionObject.of(ByteString.of(new byte[] {9, 0, 0, 0}), retainedStructOldEncodingId);
+    assertEquals(
+        StatusCode.GOOD, write(retainedStructVarId, Variant.ofExtensionObject(retainedXo)));
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(rangeId, Variant.ofExtensionObject(retainedXo)).getValue());
+
+    ExtensionObject truncated =
+        ExtensionObject.of(ByteString.of(new byte[] {1, 2}), retainedStructOldEncodingId);
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(retainedStructVarId, Variant.ofExtensionObject(truncated)).getValue());
+  }
+
+  // Updating a concrete subtype's StructureDefinition.defaultEncodingId after validation has
+  // warmed up must take effect even when writing to a supertype Structure Variable.
+  @Test
+  void liveUpdatedDefaultEncodingIdOnSubtypeIsAccepted() throws Exception {
+    assertEquals(StatusCode.GOOD, write(structureId, Variant.ofExtensionObject(RANGE)));
+
+    NodeId updatedEncodingId = newNodeId("DataType.LiveDefaultIdStruct.UpdatedBinary");
+    UaDataTypeNode subtypeNode =
+        (UaDataTypeNode)
+            server.getAddressSpaceManager().getManagedNode(liveDefaultStructTypeId).orElseThrow();
+    StructureDefinition previous = (StructureDefinition) subtypeNode.getDataTypeDefinition();
+    subtypeNode.setDataTypeDefinition(
+        new StructureDefinition(
+            updatedEncodingId,
+            previous.getBaseDataType(),
+            previous.getStructureType(),
+            previous.getFields()));
+
+    try {
+      ExtensionObject updatedXo =
+          ExtensionObject.of(ByteString.of(new byte[] {11, 0, 0, 0}), updatedEncodingId);
+      assertEquals(StatusCode.GOOD, write(structureId, Variant.ofExtensionObject(updatedXo)));
+
+      ExtensionObject staleXo =
+          ExtensionObject.of(
+              ByteString.of(new byte[] {11, 0, 0, 0}), liveDefaultStructInitialEncodingId);
+      assertEquals(
+          StatusCodes.Bad_TypeMismatch,
+          write(structureId, Variant.ofExtensionObject(staleXo)).getValue());
+    } finally {
+      subtypeNode.setDataTypeDefinition(previous);
+    }
+  }
+
+  // Validation must enforce the same ExtensionObject recursion depth limit as application decode.
+  @Test
+  void nestedExtensionObjectExceedingRecursionLimitIsRejected() throws Exception {
+    int maxDepth = server.getDynamicEncodingContext().getEncodingLimits().getMaxRecursionDepth();
+
+    ExtensionObject atLimit = buildNestedRecursiveStruct(maxDepth);
+    assertEquals(StatusCode.GOOD, write(recursiveStructVarId, Variant.ofExtensionObject(atLimit)));
+
+    ExtensionObject overLimit = buildNestedRecursiveStruct(maxDepth + 1);
+    assertThrows(
+        UaSerializationException.class,
+        () ->
+            ExtensionObject.of(
+                    ((ExtensionObject.Binary) overLimit).getBody(), overLimit.getEncodingOrTypeId())
+                .decode(server.getDynamicEncodingContext()));
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(recursiveStructVarId, Variant.ofExtensionObject(overLimit)).getValue());
   }
 
   // Part 6 §5.3.1.16 and §5.4.2.16: XML ExtensionObjects may use either the XML encoding id or
@@ -815,6 +1137,31 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         StatusCodes.Bad_OutOfRange, write(mutableEnumValuesVarId, Variant.ofInt32(4)).getValue());
   }
 
+  // Part 4 §5.11.4.4: editing the binary bytes of a filter-backed EnumValues property in place
+  // while reusing the same DataValue wrapper must immediately update Write validation.
+  @Test
+  void filteredEncodedEnumValuesInPlaceEditUpdatesValidation() throws Exception {
+    assertEquals(StatusCode.GOOD, write(filteredEnumVarId, Variant.ofInt32(4)));
+    assertEquals(
+        StatusCodes.Bad_OutOfRange, write(filteredEnumVarId, Variant.ofInt32(7)).getValue());
+
+    // Edit the Int64 value field (first 8 bytes, little-endian) in place and republish the same
+    // DataValue instance through the AttributeFilter.
+    filteredEnumBytes[0] = 7;
+    filteredEnumValueRef.set(filteredEnumValueRef.get());
+
+    ExtensionObject[] published = (ExtensionObject[]) filteredEnumValueRef.get().value().value();
+    EnumValueType decoded =
+        (EnumValueType)
+            OpcUaDefaultBinaryEncoding.getInstance()
+                .decode(server.getStaticEncodingContext(), published[0]);
+    assertEquals(7L, decoded.getValue());
+
+    assertEquals(StatusCode.GOOD, write(filteredEnumVarId, Variant.ofInt32(7)));
+    assertEquals(
+        StatusCodes.Bad_OutOfRange, write(filteredEnumVarId, Variant.ofInt32(4)).getValue());
+  }
+
   // Part 3 §5.8.3 and Part 4 Table 55: enumerations defined via EnumStrings or EnumValues
   // Properties (without DataTypeDefinition) must still reject undefined Int32 values, while an
   // enumeration defining none of the three accepts any Int32.
@@ -999,5 +1346,75 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
             encodingId, NodeIds.HasEncoding, dataTypeId.expanded(), Reference.Direction.INVERSE));
 
     nodeManager.addNode(encodingNode);
+  }
+
+  private ExtensionObject buildNestedRecursiveStruct(int depth) {
+    EncodingContext context = server.getDynamicEncodingContext();
+    ExtensionObject current =
+        ExtensionObject.encode(
+            context,
+            new RecursiveStruct(
+                recursiveStructTypeId,
+                recursiveStructEncodingId,
+                ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE)));
+    for (int i = 0; i < depth; i++) {
+      current =
+          ExtensionObject.encode(
+              context,
+              new RecursiveStruct(recursiveStructTypeId, recursiveStructEncodingId, current));
+    }
+    return current;
+  }
+
+  private record RecursiveStruct(NodeId typeId, NodeId binaryEncodingId, ExtensionObject nested)
+      implements UaStructuredType {
+    @Override
+    public ExpandedNodeId getTypeId() {
+      return typeId.expanded();
+    }
+
+    @Override
+    public ExpandedNodeId getBinaryEncodingId() {
+      return binaryEncodingId.expanded();
+    }
+
+    @Override
+    public ExpandedNodeId getXmlEncodingId() {
+      return ExpandedNodeId.NULL_VALUE;
+    }
+
+    @Override
+    public ExpandedNodeId getJsonEncodingId() {
+      return ExpandedNodeId.NULL_VALUE;
+    }
+  }
+
+  private static final class RecursiveStructCodec extends GenericDataTypeCodec<RecursiveStruct> {
+    private final NodeId typeId;
+    private final NodeId binaryEncodingId;
+
+    private RecursiveStructCodec(NodeId typeId, NodeId binaryEncodingId) {
+      this.typeId = typeId;
+      this.binaryEncodingId = binaryEncodingId;
+    }
+
+    @Override
+    public Class<RecursiveStruct> getType() {
+      return RecursiveStruct.class;
+    }
+
+    @Override
+    public RecursiveStruct decodeType(EncodingContext context, UaDecoder decoder) {
+      ExtensionObject nested = decoder.decodeExtensionObject("Nested");
+      if (!nested.isNull()) {
+        nested.decode(context);
+      }
+      return new RecursiveStruct(typeId, binaryEncodingId, nested);
+    }
+
+    @Override
+    public void encodeType(EncodingContext context, UaEncoder encoder, RecursiveStruct value) {
+      encoder.encodeExtensionObject("Nested", value.nested());
+    }
   }
 }

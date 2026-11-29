@@ -180,7 +180,7 @@ public class OpcUaServer extends AbstractServiceHandler {
   private final TypeModelCache typeModelCache = new TypeModelCache(this);
   private final NodeInstantiator nodeInstantiator = new NodeInstantiator(this);
 
-  private final Lazy<DataTypeValidationCache> dataTypeState = new Lazy<>();
+  private final Lazy<DataTypeTree> dataTypeTree = new Lazy<>();
   private final Lazy<ObjectTypeTree> objectTypeTree = new Lazy<>();
   private final Lazy<ReferenceTypeTree> referenceTypeTree = new Lazy<>();
   private final Lazy<VariableTypeTree> variableTypeTree = new Lazy<>();
@@ -1022,7 +1022,7 @@ public class OpcUaServer extends AbstractServiceHandler {
    * @return the Server's {@link DataTypeTree}.
    */
   public DataTypeTree getDataTypeTree() {
-    return getDataTypeValidationCache().dataTypeTree;
+    return dataTypeTree.get(() -> DataTypeTreeBuilder.build(this));
   }
 
   /**
@@ -1031,13 +1031,9 @@ public class OpcUaServer extends AbstractServiceHandler {
    * @return the re-built {@link DataTypeTree}.
    */
   public DataTypeTree updateDataTypeTree() {
-    dataTypeState.reset();
+    dataTypeTree.reset();
 
     return getDataTypeTree();
-  }
-
-  DataTypeValidationCache getDataTypeValidationCache() {
-    return dataTypeState.get(() -> new DataTypeValidationCache(DataTypeTreeBuilder.build(this)));
   }
 
   /**
