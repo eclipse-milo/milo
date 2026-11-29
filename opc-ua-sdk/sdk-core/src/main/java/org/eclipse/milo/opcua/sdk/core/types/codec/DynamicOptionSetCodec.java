@@ -44,7 +44,7 @@ class DynamicOptionSetCodec extends GenericDataTypeCodec<DynamicOptionSetType> {
   @Override
   public void encodeType(EncodingContext context, UaEncoder encoder, DynamicOptionSetType value)
       throws UaSerializationException {
-    encoder.encodeByteString("Valid", value.getValue());
+    encoder.encodeByteString("Value", value.getValue());
     encoder.encodeByteString("ValidBits", value.getValidBits());
   }
 }
