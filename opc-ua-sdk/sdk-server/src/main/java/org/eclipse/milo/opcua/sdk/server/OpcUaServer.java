@@ -57,11 +57,6 @@ import org.eclipse.milo.opcua.sdk.server.nodes.factories.EventFactory;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.EventInstantiator;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.NodeInstantiator;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.TypeModelCache;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetHandle;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetListener;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetManager;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetSnapshot;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AttributeServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.DiscoveryServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.MethodServiceSet;
@@ -250,7 +245,6 @@ public class OpcUaServer extends AbstractServiceHandler {
   private final OpcUaServerConfig config;
   private final OpcServerTransportFactory transportFactory;
   private final ServerApplicationContext applicationContext;
-  private final ReverseConnectTargetManager reverseConnectTargetManager;
 
   public OpcUaServer(OpcUaServerConfig config, OpcServerTransportFactory transportFactory) {
     this(config, transportFactory, new ServiceSets() {});
@@ -273,18 +267,6 @@ public class OpcUaServer extends AbstractServiceHandler {
     this.transportFactory = transportFactory;
 
     applicationContext = new ServerApplicationContextImpl();
-    reverseConnectTargetManager =
-        new ReverseConnectTargetManager(
-            applicationContext,
-            applicationContext::getEndpointDescriptions,
-            // Use a non-mutating lookup so target validation does not eagerly install transports
-            // into the server's cache. Transports are populated by getOrCreateTransport during
-            // endpoint binding, before the reverse-connect manager starts scheduling attempts.
-            transports::get,
-            config.getApplicationUri(),
-            config.getExecutor(),
-            config.getScheduledExecutorService(),
-            config.getReverseConnectTargets());
 
     staticEncodingContext = newEncodingContext(staticDataTypeManager);
     dynamicEncodingContext = newEncodingContext(dynamicDataTypeManager);
@@ -346,10 +328,9 @@ public class OpcUaServer extends AbstractServiceHandler {
    * Start this server and make its configured endpoints externally visible.
    *
    * <p>Registered lifecycle participants are started synchronously in registration order after the
-   * standard address space and event facilities are available, but before the first passive
-   * transport bind or reverse-connect attempt. If startup fails, each participant whose {@link
-   * Lifecycle#startup()} call completed normally is shut down in reverse order before this future
-   * fails.
+   * standard address space and event facilities are available, but before the first transport bind.
+   * If startup fails, each participant whose {@link Lifecycle#startup()} call completed normally is
+   * shut down in reverse order before this future fails.
    *
    * <p>Startup is single-flight. Concurrent or subsequent calls return the same future. Once
    * startup begins, the server is terminal: a failed or shut-down server cannot be started again.
@@ -432,11 +413,7 @@ public class OpcUaServer extends AbstractServiceHandler {
 
     bindEndpoints();
 
-    // Startup validates targets internally; it runs after binding so the reverse-connect transport
-    // lookup finds the bound transport without having to create one as a side effect.
-    reverseConnectTargetManager.startup();
-
-    if (boundEndpoints.isEmpty() && !reverseConnectTargetManager.hasSchedulableTargets()) {
+    if (boundEndpoints.isEmpty()) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, "No endpoints bound");
     }
   }
@@ -459,7 +436,8 @@ public class OpcUaServer extends AbstractServiceHandler {
           endpoint.getSecurityMode());
 
       TransportProfile transportProfile = endpoint.getTransportProfile();
-      OpcServerTransport transport = getOrCreateTransport(transportProfile);
+      OpcServerTransport transport =
+          transports.computeIfAbsent(transportProfile, transportFactory::create);
 
       if (transport != null) {
         try {
@@ -555,11 +533,10 @@ public class OpcUaServer extends AbstractServiceHandler {
    * Stop accepting new sessions and tear down the server runtime.
    *
    * <p>This method is the synchronization point for server shutdown. The first caller performs the
-   * shutdown sequence: reject new sessions, stop reverse-connect activity, unbind passive
-   * transports, drain session listener work, close sessions, stop successfully started lifecycle
-   * participants in reverse registration order, then tear down the remaining namespaces,
-   * diagnostics, events, and subscriptions. Concurrent callers receive the same {@link
-   * CompletableFuture} so terminal lifecycle code is only run once.
+   * shutdown sequence: reject new sessions, unbind transports, drain session listener work, close
+   * sessions, stop successfully started lifecycle participants in reverse registration order, then
+   * tear down the remaining namespaces, diagnostics, events, and subscriptions. Concurrent callers
+   * receive the same {@link CompletableFuture} so terminal lifecycle code is only run once.
    *
    * <p>Every started participant is given one shutdown attempt even if another participant fails.
    * The first shutdown failure completes the returned future exceptionally; later cleanup failures
@@ -628,7 +605,6 @@ public class OpcUaServer extends AbstractServiceHandler {
   private @Nullable Throwable shutdownInternal() {
     var failures = new FailureAccumulator();
 
-    failures.run(reverseConnectTargetManager::shutdown);
     unbindTransports(failures);
     failures.run(sessionManager::shutdown);
 
@@ -657,7 +633,6 @@ public class OpcUaServer extends AbstractServiceHandler {
     sessionManager.beginShutdown();
 
     var failures = new FailureAccumulator(startupFailure);
-    failures.run(reverseConnectTargetManager::shutdown);
     unbindTransports(failures);
     failures.run(sessionManager::shutdown);
     stopStartedParticipants(failures);
@@ -1161,112 +1136,6 @@ public class OpcUaServer extends AbstractServiceHandler {
   }
 
   /**
-   * Add a server-managed Reverse Connect target at runtime.
-   *
-   * <p>If this server is already running and the target is enabled and not paused, the target is
-   * validated against the configured {@code opc.tcp} endpoints and scheduled immediately. The
-   * returned handle can pause, resume, trigger, remove, or inspect the target after it has been
-   * registered.
-   *
-   * <pre>{@code
-   * ReverseConnectTarget target =
-   *     ReverseConnectTarget.builder()
-   *         .setClientListenerUrl("opc.tcp://client.example.com:48060")
-   *         .setEndpointUrl("opc.tcp://server.example.com:12686/milo")
-   *         .setRegistrationPeriod(uint(1_000))
-   *         .setConnectTimeout(uint(5_000))
-   *         .build();
-   *
-   * ReverseConnectTargetHandle handle = server.addReverseConnectTarget(target);
-   * try {
-   *   handle.trigger().get();
-   * } finally {
-   *   handle.remove().get();
-   * }
-   * }</pre>
-   *
-   * @param target the immutable target configuration to register.
-   * @return a runtime handle for the registered target.
-   * @throws IllegalArgumentException if another target with the same id is already registered or
-   *     the running server cannot use the target endpoint.
-   * @throws IllegalStateException if the server's reverse target manager has already shut down.
-   */
-  public ReverseConnectTargetHandle addReverseConnectTarget(ReverseConnectTarget target) {
-    return reverseConnectTargetManager.addTarget(target);
-  }
-
-  /**
-   * Replace an existing server-managed Reverse Connect target.
-   *
-   * <p>The replacement keeps the same target id, cancels scheduled work and any in-flight attempt
-   * owned by the previous target configuration, and applies the new enabled/paused state for future
-   * scheduling. Active reverse-opened channels already handed to the server path remain open.
-   *
-   * @param target the replacement target configuration.
-   * @return a completed future containing the updated target snapshot, or a failed future if the
-   *     target id is not registered, the running server cannot use the replacement endpoint, or the
-   *     server's reverse target manager has already shut down.
-   */
-  public CompletableFuture<ReverseConnectTargetSnapshot> updateReverseConnectTarget(
-      ReverseConnectTarget target) {
-
-    return reverseConnectTargetManager.update(target);
-  }
-
-  /**
-   * Remove a server-managed Reverse Connect target and close resources it owns.
-   *
-   * <p>Removal cancels any scheduled attempt, closes any in-flight attempt, and closes any active
-   * reverse-opened channels associated with the target.
-   *
-   * @param targetId the target id to remove.
-   * @return a completed future containing the final snapshot for the removed target, or a failed
-   *     future if the target id is not registered.
-   */
-  public CompletableFuture<ReverseConnectTargetSnapshot> removeReverseConnectTarget(UUID targetId) {
-    return reverseConnectTargetManager.remove(targetId);
-  }
-
-  /**
-   * Get immutable runtime snapshots for all server-managed Reverse Connect targets.
-   *
-   * @return a snapshot list ordered by target registration order.
-   */
-  public List<ReverseConnectTargetSnapshot> getReverseConnectTargetSnapshots() {
-    return reverseConnectTargetManager.snapshots();
-  }
-
-  /**
-   * Get the immutable runtime snapshot for a server-managed Reverse Connect target.
-   *
-   * @param targetId the target id to inspect.
-   * @return the target snapshot, or {@link Optional#empty()} if the target is not registered.
-   */
-  public Optional<ReverseConnectTargetSnapshot> getReverseConnectTargetSnapshot(UUID targetId) {
-    return reverseConnectTargetManager.snapshot(targetId);
-  }
-
-  /**
-   * Register a listener for server-managed Reverse Connect target lifecycle events.
-   *
-   * <p>Listener callbacks are dispatched on this server's configured executor.
-   *
-   * @param listener the listener to register.
-   */
-  public void addReverseConnectTargetListener(ReverseConnectTargetListener listener) {
-    reverseConnectTargetManager.addListener(listener);
-  }
-
-  /**
-   * Remove a previously registered Reverse Connect target listener.
-   *
-   * @param listener the listener to remove.
-   */
-  public void removeReverseConnectTargetListener(ReverseConnectTargetListener listener) {
-    reverseConnectTargetManager.removeListener(listener);
-  }
-
-  /**
    * Get the {@link EndpointConfig}s that were successfully bound during {@link #startup()}.
    *
    * <p>The returned list is populated during {@link #startup()} and cleared by {@link #shutdown()}
@@ -1278,10 +1147,6 @@ public class OpcUaServer extends AbstractServiceHandler {
    */
   public List<EndpointConfig> getBoundEndpoints() {
     return List.copyOf(boundEndpoints);
-  }
-
-  private OpcServerTransport getOrCreateTransport(TransportProfile transportProfile) {
-    return transports.computeIfAbsent(transportProfile, transportFactory::create);
   }
 
   /**

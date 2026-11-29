@@ -115,9 +115,8 @@ public abstract class AbstractUascClientTransport
             reqId, request.getRequestMessage().getClass().getSimpleName(), timeoutHint > 0);
 
     pendingRequests.put(reqId, pending);
-    // Schedule the request timeout up front so a never-arriving channel (e.g., a reverse-connect
-    // transport whose server is offline) still fails the future when the timeout hint elapses.
-    // Without this, getChannel() can park forever waiting on the next claimed reverse connection.
+    // Schedule the request timeout up front, so the future fails when the timeout hint elapses
+    // even if no channel ever arrives.
     scheduleRequestTimeout(pending, reqId, timeoutHint);
 
     return pending;

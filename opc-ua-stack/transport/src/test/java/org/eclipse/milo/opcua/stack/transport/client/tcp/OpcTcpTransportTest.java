@@ -51,6 +51,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
@@ -482,6 +483,78 @@ class OpcTcpTransportTest extends SecurityFixture {
       executor.shutdownNow();
       serverTransport.unbind();
     }
+  }
+
+  // The pipeline customizer runs after the UASC handlers are installed, as
+  // OpcTcpClientTransportConfigBuilder documents. A handler it adds at the tail therefore never
+  // sees
+  // the client's Hello, which the acknowledge handler writes toward the head; one it adds at the
+  // head does, carrying the endpoint URL of the application's endpoint.
+  @Test
+  void customizerRunsAfterUascHandlersAndHelloCarriesEndpointUrl() throws Exception {
+    OpcServerTransport serverTransport =
+        bindServerTransport(SecurityPolicy.None, MessageSecurityMode.None);
+
+    ClientApplicationContext applicationContext = noSecurityClientApplicationContext();
+
+    var helloSeenAtTail = new AtomicBoolean(false);
+    var helloEndpointUrl = new CompletableFuture<String>();
+
+    OpcTcpClientTransportConfig config =
+        OpcTcpClientTransportConfig.newBuilder()
+            .setChannelPipelineCustomizer(
+                pipeline -> {
+                  pipeline.addFirst(
+                      new ChannelOutboundHandlerAdapter() {
+                        @Override
+                        public void write(
+                            ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+                            throws Exception {
+
+                          if (msg instanceof ByteBuf buffer && isHello(buffer)) {
+                            HelloMessage hello = TcpMessageDecoder.decodeHello(buffer.duplicate());
+                            helloEndpointUrl.complete(hello.getEndpointUrl());
+                          }
+                          super.write(ctx, msg, promise);
+                        }
+                      });
+
+                  pipeline.addLast(
+                      new ChannelOutboundHandlerAdapter() {
+                        @Override
+                        public void write(
+                            ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+                            throws Exception {
+
+                          if (msg instanceof ByteBuf buffer && isHello(buffer)) {
+                            helloSeenAtTail.set(true);
+                          }
+                          super.write(ctx, msg, promise);
+                        }
+                      });
+                })
+            .build();
+
+    var transport = new OpcTcpClientTransport(config);
+
+    try {
+      transport.connect(applicationContext).get(5, TimeUnit.SECONDS);
+
+      assertEquals(
+          applicationContext.getEndpoint().getEndpointUrl(),
+          helloEndpointUrl.get(5, TimeUnit.SECONDS));
+      assertFalse(helloSeenAtTail.get(), "a tail handler must not see the client Hello");
+    } finally {
+      disconnectQuietly(transport);
+      serverTransport.unbind();
+    }
+  }
+
+  private static boolean isHello(ByteBuf buffer) {
+    return buffer.readableBytes() >= 3
+        && buffer.getByte(buffer.readerIndex()) == 'H'
+        && buffer.getByte(buffer.readerIndex() + 1) == 'E'
+        && buffer.getByte(buffer.readerIndex() + 2) == 'L';
   }
 
   // Servers such as Milo's RateLimitingHandler accept a TCP connection and immediately close it

@@ -37,20 +37,6 @@ public class TcpMessageEncoder {
   }
 
   /**
-   * Encode a {@link ReverseHelloMessage} with a UA-TCP {@code RHE/F} header.
-   *
-   * @param reverseHelloMessage the reverse hello payload to encode.
-   * @return a buffer containing the complete UA-TCP message.
-   * @throws UaException if the message type cannot be encoded.
-   */
-  public static ByteBuf encode(ReverseHelloMessage reverseHelloMessage) throws UaException {
-    return encode(
-        MessageType.ReverseHello,
-        (b) -> ReverseHelloMessage.encode(reverseHelloMessage, b),
-        Unpooled.buffer());
-  }
-
-  /**
    * Encode an {@link AcknowledgeMessage} with a UA-TCP {@code ACK/F} header.
    *
    * @param acknowledgeMessage the acknowledge payload to encode.
@@ -79,8 +65,8 @@ public class TcpMessageEncoder {
   /**
    * Encode a simple UA TCP message.
    *
-   * @param messageType {@link MessageType#Hello}, {@link MessageType#ReverseHello}, {@link
-   *     MessageType#Acknowledge}, or {@link MessageType#Error}.
+   * @param messageType {@link MessageType#Hello}, {@link MessageType#Acknowledge}, or {@link
+   *     MessageType#Error}.
    * @param messageEncoder a function that encodes the message payload.
    * @param buffer the {@link ByteBuf} to encode into.
    */
