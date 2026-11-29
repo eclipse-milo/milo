@@ -14,6 +14,7 @@ import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -27,17 +28,19 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
-import io.netty.channel.DefaultEventLoopGroup;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.UnorderedThreadPoolEventExecutor;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -61,7 +64,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -74,6 +77,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage;
@@ -305,10 +309,11 @@ class ReverseConnectManagerTest {
     }
   }
 
-  // startup() on a Netty thread cannot wait for a bind that thread may have to run. It once threw
-  // there, before requesting anything. It must request the startup and return without throwing.
+  // On the manager's own event loop, startup() could never finish waiting for a bind that loop
+  // must run. It once threw there before requesting anything, and later returned without a word.
+  // As Netty's sync() does on an event loop, it must request the startup and then refuse to wait.
   @Test
-  void startupOnNettyThreadRequestsStartupAndReturns() throws Exception {
+  void startupOnTheManagersOwnEventLoopRequestsThenRefuses() throws Exception {
     manager = newManagerBuilder().build();
 
     Throwable thrown =
@@ -324,10 +329,11 @@ class ReverseConnectManagerTest {
                 })
             .get(5, TimeUnit.SECONDS);
 
-    assertNull(thrown, "startup() threw on a Netty thread");
+    assertInstanceOf(IllegalStateException.class, thrown);
 
     manager.startupAsync().get(5, TimeUnit.SECONDS);
-    assertTrue(manager.snapshot().listeners().get(0).bound());
+    assertTrue(
+        manager.snapshot().listeners().get(0).bound(), "the refused startup was not requested");
   }
 
   // Every starter must get the outcome of the one startup. A second startupAsync() while the first
@@ -354,33 +360,150 @@ class ReverseConnectManagerTest {
     }
   }
 
-  // A Netty thread must never wait on a manager, whichever group its loop belongs to. shutdown()
-  // once waited on any Netty thread outside the manager's own group; it must request the stop and
-  // return at once.
+  // Every caller of a startup that failed must get its failure. A caller that joined while the
+  // failed startup was still closing what it had opened, or after, once got "cannot be restarted"
+  // in its place, and the bind failure was lost to it.
   @Test
-  void shutdownOnAnyNettyThreadRequestsStopAndReturns() throws Exception {
-    BindGate gate = new BindGate(true);
-    EventLoopGroup otherGroup = new DefaultEventLoopGroup(1);
+  void everyJoinerOfAFailedStartupGetsItsFailure() throws Exception {
+    BindGate firstListener = new BindGate(true);
+    AtomicInteger bootstraps = new AtomicInteger();
 
+    try (ServerSocket occupied = new ServerSocket()) {
+      occupied.bind(new InetSocketAddress("127.0.0.1", 0));
+
+      manager =
+          newManagerBuilder()
+              .addBindAddress((InetSocketAddress) occupied.getLocalSocketAddress())
+              .setBootstrapCustomizer(
+                  bootstrap -> {
+                    if (bootstraps.getAndIncrement() == 0) {
+                      bootstrap.handler(firstListener);
+                    }
+                  })
+              .build();
+
+      CompletableFuture<Void> first = manager.startupAsync();
+      firstListener.awaitHeldBind();
+      firstListener.releaseBind();
+
+      // The second listener cannot bind, and the first one's held close keeps the rollback open.
+      waitUntil(firstListener::closeHeld);
+      CompletableFuture<Void> joined = manager.startupAsync();
+      assertFalse(
+          joined.isDone(), "a caller that joined the rollback had an outcome before it ended");
+
+      firstListener.releaseClose();
+
+      Throwable failure =
+          assertThrows(ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS)).getCause();
+      assertInstanceOf(BindException.class, failure);
+      assertSame(
+          failure,
+          assertThrows(ExecutionException.class, () -> joined.get(5, TimeUnit.SECONDS)).getCause());
+      assertSame(
+          failure,
+          assertThrows(
+                  ExecutionException.class, () -> manager.startupAsync().get(5, TimeUnit.SECONDS))
+              .getCause());
+    } finally {
+      firstListener.releaseClose();
+      firstListener.releaseBind();
+    }
+  }
+
+  // The blocking forms promise nothing on executors the manager does not own, since no test sees
+  // every Netty executor. The asynchronous forms are how code there starts and stops a manager.
+  @Test
+  void asyncFormsWorkFromAnotherNettyExecutorsThread() throws Exception {
+    UnorderedThreadPoolEventExecutor worker = new UnorderedThreadPoolEventExecutor(1);
+    manager = newManagerBuilder().build();
+
+    try {
+      CompletableFuture<Void> startedThenStopped =
+          worker
+              .submit(
+                  () ->
+                      manager
+                          .startupAsync()
+                          .thenCompose(v -> manager.shutdownAsync())
+                          .toCompletableFuture())
+              .get(5, TimeUnit.SECONDS);
+
+      startedThenStopped.get(5, TimeUnit.SECONDS);
+      assertFalse(manager.snapshot().running());
+    } finally {
+      worker.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).await(5, TimeUnit.SECONDS);
+    }
+  }
+
+  // The outcome every caller shares stays private. Each caller gets its own dependent future, so
+  // one that completes, cancels or times out its future cannot change another's.
+  @Test
+  void callersCannotCompleteEachOthersOutcome() throws Exception {
+    BindGate gate = new BindGate(true);
     manager =
         newManagerBuilder().setBootstrapCustomizer(bootstrap -> bootstrap.handler(gate)).build();
 
     try {
-      CompletableFuture<Void> started = manager.startupAsync();
+      CompletableFuture<Void> impatientStarter = manager.startupAsync();
       gate.awaitHeldBind();
+      impatientStarter.completeExceptionally(new TimeoutException("gave up"));
+
+      CompletableFuture<Void> starter = manager.startupAsync();
+      assertFalse(starter.isDone(), "another caller completed this caller's startup");
       gate.releaseBind();
-      started.get(5, TimeUnit.SECONDS);
+      starter.get(5, TimeUnit.SECONDS);
 
-      otherGroup.submit(() -> manager.shutdown()).get(5, TimeUnit.SECONDS);
-
+      CompletableFuture<Void> impatientStopper = manager.shutdownAsync();
       waitUntil(gate::closeHeld);
-      assertFalse(manager.shutdownAsync().isDone(), "the stop finished while the close was held");
+      impatientStopper.complete(null);
 
+      CompletableFuture<Void> stopper = manager.shutdownAsync();
+      assertFalse(stopper.isDone(), "another caller completed this caller's stop");
       gate.releaseClose();
-      manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+      stopper.get(5, TimeUnit.SECONDS);
     } finally {
+      gate.releaseBind();
       gate.releaseClose();
-      otherGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).await(5, TimeUnit.SECONDS);
+    }
+  }
+
+  // The manager's own thread runs what its callback executor refuses. A callback there that waited
+  // in shutdown() would wait for work queued behind itself on that thread. It must request the
+  // stop and then refuse to wait.
+  @Test
+  void shutdownOnTheManagersOwnThreadRequestsThenRefuses() throws Exception {
+    AtomicBoolean refuse = new AtomicBoolean(false);
+    Executor refusing =
+        task -> {
+          if (refuse.get()) {
+            throw new RejectedExecutionException("refused");
+          }
+          task.run();
+        };
+    CompletableFuture<Throwable> thrown = new CompletableFuture<>();
+
+    manager = newManagerBuilder().setExecutor(refusing).build();
+    manager.addListener(
+        new ReverseConnectListener() {
+          @Override
+          public void onCandidateAccepted(@NonNull ReverseConnectCandidateSnapshot snapshot) {
+            try {
+              manager.shutdown();
+              thrown.complete(null);
+            } catch (Throwable t) {
+              thrown.complete(t);
+            }
+          }
+        });
+    manager.startup();
+    refuse.set(true);
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      assertInstanceOf(IllegalStateException.class, thrown.get(5, TimeUnit.SECONDS));
+
+      manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+      assertFalse(manager.snapshot().running(), "the refused stop was not requested");
     }
   }
 
@@ -568,11 +691,16 @@ class ReverseConnectManagerTest {
     InetSocketAddress bound = boundAddress(manager);
 
     try {
-      CompletableFuture<Void> stopped = manager.shutdownAsync();
+      AtomicReference<Thread> completedOn = new AtomicReference<>();
+      CompletableFuture<Void> stopped =
+          manager.shutdownAsync().whenComplete((v, ex) -> completedOn.set(Thread.currentThread()));
       assertTrue(inactive.await(5, TimeUnit.SECONDS));
 
       ExecutionException failure =
           assertThrows(ExecutionException.class, () -> stopped.get(10, TimeUnit.SECONDS));
+
+      // The JDK's delay thread runs every timer in the JVM; application code must not hold it.
+      assertNotEquals("CompletableFutureDelayScheduler", completedOn.get().getName());
       UaException cause = assertInstanceOf(UaException.class, failure.getCause());
       assertEquals(StatusCodes.Bad_Timeout, cause.getStatusCode().value());
       assertTrue(requireNonNull(cause.getMessage()).contains(bound.toString()), cause.getMessage());
@@ -749,6 +877,157 @@ class ReverseConnectManagerTest {
     }
   }
 
+  // The stop once counted an accepted socket retired as soon as its close future completed. The
+  // JDK frees a registered socket's descriptor only on its event loop's next selector pass, and
+  // until then the socket kept the listener's address in use. The stop must wait for that release.
+  @Test
+  void stopWaitsForAcceptedSocketsRelease() throws Exception {
+    TwoLoopFixture fixture = new TwoLoopFixture();
+    CountDownLatch inactive = new CountDownLatch(1);
+    CountDownLatch releaseChildLoop = new CountDownLatch(1);
+    fixture.onChild =
+        child -> child.pipeline().addLast(new HeldInactive(inactive, releaseChildLoop));
+
+    ReverseConnectManager twoLoops =
+        fixture
+            .builder()
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap
+                        .option(ChannelOption.SO_REUSEADDR, false)
+                        .childOption(ChannelOption.SO_LINGER, 0)
+                        .handler(fixture.parentHandler()))
+            .build();
+
+    try {
+      twoLoops.startup();
+      InetSocketAddress address = boundAddress(twoLoops);
+
+      try (Socket ignored = new Socket()) {
+        ignored.connect(address);
+        Channel accepted = fixture.child.get(5, TimeUnit.SECONDS);
+        accepted.eventLoop().submit(() -> {}).get(5, TimeUnit.SECONDS);
+        assertNotSame(
+            fixture.parentLoop(), accepted.eventLoop(), "the socket has a loop of its own");
+
+        CompletableFuture<Void> stopped = twoLoops.shutdownAsync();
+
+        // The socket has closed, and its loop is held before the selector pass that releases it.
+        assertTrue(inactive.await(5, TimeUnit.SECONDS));
+        fixture.parentLoop().schedule(() -> {}, 50, TimeUnit.MILLISECONDS).get(5, TimeUnit.SECONDS);
+        assertFalse(stopped.isDone(), "the stop finished before the accepted socket was released");
+
+        releaseChildLoop.countDown();
+        stopped.get(5, TimeUnit.SECONDS);
+        assertTrue(isPortFreeWithoutReuse(address.getPort()), "the address was still in use");
+      }
+    } finally {
+      releaseChildLoop.countDown();
+      fixture.close(twoLoops);
+    }
+  }
+
+  // A child event loop that refuses a socket's registration leaves Netty to close it. The manager
+  // once never noticed: it kept the socket as owned and open, and a stop waited for it until its
+  // deadline.
+  @Test
+  void acceptedSocketWhoseRegistrationIsRefusedIsRetired() throws Exception {
+    TwoLoopFixture fixture = new TwoLoopFixture();
+    RecordingListener listener = new RecordingListener();
+
+    ReverseConnectManager twoLoops =
+        fixture
+            .builder()
+            .setStopTimeout(Duration.ofSeconds(2))
+            .setBootstrapCustomizer(bootstrap -> bootstrap.handler(fixture.parentHandler()))
+            .build();
+    twoLoops.addListener(listener);
+
+    try {
+      twoLoops.startup();
+      fixture.childLoop().shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+      try (Socket ignored = new Socket()) {
+        ignored.connect(boundAddress(twoLoops));
+        assertFalse(fixture.child.get(5, TimeUnit.SECONDS).isOpen());
+
+        waitUntil(() -> listener.rejected.size() == 1);
+        assertEquals(
+            ReverseConnectRejectionReason.CHANNEL_CLOSED,
+            listener.rejected.get(0).rejectionReason());
+
+        twoLoops.shutdownAsync().get(5, TimeUnit.SECONDS);
+      }
+    } finally {
+      fixture.close(twoLoops);
+    }
+  }
+
+  // A socket still waiting to register when the stop began is closed once it registers. A failure
+  // of that close was once dropped, and the stop reported only its timeout.
+  @Test
+  void failedCloseOfSocketRegisteringDuringStopIsReported() throws Exception {
+    TwoLoopFixture fixture = new TwoLoopFixture();
+    IOException closeFailure = new IOException("close of a registering socket failed");
+    AtomicBoolean failClose = new AtomicBoolean(true);
+    CountDownLatch childLoopHeld = new CountDownLatch(1);
+    CountDownLatch releaseChildLoop = new CountDownLatch(1);
+    fixture.onChild =
+        child ->
+            child
+                .pipeline()
+                .addLast(
+                    new ChannelOutboundHandlerAdapter() {
+                      @Override
+                      public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                        if (failClose.get()) {
+                          promise.setFailure(closeFailure);
+                        } else {
+                          ctx.close(promise);
+                        }
+                      }
+                    });
+
+    ReverseConnectManager twoLoops =
+        fixture
+            .builder()
+            .setStopTimeout(Duration.ofSeconds(2))
+            .setBootstrapCustomizer(bootstrap -> bootstrap.handler(fixture.parentHandler()))
+            .build();
+
+    Channel accepted = null;
+    try {
+      twoLoops.startup();
+      fixture
+          .childLoop()
+          .execute(
+              () -> {
+                childLoopHeld.countDown();
+                awaitGate(releaseChildLoop);
+              });
+      assertTrue(childLoopHeld.await(5, TimeUnit.SECONDS));
+
+      try (Socket ignored = new Socket()) {
+        ignored.connect(boundAddress(twoLoops));
+        accepted = fixture.child.get(5, TimeUnit.SECONDS);
+
+        CompletableFuture<Void> stopped = twoLoops.shutdownAsync();
+        releaseChildLoop.countDown();
+
+        ExecutionException failure =
+            assertThrows(ExecutionException.class, () -> stopped.get(10, TimeUnit.SECONDS));
+        assertSame(closeFailure, failure.getCause());
+      }
+    } finally {
+      releaseChildLoop.countDown();
+      failClose.set(false);
+      if (accepted != null) {
+        accepted.close().sync();
+      }
+      fixture.close(twoLoops);
+    }
+  }
+
   // A manager's callbacks once kept arriving after its stop completed. An application that
   // replaced a stopped manager with a new one saw the old manager's late events overwrite the new
   // one's.
@@ -850,7 +1129,8 @@ class ReverseConnectManagerTest {
 
   // Two managers can share an event-loop group. A shutdown() that waited on another loop of the
   // group, from a loop of the group, deadlocked when each manager was stopped from the other's
-  // listener loop. On any loop of its group, shutdown() must not wait.
+  // listener loop. Every loop of the group is each manager's own: shutdown() requests the stop
+  // there, and refuses to wait.
   @Test
   void managersSharingEventLoopsStopFromEachOthersLoops() throws Exception {
     EventLoopGroup shared = new NioEventLoopGroup(2);
@@ -864,22 +1144,27 @@ class ReverseConnectManagerTest {
 
       ReverseConnectManager[] managers = {first, second};
       CyclicBarrier together = new CyclicBarrier(2);
-      List<Future<?>> stops = new ArrayList<>();
+      List<Future<Integer>> stops = new ArrayList<>();
 
       for (EventExecutor loop : shared) {
         stops.add(
             loop.submit(
                 () -> {
                   together.await(5, TimeUnit.SECONDS);
+                  int refused = 0;
                   for (ReverseConnectManager m : managers) {
-                    m.shutdown();
+                    try {
+                      m.shutdown();
+                    } catch (IllegalStateException expected) {
+                      refused++;
+                    }
                   }
-                  return null;
+                  return refused;
                 }));
       }
 
-      for (Future<?> stop : stops) {
-        stop.get(5, TimeUnit.SECONDS);
+      for (Future<Integer> stop : stops) {
+        assertEquals(2, stop.get(5, TimeUnit.SECONDS));
       }
       first.shutdownAsync().get(5, TimeUnit.SECONDS);
       second.shutdownAsync().get(5, TimeUnit.SECONDS);
@@ -954,7 +1239,8 @@ class ReverseConnectManagerTest {
 
   // A callback executor that refused a task once made the manager run it on the submitting
   // thread, which can be a Netty event loop: the verifier, the selector and the claim's
-  // continuation all ran there.
+  // continuation all ran there. Later it ran them on the JVM's common pool instead. They must run
+  // on the manager's own thread.
   @Test
   void refusedCallbacksRunOffTheEventLoop() throws Exception {
     AtomicBoolean refuse = new AtomicBoolean(false);
@@ -996,6 +1282,12 @@ class ReverseConnectManagerTest {
       assertEquals(3, threads.size());
       for (Thread thread : threads) {
         assertFalse(eventLoop.next().inEventLoop(thread), "a refused task ran on the event loop");
+
+        // The common pool may have no worker at all
+        // (java.util.concurrent.ForkJoinPool.common.parallelism=0), and would then never run it.
+        assertFalse(
+            thread instanceof ForkJoinWorkerThread, "a refused task ran on the common pool");
+        assertTrue(thread.isDaemon());
       }
     }
   }
@@ -1026,9 +1318,10 @@ class ReverseConnectManagerTest {
 
       // The delivery ran inline on the event loop; let anything it left behind finish.
       connection.channel().eventLoop().submit(() -> {}).get(5, TimeUnit.SECONDS);
-      assertTrue(ForkJoinPool.commonPool().awaitQuiescence(5, TimeUnit.SECONDS));
 
-      assertTrue(connection.channel().isOpen(), "a second delivery closed the claimed connection");
+      assertFalse(
+          connection.channel().closeFuture().await(200, TimeUnit.MILLISECONDS),
+          "a second delivery closed the claimed connection");
       connection.close().sync();
     }
   }
@@ -1727,6 +2020,16 @@ class ReverseConnectManagerTest {
     }
   }
 
+  private static boolean isPortFreeWithoutReuse(int port) {
+    try (ServerSocket probe = new ServerSocket()) {
+      probe.setReuseAddress(false);
+      probe.bind(new InetSocketAddress("127.0.0.1", port));
+      return true;
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
   private static boolean isPortFree(int port) {
     try (ServerSocket probe = new ServerSocket()) {
       probe.bind(new InetSocketAddress("127.0.0.1", port));
@@ -2128,6 +2431,64 @@ class ReverseConnectManagerTest {
     void runInline() {
       inline = true;
       runAll();
+    }
+  }
+
+  /**
+   * A manager on a two-loop group, whose listener's first accepted socket registers on the other
+   * loop. The parent handler reports each accepted socket, after offering it to {@code onChild}.
+   */
+  private final class TwoLoopFixture {
+
+    final EventLoopGroup loops = new NioEventLoopGroup(2);
+    final CompletableFuture<Channel> parent = new CompletableFuture<>();
+    final CompletableFuture<Channel> child = new CompletableFuture<>();
+    Consumer<Channel> onChild = channel -> {};
+
+    ReverseConnectManagerBuilder builder() {
+      scheduler = Executors.newSingleThreadScheduledExecutor();
+
+      return ReverseConnectManager.builder()
+          .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+          .setExecutor(Runnable::run)
+          .setScheduler(scheduler)
+          .setEventLoop(loops);
+    }
+
+    ChannelInboundHandlerAdapter parentHandler() {
+      return new ChannelInboundHandlerAdapter() {
+        @Override
+        public void handlerAdded(ChannelHandlerContext ctx) {
+          parent.complete(ctx.channel());
+        }
+
+        @Override
+        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+          Channel accepted = (Channel) msg;
+          onChild.accept(accepted);
+          ctx.fireChannelRead(msg);
+          child.complete(accepted);
+        }
+      };
+    }
+
+    EventLoop parentLoop() throws Exception {
+      return parent.get(5, TimeUnit.SECONDS).eventLoop();
+    }
+
+    EventExecutor childLoop() throws Exception {
+      EventLoop parentLoop = parentLoop();
+      for (EventExecutor loop : loops) {
+        if (loop != parentLoop) {
+          return loop;
+        }
+      }
+      throw new AssertionError("no second loop");
+    }
+
+    void close(ReverseConnectManager manager) throws Exception {
+      manager.shutdownAsync();
+      loops.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).await(5, TimeUnit.SECONDS);
     }
   }
 

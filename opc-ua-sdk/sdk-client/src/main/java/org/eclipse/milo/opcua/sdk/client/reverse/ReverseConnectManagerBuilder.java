@@ -85,9 +85,9 @@ public final class ReverseConnectManagerBuilder {
    *
    * <p>It runs the {@link ReverseHelloVerifier}, the selectors, and the serialized listener
    * callbacks, and completes claim and lifecycle futures, so that none of them run on a Netty event
-   * loop. If it refuses a task, the manager runs that task on the common {@link
-   * java.util.concurrent.ForkJoinPool} instead. An executor that runs tasks inline, such as {@code
-   * Runnable::run}, runs them on whichever thread caused them, event loops included.
+   * loop. If it refuses a task, the manager runs that task on a daemon thread of its own instead.
+   * An executor that runs tasks inline, such as {@code Runnable::run}, runs them on whichever
+   * thread caused them, event loops included.
    *
    * <p>Code the executor runs for the manager must not block on the manager: the blocking {@link
    * ReverseConnectManager#startup()} and {@link ReverseConnectManager#shutdown()} wait for work

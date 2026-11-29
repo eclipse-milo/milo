@@ -101,31 +101,37 @@
  *
  * <p>A manager starts once and stops once, and its lifecycle is asynchronous at its core. {@link
  * org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager#startupAsync()} binds the
- * listeners in order; every caller gets the outcome of the one startup, and if a listener cannot
- * bind, the manager stops. {@link
+ * listeners in order; every caller gets the outcome of the one startup, including after a failed
+ * startup has stopped the manager. If a listener cannot bind, the manager stops. {@link
  * org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager#shutdownAsync()} closes the
- * listeners and every socket they accepted that no one claimed, including one Netty has yet to
- * register with a child event loop, and cancels waiting registrations; every caller gets the
- * outcome of the one stop. A stop, and a startup that failed, complete only once each of those
- * sockets is closed, each listener socket is released, and the manager's last callback has
- * returned, so a stopped manager's events never arrive after a newer manager's. A failure to close
- * one socket does not stop the others from closing. A stop that an event loop does not let finish
- * within 5 seconds fails with {@code Bad_Timeout}, naming the listener addresses that may still be
- * bound; that deadline runs on the JDK's own delay thread, independent of the application's
- * scheduler and event loops.
+ * listeners and every socket they accepted that no one claimed, and cancels waiting registrations;
+ * every caller gets the outcome of the one stop.
  *
- * <p>The blocking {@code startup()} and {@code shutdown()} wrap the asynchronous forms for callers
- * that do not depend on the manager's threads. On any Netty event-loop thread they request the
- * operation and return at once. Code the manager runs, such as listener callbacks, the verifier,
- * selectors, and continuations of the manager's futures, must not block on the manager, just as a
- * Netty handler must not call {@code close().sync()}; it composes with the asynchronous forms.
+ * <p>The manager owns an accepted socket from the moment its listener accepts it, before Netty
+ * registers it with a child event loop, and retires it one way: once it has closed, by whatever
+ * path, and the operating system has released it. A socket whose registration a child loop refused
+ * is closed by Netty and retired the same way. A stop, and a startup that failed, complete only
+ * once every listener socket and every accepted socket the manager owns is closed and released, and
+ * the manager's last callback has returned, so a stopped manager's events never arrive after a
+ * newer manager's. A failure to close one socket does not stop the others from closing, and is
+ * reported by the stop. A stop that an event loop does not let finish within 5 seconds fails with
+ * {@code Bad_Timeout}, naming the listener addresses that may still be bound; that deadline is kept
+ * by the JDK's own delay thread, independent of the application's scheduler and event loops.
+ *
+ * <p>The blocking {@code startup()} and {@code shutdown()} wrap the asynchronous forms for
+ * independent callers, and wait. Code the manager runs, such as listener callbacks, the verifier,
+ * selectors, and continuations of the manager's futures, composes with the asynchronous forms
+ * instead, just as a Netty handler does not call {@code close().sync()}; so does code on any
+ * executor the operation could need. The blocking forms refuse only on the manager's own event
+ * loops and its own thread, where the wait could never end: they request the operation and then
+ * throw. They promise nothing on other executors' threads.
  *
  * <p>Netty's event loops only accept sockets, decode {@code ReverseHello}, and observe closes. The
  * verifier, and the selectors matching a newly verified candidate, run on the callback executor,
  * one candidate at a time, and so do listener callbacks and the completion of claims and lifecycle
- * futures. A task the executor refuses runs on the common {@code ForkJoinPool} instead, never on
- * the Netty thread that submitted it, and runs once. A newly registered selector is matched against
- * the candidates already pending on the thread that registers it, before {@code registerSelector}
+ * futures. A task the executor refuses runs, once, on a daemon thread of the manager's own, never
+ * on the Netty thread that submitted it. A newly registered selector is matched against the
+ * candidates already pending on the thread that registers it, before {@code registerSelector}
  * returns, so a selector can be evaluated on two threads at once.
  *
  * <h2>Transport handoff</h2>

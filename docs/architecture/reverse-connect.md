@@ -447,24 +447,44 @@ listener's bind (#2304). A customizer that throws is recorded against the
 listener it was customizing.
 
 Every caller of `startupAsync()` gets the outcome of the one startup, and every
-caller of `shutdownAsync()` the outcome of the one stop.
+caller of `shutdownAsync()` the outcome of the one stop. A startup that failed
+reports its own failure to every caller, while its stop is still closing what
+it opened and after.
+
+**Retiring an accepted socket.** The manager owns a child socket from the
+moment its listener accepts it. The listener channel creates each child
+itself, as a `NioSocketChannel` subclass, in its own `doReadMessages`, before
+Netty hands the child to a child event loop to register. A child leaves the
+manager's ownership one way, unless it is claimed:
+
+1. It closes, by whatever path: the peer's close, the manager's own, or Netty's
+   forced close of a child whose registration a child loop refused. The
+   child's `doClose()` reports every one of them.
+2. The operating system releases its socket. This is checked on the child's
+   event loop, as for a listener, below; a child that never registered was
+   released by its close.
+3. It leaves the manager's ownership, and any stop that was waiting for it.
+
+A close the manager requests, by a stop or for a child that registers after it
+was rejected, goes through one close operation, and a failure of it counts
+against the stop.
 
 **The stop.** One `Stop` object owns what is still closing: each retired
-listener, and each accepted socket no one claimed. The manager owns a child
-socket from the moment its listener accepts it, in the listener channel's own
-`doReadMessages`, before Netty hands the socket to a child event loop to
-register. A socket accepted while the listener is closing joins the stop, and
-one still waiting to register is closed as soon as it registers. A failed close
-does not stop the others. The stop settles once all of it has closed:
+listener, and each accepted socket no one claimed, including one still waiting
+to register. A socket accepted while the listener is closing joins the stop.
+A failed close does not stop the others. The stop settles once each of them
+is released, or has failed to close:
 
 - with no failure, it completes;
 - with one close failure, it fails with that failure;
 - with several, it fails with a `UaException` carrying each distinct failure
   as a suppressed exception.
 
-A listener counts as closed only once its socket is released. The JDK frees a
-registered `ServerSocketChannel` on the event loop's next selector pass, after
-the close future has completed. The selector deregisters the key and then
+A socket counts as released only once the operating system has released it.
+The JDK frees a registered NIO channel's descriptor on the event loop's next
+selector pass, after the close future has completed. Until then a listener
+keeps its port, and an accepted socket keeps the listener's address in use for
+a rebind without `SO_REUSEADDR`. The selector deregisters the key and then
 closes the descriptor in one call on the event-loop thread, so the manager
 checks the socket on that same thread, each millisecond, until it is released;
 a check there cannot fall between the two. This holds for the OpenJDK
@@ -472,28 +492,39 @@ selectors; another provider could differ.
 
 If the stop has not settled within 5 seconds, it fails with `Bad_Timeout`,
 naming the bound addresses that may still be in use, with any close failures
-suppressed. The deadline runs on the JDK's own delay thread, so neither a
-refusing scheduler nor a stuck event loop can lose it. Once the stop settles,
-the release checks stop polling, and no listener event is committed after it.
+suppressed. The JDK's own delay thread keeps the deadline, so neither a
+refusing scheduler nor a stuck event loop can lose it, and the manager's own
+thread acts on it, so no application code runs on the JVM-wide delay thread.
+Once the stop settles, the release checks stop polling, and no listener event
+is committed after it.
 
-The guarantee covers the manager's own sockets. A connection someone claimed
-is theirs to close, and another process, or the operating system's address
-reuse rules, can still keep an address from being bound again.
+The guarantee covers the manager's own sockets, listeners and accepted ones
+alike. A connection someone claimed is theirs to close, and another process,
+or the operating system's address reuse rules, can still keep an address from
+being bound again.
 
 **Blocking calls.** `startup()` and `shutdown()` wrap the asynchronous forms
-for callers that do not depend on the manager's threads:
+for independent callers, and wait, as Netty's `sync()` does:
 
-| Call | Waits for | On any Netty event-loop thread |
+| Call | Waits for | On the manager's own event loops or its own thread |
 | --- | --- | --- |
-| `startup()` | the startup's outcome | requests the startup and returns |
-| `shutdown()` | the stop, including the last callback | requests the stop and returns |
+| `startup()` | the startup's outcome | requests the startup, then throws `IllegalStateException` |
+| `shutdown()` | the stop, including the last callback | requests the stop, then throws `IllegalStateException` |
 
-Code the manager runs, such as listener callbacks, the verifier, selectors and
-continuations of the manager's futures, must not block on the manager, just as
-a Netty handler must not call `close().sync()`: the work it would wait for can
-be queued behind it. It composes with `startupAsync()` and `shutdownAsync()`.
-An interrupt during `startup()` stops the manager, waits for the stop, and then
-throws `InterruptedException`.
+They refuse only where the wait could never end: the manager's own event loops,
+which run its binds and closes, and its own thread, which runs what the callback
+executor refuses and the stop's deadline. They promise nothing on other
+executors' threads, since no test sees every Netty executor. Code the manager
+runs, such as listener callbacks, the verifier, selectors and continuations of
+the manager's futures, composes with `startupAsync()` and `shutdownAsync()`,
+just as a Netty handler does not call `close().sync()`: the work it would wait
+for can be queued behind it. So does code on any executor the operation could
+need. An interrupt during `startup()` stops the manager, waits for the stop,
+and then throws `InterruptedException`.
+
+Each call to `startupAsync()` or `shutdownAsync()` returns its own dependent
+future. The outcome it depends on stays private, so a caller that completes,
+cancels or times out its own future cannot change another caller's.
 
 **Candidate state machine.** The public state is `ReverseConnectCandidateState`.
 The manager tracks finer phases internally, and each maps to one public state:
@@ -567,10 +598,12 @@ is separate, so a slow verifier cannot delay an unrelated listener.
 | callback executor | completing a registration's future with its claimed connection |
 | the thread calling `registerSelector()` | matching the new selector against candidates already pending |
 | scheduler | the first-message and hold deadlines, which only record the transition |
-| JDK delay thread | the stop's deadline |
+| JDK delay thread, then the manager's own thread | the stop's deadline |
+| the manager's own daemon thread | any task the callback executor refuses |
 
-A task the executor refuses runs on the common `ForkJoinPool` instead, never
-on the thread that submitted it, and a task runs at most once even if the
+A task the executor refuses runs on a daemon thread of the manager's own
+instead, never on the thread that submitted it; the JVM's common pool is not
+used, since it may have no worker at all. A task runs at most once, even if the
 executor runs it and then throws. An executor that runs tasks inline, such as
 `Runnable::run`, runs those tasks on whichever thread caused them, event loops
 included.
@@ -1564,15 +1597,20 @@ selector. It also holds the lifecycle contract:
   binds;
 - no listener left open by an interrupted startup, or by one whose listener a
   concurrent shutdown closes;
-- a startup on a Netty thread that requests and returns, and concurrent
-  starters that share one outcome;
-- a shutdown on any Netty thread that requests and returns, and managers that
-  share an event-loop group and stop each other;
+- blocking calls that refuse on the manager's own event loops and its own
+  thread, the asynchronous forms working from another Netty executor's
+  thread, concurrent starters that share one outcome, and callers that cannot
+  complete each other's futures;
+- managers that share an event-loop group and stop each other from its loops;
 - a stop that continues past a failed close, settles when two closes fail with
-  one exception, waits for a socket still registering on another loop,
+  one exception, waits for a socket still registering on another loop and for
+  an accepted socket's release, retires a socket whose registration is
+  refused, reports a failed close of a socket registering during the stop,
   completes only once the listener socket is released, and fails at its
   deadline with its close failures and the bound addresses, even when the
   scheduler refuses work;
+- every caller of a failed startup told its failure, during its rollback and
+  after;
 - no callback, and no error from a late verifier, after the stop completes;
 - claimed heard after pending, and `Bad_ServerTooBusy` at the pending limit;
 - user code kept off the event loop, even when the executor refuses a task,
