@@ -181,6 +181,7 @@ public class OpcUaServer extends AbstractServiceHandler {
   private final NodeInstantiator nodeInstantiator = new NodeInstantiator(this);
 
   private final Lazy<DataTypeTree> dataTypeTree = new Lazy<>();
+  private volatile @Nullable DataTypeValidationCache dataTypeValidationCache;
   private final Lazy<ObjectTypeTree> objectTypeTree = new Lazy<>();
   private final Lazy<ReferenceTypeTree> referenceTypeTree = new Lazy<>();
   private final Lazy<VariableTypeTree> variableTypeTree = new Lazy<>();
@@ -1032,8 +1033,20 @@ public class OpcUaServer extends AbstractServiceHandler {
    */
   public DataTypeTree updateDataTypeTree() {
     dataTypeTree.reset();
+    dataTypeValidationCache = null;
 
     return getDataTypeTree();
+  }
+
+  DataTypeValidationCache getDataTypeValidationCache(DataTypeTree tree) {
+    DataTypeValidationCache cache = dataTypeValidationCache;
+    if (cache != null && cache.dataTypeTree == tree) {
+      return cache;
+    }
+
+    cache = new DataTypeValidationCache(tree);
+    dataTypeValidationCache = cache;
+    return cache;
   }
 
   /**

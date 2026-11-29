@@ -1,0 +1,664 @@
+/*
+ * Copyright (c) 2026 the Eclipse Milo Authors
+ *
+ * This program and the accompanying materials are made
+ * available under the terms of the Eclipse Public License 2.0
+ * which is available at https://www.eclipse.org/legal/epl-2.0/
+ *
+ * SPDX-License-Identifier: EPL-2.0
+ */
+
+package org.eclipse.milo.opcua.sdk.server;
+
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import org.eclipse.milo.opcua.sdk.core.AccessLevel;
+import org.eclipse.milo.opcua.sdk.core.Reference;
+import org.eclipse.milo.opcua.sdk.core.ValueRanks;
+import org.eclipse.milo.opcua.sdk.core.WriteMask;
+import org.eclipse.milo.opcua.sdk.core.types.DynamicOptionSetType;
+import org.eclipse.milo.opcua.sdk.core.types.codec.DynamicCodecFactory;
+import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
+import org.eclipse.milo.opcua.sdk.core.typetree.DataTypeTree;
+import org.eclipse.milo.opcua.sdk.server.model.objects.DataTypeEncodingTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaServerNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
+import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
+import org.eclipse.milo.opcua.sdk.test.TestNamespace;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
+import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
+import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
+import org.eclipse.milo.opcua.stack.core.types.structured.DataTypeDefinition;
+import org.eclipse.milo.opcua.stack.core.types.structured.EUInformation;
+import org.eclipse.milo.opcua.stack.core.types.structured.EnumDefinition;
+import org.eclipse.milo.opcua.stack.core.types.structured.EnumField;
+import org.eclipse.milo.opcua.stack.core.types.structured.EnumValueType;
+import org.eclipse.milo.opcua.stack.core.types.structured.Range;
+import org.eclipse.milo.opcua.stack.core.types.structured.ThreeDCartesianCoordinates;
+import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
+import org.junit.jupiter.api.Test;
+
+class WriteValueDataTypeTest extends AbstractClientServerTest {
+
+  private static final ExtensionObject RANGE =
+      ExtensionObject.encode(DefaultEncodingContext.INSTANCE, new Range(1.0, 2.0));
+
+  private static final ExtensionObject EU_INFORMATION =
+      ExtensionObject.encode(
+          DefaultEncodingContext.INSTANCE,
+          new EUInformation(
+              "http://www.opcfoundation.org/UA/units/un/cefact",
+              4408652,
+              LocalizedText.english("°C"),
+              LocalizedText.english("degree Celsius")));
+
+  private static final ExtensionObject THREE_D_COORDS =
+      ExtensionObject.encode(
+          DefaultEncodingContext.INSTANCE, new ThreeDCartesianCoordinates(1.0, 2.0, 3.0));
+
+  private static final ExtensionObject ENUM_FIELD =
+      ExtensionObject.encode(
+          DefaultEncodingContext.INSTANCE,
+          new EnumField(1L, LocalizedText.english("One"), LocalizedText.NULL_VALUE, "One"));
+
+  private NodeId rangeId;
+  private NodeId rangeAllowNullsId;
+  private NodeId rangeArrayId;
+  private NodeId rangeMatrixId;
+  private NodeId structureId;
+  private NodeId cartesianCoordinatesId;
+  private NodeId enumValueTypeId;
+  private NodeId opaqueStructId;
+  private NodeId opaqueStructEncodingId;
+  private NodeId optionSetDataTypeId;
+  private NodeId optionSetVarId;
+  private NodeId uintOptionSetVarId;
+  private NodeId serverStateId;
+  private NodeId serverStateArrayId;
+  private NodeId serverStateMatrixId;
+  private NodeId enumStringsOnlyVarId;
+  private NodeId enumValuesOnlyVarId;
+  private NodeId unconstrainedEnumVarId;
+  private NodeId writableNodeClassId;
+
+  @Override
+  protected void configureTestNamespace(TestNamespace namespace) {
+    rangeId = addVariable(namespace, "Range", NodeIds.Range, ValueRanks.Scalar);
+    rangeAllowNullsId =
+        addVariable(namespace, "RangeAllowNulls", NodeIds.Range, ValueRanks.Scalar, true);
+    rangeArrayId = addVariable(namespace, "RangeArray", NodeIds.Range, ValueRanks.OneDimension);
+    rangeMatrixId = addVariable(namespace, "RangeMatrix", NodeIds.Range, 2);
+    structureId = addVariable(namespace, "Structure", NodeIds.Structure, ValueRanks.Scalar);
+    cartesianCoordinatesId =
+        addVariable(
+            namespace, "CartesianCoordinates", NodeIds.CartesianCoordinates, ValueRanks.Scalar);
+    enumValueTypeId =
+        addVariable(namespace, "EnumValueType", NodeIds.EnumValueType, ValueRanks.Scalar);
+
+    serverStateId = addVariable(namespace, "ServerState", NodeIds.ServerState, ValueRanks.Scalar);
+    serverStateArrayId =
+        addVariable(namespace, "ServerStateArray", NodeIds.ServerState, ValueRanks.OneDimension);
+    serverStateMatrixId = addVariable(namespace, "ServerStateMatrix", NodeIds.ServerState, 2);
+
+    NodeId opaqueStructTypeId = newNodeId("DataType.OpaqueStruct");
+    opaqueStructEncodingId = newNodeId("DataType.OpaqueStruct.BinaryEncoding");
+    optionSetDataTypeId = newNodeId("DataType.CustomOptionSet");
+    NodeId optionSetEncodingId = newNodeId("DataType.CustomOptionSet.BinaryEncoding");
+    NodeId uintOptionSetTypeId = newNodeId("DataType.CustomUInt32OptionSet");
+    NodeId enumStringsTypeId = newNodeId("DataType.EnumStringsOnly");
+    NodeId enumValuesTypeId = newNodeId("DataType.EnumValuesOnly");
+    NodeId unconstrainedEnumTypeId = newNodeId("DataType.UnconstrainedEnum");
+    writableNodeClassId = newNodeId("WritableNodeClass");
+
+    namespace.configure(
+        (context, nodeManager) -> {
+          // Custom structure with HasEncoding but no registered codec.
+          addCustomDataType(
+              context, nodeManager, opaqueStructTypeId, "OpaqueStruct", NodeIds.Structure, null);
+          addBinaryEncodingNode(context, nodeManager, opaqueStructTypeId, opaqueStructEncodingId);
+
+          // Concrete subtype of OptionSet (i=12755) with EnumDefinition for bits 0 and 2.
+          var optionSetDefinition =
+              new EnumDefinition(
+                  new EnumField[] {
+                    new EnumField(
+                        0L, LocalizedText.english("Bit0"), LocalizedText.NULL_VALUE, "Bit0"),
+                    new EnumField(
+                        2L, LocalizedText.english("Bit2"), LocalizedText.NULL_VALUE, "Bit2")
+                  });
+          addCustomDataType(
+              context,
+              nodeManager,
+              optionSetDataTypeId,
+              "CustomOptionSet",
+              NodeIds.OptionSet,
+              optionSetDefinition);
+          addBinaryEncodingNode(context, nodeManager, optionSetDataTypeId, optionSetEncodingId);
+
+          // UInt32-backed OptionSet with an EnumDefinition (bits 0 and 1).
+          var uintOptionSetDefinition =
+              new EnumDefinition(
+                  new EnumField[] {
+                    new EnumField(
+                        0L, LocalizedText.english("FlagA"), LocalizedText.NULL_VALUE, "FlagA"),
+                    new EnumField(
+                        1L, LocalizedText.english("FlagB"), LocalizedText.NULL_VALUE, "FlagB")
+                  });
+          addCustomDataType(
+              context,
+              nodeManager,
+              uintOptionSetTypeId,
+              "CustomUInt32OptionSet",
+              NodeIds.UInt32,
+              uintOptionSetDefinition);
+
+          // Enumeration defined only through EnumStrings (no DataTypeDefinition).
+          UaDataTypeNode enumStringsType =
+              addCustomDataType(
+                  context,
+                  nodeManager,
+                  enumStringsTypeId,
+                  "EnumStringsOnly",
+                  NodeIds.Enumeration,
+                  null);
+          enumStringsType.setEnumStrings(
+              new LocalizedText[] {LocalizedText.english("Off"), LocalizedText.english("On")});
+
+          // Sparse enumeration defined only through EnumValues (no DataTypeDefinition).
+          UaDataTypeNode enumValuesType =
+              addCustomDataType(
+                  context,
+                  nodeManager,
+                  enumValuesTypeId,
+                  "EnumValuesOnly",
+                  NodeIds.Enumeration,
+                  null);
+          enumValuesType.setEnumValues(
+              new EnumValueType[] {
+                new EnumValueType(1L, LocalizedText.english("One"), LocalizedText.NULL_VALUE),
+                new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE),
+                new EnumValueType(-2L, LocalizedText.english("MinusTwo"), LocalizedText.NULL_VALUE)
+              });
+
+          // Enumeration subtype with neither DataTypeDefinition nor EnumValues/EnumStrings.
+          addCustomDataType(
+              context,
+              nodeManager,
+              unconstrainedEnumTypeId,
+              "UnconstrainedEnum",
+              NodeIds.Enumeration,
+              null);
+
+          // Node with writable NodeClass attribute to verify sibling enum attribute validation.
+          nodeManager.addNode(
+              new UaVariableNode.UaVariableNodeBuilder(context)
+                  .setNodeId(writableNodeClassId)
+                  .setBrowseName(newQualifiedName("WritableNodeClass"))
+                  .setDisplayName(LocalizedText.english("WritableNodeClass"))
+                  .setDataType(NodeIds.Int32)
+                  .setWriteMask(uint(WriteMask.NodeClass.getValue()))
+                  .setUserWriteMask(uint(WriteMask.NodeClass.getValue()))
+                  .build());
+
+          // Register dynamic OptionSet codec on the server's dynamic DataTypeManager.
+          DataTypeTree dataTypeTree = context.getServer().updateDataTypeTree();
+          DataType optionSetType = dataTypeTree.getDataType(optionSetDataTypeId);
+          assert optionSetType != null;
+          context
+              .getServer()
+              .getDynamicDataTypeManager()
+              .registerType(
+                  optionSetDataTypeId,
+                  DynamicCodecFactory.create(optionSetType, dataTypeTree),
+                  optionSetEncodingId,
+                  null,
+                  null);
+        });
+
+    opaqueStructId = addVariable(namespace, "OpaqueStruct", opaqueStructTypeId, ValueRanks.Scalar);
+    optionSetVarId =
+        addVariable(namespace, "CustomOptionSet", optionSetDataTypeId, ValueRanks.Scalar);
+    uintOptionSetVarId =
+        addVariable(namespace, "CustomUInt32OptionSet", uintOptionSetTypeId, ValueRanks.Scalar);
+    enumStringsOnlyVarId =
+        addVariable(namespace, "EnumStringsOnly", enumStringsTypeId, ValueRanks.Scalar);
+    enumValuesOnlyVarId =
+        addVariable(namespace, "EnumValuesOnly", enumValuesTypeId, ValueRanks.Scalar);
+    unconstrainedEnumVarId =
+        addVariable(namespace, "UnconstrainedEnum", unconstrainedEnumTypeId, ValueRanks.Scalar);
+  }
+
+  // Control: a valid structure matching the Variable's DataType must be accepted.
+  @Test
+  void rangeIsAccepted() throws Exception {
+    assertEquals(StatusCode.GOOD, write(rangeId, Variant.ofExtensionObject(RANGE)));
+  }
+
+  // Part 4 §5.11.4.2: a written ExtensionObject whose encoding id names another structure DataType
+  // must be rejected with Bad_TypeMismatch rather than stored.
+  @Test
+  void structureOfAnotherDataTypeIsRejected() throws Exception {
+    // EUInformation's binary encoding, i=889, written to a Range Variable.
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(rangeId, Variant.ofExtensionObject(EU_INFORMATION)).getValue());
+  }
+
+  // Part 4 §5.11.4.2: a body that fails to decode under the server's codec is not a valid value of
+  // the Variable's DataType and must be rejected with Bad_TypeMismatch.
+  @Test
+  void bodyThatDoesNotDecodeIsRejected() throws Exception {
+    // Range's binary encoding, i=886, with 3 bytes where a Range has 16.
+    var truncated = ExtensionObject.of(ByteString.of(new byte[] {1, 2, 3}), NodeId.parse("i=886"));
+
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(rangeId, Variant.ofExtensionObject(truncated)).getValue());
+  }
+
+  // Part 4 §5.11.4.2 and Part 6 §5.2.2.15: an ExtensionObject whose encoding id is unknown to the
+  // server cannot be shown to match or subtype the Variable's DataType.
+  @Test
+  void unknownEncodingIsRejected() throws Exception {
+    var unknown =
+        ExtensionObject.of(
+            ByteString.of(new byte[] {9, 9, 9, 9}), NodeId.parse("ns=2;s=NoSuchEncoding"));
+
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(rangeId, Variant.ofExtensionObject(unknown)).getValue());
+  }
+
+  // Part 4 §5.11.4.2: every element of a structure array must match or subtype the Variable's
+  // DataType.
+  @Test
+  void arrayElementOfAnotherDataTypeIsRejected() throws Exception {
+    var value = new Variant(new ExtensionObject[] {RANGE, EU_INFORMATION});
+
+    assertEquals(StatusCodes.Bad_TypeMismatch, write(rangeArrayId, value).getValue());
+  }
+
+  // Part 4 §5.11.4.2: every element of a structure Matrix must match or subtype the Variable's
+  // DataType.
+  @Test
+  void matrixElementOfAnotherDataTypeIsRejected() throws Exception {
+    var matrix = new Matrix(new ExtensionObject[][] {{RANGE, RANGE}, {RANGE, EU_INFORMATION}});
+
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch, write(rangeMatrixId, new Variant(matrix)).getValue());
+  }
+
+  // Part 4 §5.11.4.2: subtypes of both abstract (CartesianCoordinates -> 3DCartesianCoordinates)
+  // and concrete (EnumValueType -> EnumField) structure DataTypes must be accepted, while unrelated
+  // structures and abstract encoding ids must be rejected (Part 3 §5.8.3).
+  @Test
+  void structureSubtypeIsAcceptedAndAbstractEncodingIsRejected() throws Exception {
+    assertEquals(
+        StatusCode.GOOD, write(cartesianCoordinatesId, Variant.ofExtensionObject(THREE_D_COORDS)));
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(cartesianCoordinatesId, Variant.ofExtensionObject(RANGE)).getValue());
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(
+                cartesianCoordinatesId,
+                Variant.ofExtensionObject(
+                    ExtensionObject.of(
+                        ByteString.of(new byte[] {1, 2, 3}),
+                        NodeIds.CartesianCoordinates_Encoding_DefaultBinary)))
+            .getValue());
+
+    assertEquals(StatusCode.GOOD, write(enumValueTypeId, Variant.ofExtensionObject(ENUM_FIELD)));
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(enumValueTypeId, Variant.ofExtensionObject(RANGE)).getValue());
+  }
+
+  // Part 4 §5.11.4.2: a Variable with abstract DataType Structure accepts any concrete structure
+  // subtype whose encoding id is known and decodable, and rejects unknown encodings.
+  @Test
+  void abstractStructureAcceptsConcreteSubtypeAndRejectsUnknownEncoding() throws Exception {
+    assertEquals(StatusCode.GOOD, write(structureId, Variant.ofExtensionObject(RANGE)));
+
+    var unknown =
+        ExtensionObject.of(
+            ByteString.of(new byte[] {1, 2, 3, 4}), NodeId.parse("ns=2;s=NoSuchEncoding"));
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(structureId, Variant.ofExtensionObject(unknown)).getValue());
+  }
+
+  // Custom structures exposed in the AddressSpace without a registered codec must still accept
+  // writes carrying their own encoding id, while rejecting other encodings.
+  @Test
+  void customStructureWithoutCodecAcceptsOwnEncodingAndRejectsOther() throws Exception {
+    var opaque = ExtensionObject.of(ByteString.of(new byte[] {1, 2, 3, 4}), opaqueStructEncodingId);
+    assertEquals(StatusCode.GOOD, write(opaqueStructId, Variant.ofExtensionObject(opaque)));
+
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(opaqueStructId, Variant.ofExtensionObject(RANGE)).getValue());
+  }
+
+  // Part 6 §5.1.9 and §5.2.2.15: a scalar null ExtensionObject (i=0, encoding 0) follows
+  // AllowNulls, whereas a non-null encoding id with no body is always Bad_TypeMismatch.
+  @Test
+  void nullExtensionObjectFollowsAllowNulls() throws Exception {
+    ExtensionObject nullXo = ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch, write(rangeId, Variant.ofExtensionObject(nullXo)).getValue());
+    assertEquals(StatusCode.GOOD, write(rangeAllowNullsId, Variant.ofExtensionObject(nullXo)));
+
+    // OpcUaBinaryDecoder preserves a non-null TypeId when a peer sends encoding=0, so invoke
+    // AttributeWriter directly (Milo's own client encoder normalizes isNull() to i=0 on the wire).
+    UaServerNode allowNullsNode =
+        (UaServerNode)
+            server.getAddressSpaceManager().getManagedNode(rangeAllowNullsId).orElseThrow();
+    ExtensionObject missingBody = ExtensionObject.of(ByteString.NULL_VALUE, NodeId.parse("i=886"));
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        AttributeWriter.writeAttribute(
+                AccessContext.INTERNAL,
+                allowNullsNode,
+                AttributeId.Value,
+                DataValue.valueOnly(Variant.ofExtensionObject(missingBody)),
+                null)
+            .getValue());
+  }
+
+  // Part 4 §5.11.4.2: a custom structure subtype added after DataTypeTree was built must still be
+  // recognized when written to a Structure Variable.
+  @Test
+  void lateRegisteredStructureSubtypeIsAccepted() throws Exception {
+    server.getDataTypeTree();
+
+    NodeId lateTypeId = newNodeId("DataType.LateStruct");
+    NodeId lateEncodingId = newNodeId("DataType.LateStruct.BinaryEncoding");
+
+    testNamespace.configure(
+        (context, nodeManager) -> {
+          addCustomDataType(
+              context, nodeManager, lateTypeId, "LateStruct", NodeIds.Structure, null);
+          addBinaryEncodingNode(context, nodeManager, lateTypeId, lateEncodingId);
+        });
+
+    var lateValue = ExtensionObject.of(ByteString.of(new byte[] {42}), lateEncodingId);
+    assertEquals(StatusCode.GOOD, write(structureId, Variant.ofExtensionObject(lateValue)));
+  }
+
+  // Part 3 §8.40 Table 32: a structured OptionSet accepts defined valid bits (ignoring bits whose
+  // ValidBits bit is 0), and rejects mismatched Value/ValidBits lengths or undefined bits in
+  // ValidBits with Bad_OutOfRange.
+  @Test
+  void structuredOptionSetValidatesEncodingLengthAndValidBits() throws Exception {
+    DataType optionSetType = server.getDataTypeTree().getDataType(optionSetDataTypeId);
+    assert optionSetType != null;
+
+    // Bits 0 and 2 are defined; ValidBits=0x05 selects both.
+    ExtensionObject valid =
+        ExtensionObject.encode(
+            server.getDynamicEncodingContext(),
+            new DynamicOptionSetType(
+                optionSetType, ByteString.of(new byte[] {0x05}), ByteString.of(new byte[] {0x05})));
+    assertEquals(StatusCode.GOOD, write(optionSetVarId, Variant.ofExtensionObject(valid)));
+
+    // Undefined bits in Value whose ValidBits bit is 0 are ignored (Part 3 §8.40).
+    ExtensionObject ignoredSpareBits =
+        ExtensionObject.encode(
+            server.getDynamicEncodingContext(),
+            new DynamicOptionSetType(
+                optionSetType,
+                ByteString.of(new byte[] {(byte) 0xFF}),
+                ByteString.of(new byte[] {0x01})));
+    assertEquals(
+        StatusCode.GOOD, write(optionSetVarId, Variant.ofExtensionObject(ignoredSpareBits)));
+
+    // Value and ValidBits of different lengths must return Bad_OutOfRange.
+    ExtensionObject mismatchedLength =
+        ExtensionObject.encode(
+            server.getDynamicEncodingContext(),
+            new DynamicOptionSetType(
+                optionSetType,
+                ByteString.of(new byte[] {0x01}),
+                ByteString.of(new byte[] {0x01, 0x00})));
+    assertEquals(
+        StatusCodes.Bad_OutOfRange,
+        write(optionSetVarId, Variant.ofExtensionObject(mismatchedLength)).getValue());
+
+    // Bit 1 is undefined in CustomOptionSet; setting it in ValidBits must return Bad_OutOfRange.
+    ExtensionObject undefinedValidBit =
+        ExtensionObject.encode(
+            server.getDynamicEncodingContext(),
+            new DynamicOptionSetType(
+                optionSetType, ByteString.of(new byte[] {0x02}), ByteString.of(new byte[] {0x02})));
+    assertEquals(
+        StatusCodes.Bad_OutOfRange,
+        write(optionSetVarId, Variant.ofExtensionObject(undefinedValidBit)).getValue());
+
+    // A different structure type written to the OptionSet Variable must still be Bad_TypeMismatch.
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(optionSetVarId, Variant.ofExtensionObject(RANGE)).getValue());
+  }
+
+  // Part 3 §5.8.2 and Part 4 §5.11.4.2: a UInteger-based OptionSet carries an EnumDefinition for
+  // its bit indices but is a bitmask, not a discrete Enumeration, so combining bits must succeed.
+  @Test
+  void uintegerOptionSetAcceptsBitmaskCombination() throws Exception {
+    // Bits 0 and 1 combined (0b11 = 3), not a single EnumField value.
+    assertEquals(StatusCode.GOOD, write(uintOptionSetVarId, Variant.ofUInt32(uint(0b11))));
+  }
+
+  // Control: a defined enumeration value must be accepted.
+  @Test
+  void definedEnumerationValueIsAccepted() throws Exception {
+    // ServerState defines 0 to 7; 3 is Suspended.
+    assertEquals(StatusCode.GOOD, write(serverStateId, Variant.ofInt32(3)));
+  }
+
+  // Part 4 Table 55: writing an Int32 not contained in the enumeration DataType must return
+  // Bad_OutOfRange.
+  @Test
+  void undefinedEnumerationValueIsRejected() throws Exception {
+    assertEquals(StatusCodes.Bad_OutOfRange, write(serverStateId, Variant.ofInt32(999)).getValue());
+    assertEquals(StatusCodes.Bad_OutOfRange, write(serverStateId, Variant.ofInt32(-1)).getValue());
+  }
+
+  // Part 4 Table 55: enumeration arrays and matrices must reject any undefined element with
+  // Bad_OutOfRange while accepting arrays whose elements are all defined.
+  @Test
+  void enumerationArrayAndMatrixRejectUndefinedElement() throws Exception {
+    assertEquals(StatusCode.GOOD, write(serverStateArrayId, new Variant(new Integer[] {0, 3, 7})));
+    assertEquals(
+        StatusCodes.Bad_OutOfRange,
+        write(serverStateArrayId, new Variant(new Integer[] {0, 999})).getValue());
+
+    var invalidMatrix = new Matrix(new Integer[][] {{0, 1}, {2, 999}});
+    assertEquals(
+        StatusCodes.Bad_OutOfRange,
+        write(serverStateMatrixId, new Variant(invalidMatrix)).getValue());
+  }
+
+  // Part 3 §5.8.3 and Part 4 Table 55: enumerations defined via EnumStrings or EnumValues
+  // Properties (without DataTypeDefinition) must still reject undefined Int32 values, while an
+  // enumeration defining none of the three accepts any Int32.
+  @Test
+  void enumerationDefinedByPropertiesOnlyIsValidated() throws Exception {
+    assertEquals(StatusCode.GOOD, write(enumStringsOnlyVarId, Variant.ofInt32(0)));
+    assertEquals(StatusCode.GOOD, write(enumStringsOnlyVarId, Variant.ofInt32(1)));
+    assertEquals(
+        StatusCodes.Bad_OutOfRange, write(enumStringsOnlyVarId, Variant.ofInt32(-1)).getValue());
+    assertEquals(
+        StatusCodes.Bad_OutOfRange, write(enumStringsOnlyVarId, Variant.ofInt32(2)).getValue());
+
+    assertEquals(StatusCode.GOOD, write(enumValuesOnlyVarId, Variant.ofInt32(-2)));
+    assertEquals(StatusCode.GOOD, write(enumValuesOnlyVarId, Variant.ofInt32(4)));
+    assertEquals(
+        StatusCodes.Bad_OutOfRange, write(enumValuesOnlyVarId, Variant.ofInt32(0)).getValue());
+    assertEquals(
+        StatusCodes.Bad_OutOfRange, write(enumValuesOnlyVarId, Variant.ofInt32(2)).getValue());
+
+    assertEquals(StatusCode.GOOD, write(unconstrainedEnumVarId, Variant.ofInt32(42)));
+  }
+
+  // Part 4 Table 55: writing an undefined Int32 to the NodeClass enumeration Attribute returns
+  // Bad_OutOfRange, while a non-Int32 returns Bad_TypeMismatch.
+  @Test
+  void nodeClassAttributeRejectsUndefinedEnumValueWithBadOutOfRange() throws Exception {
+    StatusCode outOfRange =
+        client
+            .writeAsync(
+                List.of(
+                    new WriteValue(
+                        writableNodeClassId,
+                        AttributeId.NodeClass.uid(),
+                        null,
+                        DataValue.valueOnly(Variant.ofInt32(999)))))
+            .get(5, TimeUnit.SECONDS)
+            .getResults()[0];
+    assertEquals(StatusCodes.Bad_OutOfRange, outOfRange.getValue());
+
+    StatusCode mismatch =
+        client
+            .writeAsync(
+                List.of(
+                    new WriteValue(
+                        writableNodeClassId,
+                        AttributeId.NodeClass.uid(),
+                        null,
+                        DataValue.valueOnly(Variant.ofString("Variable")))))
+            .get(5, TimeUnit.SECONDS)
+            .getResults()[0];
+    assertEquals(StatusCodes.Bad_TypeMismatch, mismatch.getValue());
+
+    StatusCode valid =
+        client
+            .writeAsync(
+                List.of(
+                    new WriteValue(
+                        writableNodeClassId,
+                        AttributeId.NodeClass.uid(),
+                        null,
+                        DataValue.valueOnly(Variant.ofInt32(NodeClass.Variable.getValue())))))
+            .get(5, TimeUnit.SECONDS)
+            .getResults()[0];
+    assertEquals(StatusCode.GOOD, valid);
+  }
+
+  private StatusCode write(NodeId nodeId, Variant value) throws Exception {
+    return client.writeValues(List.of(nodeId), List.of(DataValue.valueOnly(value))).get(0);
+  }
+
+  private NodeId addVariable(
+      TestNamespace namespace, String name, NodeId dataTypeId, int valueRank) {
+    return addVariable(namespace, name, dataTypeId, valueRank, false);
+  }
+
+  private NodeId addVariable(
+      TestNamespace namespace, String name, NodeId dataTypeId, int valueRank, boolean allowNulls) {
+
+    NodeId nodeId = newNodeId(name);
+
+    namespace.configure(
+        (context, nodeManager) -> {
+          UaVariableNode node =
+              new UaVariableNode.UaVariableNodeBuilder(context)
+                  .setNodeId(nodeId)
+                  .setBrowseName(newQualifiedName(name))
+                  .setDisplayName(LocalizedText.english(name))
+                  .setDataType(dataTypeId)
+                  .setValueRank(valueRank)
+                  .setAccessLevel(AccessLevel.READ_WRITE)
+                  .setUserAccessLevel(AccessLevel.READ_WRITE)
+                  .build();
+          if (allowNulls) {
+            node.setAllowNulls(true);
+          }
+          nodeManager.addNode(node);
+        });
+
+    return nodeId;
+  }
+
+  private UaDataTypeNode addCustomDataType(
+      UaNodeContext context,
+      UaNodeManager nodeManager,
+      NodeId dataTypeId,
+      String name,
+      NodeId superTypeId,
+      DataTypeDefinition definition) {
+
+    var dataTypeNode =
+        new UaDataTypeNode(
+            context,
+            dataTypeId,
+            newQualifiedName(name),
+            LocalizedText.english(name),
+            LocalizedText.NULL_VALUE,
+            uint(0),
+            uint(0),
+            null,
+            null,
+            null,
+            false,
+            definition);
+
+    dataTypeNode.addReference(
+        new Reference(
+            dataTypeId, NodeIds.HasSubtype, superTypeId.expanded(), Reference.Direction.INVERSE));
+
+    nodeManager.addNode(dataTypeNode);
+    return dataTypeNode;
+  }
+
+  private void addBinaryEncodingNode(
+      UaNodeContext context,
+      UaNodeManager nodeManager,
+      NodeId dataTypeId,
+      NodeId binaryEncodingId) {
+
+    var encodingNode =
+        new DataTypeEncodingTypeNode(
+            context,
+            binaryEncodingId,
+            DataTypeEncoding.BINARY_ENCODING_NAME,
+            LocalizedText.english("Default Binary"),
+            LocalizedText.NULL_VALUE,
+            uint(0),
+            uint(0),
+            null,
+            null,
+            null);
+
+    encodingNode.addReference(
+        new Reference(
+            binaryEncodingId,
+            NodeIds.HasTypeDefinition,
+            NodeIds.DataTypeEncodingType.expanded(),
+            Reference.Direction.FORWARD));
+    encodingNode.addReference(
+        new Reference(
+            binaryEncodingId,
+            NodeIds.HasEncoding,
+            dataTypeId.expanded(),
+            Reference.Direction.INVERSE));
+
+    nodeManager.addNode(encodingNode);
+  }
+}
