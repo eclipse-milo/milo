@@ -24,6 +24,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -225,9 +226,15 @@ class ReverseTcpClientTransportTest {
 
     CompletableFuture<?> disconnected = transport.disconnect();
     channel.close();
-    queuedExecutor.drain();
 
-    assertTrue(disconnected.isDone());
+    // The stack can report the close from a close thread of its own, so the disconnect's
+    // completion may reach the executor a moment after the close.
+    waitUntil(
+        () -> {
+          queuedExecutor.drain();
+          return disconnected.isDone();
+        });
+
     assertEquals(List.of(true, false), transitions);
     assertNull(transport.getCurrentChannel());
   }
@@ -874,6 +881,66 @@ class ReverseTcpClientTransportTest {
       transport.disconnect();
       queuedExecutor.drain();
       manager.shutdown();
+    }
+  }
+
+  // A connected channel whose socket finishes closing after its event loop has ended must still be
+  // reported lost. Netty can no longer notify listeners on that loop, so the transport has to learn
+  // of the close off it, or it keeps reporting a channel that is gone.
+  @Test
+  void physicalLossAfterTheLoopEndsStillNotifiesTheTransport() throws Exception {
+    CountDownLatch inClose = new CountDownLatch(1);
+    CountDownLatch permitClose = new CountDownLatch(1);
+    NioEventLoopGroup group = new NioEventLoopGroup(1);
+
+    try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      // With SO_LINGER set, Netty closes the socket off the loop, so the loop can end meanwhile.
+      Channel channel =
+          new Bootstrap()
+              .group(group)
+              .option(ChannelOption.SO_LINGER, 1)
+              .channelFactory(
+                  () ->
+                      new NioSocketChannel() {
+                        @Override
+                        protected void doClose() throws Exception {
+                          inClose.countDown();
+                          awaitGate(permitClose);
+                          super.doClose();
+                        }
+                      })
+              .handler(new ChannelInboundHandlerAdapter())
+              .connect(server.getLocalSocketAddress())
+              .sync()
+              .channel();
+
+      try (Socket peer = server.accept()) {
+        ReverseTcpClientTransport transport =
+            new ReverseTcpClientTransport(transportConfig(), newConnection(channel));
+        List<Boolean> transitions = new CopyOnWriteArrayList<>();
+        transport.addTransitionListener(transitions::add);
+
+        CompletableFuture<?> connected = transport.connect(applicationContext());
+        completeHandshake(channel);
+        connected.get(5, TimeUnit.SECONDS);
+        executor().submit(() -> {}).get(5, TimeUnit.SECONDS);
+        assertEquals(List.of(true), transitions);
+
+        channel.close();
+        awaitGate(inClose);
+        group.shutdownGracefully(0, 2, TimeUnit.SECONDS);
+        waitUntil(() -> channel.eventLoop().isTerminated());
+
+        permitClose.countDown();
+        waitUntil(() -> !channel.isOpen() && channel.closeFuture().isDone());
+        waitUntil(() -> transitions.size() == 2);
+
+        assertEquals(List.of(true, false), transitions);
+        assertEquals(ChannelState.DISCONNECTED, transport.getChannelState());
+      }
+    } finally {
+      permitClose.countDown();
+      group.shutdownGracefully(0, 2, TimeUnit.SECONDS).sync();
     }
   }
 

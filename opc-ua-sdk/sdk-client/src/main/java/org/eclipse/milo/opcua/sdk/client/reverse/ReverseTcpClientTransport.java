@@ -90,9 +90,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <h2>Threads</h2>
  *
- * <p>No method of this transport blocks, and none waits for another thread. Netty's event loops
- * only report a handshake's outcome and a channel's close; the transport acts on them from its
- * executor.
+ * <p>No method of this transport blocks, and none waits for another thread. Netty's event loops,
+ * and the threads on which the stack sees a socket close, only report a handshake's outcome and a
+ * socket's close; the transport acts on them from its executor.
  *
  * <ul>
  *   <li>The future from {@link #connect(ClientApplicationContext)} completes on the transport's
@@ -157,10 +157,11 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    * manager's lock: an attempt that has ended, even before it registered or while its selector
    * decides, claims nothing.
    *
-   * A connected channel that has closed is lost. Its close listener records the loss from the
-   * executor. A channel-bound request or a connect() that finds the channel inactive first records
-   * it then and there. A channel-bound request is built only for a channel it has just found
-   * serving, and fails if the channel stops serving while it is built.
+   * A connected channel that has closed is lost. OpcTcpServerTransport.observeClose() reports the
+   * close off the channel's loop, even once that loop has ended, and the loss is recorded once,
+   * from the executor. A channel-bound request or a connect() that finds the channel inactive
+   * first records it then and there. A channel-bound request is built only for a channel it has
+   * just found serving, and fails if the channel stops serving while it is built.
    *
    * Every close the transport makes goes through OpcTcpServerTransport.closeOrForce(): the
    * pipeline is asked once, and a close it refuses, that stalls past 5 seconds, or whose event loop
@@ -784,9 +785,11 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   private void handshakeCompleted(Handshaking handshaking, ClientSecureChannel secureChannel) {
     Connected connected = new Connected(handshaking.attempt(), handshaking.channel());
 
-    // Attached before the state is published, so no close can go unseen. It does nothing if this
-    // handshake is stale.
-    connected.channel().closeFuture().addListener(future -> execute(() -> channelLost(connected)));
+    // Observed before the state is published, so no close can go unseen, and off the channel's
+    // loop, so a socket that finishes closing after that loop has ended is still seen. Recording
+    // the loss does nothing if this handshake is stale.
+    OpcTcpServerTransport.observeClose(
+        connected.channel(), () -> execute(() -> channelLost(connected)));
 
     boolean current;
 
@@ -918,10 +921,12 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    * once the socket is closed.
    *
    * <p>A channel whose SecureChannel is open is sent CloseSecureChannel, and its pipeline closes
-   * the socket once that write settles. The transport then closes it by the rule Milo's own
-   * transports share, {@link OpcTcpServerTransport#closeOrForce(Channel)}: at once if there is no
-   * SecureChannel or the loop has ended, as soon as the pipeline's close is seen, or after 5
-   * seconds if it never is, because the write stalled or a handler refused the close.
+   * the socket once that write settles. If it has not within 5 seconds, because the write stalled
+   * or a handler refused the close, the transport closes it by the rule Milo's own transports
+   * share, {@link OpcTcpServerTransport#closeOrForce(Channel)}. A channel with no open
+   * SecureChannel, or whose loop has ended, is closed by that rule at once. However the socket
+   * closes, the transport learns of it from {@link OpcTcpServerTransport#observeClose(Channel,
+   * Runnable)}.
    *
    * <p>Whether the SecureChannel is open is decided on the channel's event loop, where
    * OpenSecureChannel completes, so a disconnect just after it succeeded still sends
@@ -930,10 +935,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   private void closeChannel(
       Channel channel, BooleanSupplier secureChannelOpen, CompletableFuture<Void> closed) {
 
-    Runnable closeByRule =
-        () ->
-            OpcTcpServerTransport.closeOrForce(channel)
-                .whenComplete((ignored, failure) -> closed.complete(null));
+    Runnable closeByRule = () -> OpcTcpServerTransport.closeOrForce(channel);
 
     Timeout bound =
         config
@@ -942,8 +944,9 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
                 t -> closeByRule.run(), CLOSE_SECURE_CHANNEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     closed.whenComplete((ignored, failure) -> bound.cancel());
 
-    // Only hastens the close; if the loop never reports it, the bound above still does.
-    channel.closeFuture().addListener(future -> closeByRule.run());
+    // Completes however the socket closes: by the pipeline after CloseSecureChannel, by the rule,
+    // or by the peer.
+    OpcTcpServerTransport.observeClose(channel, () -> closed.complete(null));
 
     Runnable decide =
         () -> {

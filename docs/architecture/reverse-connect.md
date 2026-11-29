@@ -931,14 +931,16 @@ A channel-bound request waits on its attempt as a waiter that leaves at the
 request's deadline, so an attempt that waits through an outage keeps only the
 requests still waiting.
 
-**Threads.** Event loops only report a handshake's outcome and a channel's
-close; the transport acts on them elsewhere.
+**Threads.** Event loops and the stack's close threads only report a
+handshake's outcome and a socket's close; the transport acts on them
+elsewhere.
 
 | Thread | Runs |
 | --- | --- |
 | caller of `connect()` | registering the selector, which the manager matches against pending candidates on that thread |
 | manager callback executor | acting on a claim; the pipeline is installed on the channel's event loop |
-| channel event loop | Hello, Acknowledge and OpenSecureChannel; reporting the handshake's outcome and the channel's close; deciding, for a disconnect during the handshake, whether the SecureChannel opened |
+| channel event loop | Hello, Acknowledge and OpenSecureChannel; reporting the handshake's outcome; deciding, for a disconnect during the handshake, whether the SecureChannel opened |
+| channel event loop, or a close thread of `OpcTcpServerTransport` | reporting that the socket has closed |
 | transport executor | acting on a handshake's outcome or a channel's close: completing futures, registering the selector again, notifying listeners |
 | caller of `disconnect()` | closing the registration; sending CloseSecureChannel |
 | JDK delay thread | failing a channel-bound request whose wait for a channel timed out |
@@ -962,14 +964,16 @@ loop before the transport acts on it, so the transport decides there, inline
 when it is already on that loop: a SecureChannel that has opened gets
 CloseSecureChannel, and a handshake still running gets none. The pipeline
 closes the socket once the CloseSecureChannel write settles. The transport
-closes it by the rule above as soon as it sees that close, or after 5 seconds
-if it never does, because the write stalled, a handler refused the close, or
-the loop ended.
+closes it by the rule above when there is nothing to send or the loop has
+ended, and after 5 seconds if CloseSecureChannel has not closed it, because
+the write stalled or a handler refused the close.
 
-The transport learns of an unsolicited close from a listener on the channel's
-close future, which Netty notifies on the channel's event loop. A socket that
-finishes closing after that loop has ended is therefore not seen as lost until
-the transport next uses it or is disconnected.
+The transport learns that a socket has closed, whoever closed it, from
+`OpcTcpServerTransport.observeClose(Channel, Runnable)`. That watches the
+socket off the channel's event loop, so a socket that finishes closing after
+its loop has ended is still seen. A connected channel's loss is then recorded
+once, from the transport's executor, and in manager mode the next attempt
+registers from there.
 
 **Pipeline installation.** When the manager hands a claimed channel back, the
 transport calls `OpcTcpClientChannelInitializer.initializeConnectedChannel`,
