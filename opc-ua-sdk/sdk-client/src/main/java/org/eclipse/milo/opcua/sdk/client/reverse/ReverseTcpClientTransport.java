@@ -158,16 +158,22 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    * decides, claims nothing.
    *
    * A connected channel that has closed is lost. OpcTcpServerTransport.observeClose() reports the
-   * close off the channel's loop, even once that loop has ended, and the loss is recorded once,
-   * from the executor. A channel-bound request or a connect() that finds the channel inactive
-   * first records it then and there. A channel-bound request is built only for a channel it has
-   * just found serving, and fails if the channel stops serving while it is built.
+   * close off the channel's loop, even once that loop has ended; the loss is recorded once, from
+   * the executor, and the requests written to the channel fail, as the pipeline fails them when it
+   * sees the channel go inactive. A channel-bound request or a connect() that finds the channel
+   * inactive first records it then and there. A channel-bound request is built only for a channel
+   * it has just found serving, and fails if the channel stops serving while it is built.
+   *
+   * A request waiting for a channel, plain or channel-bound, waits on one attempt at a time as a
+   * waiter the attempt can drop, and leaves it when the request ends: one release per request,
+   * however many attempts it waits through.
    *
    * Every close the transport makes goes through OpcTcpServerTransport.closeOrForce(): the
    * pipeline is asked once, and a close it refuses, that stalls past 5 seconds, or whose event loop
    * has ended is forced past it. An open SecureChannel is first sent CloseSecureChannel, which the
    * pipeline follows with its own close once written; the rule's close waits for that, up to a
-   * bound of its own.
+   * bound of its own, which is scheduled only once the close has started. A timer that refuses it
+   * means the rule's close at once.
    *
    * disconnect() records the retired attempt's teardown under the lock, removes its registration
    * and starts closing its channel before any callback runs, and gives each caller a dependent
@@ -374,8 +380,11 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     // The teardown starts before any callback, so none of them can find the attempt still armed.
     if (previous instanceof Waiting waiting && waiting.registration() != null) {
-      waiting.registration().close();
-      retired.complete(null);
+      try {
+        waiting.registration().close();
+      } finally {
+        retired.complete(null);
+      }
     } else if (previous instanceof Handshaking handshaking) {
       closeChannel(handshaking.channel(), () -> succeeded(handshaking.handshake()), retired);
     } else if (previous instanceof Connected connected) {
@@ -477,12 +486,33 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   }
 
   // AbstractUascClientTransport only observes this future; nothing outside the transport sees it.
-  // A plain request on a channel that has just closed fails with it, as on the outbound transport,
-  // instead of waiting for the next one: a CloseSession for the lost channel's Session must not
-  // wait for a channel that may never come.
   @Override
   protected CompletableFuture<Channel> getChannel() {
     return state.attempt().ready();
+  }
+
+  // A plain request on a channel that has just closed fails with it, as on the outbound transport,
+  // instead of waiting for the next one: a CloseSession for the lost channel's Session must not
+  // wait for a channel that may never come. It waits on its attempt as a waiter that leaves when
+  // the request ends, so a request that times out during an outage holds nothing of the attempt.
+  @Override
+  protected CompletableFuture<Channel> getChannel(CompletableFuture<?> response) {
+    Attempt attempt = state.attempt();
+    var channel = new CompletableFuture<Channel>();
+
+    BiConsumer<Channel, Throwable> waiter =
+        (ready, failure) -> {
+          if (failure != null) {
+            channel.completeExceptionally(failure);
+          } else {
+            channel.complete(ready);
+          }
+        };
+
+    attempt.await(waiter);
+    response.whenComplete((ignored, failure) -> attempt.forget(waiter));
+
+    return channel;
   }
 
   @Override
@@ -554,40 +584,73 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    * completion, so its supplier never runs for a channel already known to be closed.
    */
   private void acquire(CompletableFuture<Channel> target) {
-    State current = state;
+    var wait = new ChannelWait(target);
+    wait.next();
 
-    if (current instanceof Connected connected && !connected.channel().isActive()) {
-      channelLost(connected);
-      current = state;
-    }
-
-    Attempt attempt = current.attempt();
-    BiConsumer<Channel, Throwable> waiter =
-        (channel, failure) -> {
-          if (target.isDone()) {
-            return;
-          }
-
-          if (failure != null) {
-            target.completeExceptionally(failure);
-          } else if (isServing(channel)) {
-            target.complete(channel);
-          } else {
-            acquire(target);
-          }
-        };
-
-    attempt.await(waiter);
-
-    // Released at the request's deadline, so an attempt that waits through an outage holds only
-    // the requests still waiting.
-    target.whenComplete((channel, failure) -> attempt.forget(waiter));
+    // One release for the request, however many attempts it waits through: at its deadline it
+    // leaves the attempt it waits on, so an attempt that waits through an outage holds only the
+    // requests still waiting.
+    target.whenComplete((channel, failure) -> wait.leave());
   }
 
   private boolean isServing(Channel channel) {
     return state instanceof Connected connected
         && connected.channel() == channel
         && channel.isActive();
+  }
+
+  /** A channel-bound request's wait for a serving channel, on one attempt at a time. */
+  private final class ChannelWait implements BiConsumer<Channel, Throwable> {
+
+    private final CompletableFuture<Channel> target;
+
+    private volatile @Nullable Attempt attempt;
+
+    ChannelWait(CompletableFuture<Channel> target) {
+      this.target = target;
+    }
+
+    /** Wait on the attempt under way, first recording a connected channel that has closed. */
+    void next() {
+      State current = state;
+
+      if (current instanceof Connected connected && !connected.channel().isActive()) {
+        channelLost(connected);
+        current = state;
+      }
+
+      Attempt next = current.attempt();
+      attempt = next;
+      next.await(this);
+
+      // The request ended while it moved here, and leave() may have looked at the last attempt.
+      if (target.isDone()) {
+        next.forget(this);
+      }
+    }
+
+    @Override
+    public void accept(@Nullable Channel channel, @Nullable Throwable failure) {
+      if (target.isDone()) {
+        return;
+      }
+
+      if (failure != null) {
+        target.completeExceptionally(failure);
+      } else if (channel != null && isServing(channel)) {
+        target.complete(channel);
+      } else {
+        next();
+      }
+    }
+
+    void leave() {
+      Attempt current = attempt;
+
+      if (current != null) {
+        current.forget(this);
+      }
+    }
   }
 
   // region Waiting for a claim
@@ -702,10 +765,11 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     CompletableFuture<ClientSecureChannel> handshake = handshaking.handshake();
 
     if (endpointUrl == null || endpointUrl.isBlank()) {
-      handshakeFailed(
-          handshaking,
+      // Acted on from the executor, as every handshake's outcome is.
+      var failure =
           new UaException(
-              StatusCodes.Bad_TcpEndpointUrlInvalid, "ReverseHello endpointUrl is null or blank"));
+              StatusCodes.Bad_TcpEndpointUrlInvalid, "ReverseHello endpointUrl is null or blank");
+      execute(() -> handshakeFailed(handshaking, failure));
       return;
     }
 
@@ -787,9 +851,15 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     // Observed before the state is published, so no close can go unseen, and off the channel's
     // loop, so a socket that finishes closing after that loop has ended is still seen. Recording
-    // the loss does nothing if this handshake is stale.
+    // the loss does nothing if this handshake is stale. The requests written to the channel fail
+    // as the pipeline fails them when it sees the channel go inactive, which an ended loop cannot
+    // tell it; each fails once, whether or not the transport has moved on.
     OpcTcpServerTransport.observeClose(
-        connected.channel(), () -> execute(() -> channelLost(connected)));
+        connected.channel(),
+        () -> {
+          execute(() -> channelLost(connected));
+          handleChannelInactive(connected.channel());
+        });
 
     boolean current;
 
@@ -924,9 +994,9 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    * the socket once that write settles. If it has not within 5 seconds, because the write stalled
    * or a handler refused the close, the transport closes it by the rule Milo's own transports
    * share, {@link OpcTcpServerTransport#closeOrForce(Channel)}. A channel with no open
-   * SecureChannel, or whose loop has ended, is closed by that rule at once. However the socket
-   * closes, the transport learns of it from {@link OpcTcpServerTransport#observeClose(Channel,
-   * Runnable)}.
+   * SecureChannel, or whose loop has ended, is closed by that rule at once, and so is one whose
+   * 5-second bound the timer cannot take. However the socket closes, the transport learns of it
+   * from {@link OpcTcpServerTransport#observeClose(Channel, Runnable)}.
    *
    * <p>Whether the SecureChannel is open is decided on the channel's event loop, where
    * OpenSecureChannel completes, so a disconnect just after it succeeded still sends
@@ -937,15 +1007,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     Runnable closeByRule = () -> OpcTcpServerTransport.closeOrForce(channel);
 
-    Timeout bound =
-        config
-            .getWheelTimer()
-            .newTimeout(
-                t -> closeByRule.run(), CLOSE_SECURE_CHANNEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-    closed.whenComplete((ignored, failure) -> bound.cancel());
-
-    // Completes however the socket closes: by the pipeline after CloseSecureChannel, by the rule,
-    // or by the peer.
+    // Armed first, so closed completes however the socket closes: by the pipeline after
+    // CloseSecureChannel, by the rule, or by the peer.
     OpcTcpServerTransport.observeClose(channel, () -> closed.complete(null));
 
     Runnable decide =
@@ -964,6 +1027,19 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       } catch (RejectedExecutionException e) {
         closeByRule.run();
       }
+    }
+
+    // Only once the close has started: a timer that refuses the bound, full or stopped, cannot
+    // keep the socket open, and the transport closes it by the rule at once instead.
+    try {
+      Timeout bound =
+          config
+              .getWheelTimer()
+              .newTimeout(
+                  t -> closeByRule.run(), CLOSE_SECURE_CHANNEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      closed.whenComplete((ignored, failure) -> bound.cancel());
+    } catch (RejectedExecutionException | IllegalStateException e) {
+      closeByRule.run();
     }
   }
 
@@ -1083,8 +1159,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    * until it connects, fails or is ended. Its future is what {@code connect()} callers join; the
    * transition that ends the attempt completes it.
    *
-   * <p>Channel-bound requests wait on it as waiters rather than as dependents of its future, so
-   * each can leave at its own deadline: the future keeps one dependent for all of them.
+   * <p>Requests wait on it as waiters rather than as dependents of its future, so each can leave
+   * when it ends: the future keeps one dependent for all of them.
    */
   private static final class Attempt {
 

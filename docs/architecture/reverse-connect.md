@@ -927,9 +927,12 @@ executor once that teardown and every earlier one is done, so a second
 `disconnect()` that overlaps the first cannot succeed while its socket is
 still open or its selector still registered.
 
-A channel-bound request waits on its attempt as a waiter that leaves at the
-request's deadline, so an attempt that waits through an outage keeps only the
-requests still waiting.
+A request waiting for a channel, channel-bound or plain, waits on its attempt
+as a waiter that leaves when the request ends, so an attempt that waits
+through an outage keeps only the requests still waiting. Each request has one
+such wait, which moves from attempt to attempt. A plain request's wait comes
+from `AbstractUascClientTransport.getChannel(CompletableFuture)`, which hands
+the transport the request's future so it can let go when the request ends.
 
 **Threads.** Event loops and the stack's close threads only report a
 handshake's outcome and a socket's close; the transport acts on them
@@ -966,14 +969,19 @@ CloseSecureChannel, and a handshake still running gets none. The pipeline
 closes the socket once the CloseSecureChannel write settles. The transport
 closes it by the rule above when there is nothing to send or the loop has
 ended, and after 5 seconds if CloseSecureChannel has not closed it, because
-the write stalled or a handler refused the close.
+the write stalled or a handler refused the close. That bound is scheduled only
+once the close has started; a timer that refuses it, full or stopped, means
+the rule's close at once, so every teardown settles.
 
 The transport learns that a socket has closed, whoever closed it, from
 `OpcTcpServerTransport.observeClose(Channel, Runnable)`. That watches the
 socket off the channel's event loop, so a socket that finishes closing after
 its loop has ended is still seen. A connected channel's loss is then recorded
 once, from the transport's executor, and in manager mode the next attempt
-registers from there.
+registers from there. The requests written to the channel fail with
+`Bad_ConnectionClosed`, as they do when the pipeline sees the channel go
+inactive, which an ended loop cannot tell it. Each fails once, whether or not
+`disconnect()` retired the channel first.
 
 **Pipeline installation.** When the manager hands a claimed channel back, the
 transport calls `OpcTcpClientChannelInitializer.initializeConnectedChannel`,

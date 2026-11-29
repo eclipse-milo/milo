@@ -57,6 +57,20 @@ public abstract class AbstractUascClientTransport
   protected abstract CompletableFuture<Channel> getChannel();
 
   /**
+   * Get the channel to write a request on, for a request whose future is {@code response}.
+   *
+   * <p>The default returns {@link #getChannel()}. A transport that can wait a long time for its
+   * next channel overrides this to stop waiting for the request once {@code response} completes, by
+   * a response, a failure, or its timeout, so a request that has ended holds nothing of that wait.
+   *
+   * @param response the future of the request that waits for the channel.
+   * @return a future that completes with the channel to write the request on.
+   */
+  protected CompletableFuture<Channel> getChannel(CompletableFuture<?> response) {
+    return getChannel();
+  }
+
+  /**
    * Return the currently active {@link Channel} without touching the channel state machine, or
    * {@code null} if the caller should fall back to {@link #getChannel()}.
    */
@@ -79,7 +93,7 @@ public abstract class AbstractUascClientTransport
       return pending.future;
     }
 
-    getChannel()
+    getChannel(pending.future)
         .whenComplete(
             (channel, ex) -> {
               if (ex != null) {

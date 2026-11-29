@@ -41,7 +41,9 @@
  * may only survive a channel failure if it has a timeout hint (otherwise nothing else could ever
  * complete it, and it fails with the channel), and a subclass's {@code getChannel()} future must be
  * completed exceptionally when the transport reaches a terminal or disconnected state rather than
- * left forever pending.
+ * left forever pending. A request waiting on that future stays attached to it until it completes,
+ * even once the request has timed out; a transport whose wait can outlast many requests overrides
+ * {@code getChannel(CompletableFuture)} so each one lets go when it ends.
  *
  * <h2>Threading</h2>
  *

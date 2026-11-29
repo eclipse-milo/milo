@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -30,8 +31,10 @@ import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioSocketChannel;
+import io.netty.util.HashedWheelTimer;
 import io.netty.util.internal.ThreadExecutorMap;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -40,9 +43,11 @@ import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
@@ -96,6 +101,7 @@ import org.eclipse.milo.opcua.stack.transport.client.SecureChannelHandshakeExcep
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientAcknowledgeHandler;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.UascRequest;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -885,8 +891,10 @@ class ReverseTcpClientTransportTest {
   }
 
   // A connected channel whose socket finishes closing after its event loop has ended must still be
-  // reported lost. Netty can no longer notify listeners on that loop, so the transport has to learn
-  // of the close off it, or it keeps reporting a channel that is gone.
+  // reported lost, and the requests written to it failed. Netty can no longer notify listeners on
+  // that loop, nor tell the pipeline the channel went inactive, so the transport has to learn of
+  // the close off the loop, or it keeps reporting a channel that is gone and leaves its requests
+  // waiting for a response that cannot come.
   @Test
   void physicalLossAfterTheLoopEndsStillNotifiesTheTransport() throws Exception {
     CountDownLatch inClose = new CountDownLatch(1);
@@ -926,6 +934,26 @@ class ReverseTcpClientTransportTest {
         executor().submit(() -> {}).get(5, TimeUnit.SECONDS);
         assertEquals(List.of(true), transitions);
 
+        // A request written to the channel, which nothing will answer. One byte stands in for
+        // its encoding, which the handshake this test skips would have set up.
+        CompletableFuture<Void> written = new CompletableFuture<>();
+        channel
+            .pipeline()
+            .addLast(
+                new ChannelOutboundHandlerAdapter() {
+                  @Override
+                  public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                    if (msg instanceof UascRequest) {
+                      promise.addListener(future -> written.complete(null));
+                      ctx.write(ctx.alloc().buffer(1).writeByte(42), promise);
+                    } else {
+                      ctx.write(msg, promise);
+                    }
+                  }
+                });
+        CompletableFuture<?> request = transport.sendRequestMessage(readRequest());
+        written.get(5, TimeUnit.SECONDS);
+
         channel.close();
         awaitGate(inClose);
         group.shutdownGracefully(0, 2, TimeUnit.SECONDS);
@@ -937,10 +965,134 @@ class ReverseTcpClientTransportTest {
 
         assertEquals(List.of(true, false), transitions);
         assertEquals(ChannelState.DISCONNECTED, transport.getChannelState());
+        assertTerminalConnectionClosed(request);
       }
     } finally {
       permitClose.countDown();
       group.shutdownGracefully(0, 2, TimeUnit.SECONDS).sync();
+    }
+  }
+
+  // disconnect() bounds its wait for CloseSecureChannel with the transport's timer. A timer that
+  // refuses the bound, because it is full or stopped, must not keep the socket open, nor leave the
+  // next disconnect() waiting for a teardown that never ends.
+  @Test
+  void disconnectClosesTheSocketWhenTheTimerRefusesItsBound() throws Exception {
+    // A wheel that takes one timeout, which is taken.
+    var timer =
+        new HashedWheelTimer(
+            Executors.defaultThreadFactory(), 10, TimeUnit.MILLISECONDS, 64, false, 1);
+    timer.newTimeout(timeout -> {}, 1, TimeUnit.DAYS);
+    NioEventLoopGroup group = new NioEventLoopGroup(1);
+
+    try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      Channel channel =
+          new Bootstrap()
+              .group(group)
+              .channel(NioSocketChannel.class)
+              .handler(new ChannelInboundHandlerAdapter())
+              .connect(server.getLocalSocketAddress())
+              .sync()
+              .channel();
+
+      try (Socket peer = server.accept()) {
+        OpcTcpClientTransportConfig config =
+            OpcTcpClientTransportConfig.newBuilder()
+                .setWheelTimer(timer)
+                .setExecutor(executor())
+                .setScheduledExecutor(scheduledExecutor())
+                .build();
+        ReverseTcpClientTransport transport =
+            new ReverseTcpClientTransport(config, newConnection(channel));
+
+        transport.disconnect().get(5, TimeUnit.SECONDS);
+        assertFalse(channel.isOpen());
+
+        transport.disconnect().get(5, TimeUnit.SECONDS);
+      }
+    } finally {
+      group.shutdownGracefully(0, 2, TimeUnit.SECONDS).sync();
+      timer.stop();
+    }
+  }
+
+  // A channel-bound request that waits through channels that close before it can use them must
+  // hold one release for its wait, not one for every channel it skipped: each would keep its
+  // attempt, and with it that closed channel, for as long as the request waits.
+  @Test
+  void requestWaitingThroughClosedChannelsHoldsOneRelease() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    QueuingExecutorService queuedExecutor = new QueuingExecutorService();
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(
+            transportConfig(queuedExecutor), manager, ReverseConnectSelector.any());
+
+    try {
+      transport.connect(applicationContext());
+      transport.sendRequestMessage(ReverseTcpClientTransportTest::readRequest, 0);
+
+      CompletableFuture<?> wait = channelWaitOf(transport);
+      int baseline = wait.getNumberOfDependents();
+
+      for (int i = 0; i < 3; i++) {
+        try (Socket peer = sendReverseHello(manager, ENDPOINT_URL)) {
+          waitUntil(() -> transport.getCurrentChannel() != null);
+          Channel channel = requireCurrentChannel(transport);
+
+          // The channel closes before the transport acts on its open SecureChannel.
+          completeHandshake(channel);
+          channel.close().sync();
+          queuedExecutor.drain();
+
+          assertEquals(ChannelState.CONNECTING, transport.getChannelState());
+        }
+      }
+
+      assertFalse(wait.isDone());
+      assertEquals(baseline, wait.getNumberOfDependents(), "releases held after 3 closed channels");
+    } finally {
+      transport.disconnect();
+      queuedExecutor.drain();
+      manager.shutdown();
+    }
+  }
+
+  // A claim whose ReverseHello names no endpoint fails before its handshake starts. The failure is
+  // reported from the transport's executor, as every handshake's outcome is, and not from the
+  // manager's, whose lane delivers the claims of every client it serves.
+  @Test
+  void blankEndpointFailureIsReportedFromTheTransportsExecutor() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    ExecutorService transportExecutor = Executors.newSingleThreadExecutor();
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(
+            transportConfig(transportExecutor), manager, ReverseConnectSelector.any());
+
+    CompletableFuture<Thread> reported = new CompletableFuture<>();
+    transport.addTransitionListener(
+        new ChannelStateObservable.TransitionListener() {
+          @Override
+          public void onStateTransition(boolean connected) {}
+
+          @Override
+          public void onConnectFailure(Throwable failure) {
+            reported.complete(Thread.currentThread());
+          }
+        });
+
+    try {
+      Thread transportThread =
+          transportExecutor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+      CompletableFuture<?> connected = transport.connect(applicationContext());
+
+      try (Socket blank = sendReverseHello(manager, " ")) {
+        assertThrows(ExecutionException.class, () -> connected.get(5, TimeUnit.SECONDS));
+        assertSame(transportThread, reported.get(5, TimeUnit.SECONDS));
+      }
+    } finally {
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      manager.shutdown();
+      transportExecutor.shutdownNow();
     }
   }
 
@@ -1077,8 +1229,9 @@ class ReverseTcpClientTransportTest {
     }
   }
 
-  // A request that times out waiting for a channel must let go of the attempt it waited on, so an
-  // outage that lasts while requests keep timing out does not retain each of them.
+  // A request that times out waiting for a channel, channel-bound or plain, must let go of the
+  // attempt it waited on, so an outage that lasts while requests keep timing out does not retain
+  // each of them.
   @Test
   void expiredChannelWaitersDetachDuringAnExtendedOutage() throws Exception {
     ReverseConnectManager manager = startedManager();
@@ -1093,6 +1246,7 @@ class ReverseTcpClientTransportTest {
       List<CompletableFuture<?>> requests = new ArrayList<>();
       for (int i = 0; i < 1000; i++) {
         requests.add(transport.sendRequestMessage(ReverseTcpClientTransportTest::readRequest, 25));
+        requests.add(transport.sendRequestMessage(readRequest(25)));
       }
       for (CompletableFuture<?> request : requests) {
         ExecutionException error =
@@ -1277,6 +1431,37 @@ class ReverseTcpClientTransportTest {
     return (CompletableFuture<ClientSecureChannel>) field.get(acknowledge);
   }
 
+  /**
+   * The future a waiting channel-bound request completes once it has a channel: the one request
+   * waiting on the transport's current attempt.
+   */
+  private static CompletableFuture<?> channelWaitOf(ReverseTcpClientTransport transport)
+      throws Exception {
+
+    Field stateField = ReverseTcpClientTransport.class.getDeclaredField("state");
+    stateField.setAccessible(true);
+    Object state = stateField.get(transport);
+
+    Method attemptAccessor = state.getClass().getDeclaredMethod("attempt");
+    attemptAccessor.setAccessible(true);
+    Object attempt = attemptAccessor.invoke(state);
+
+    Field waitersField = attempt.getClass().getDeclaredField("waiters");
+    waitersField.setAccessible(true);
+    Set<?> waiters = (Set<?>) waitersField.get(attempt);
+    assertEquals(1, waiters.size(), "one request waits");
+
+    Object waiter = waiters.iterator().next();
+    Field targetField =
+        Arrays.stream(waiter.getClass().getDeclaredFields())
+            .filter(field -> field.getType() == CompletableFuture.class)
+            .findFirst()
+            .orElseThrow();
+    targetField.setAccessible(true);
+
+    return (CompletableFuture<?>) targetField.get(waiter);
+  }
+
   private QueuingExecutorService queuingExecutor() {
     QueuingExecutorService queued = new QueuingExecutorService();
     executor = queued;
@@ -1391,8 +1576,19 @@ class ReverseTcpClientTransportTest {
   }
 
   private static ReadRequest readRequest() {
+    return readRequest(0);
+  }
+
+  private static ReadRequest readRequest(long timeoutHintMillis) {
     var header =
-        new RequestHeader(NodeId.NULL_VALUE, DateTime.now(), uint(1), uint(0), null, uint(0), null);
+        new RequestHeader(
+            NodeId.NULL_VALUE,
+            DateTime.now(),
+            uint(1),
+            uint(0),
+            null,
+            uint(timeoutHintMillis),
+            null);
 
     return new ReadRequest(header, 0.0, TimestampsToReturn.Neither, null);
   }
