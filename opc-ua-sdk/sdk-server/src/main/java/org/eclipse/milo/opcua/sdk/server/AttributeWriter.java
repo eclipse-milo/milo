@@ -227,16 +227,18 @@ public class AttributeWriter {
 
         Object raw = value.value().value();
         OpcUaDataType builtin = dataTypeId != null ? OpcUaDataType.fromNodeId(dataTypeId) : null;
-        if (raw != null
-            && builtin != null
-            && builtin != OpcUaDataType.ExtensionObject
-            && builtin != OpcUaDataType.Variant
-            && elementClassOf(raw) == builtin.getBackingClass()) {
-          // Fast path for non-Structure, non-Variant built-in types: skip DataTypeTree and content
-          // checks when the backing class matches directly.
-          value = validateArrayType(valueRank, arrayDimensions, value);
-        } else if (dataTypeId != null) {
-          boolean allowNulls = false;
+        // Fast path for non-Structure, non-Variant built-in types: skip DataTypeTree and content
+        // checks when the backing class matches directly.
+        boolean directBuiltin =
+            raw != null
+                && builtin != null
+                && builtin != OpcUaDataType.ExtensionObject
+                && builtin != OpcUaDataType.Variant
+                && elementClassOf(raw) == builtin.getBackingClass();
+
+        OpcUaServer server = null;
+        boolean allowNulls = false;
+        if (dataTypeId != null && !directBuiltin) {
           if (!hasIndexRange
               && node instanceof UaVariableNode variableNode
               && (raw == null || (raw instanceof ExtensionObject xo && xo.isNull()))) {
@@ -244,10 +246,13 @@ public class AttributeWriter {
             allowNulls = b != null && b;
           }
 
-          OpcUaServer server = node.getNodeContext().getServer();
+          server = node.getNodeContext().getServer();
           value = validateDataType(server, dataTypeId, value, allowNulls);
-          value = validateArrayType(valueRank, arrayDimensions, value);
+        }
 
+        value = validateArrayType(valueRank, arrayDimensions, value);
+
+        if (dataTypeId != null && !directBuiltin) {
           if (!hasIndexRange && raw instanceof ExtensionObject xo && xo.isNull() && !allowNulls) {
             throw new UaException(StatusCodes.Bad_TypeMismatch);
           }
@@ -256,8 +261,6 @@ public class AttributeWriter {
           // §5.11.4.2).
           ValueContentValidator.validate(
               server, dataTypeId, hasIndexRange ? suppliedContent : value.value().value());
-        } else {
-          value = validateArrayType(valueRank, arrayDimensions, value);
         }
       } catch (UaException e) {
         e.getDiagnostic().ifPresent(diagnostics);

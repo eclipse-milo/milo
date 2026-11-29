@@ -12,9 +12,11 @@ package org.eclipse.milo.opcua.sdk.server;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -63,8 +65,11 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.XmlElement;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseDirection;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
+import org.eclipse.milo.opcua.stack.core.types.structured.BrowseDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataTypeDefinition;
 import org.eclipse.milo.opcua.stack.core.types.structured.EUInformation;
 import org.eclipse.milo.opcua.stack.core.types.structured.EnumDefinition;
@@ -1237,6 +1242,200 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
             .get(5, TimeUnit.SECONDS)
             .getResults()[0];
     assertEquals(StatusCode.GOOD, valid);
+  }
+
+  // B1 (Part 3 §5.8.3): a concrete structure subtype that publishes only an inverse HasSubtype
+  // reference to Structure (no forward reference from Structure) must still be accepted on Write.
+  @Test
+  void concreteSubtypeWithInverseOnlyHasSubtypeIsAccepted() throws Exception {
+    NodeId subtypeId = newNodeId("DataType.InverseOnlyStruct");
+    NodeId encodingId = newNodeId("DataType.InverseOnlyStruct.BinaryEncoding");
+    Reference forward =
+        new Reference(
+            NodeIds.Structure,
+            NodeIds.HasSubtype,
+            subtypeId.expanded(),
+            Reference.Direction.FORWARD);
+    Reference inverse = forward.invert(server.getNamespaceTable()).orElseThrow();
+
+    testNamespace.configure(
+        (context, nodeManager) -> {
+          addCustomDataType(
+              context,
+              nodeManager,
+              subtypeId,
+              "InverseOnlyStruct",
+              NodeIds.Structure,
+              new StructureDefinition(
+                  encodingId,
+                  NodeIds.Structure,
+                  StructureType.Structure,
+                  new StructureField[] {
+                    new StructureField(
+                        "X",
+                        LocalizedText.NULL_VALUE,
+                        NodeIds.Int32,
+                        ValueRanks.Scalar,
+                        null,
+                        uint(0),
+                        false)
+                  }));
+          addBinaryEncodingNode(context, nodeManager, subtypeId, encodingId);
+          nodeManager.removeReference(forward);
+          assertTrue(nodeManager.getReferences(subtypeId).contains(inverse));
+        });
+
+    Variant value =
+        Variant.ofExtensionObject(
+            ExtensionObject.of(ByteString.of(new byte[] {1, 0, 0, 0}), encodingId));
+    assertEquals(StatusCode.GOOD, write(structureId, value));
+    assertEquals(StatusCodes.Bad_TypeMismatch, write(rangeId, value).getValue());
+  }
+
+  // B2 (Part 3 §5.8.3): an encoding Object served by a registered AddressSpaceFragment (readable
+  // and browsable by a client even when its NodeManager is not separately registered) must be
+  // resolved on Write.
+  @Test
+  void encodingObjectServedByAddressSpaceFragmentIsAccepted() throws Exception {
+    var fragment = new ManagedNamespace(server, "urn:milo:test:fragment-encodings") {};
+    NodeId typeId = newNodeId("DataType.FragmentStruct");
+    NodeId encodingId = new NodeId(fragment.getNamespaceIndex(), "BinaryEncoding");
+
+    testNamespace.configure(
+        (context, nodeManager) -> {
+          addCustomDataType(
+              context,
+              nodeManager,
+              typeId,
+              "FragmentStruct",
+              NodeIds.Structure,
+              new StructureDefinition(
+                  encodingId,
+                  NodeIds.Structure,
+                  StructureType.Structure,
+                  new StructureField[] {
+                    new StructureField(
+                        "X",
+                        LocalizedText.NULL_VALUE,
+                        NodeIds.Int32,
+                        ValueRanks.Scalar,
+                        null,
+                        uint(0),
+                        false)
+                  }));
+          nodeManager.addReference(
+              new Reference(
+                  typeId, NodeIds.HasEncoding, encodingId.expanded(), Reference.Direction.FORWARD));
+        });
+    addBinaryEncodingNode(fragment.getNodeContext(), fragment.getNodeManager(), typeId, encodingId);
+
+    AddressSpaceManager asm = server.getAddressSpaceManager();
+    asm.register(fragment);
+    try {
+      assertEquals(NodeClass.Object, client.getAddressSpace().getNode(encodingId).getNodeClass());
+      var refs =
+          client
+              .browse(
+                  new BrowseDescription(
+                      encodingId,
+                      BrowseDirection.Inverse,
+                      NodeIds.HasEncoding,
+                      false,
+                      uint(0),
+                      uint(63)))
+              .getReferences();
+      assertEquals(typeId.expanded(), refs[0].getNodeId());
+      assertFalse(asm.getManagedNode(encodingId).isPresent());
+
+      Variant value =
+          Variant.ofExtensionObject(
+              ExtensionObject.of(ByteString.of(new byte[] {1, 0, 0, 0}), encodingId));
+      assertEquals(StatusCode.GOOD, write(structureId, value));
+      assertEquals(StatusCodes.Bad_TypeMismatch, write(rangeId, value).getValue());
+    } finally {
+      asm.unregister(fragment);
+    }
+  }
+
+  // B3: EnumValues entries encoded with a dynamic-only codec must be decoded via the dynamic
+  // context, and an array containing an entry no decoder can read is incomplete evidence and must
+  // not reject writes.
+  @Test
+  void mixedAndIncompleteEncodedEnumValuesFollowCompleteEvidence() throws Exception {
+    NodeId altEncodingId = newNodeId("DataType.EnumValueType.DynamicOnlyAltBinary");
+    testNamespace.configure(
+        (context, nodeManager) ->
+            addEncodingNode(
+                context,
+                nodeManager,
+                NodeIds.EnumValueType,
+                altEncodingId,
+                newQualifiedName("DynamicOnlyAltBinary")));
+    server
+        .getDynamicDataTypeManager()
+        .registerType(NodeIds.EnumValueType, new EnumValueType.Codec(), altEncodingId, null, null);
+
+    DataValue original = filteredEnumValueRef.get();
+    ExtensionObject four = ((ExtensionObject[]) original.value().value())[0];
+    ExtensionObject.Binary encodedSeven =
+        (ExtensionObject.Binary)
+            ExtensionObject.encode(
+                DefaultEncodingContext.INSTANCE,
+                new EnumValueType(7L, LocalizedText.english("Seven"), LocalizedText.NULL_VALUE));
+    ExtensionObject dynamicSeven = ExtensionObject.of(encodedSeven.getBody(), altEncodingId);
+    assertNull(server.getStaticDataTypeManager().getCodec(altEncodingId));
+
+    try {
+      filteredEnumValueRef.set(
+          DataValue.valueOnly(new Variant(new ExtensionObject[] {four, dynamicSeven})));
+      assertEquals(StatusCode.GOOD, write(filteredEnumVarId, Variant.ofInt32(4)));
+      assertEquals(StatusCode.GOOD, write(filteredEnumVarId, Variant.ofInt32(7)));
+      assertEquals(
+          StatusCodes.Bad_OutOfRange, write(filteredEnumVarId, Variant.ofInt32(999)).getValue());
+
+      ExtensionObject unreadable =
+          ExtensionObject.of(
+              ByteString.of(new byte[] {1, 2, 3}), newNodeId("DataType.UnreadableEnumEntry"));
+      filteredEnumValueRef.set(
+          DataValue.valueOnly(new Variant(new ExtensionObject[] {four, unreadable})));
+      assertEquals(StatusCode.GOOD, write(filteredEnumVarId, Variant.ofInt32(4)));
+      assertEquals(StatusCode.GOOD, write(filteredEnumVarId, Variant.ofInt32(7)));
+    } finally {
+      filteredEnumValueRef.set(original);
+    }
+  }
+
+  // B4 (Part 4 Table 55): an EnumValues property returning a UaStructuredType[] containing
+  // EnumValueType entries must still govern Write validation and reject undefined Int32 values.
+  @Test
+  void enumValuesReturnedAsUaStructuredTypeArrayEnforcesMembership() throws Exception {
+    UaDataTypeNode typeNode =
+        (UaDataTypeNode)
+            server.getAddressSpaceManager().getManagedNode(filteredEnumTypeId).orElseThrow();
+    NodeId propertyId =
+        typeNode.getPropertyNode(new QualifiedName(0, "EnumValues")).orElseThrow().getNodeId();
+
+    DataValue original = filteredEnumValueRef.get();
+    try {
+      filteredEnumValueRef.set(
+          DataValue.valueOnly(
+              new Variant(
+                  new UaStructuredType[] {
+                    new EnumValueType(7L, LocalizedText.english("Seven"), LocalizedText.NULL_VALUE)
+                  })));
+
+      DataValue readBack = client.readValue(0.0, TimestampsToReturn.Neither, propertyId);
+      ExtensionObject[] published = (ExtensionObject[]) readBack.value().value();
+      assertEquals(1, published.length);
+      assertEquals(
+          7L, ((EnumValueType) published[0].decode(DefaultEncodingContext.INSTANCE)).getValue());
+
+      assertEquals(StatusCode.GOOD, write(filteredEnumVarId, Variant.ofInt32(7)));
+      assertEquals(
+          StatusCodes.Bad_OutOfRange, write(filteredEnumVarId, Variant.ofInt32(999)).getValue());
+    } finally {
+      filteredEnumValueRef.set(original);
+    }
   }
 
   private StatusCode write(NodeId nodeId, Variant value) throws Exception {
