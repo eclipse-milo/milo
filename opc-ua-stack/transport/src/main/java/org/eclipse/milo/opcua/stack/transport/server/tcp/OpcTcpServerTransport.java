@@ -496,6 +496,31 @@ public class OpcTcpServerTransport implements OpcServerTransport {
   }
 
   /**
+   * Observe physical closure of a Netty channel, invoking {@code onClosed} exactly once after the
+   * underlying socket is physically closed ({@code !channel.isOpen()}).
+   *
+   * <p>This method starts no close on {@code channel}. It observes closure whether initiated by
+   * {@link #closeOrForce(Channel)}, by the peer, or after the channel's event loop has terminated
+   * normally (including when Netty drops {@code closeFuture()} listener notifications or an
+   * ended-loop socket closes via {@code unsafe().closeForcibly()}), without retaining a listener on
+   * any {@code EventLoop#terminationFuture()}. If {@code channel} is already physically closed when
+   * called, {@code onClosed} runs immediately on the calling thread.
+   *
+   * <p>Otherwise, {@code onClosed} runs where {@link #closeOrForce(Channel)} publishes completions
+   * (on the closing event loop or a close worker thread, never on the shared watchdog thread).
+   * {@code onClosed} must not block and should hand off any blocking or application work to another
+   * executor. This method shares the same scope and contract limits as {@link
+   * #closeOrForce(Channel)}: promised for Milo's own transports on Netty event loops running or
+   * terminated normally.
+   *
+   * @param channel the Netty channel to observe.
+   * @param onClosed the callback to invoke once the channel is physically closed.
+   */
+  public static void observeClose(Channel channel, Runnable onClosed) {
+    ServerChannelClose.observeClose(channel, onClosed);
+  }
+
+  /**
    * Re-enable outbound reverse-connect attempts after {@link #unbind()} or {@link #unbindAsync()}
    * without binding a passive listener.
    *
