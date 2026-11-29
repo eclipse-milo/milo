@@ -1438,6 +1438,176 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     }
   }
 
+  // B7 (Part 3 §5.8.3, Part 4 Table 55): an EnumValues property served by a registered
+  // AddressSpaceFragment (readable and browsable by a client without a separately registered
+  // NodeManager) must govern Write validation.
+  @Test
+  void enumValuesServedByAddressSpaceFragmentEnforcesMembership() throws Exception {
+    var fragment = new ManagedNamespace(server, "urn:milo:test:fragment-enum-values") {};
+    NodeId enumTypeId = newNodeId("DataType.FragmentEnumValues");
+    NodeId propertyId = new NodeId(fragment.getNamespaceIndex(), "EnumValues");
+    Reference hasProperty =
+        new Reference(
+            enumTypeId, NodeIds.HasProperty, propertyId.expanded(), Reference.Direction.FORWARD);
+
+    testNamespace.configure(
+        (context, nodeManager) -> {
+          addCustomDataType(
+              context, nodeManager, enumTypeId, "FragmentEnumValues", NodeIds.Enumeration, null);
+          nodeManager.addReference(hasProperty);
+        });
+    UaVariableNode propertyNode =
+        new UaVariableNode.UaVariableNodeBuilder(fragment.getNodeContext())
+            .setNodeId(propertyId)
+            .setBrowseName(new QualifiedName(0, "EnumValues"))
+            .setDisplayName(LocalizedText.english("EnumValues"))
+            .setTypeDefinition(NodeIds.PropertyType)
+            .setDataType(NodeIds.EnumValueType)
+            .setValueRank(ValueRanks.OneDimension)
+            .setValue(
+                DataValue.valueOnly(
+                    new Variant(
+                        new EnumValueType[] {
+                          new EnumValueType(
+                              7L, LocalizedText.english("Seven"), LocalizedText.NULL_VALUE)
+                        })))
+            .build();
+    fragment.getNodeManager().addNode(propertyNode);
+    fragment
+        .getNodeManager()
+        .addReference(hasProperty.invert(server.getNamespaceTable()).orElseThrow());
+
+    NodeId targetVarId =
+        addVariable(testNamespace, "FragmentEnumValuesVar", enumTypeId, ValueRanks.Scalar);
+    AddressSpaceManager asm = server.getAddressSpaceManager();
+    asm.register(fragment);
+    try {
+      var refs =
+          client
+              .browse(
+                  new BrowseDescription(
+                      enumTypeId,
+                      BrowseDirection.Forward,
+                      NodeIds.HasProperty,
+                      false,
+                      uint(0),
+                      uint(63)))
+              .getReferences();
+      assertEquals(1, refs.length);
+      assertEquals(propertyId.expanded(), refs[0].getNodeId());
+      assertEquals(new QualifiedName(0, "EnumValues"), refs[0].getBrowseName());
+      assertFalse(asm.getManagedNode(propertyId).isPresent());
+
+      DataValue readBack = client.readValue(0.0, TimestampsToReturn.Neither, propertyId);
+      ExtensionObject[] published = (ExtensionObject[]) readBack.value().value();
+      assertEquals(1, published.length);
+      assertEquals(
+          7L, ((EnumValueType) published[0].decode(DefaultEncodingContext.INSTANCE)).getValue());
+
+      assertEquals(StatusCode.GOOD, write(targetVarId, Variant.ofInt32(7)));
+      assertEquals(StatusCodes.Bad_OutOfRange, write(targetVarId, Variant.ofInt32(999)).getValue());
+    } finally {
+      asm.unregister(fragment);
+    }
+  }
+
+  // B7 (Part 3 §5.8.3, Part 4 Table 55): EnumStrings contributed through a registered
+  // AddressSpaceFragment (discovered via browse/gather and read) must govern Write validation and
+  // preserve nearest-type precedence across enumeration subtypes.
+  @Test
+  void enumStringsGatheredFromAddressSpaceFragmentEnforcesMembership() throws Exception {
+    var fragment = new ManagedNamespace(server, "urn:milo:test:fragment-enum-strings") {};
+    NodeId parentEnumId = newNodeId("DataType.FragmentEnumStringsParent");
+    NodeId childEnumId = newNodeId("DataType.FragmentEnumStringsChild");
+    NodeId stringsPropId = new NodeId(fragment.getNamespaceIndex(), "EnumStrings");
+    NodeId childValuesPropId = new NodeId(fragment.getNamespaceIndex(), "ChildEnumValues");
+
+    testNamespace.configure(
+        (context, nodeManager) -> {
+          addCustomDataType(
+              context,
+              nodeManager,
+              parentEnumId,
+              "FragmentEnumStringsParent",
+              NodeIds.Enumeration,
+              null);
+          addCustomDataType(
+              context, nodeManager, childEnumId, "FragmentEnumStringsChild", parentEnumId, null);
+        });
+
+    UaVariableNode stringsNode =
+        new UaVariableNode.UaVariableNodeBuilder(fragment.getNodeContext())
+            .setNodeId(stringsPropId)
+            .setBrowseName(new QualifiedName(0, "EnumStrings"))
+            .setDisplayName(LocalizedText.english("EnumStrings"))
+            .setTypeDefinition(NodeIds.PropertyType)
+            .setDataType(NodeIds.LocalizedText)
+            .setValueRank(ValueRanks.OneDimension)
+            .setValue(
+                DataValue.valueOnly(
+                    new Variant(
+                        new LocalizedText[] {
+                          LocalizedText.english("Off"), LocalizedText.english("On")
+                        })))
+            .build();
+    fragment.getNodeManager().addNode(stringsNode);
+    fragment
+        .getNodeManager()
+        .addReference(
+            new Reference(
+                parentEnumId,
+                NodeIds.HasProperty,
+                stringsPropId.expanded(),
+                Reference.Direction.FORWARD));
+
+    UaVariableNode childValuesNode =
+        new UaVariableNode.UaVariableNodeBuilder(fragment.getNodeContext())
+            .setNodeId(childValuesPropId)
+            .setBrowseName(new QualifiedName(0, "EnumValues"))
+            .setDisplayName(LocalizedText.english("EnumValues"))
+            .setTypeDefinition(NodeIds.PropertyType)
+            .setDataType(NodeIds.EnumValueType)
+            .setValueRank(ValueRanks.OneDimension)
+            .setValue(
+                DataValue.valueOnly(
+                    new Variant(
+                        new EnumValueType[] {
+                          new EnumValueType(
+                              7L, LocalizedText.english("Seven"), LocalizedText.NULL_VALUE)
+                        })))
+            .build();
+    fragment.getNodeManager().addNode(childValuesNode);
+    fragment
+        .getNodeManager()
+        .addReference(
+            new Reference(
+                childEnumId,
+                NodeIds.HasProperty,
+                childValuesPropId.expanded(),
+                Reference.Direction.FORWARD));
+
+    NodeId parentVarId =
+        addVariable(testNamespace, "FragmentEnumStringsParentVar", parentEnumId, ValueRanks.Scalar);
+    NodeId childVarId =
+        addVariable(testNamespace, "FragmentEnumStringsChildVar", childEnumId, ValueRanks.Scalar);
+
+    AddressSpaceManager asm = server.getAddressSpaceManager();
+    asm.register(fragment);
+    try {
+      assertEquals(StatusCode.GOOD, write(parentVarId, Variant.ofInt32(0)));
+      assertEquals(StatusCode.GOOD, write(parentVarId, Variant.ofInt32(1)));
+      assertEquals(StatusCodes.Bad_OutOfRange, write(parentVarId, Variant.ofInt32(-1)).getValue());
+      assertEquals(StatusCodes.Bad_OutOfRange, write(parentVarId, Variant.ofInt32(2)).getValue());
+
+      // Child's own fragment EnumValues takes precedence over parent's EnumStrings.
+      assertEquals(StatusCode.GOOD, write(childVarId, Variant.ofInt32(7)));
+      assertEquals(StatusCodes.Bad_OutOfRange, write(childVarId, Variant.ofInt32(0)).getValue());
+      assertEquals(StatusCodes.Bad_OutOfRange, write(childVarId, Variant.ofInt32(999)).getValue());
+    } finally {
+      asm.unregister(fragment);
+    }
+  }
+
   private StatusCode write(NodeId nodeId, Variant value) throws Exception {
     return client.writeValues(List.of(nodeId), List.of(DataValue.valueOnly(value))).get(0);
   }
