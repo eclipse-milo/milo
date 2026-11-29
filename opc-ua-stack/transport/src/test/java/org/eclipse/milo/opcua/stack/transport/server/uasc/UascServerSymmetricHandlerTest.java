@@ -11,24 +11,34 @@
 package org.eclipse.milo.opcua.stack.transport.server.uasc;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.lang.reflect.Field;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelParameters;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelSecurity;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkDecoder;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.ServerSecureChannel;
+import org.eclipse.milo.opcua.stack.core.channel.headers.SequenceHeader;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
+import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
@@ -133,6 +143,85 @@ class UascServerSymmetricHandlerTest {
     }
 
     assertFalse(channel.isOpen(), "server must close the half-dead channel");
+  }
+
+  // A refused message is refused once. The single-chunk path threw before it consumed the frame,
+  // so when the channel closed, Netty decoded the frame again, and the server handled the same
+  // error a second time and tried to send a second Error.
+  @Test
+  void refusedMessageIsHandledOnce() throws Exception {
+    long tokenId = 1L;
+
+    ServerSecureChannel secureChannel = new ServerSecureChannel();
+    secureChannel.setChannelId(1L);
+    secureChannel.setSecurityPolicy(SecurityPolicy.ECC_nistP256_AesGcm);
+    secureChannel.setMessageSecurityMode(MessageSecurityMode.Sign);
+
+    // A local certificate makes the channel a signed one, whose expired tokens are refused. The
+    // message is refused before any key would be used.
+    KeyPair keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    secureChannel.setLocalCertificate(
+        new SelfSignedCertificateBuilder(keyPair)
+            .setCommonName("UascServerSymmetricHandlerTest")
+            .setApplicationUri("urn:eclipse:milo:test")
+            .build());
+    secureChannel.setChannelSecurity(
+        new ChannelSecurity(
+            null, new ChannelSecurityToken(uint(1), uint(tokenId), DateTime.now(), uint(0))));
+
+    var tokenDeadlines = new SecurityTokenDeadlines();
+    tokenDeadlines.tokenIssued(tokenId, 0L);
+    Thread.sleep(1);
+
+    ChannelParameters channelParameters =
+        new ChannelParameters(8192, 8192, 8192, 0, 8192, 8192, 8192, 0);
+
+    var handler =
+        new UascServerSymmetricHandler(
+            stubConfig(),
+            stubApplicationContext(),
+            TransportProfile.TCP_UASC_UABINARY,
+            channelParameters,
+            new ChunkEncoder(channelParameters),
+            new ChunkDecoder(channelParameters, EncodingLimits.DEFAULT),
+            secureChannel,
+            tokenDeadlines);
+
+    // Reports each error and closes the channel, as the asymmetric handler does with an Error.
+    var errors = new ArrayList<Throwable>();
+    var errorHandler =
+        new ChannelInboundHandlerAdapter() {
+          @Override
+          public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+            errors.add(cause);
+            ctx.close();
+          }
+        };
+
+    EmbeddedChannel channel = new EmbeddedChannel(handler, errorHandler);
+
+    channel.writeInbound(singleChunkMessage(secureChannel.getChannelId(), tokenId));
+    channel.runPendingTasks();
+
+    assertFalse(channel.isOpen(), "server did not close the channel");
+    assertEquals(1, errors.size(), "server handled the refused message more than once");
+    assertEquals(
+        Optional.of(new StatusCode(StatusCodes.Bad_SecureChannelTokenUnknown)),
+        UaException.extractStatusCode(errors.get(0)));
+  }
+
+  /** A single-chunk MSG secured, by its header, with {@code tokenId}. */
+  private static ByteBuf singleChunkMessage(long secureChannelId, long tokenId) {
+    ByteBuf buffer = Unpooled.buffer();
+    buffer.writeMediumLE(MessageType.toMediumInt(MessageType.SecureMessage));
+    buffer.writeByte('F');
+    buffer.writeIntLE(0);
+    buffer.writeIntLE((int) secureChannelId);
+    buffer.writeIntLE((int) tokenId);
+    SequenceHeader.encode(new SequenceHeader(1L, 1L), buffer);
+    buffer.writeByte(0);
+    buffer.setIntLE(4, buffer.writerIndex());
+    return buffer;
   }
 
   /**

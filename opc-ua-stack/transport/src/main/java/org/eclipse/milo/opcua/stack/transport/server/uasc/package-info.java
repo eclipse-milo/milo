@@ -14,11 +14,13 @@
  * after a token is established. Both handlers share the connection's chunk encoder and decoder, so
  * asymmetric renewals and symmetric service messages use the same directional sequence streams.
  *
- * <p>Each Issue or Renew grants a SecurityToken for the revised lifetime. The symmetric handler
- * refuses a message secured with an expired token, the previous token's included, with {@code
- * Bad_SecureChannelTokenUnknown}. A channel that isn't renewed is closed once its newest token has
- * expired and an overlap of a quarter of its lifetime has passed, which leaves time for a late
- * Renew. The close runs on the channel's event loop, so a Renew being processed always cancels it.
+ * <p>Each Issue or Renew grants a SecurityToken for the revised lifetime, counted from its
+ * CreatedAt. On a signed channel, the symmetric handler refuses a message or CloseSecureChannel
+ * secured with an expired token, the previous token's included, with {@code
+ * Bad_SecureChannelTokenUnknown}, and the channel closes. A channel with SecurityMode None ignores
+ * an expired TokenId. A channel that isn't renewed is closed once its newest token has expired and
+ * an overlap of a quarter of its lifetime has passed, which leaves time for a late Renew. The close
+ * runs on the channel's event loop, so a Renew being processed always cancels it.
  *
  * <p>Handlers retain partial-message buffers until a final or Abort chunk completes the message.
  * Both terminal chunk types pass through the core decoder, which authenticates the accumulated

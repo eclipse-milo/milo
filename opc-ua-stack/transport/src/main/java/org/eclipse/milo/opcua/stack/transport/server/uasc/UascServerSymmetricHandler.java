@@ -69,6 +69,10 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   private final ServerSecureChannel secureChannel;
   private final SecurityTokenDeadlines tokenDeadlines;
 
+  // Set once a message has failed. Its error is reported once and the channel closes; any input
+  // still unread, the failed frame included, is discarded rather than decoded again.
+  private boolean failed;
+
   private boolean channelAttributesCached;
   private String cachedEndpointUrl;
   private EndpointDescription cachedEndpoint;
@@ -125,6 +129,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
     chunkBuffers.releaseAll();
+    failed = true;
 
     super.exceptionCaught(ctx, cause);
   }
@@ -161,6 +166,11 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   @Override
   protected void decode(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out)
       throws Exception {
+    if (failed) {
+      buffer.skipBytes(buffer.readableBytes());
+      return;
+    }
+
     if (buffer.readableBytes() >= HEADER_LENGTH) {
       int frameStart = buffer.readerIndex();
       int messageLength = getMessageLength(buffer, maxChunkSize);
@@ -179,6 +189,13 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
             onSecureMessage(ctx, buffer.readSlice(messageLength), out);
           }
         } else {
+          if (messageType == MessageType.CloseSecureChannel
+              && messageLength >= ChunkEncoder.SYMMETRIC_HEADER_SIZE) {
+            // Part 6 7.1.4: a server refuses a CloseSecureChannel that fails its security checks
+            // with an Error before it closes the socket.
+            checkTokenNotExpired(buffer.getUnsignedIntLE(frameStart + 12));
+          }
+
           ctx.fireChannelRead(buffer.readRetainedSlice(messageLength));
         }
       }
@@ -331,13 +348,17 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   }
 
   /**
-   * Part 6 6.7.7: "a Bad_SecureChannelTokenUnknown error shall be reported if the TokenId refers to
-   * a SecurityToken that has expired". The channel outlives its last token by an overlap that
-   * leaves time for a late Renew, but a message secured with an expired token is refused. The
-   * decoder refuses a TokenId that names neither the current nor the previous token.
+   * Part 6 6.7.7: "If the Message is secured with symmetric algorithms, then a
+   * Bad_SecureChannelTokenUnknown error shall be reported if the TokenId refers to a SecurityToken
+   * that has expired". The channel outlives its last token by an overlap that leaves time for a
+   * late Renew, but a message secured with an expired token is refused. The decoder refuses a
+   * TokenId that names neither the current nor the previous token.
+   *
+   * <p>A message on a channel with SecurityMode None is not secured with symmetric algorithms, and
+   * Part 6 6.7.4 says of that mode: "Receivers shall still ignore invalid or expired TokenIds".
    */
   private void checkTokenNotExpired(long tokenId) throws UaException {
-    if (tokenDeadlines.isExpired(tokenId)) {
+    if (secureChannel.isSymmetricSigningEnabled() && tokenDeadlines.isExpired(tokenId)) {
       throw new UaException(
           StatusCodes.Bad_SecureChannelTokenUnknown,
           "secure channel token has expired: tokenId=" + tokenId);

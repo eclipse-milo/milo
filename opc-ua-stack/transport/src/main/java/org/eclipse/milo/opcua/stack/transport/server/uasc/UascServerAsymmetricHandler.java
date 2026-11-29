@@ -593,13 +593,6 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     channelLifetime =
         Math.max(channelLifetime, config.getMinimumSecureChannelLifetime().longValue());
 
-    ChannelSecurityToken newToken =
-        new ChannelSecurityToken(
-            uint(secureChannel.getChannelId()),
-            uint(application.getNextSecureChannelTokenId()),
-            DateTime.now(),
-            uint(channelLifetime));
-
     SecurityKeys newKeys = null;
 
     if (secureChannel.isSymmetricSigningEnabled()) {
@@ -638,6 +631,16 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       }
     }
 
+    // Part 4 5.6.2.2: a token expires once its lifetime, added to its CreatedAt time, has passed.
+    // So the token is created only once its keys are made, and its CreatedAt, its expiry and the
+    // channel's close all start from this instant. The listener, application code, runs after.
+    ChannelSecurityToken newToken =
+        new ChannelSecurityToken(
+            uint(secureChannel.getChannelId()),
+            uint(application.getNextSecureChannelTokenId()),
+            DateTime.now(),
+            uint(channelLifetime));
+
     ChannelSecurity oldSecrets = secureChannel.getChannelSecurity();
     SecurityKeys oldKeys = oldSecrets != null ? oldSecrets.getCurrentKeys() : null;
     ChannelSecurityToken oldToken = oldSecrets != null ? oldSecrets.getCurrentToken() : null;
@@ -646,6 +649,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
     secureChannel.setChannelSecurity(newSecrets);
     tokenDeadlines.tokenIssued(newToken.getTokenId().longValue(), channelLifetime);
+    scheduleLifetimeClose(ctx, channelLifetime);
 
     SecurityKeysListener listener = application.getSecurityKeysListener();
 
@@ -653,6 +657,24 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       listener.onSecurityKeysCreated(SecurityKeyset.from(secureChannel, newKeys, newToken));
     }
 
+    ResponseHeader responseHeader =
+        new ResponseHeader(
+            DateTime.now(),
+            request.getRequestHeader().getRequestHandle(),
+            StatusCode.GOOD,
+            null,
+            null,
+            null);
+
+    return new OpenSecureChannelResponse(
+        responseHeader, uint(PROTOCOL_VERSION), newToken, secureChannel.getLocalNonce());
+  }
+
+  /**
+   * Closes the channel once the token just issued has expired and the overlap period has elapsed,
+   * unless a Renew issues a newer token first.
+   */
+  private void scheduleLifetimeClose(ChannelHandlerContext ctx, long lifetime) {
     // Part 4 5.6.2.1: a SecureChannel exists until its last token has expired and the overlap
     // period has elapsed. The overlap is a quarter of the lifetime, the period for which clients
     // accept messages secured with an expired token. It is kept in long: at the largest UInt32
@@ -662,8 +684,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     // land in the middle of one, and a Renew cancels it even past its deadline. A failed cancel
     // means the close has already run.
     if (secureChannelTimeout == null || secureChannelTimeout.cancel(false)) {
-      final long lifetime = channelLifetime;
-      final long closeAfter = channelLifetime + channelLifetime / 4;
+      long closeAfter = lifetime + lifetime / 4;
 
       secureChannelTimeout =
           ctx.executor()
@@ -681,18 +702,6 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
                   closeAfter,
                   TimeUnit.MILLISECONDS);
     }
-
-    ResponseHeader responseHeader =
-        new ResponseHeader(
-            DateTime.now(),
-            request.getRequestHeader().getRequestHandle(),
-            StatusCode.GOOD,
-            null,
-            null,
-            null);
-
-    return new OpenSecureChannelResponse(
-        responseHeader, uint(PROTOCOL_VERSION), newToken, secureChannel.getLocalNonce());
   }
 
   private void checkMessageSize(ByteBuf messageBuffer) throws UaSerializationException {
