@@ -253,6 +253,10 @@ public final class ReverseConnectManagerBuilder {
   /**
    * Customize each Netty {@link ServerBootstrap} before it binds.
    *
+   * <p>The manager sets {@code SO_REUSEADDR} on each listener before the customizer runs, so that
+   * an accepted connection the operating system has yet to release does not keep a new listener
+   * from binding the same address. A customizer that turns it off gives that up.
+   *
    * @param bootstrapCustomizer the customizer.
    * @return this builder.
    */

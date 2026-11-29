@@ -109,21 +109,33 @@
  *
  * <p>The manager owns an accepted socket from the moment its listener accepts it, before Netty
  * registers it with a child event loop, and retires it one way: once it has closed, by whatever
- * path, and the operating system has released it. A socket whose registration a child loop refused
- * is closed by Netty and retired the same way. A stop, and a startup that failed, complete only
- * once every listener socket and every accepted socket the manager owns is closed and released, and
- * the manager's last callback has returned, so a stopped manager's events never arrive after a
- * newer manager's. A failure to close one socket does not stop the others from closing, and is
- * reported by the stop. A stop that an event loop does not let finish within 5 seconds fails with
- * {@code Bad_Timeout}, naming the listener addresses that may still be bound; that deadline is kept
- * by the JDK's own delay thread, independent of the application's scheduler and event loops.
+ * path, whether or not a stop is under way. A socket whose registration a child loop refused is
+ * closed by Netty and retired the same way. A stop, and a startup that failed, complete only once
+ * every listener socket is closed and released by the operating system, every accepted socket the
+ * manager owns is closed, and the manager's last callback has returned, so a stopped manager's
+ * events never arrive after a newer manager's. A failure to close one socket does not stop the
+ * others from closing, and is reported by the stop. A stop that an event loop does not let finish
+ * within 5 seconds fails with {@code Bad_Timeout}, naming the listener addresses that may still be
+ * bound and the accepted sockets not yet closed. The JDK's own delay thread keeps that deadline,
+ * and a thread the manager starts for it settles the stop, so neither the application's scheduler,
+ * executors, and event loops nor the manager's fallback thread can hold it up.
+ *
+ * <p>Only the listeners' addresses are promised free. The operating system can keep a closed
+ * accepted connection for a while, and the manager does not wait for it. Listeners set {@code
+ * SO_REUSEADDR}, which their accepted sockets inherit, so on Linux and macOS such a connection does
+ * not keep a new listener from binding the same address. On Windows the JDK binds listeners with
+ * {@code SO_EXCLUSIVEADDRUSE} instead and keeps {@code SO_REUSEADDR} only as a flag; that keeps
+ * another socket from taking over a bound port, and lets a lingering connection keep the address
+ * until Windows releases it. Running the JVM with {@code -Dsun.net.useExclusiveBind=false} would
+ * give Windows' own {@code SO_REUSEADDR}, which lets any socket bind a port already in use, so the
+ * manager leaves exclusive binding in place.
  *
  * <p>The blocking {@code startup()} and {@code shutdown()} wrap the asynchronous forms for
  * independent callers, and wait. Code the manager runs, such as listener callbacks, the verifier,
  * selectors, and continuations of the manager's futures, composes with the asynchronous forms
  * instead, just as a Netty handler does not call {@code close().sync()}; so does code on any
  * executor the operation could need. The blocking forms refuse only on the manager's own event
- * loops and its own thread, where the wait could never end: they request the operation and then
+ * loops and its own threads, where the wait could never end: they request the operation and then
  * throw. They promise nothing on other executors' threads.
  *
  * <p>Netty's event loops only accept sockets, decode {@code ReverseHello}, and observe closes. The
