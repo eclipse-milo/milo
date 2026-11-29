@@ -266,7 +266,8 @@ class ReverseTcpClientTransportTest {
       assertFalse(channelFuture(transport).isDone());
       assertEquals(1, queuedExecutor.pendingTaskCount());
     } finally {
-      manager.shutdown();
+      // shutdown() waits for the manager's last callback, which this executor never runs.
+      manager.shutdownAsync();
     }
   }
 
@@ -698,7 +699,9 @@ class ReverseTcpClientTransportTest {
     constructor.setAccessible(true);
     Object candidate = constructor.newInstance(listenerState, channel);
 
-    setDeclaredField(candidate, "state", ReverseConnectCandidateState.PENDING);
+    Class<?> phaseClass =
+        Class.forName("org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager$Phase");
+    setDeclaredField(candidate, "phase", enumConstant(phaseClass, "HELD"));
     setDeclaredField(candidate, "serverUri", SERVER_URI);
     setDeclaredField(candidate, "endpointUrl", ENDPOINT_URL);
     setDeclaredField(candidate, "reverseHelloReceivedAt", Instant.now());
@@ -712,6 +715,11 @@ class ReverseTcpClientTransportTest {
 
     candidates.put(candidateId, candidate);
     pendingCandidates.put(candidateId, candidate);
+  }
+
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  private static Object enumConstant(Class<?> enumClass, String name) {
+    return Enum.valueOf((Class) enumClass, name);
   }
 
   private static void setDeclaredField(Object target, String name, Object value) throws Exception {

@@ -246,11 +246,11 @@ flowchart TD
 one or more Netty `ServerBootstrap` listeners. When a server opens an inbound
 TCP connection, the listener's child handler installs a `ReverseHelloHandler`
 (private inner class of `ReverseConnectManager`) that decodes the first
-message, verifies it is an `RHE/F`, and runs the configured
-`ReverseHelloVerifier`. If accepted, the candidate enters a `PENDING` state
-and is offered to registered `ReverseConnectSelector`s; the first match claims
-the channel and produces a `ReverseConnectConnection` (a handoff object
-wrapping the raw Netty channel).
+message and checks that it is an `RHE/F`. The configured
+`ReverseHelloVerifier` then runs on the manager's callback executor. If it
+accepts, the candidate enters a `PENDING` state and is offered to registered
+`ReverseConnectSelector`s; the first match claims the channel and produces a
+`ReverseConnectConnection` (a handoff object wrapping the raw Netty channel).
 
 A `ReverseTcpClientTransport` consumes the `ReverseConnectConnection`,
 attaches the standard UASC pipeline through
@@ -412,69 +412,160 @@ selector registrations, and feed many `ReverseTcpClientTransport`s.
 
 **Responsibilities:**
 
-- Bind / unbind one or more Netty `ServerBootstrap` listeners.
+- Bind and unbind one or more Netty `ServerBootstrap` listeners, and report a
+  stop complete only once their ports are free.
 - Decode the first inbound message as a `ReverseHello` (or reject with
   `MALFORMED_REVERSE_HELLO` / `FIRST_MESSAGE_TIMEOUT`).
-- Run the configured `ReverseHelloVerifier` synchronously to admit or reject
-  the candidate.
-- Park accepted candidates in a `PENDING` state and offer them to registered
-  `ReverseConnectSelector`s; the first match claims the channel.
+- Run the configured `ReverseHelloVerifier` to admit or reject the candidate.
+- Offer verified candidates to registered `ReverseConnectSelector`s; the first
+  match claims the channel. Hold unmatched candidates as `PENDING`, as the
+  `ReverseConnectHoldPolicy` says.
 - Maintain bounded snapshot histories for accepted (claimed) and rejected
   candidates plus counters per listener.
-- Fire listener callbacks on a serialized `ExecutionQueue` so observers see a
-  consistent ordering.
+- Deliver listener callbacks serially, in the order the manager's state
+  changed.
 
-**Candidate state machine:**
+**Manager lifecycle.** A manager starts once and stops once.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> WAITING_FOR_REVERSE_HELLO : TCP accepted
-    WAITING_FOR_REVERSE_HELLO --> PENDING : RHE decoded + verifier.accept
-    WAITING_FOR_REVERSE_HELLO --> REJECTED : malformed RHE / verifier reject / timeout / shutdown
-    WAITING_FOR_REVERSE_HELLO --> CLOSED : peer close
-    PENDING --> CLAIMED : selector matched / manual claim()
-    PENDING --> REJECTED : application reject() / pending limit / shutdown
-    PENDING --> EXPIRED : pending hold-time elapsed
-    PENDING --> CLOSED : peer close
-    CLAIMED --> [*]
-    REJECTED --> [*]
-    EXPIRED --> [*]
-    CLOSED --> [*]
+    [*] --> NEW
+    NEW --> STARTING : startupAsync()
+    STARTING --> RUNNING : every listener bound
+    STARTING --> STOPPING : a bind fails / shutdownAsync()
+    RUNNING --> STOPPING : shutdownAsync()
+    NEW --> STOPPING : shutdownAsync()
+    STOPPING --> STOPPED : every port free, every owned channel closed
+    STOPPED --> [*]
 ```
+
+Listeners bind in order. Each one binds with `AUTO_READ` off, so it accepts
+nothing until its bound event is committed; then reading is turned on. No
+lock is held while a bind completes, so a connection to an earlier listener
+can never wait on a later listener's bind (#2304).
+
+`STOPPING` closes every listener, every candidate channel the manager still
+owns, and the channels of rejected candidates whose `ErrorMessage` is still
+being written, and cancels waiting registrations. A listener counts as closed
+only once its socket is released: the JDK frees a registered
+`ServerSocketChannel` on the event loop's next selector pass, after the close
+future has completed. The selector deregisters the key and then closes the
+descriptor in one call on the event-loop thread, so the manager checks the
+socket on that same thread, each millisecond, until it is released; a check
+there cannot fall between the two. A failed close does not stop the others;
+one failure, with the rest suppressed, fails the stop. A stop that an event
+loop does not let finish within 5 seconds fails with `Bad_Timeout`, naming the
+listeners whose ports may still be bound, and no callback follows it.
+
+`shutdownAsync()` completes once all of that is done and the last listener
+callback has returned. A failed `startupAsync()` completes the same way, after
+the stop it caused. The blocking forms are built on them:
+
+| Call | Waits for | On an event-loop thread of the manager | From the manager's own callback |
+| --- | --- | --- | --- |
+| `startup()` | every listener bound, or a failed startup's stop | throws `IllegalStateException`, binds nothing | waits as usual |
+| `shutdown()` | the stop, including the last callback | starts the stop and returns | starts the stop and returns |
+
+Neither blocking form waits on a thread its own wait needs: a manager's event
+loops free its ports, and its callback executor delivers its last callbacks.
+An interrupt during `startup()` stops the manager, waits for the stop, and then
+throws `InterruptedException`. "Startup threw" always means "no port is
+bound."
+
+**Candidate state machine.** The public state is `ReverseConnectCandidateState`.
+The manager tracks finer phases internally, and each maps to one public state:
+
+```mermaid
+stateDiagram-v2
+    [*] --> AWAITING_HELLO : TCP accepted
+    AWAITING_HELLO --> VERIFYING : RHE decoded
+    VERIFYING --> MATCHING : verifier accepts
+    MATCHING --> CLAIMED : a waiting selector matches
+    MATCHING --> HELD : no selector matches
+    HELD --> CLAIMED : selector registers and matches / claim()
+    AWAITING_HELLO --> REJECTED : malformed RHE / timeout / reject() / shutdown
+    VERIFYING --> REJECTED : verifier rejects / reject() / shutdown
+    HELD --> REJECTED : reject() / replaced / shutdown
+    MATCHING --> REJECTED : pending limit / reject() / shutdown
+    HELD --> EXPIRED : hold time elapsed (EXPIRE policy)
+    AWAITING_HELLO --> CLOSED : peer close
+    VERIFYING --> CLOSED : peer close
+    MATCHING --> CLOSED : peer close
+    HELD --> CLOSED : peer close
+```
+
+`AWAITING_HELLO` and `VERIFYING` report `WAITING_FOR_REVERSE_HELLO`; `MATCHING`
+and `HELD` report `PENDING`, and either can be claimed. Only `HELD` candidates
+appear in `snapshot().pendingCandidates()`.
 
 `CLAIMED` is the only state that transfers channel ownership out of the
 manager. In all other terminal states the manager owns the channel and closes
 it (writing a TCP `ErrorMessage` first when applicable, with a 2-second
 forced-close fallback if the write does not complete).
 
-**Lock discipline.** The manager uses a single `ReentrantLock` and a strict
-discipline documented in a long block comment in the source: **never call
-user code while holding the lock.** Mutations happen under the lock, returning
-helper records like `AcceptedCandidate`, `ClaimedCandidate`, `ClaimResult`,
-and `ParkResult` that carry the snapshots, futures, and channels needing
-post-unlock action. Verifier execution, selector evaluation, listener
-notification, and Netty I/O all run after the lock is released. The reentrant
-lock (rather than `synchronized`) is chosen specifically so virtual-thread
-callers do not pin their carrier thread.
+**Hold policy.** Under `EXPIRE`, the default, a held candidate expires after
+`pendingConnectionHoldTime` with `Bad_Timeout`. Under `KEEP_NEWEST_PER_SERVER`
+it has no expiry: a newer candidate with the same `ServerUri` and
+`EndpointUrl` replaces it, and the older one is rejected with
+`PENDING_REPLACED` and `Bad_ServerTooBusy`. Table 78 lets a client keep a
+socket for later use; a client with an active Session to a server that keeps
+a spare socket should hold that spare rather than expire it, since an Error
+makes the server wait its configured delay before dialling again. A candidate
+beyond `maxPendingCandidates` is rejected with `Bad_ServerTooBusy`, as Table 78
+asks of a client that lacks the resources to keep a socket.
 
-**Eager + deferred matching.** When a candidate becomes `PENDING`, the manager
-immediately tries to match it against any existing selector registrations
-(`tryClaimCandidate`). If no selector matches, it parks the candidate; if
-parking succeeds, it tries again with the new pending snapshot to cover
-selectors registered between the verifier returning and parking completing.
-Symmetrically, when a selector registers, the manager scans the current
-pending candidates so an arriving selector immediately picks up a parked
-candidate.
+**Threading model.** One short `ReentrantLock` guards the manager's state. It
+is never held across a wait, while user code runs, or while Netty does I/O;
+a `ReentrantLock` rather than `synchronized` keeps virtual-thread callers from
+pinning their carrier.
+
+```text
+state change, under the lock          after unlocking
+----------------------------          ---------------
+mutate state                          drainEvents(): one thread at a time
+commit event to the outbox    ---->   moves the outbox, in commit order,
+                                      into listenerQueue (serial, executor)
+```
+
+Every transition commits its listener event, or a future completion that must
+follow it, to an outbox before the lock is released. A single drainer moves
+the outbox into the serialized callback queue, so listeners hear transitions in
+the order they were made. A claim made on another thread the moment a
+candidate becomes pending is therefore heard after `pending`, never before it.
+`claim()` and `reject()` take only the lock, so listeners can call them
+synchronously from their callbacks.
+
+| Thread | What runs there |
+| --- | --- |
+| Netty event loop | accepting a socket, decoding `ReverseHello`, observing a close. They only record the transition. |
+| callback executor, `matchQueue` (serial) | the verifier, then the selectors waiting when a candidate is verified |
+| callback executor, `listenerQueue` (serial) | listener callbacks; lifecycle future completions; cancelling registrations on shutdown |
+| callback executor | completing a registration's future with its claimed connection |
+| the thread calling `registerSelector()` | matching the new selector against candidates already pending |
+| scheduler | the first-message and hold deadlines, which only record the transition |
+
+An executor that runs tasks inline, such as `Runnable::run`, runs those tasks
+on whichever thread caused them, event loops included.
+
+**Matching.** A verified candidate becomes `MATCHING` and is offered to the
+registrations waiting at that moment. A registration made later sees the
+candidate as `MATCHING` or `HELD` and matches it itself, on the registering
+thread, before `registerSelector()` returns. Each pair is therefore evaluated
+at least once, and the claim itself is decided under the lock, so a candidate
+is claimed at most once. Matching on the registering thread also means a
+transport that re-registers before it notifies its disconnect listeners has
+claimed its candidate before any listener can see it pending.
 
 **Public API:**
 
 ```java
 static ReverseConnectManagerBuilder builder()
 
-void startup() throws Exception                       // synchronous bind
-void shutdown()                                       // closes listeners,
-                                                      //   rejects pending,
-                                                      //   cancels selectors
+CompletableFuture<Void> startupAsync()                // binds; see the table above
+void startup() throws Exception                       // waits for startupAsync()
+CompletableFuture<Void> shutdownAsync()               // completes when ports are
+                                                      //   free and callbacks done
+void shutdown()                                       // waits for shutdownAsync()
 void close()                                          // delegates to shutdown
 
 ReverseConnectRegistration registerSelector(ReverseConnectSelector selector)
@@ -489,9 +580,9 @@ ReverseConnectManagerSnapshot snapshot()
 ```
 
 `registerSelector(...)` returns a `ReverseConnectRegistration`, an AutoCloseable
-facade with a `CompletableFuture<ReverseConnectConnection>` that completes
-when the selector claims a candidate or completes exceptionally on close /
-shutdown.
+facade with a `CompletableFuture<ReverseConnectConnection>` that completes, on
+the callback executor, when the selector claims a candidate, or completes
+exceptionally on close or shutdown.
 
 `claim(UUID)` lets applications take ownership directly from a snapshot they
 observed through `onCandidatePending`. The acceptor uses this path for its
@@ -568,11 +659,10 @@ result uses the caller-supplied reason, status code, and diagnostic; when
 those fields are left unset, the manager fills in `VERIFIER_REJECTED` for
 the reason and `Bad_TcpEndpointUrlInvalid` for the status code (the
 `Bad_TcpInternalError` default applies only to the *throwing* path). The
-verifier runs **outside the manager lock** so the candidate's channel may
-close between verify and the post-verify re-lock — the manager re-checks
-`channel.isActive()` defensively in `onReverseHello` (around line 537 of
-`ReverseConnectManager`) and reports `CHANNEL_CLOSED` instead of advancing
-to `PENDING` if it has.
+verifier runs on the callback executor, outside the manager lock, so the
+candidate's channel may close, or the application may reject the candidate,
+while it runs. Its result applies only if the candidate is still `VERIFYING`;
+otherwise the earlier outcome stands, such as `CHANNEL_CLOSED`.
 
 **`ReverseConnectSelector`** has built-in factories `any()`,
 `byCandidateId(UUID)`, `byServerUri(String)`, `byEndpointUrl(String)`,
@@ -1293,14 +1383,15 @@ hang in `disconnectAsync()` indefinitely.
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
 | `bindAddresses` | `List<InetSocketAddress>` | *(at least one required)* | Listener bind addresses; multi-bind supported |
-| `executor` | `Executor` | `Stack.sharedExecutor()` | Serialized listener callback executor |
-| `scheduler` | `ScheduledExecutorService` | `Stack.sharedScheduledExecutor()` | Pending-candidate expiry timer |
+| `executor` | `Executor` | `Stack.sharedExecutor()` | Runs the verifier, selectors, serialized listener callbacks, and future completions |
+| `scheduler` | `ScheduledExecutorService` | `Stack.sharedScheduledExecutor()` | First-message and pending-candidate deadlines |
 | `eventLoop` | `EventLoopGroup` | `Stack.sharedEventLoop()` | Listener Netty event loop |
 | `firstMessageTimeout` | `Duration` | 5s | Wait for `ReverseHello` after TCP accept |
-| `pendingConnectionHoldTime` | `Duration` | 30s | How long parked candidates wait for a selector |
-| `maxPendingCandidates` | `int` | 64 | Pool ceiling; overflow → `PENDING_LIMIT_EXCEEDED` |
+| `pendingConnectionHoldTime` | `Duration` | 30s | How long parked candidates wait for a selector, under `EXPIRE` |
+| `pendingConnectionHoldPolicy` | `ReverseConnectHoldPolicy` | `EXPIRE` | `EXPIRE` after the hold time, or `KEEP_NEWEST_PER_SERVER` with no expiry |
+| `maxPendingCandidates` | `int` | 64 | Pool ceiling; overflow → `PENDING_LIMIT_EXCEEDED`, `Bad_ServerTooBusy` |
 | `maxRetainedCandidateSnapshots` | `int` | 1024 | Bounded history per accepted/rejected bucket |
-| `reverseHelloVerifier` | `ReverseHelloVerifier` | `acceptAll()` | Synchronous admission hook |
+| `reverseHelloVerifier` | `ReverseHelloVerifier` | `acceptAll()` | Admission hook, run on the callback executor |
 | `bootstrapCustomizer` | `Consumer<ServerBootstrap>` | no-op | Customize each Netty `ServerBootstrap` |
 
 ### 7.2 `DiscoveryFirstReverseConnectClient.Builder`
@@ -1437,7 +1528,13 @@ late first-message timeout, the first-message-vs-decode race, verifier
 rejection, refcount safety on error close, forced-close timeout
 cancellation, bounded snapshot history, the verifier-outside-lock channel
 race, claim/reject lifecycle, and concurrent arrivals into a single
-selector.
+selector. It also holds the lifecycle contract: no startup deadlock when a
+connection reaches one listener while another binds, no port left bound by
+an interrupted startup, a startup on an event loop, or a startup whose
+listener a concurrent shutdown closes, a shutdown that continues past a failed
+close and returns only once the port is free and its last callback has run,
+claimed heard after pending, `Bad_ServerTooBusy` at the pending limit, user
+code kept off the event loop, and the `KEEP_NEWEST_PER_SERVER` hold policy.
 
 `ReverseTcpClientTransportTest` covers direct-mode terminal stickiness,
 the `Bad_TcpEndpointUrlInvalid` rearm path, transition-listener ordering
@@ -1544,6 +1641,18 @@ listener API to support `claim(UUID)` and reject-on-snapshot, and because
 the hold-time timer and pending-limit semantics are application policy
 rather than protocol concerns. Keeping the FSM in the SDK keeps the
 transport package focused on the bytes-on-wire path.
+
+### A Short Lock and an Outbox in the Client Manager
+
+The client manager keeps a short state lock, and sends events through an
+outbox drained in commit order, rather than running on a serial lane that owns
+its state. Listeners call `claim()` and `reject()` synchronously from their
+callbacks and expect them to take effect at once; on a lane those calls would
+have to wait for the lane, and with a shared single-thread executor they would
+wait for themselves. The lock makes those calls immediate. The outbox gives
+the property a lane would: events in the order of the state changes. The rule
+that keeps the lock safe is that it is never held across a wait, user code, or
+Netty I/O.
 
 ### Capability-Based Transport SPIs
 

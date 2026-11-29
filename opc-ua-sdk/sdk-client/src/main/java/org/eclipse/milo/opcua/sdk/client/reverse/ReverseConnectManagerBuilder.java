@@ -10,6 +10,8 @@
 
 package org.eclipse.milo.opcua.sdk.client.reverse;
 
+import static java.util.Objects.requireNonNull;
+
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.EventLoopGroup;
 import java.net.InetSocketAddress;
@@ -58,6 +60,7 @@ public final class ReverseConnectManagerBuilder {
   private @Nullable EventLoopGroup eventLoop;
   private Duration firstMessageTimeout = Duration.ofSeconds(5);
   private Duration pendingConnectionHoldTime = Duration.ofSeconds(30);
+  private ReverseConnectHoldPolicy holdPolicy = ReverseConnectHoldPolicy.EXPIRE;
   private int maxPendingCandidates = 64;
   private int maxRetainedCandidateSnapshots = 1024;
   private ReverseHelloVerifier reverseHelloVerifier = ReverseHelloVerifier.acceptAll();
@@ -77,7 +80,13 @@ public final class ReverseConnectManagerBuilder {
   }
 
   /**
-   * Use the executor for serialized listener callbacks.
+   * Use the executor for the manager's callbacks.
+   *
+   * <p>It runs the {@link ReverseHelloVerifier}, the selectors, and the serialized listener
+   * callbacks, and completes registration and lifecycle futures, so that none of them run on a
+   * Netty event loop. An executor that runs tasks inline, such as {@code Runnable::run}, runs them
+   * on whichever thread caused them, event loops included. Callbacks that block should have an
+   * executor with more than one thread.
    *
    * @param executor the callback executor.
    * @return this builder.
@@ -131,7 +140,8 @@ public final class ReverseConnectManagerBuilder {
   }
 
   /**
-   * Set how long unclaimed decoded candidates remain pending.
+   * Set how long unclaimed decoded candidates remain pending under {@link
+   * ReverseConnectHoldPolicy#EXPIRE}.
    *
    * @param pendingConnectionHoldTime the pending hold time.
    * @return this builder.
@@ -157,7 +167,35 @@ public final class ReverseConnectManagerBuilder {
   }
 
   /**
+   * Set how unclaimed decoded candidates are held.
+   *
+   * <p>The default, {@link ReverseConnectHoldPolicy#EXPIRE}, holds each one for the pending hold
+   * time. A client that keeps Sessions open to servers that hold a spare socket, as OPC 10000-6
+   * §7.1.3 asks of them, should use {@link ReverseConnectHoldPolicy#KEEP_NEWEST_PER_SERVER}:
+   *
+   * <pre>{@code
+   * ReverseConnectManager manager =
+   *     ReverseConnectManager.builder()
+   *         .addBindAddress(new InetSocketAddress("0.0.0.0", 48060))
+   *         .setPendingConnectionHoldPolicy(ReverseConnectHoldPolicy.KEEP_NEWEST_PER_SERVER)
+   *         .build();
+   * }</pre>
+   *
+   * @param holdPolicy the hold policy.
+   * @return this builder.
+   */
+  public ReverseConnectManagerBuilder setPendingConnectionHoldPolicy(
+      ReverseConnectHoldPolicy holdPolicy) {
+
+    this.holdPolicy = requireNonNull(holdPolicy, "holdPolicy");
+    return this;
+  }
+
+  /**
    * Set the maximum number of candidates that can be parked awaiting a selector.
+   *
+   * <p>A verified candidate beyond the limit is rejected with {@code Bad_ServerTooBusy}, as OPC
+   * 10000-6 Table 78 asks of a Client that lacks the resources to keep a socket.
    *
    * @param maxPendingCandidates the maximum pending candidates.
    * @return this builder.
@@ -194,6 +232,8 @@ public final class ReverseConnectManagerBuilder {
 
   /**
    * Set the synchronous pre-SecureChannel verifier.
+   *
+   * <p>The verifier runs on the callback executor, one candidate at a time.
    *
    * @param reverseHelloVerifier the verifier.
    * @return this builder.
@@ -240,6 +280,7 @@ public final class ReverseConnectManagerBuilder {
         actualEventLoop,
         firstMessageTimeout,
         pendingConnectionHoldTime,
+        holdPolicy,
         maxPendingCandidates,
         maxRetainedCandidateSnapshots,
         reverseHelloVerifier,

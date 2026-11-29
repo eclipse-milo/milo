@@ -20,9 +20,9 @@ import java.util.UUID;
  * claim a decoded reverse-connect candidate.
  *
  * <p>Selectors are evaluated after {@code ReverseHello} has been decoded and accepted by the
- * manager verifier. They should use {@code ReverseHello} values only as routing hints; the
- * production client still performs normal endpoint, certificate, SecureChannel, and Session
- * validation after the channel is claimed.
+ * manager verifier, on the manager's callback executor, one evaluation at a time. They should use
+ * {@code ReverseHello} values only as routing hints; the production client still performs normal
+ * endpoint, certificate, SecureChannel, and Session validation after the channel is claimed.
  *
  * <pre>{@code
  * ReverseConnectSelector byServer =

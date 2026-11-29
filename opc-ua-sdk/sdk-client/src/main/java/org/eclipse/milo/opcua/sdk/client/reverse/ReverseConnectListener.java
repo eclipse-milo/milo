@@ -14,8 +14,15 @@ package org.eclipse.milo.opcua.sdk.client.reverse;
  * Receives serialized reverse-connect manager events.
  *
  * <p>Callbacks are delivered on the manager's configured executor through a serialized execution
- * queue. Implementations should still avoid long blocking work because they share the manager's
- * callback lane with other listeners.
+ * queue, in the order the manager's state changed. A listener's bound event comes before any of its
+ * candidates. Each candidate is accepted, then pending if it had to wait, then reaches exactly one
+ * of claimed, rejected, or expired. No callback arrives after {@link
+ * ReverseConnectManager#shutdownAsync()} has completed. Implementations should still avoid long
+ * blocking work because they share the manager's callback lane with other listeners.
+ *
+ * <p>Callbacks may call {@link ReverseConnectManager#claim(java.util.UUID)} and {@link
+ * ReverseConnectManager#reject(java.util.UUID,
+ * org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode, String)}, which take effect at once.
  */
 @SuppressWarnings("unused")
 public interface ReverseConnectListener {
@@ -28,7 +35,7 @@ public interface ReverseConnectListener {
   default void onListenerBound(ReverseConnectListenerSnapshot snapshot) {}
 
   /**
-   * A listener socket has been unbound during shutdown.
+   * A listener socket has been unbound during shutdown, and its port is free.
    *
    * @param snapshot the listener state after unbinding.
    */

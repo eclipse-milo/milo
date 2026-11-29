@@ -21,10 +21,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.util.concurrent.EventExecutor;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -33,22 +39,28 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -58,6 +70,7 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ReverseHelloMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
@@ -66,7 +79,9 @@ import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+@Timeout(60)
 class ReverseConnectManagerTest {
 
   private static final String SERVER_URI = "urn:server";
@@ -147,6 +162,564 @@ class ReverseConnectManagerTest {
     }
   }
 
+  // #2304: startup() once held the manager lock while it waited for a later listener's bind. The
+  // bind runs on the event loop, and on a one-thread loop that thread was blocked on the same lock
+  // by a connection to the earlier listener. Neither could move until startup() was interrupted.
+  @Test
+  void connectionDuringLaterListenerBindDoesNotDeadlockStartup() throws Exception {
+    CompletableFuture<Channel> firstListener = new CompletableFuture<>();
+    BindGate secondBind = new BindGate(false);
+    AtomicInteger bootstraps = new AtomicInteger();
+    RecordingListener listener = new RecordingListener();
+
+    manager =
+        newManagerBuilder()
+            .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+            .setBootstrapCustomizer(
+                bootstrap -> {
+                  if (bootstraps.getAndIncrement() == 0) {
+                    bootstrap.handler(
+                        new ChannelInitializer<Channel>() {
+                          @Override
+                          protected void initChannel(Channel channel) {
+                            firstListener.complete(channel);
+                          }
+                        });
+                  } else {
+                    bootstrap.handler(secondBind);
+                  }
+                })
+            .build();
+    manager.addListener(listener);
+
+    CompletableFuture<Void> startup = new CompletableFuture<>();
+    Thread startupThread = startupThread(manager, startup);
+    startupThread.start();
+
+    try (Socket socket = new Socket()) {
+      secondBind.awaitHeldBind();
+      InetSocketAddress firstAddress =
+          (InetSocketAddress) firstListener.get(5, TimeUnit.SECONDS).localAddress();
+
+      // A server dials the first listener while the second one binds. The deadlocked loop never
+      // got as far as accepting it.
+      socket.connect(firstAddress);
+      waitUntil(() -> !listener.accepted.isEmpty());
+
+      secondBind.releaseBind();
+
+      startup.get(5, TimeUnit.SECONDS);
+      assertEquals(List.of("bound", "bound"), listener.listenerEvents);
+    } finally {
+      startupThread.interrupt();
+      startupThread.join(5_000);
+    }
+  }
+
+  // #2300: an interrupt while startup() waited for a bind once abandoned the bind still in flight
+  // on the event loop. It completed after startup() threw and after shutdown(), and held the port
+  // until the event loop shut down. The interrupt must still end the wait: the bind may never
+  // complete.
+  @Test
+  void interruptDuringListenerBindClosesListenerBeforeStartupThrows() throws Exception {
+    BindGate gate = new BindGate(false);
+    manager =
+        newManagerBuilder().setBootstrapCustomizer(bootstrap -> bootstrap.handler(gate)).build();
+
+    CompletableFuture<Void> startup = new CompletableFuture<>();
+    Thread startupThread = startupThread(manager, startup);
+    startupThread.start();
+
+    try {
+      ChannelPromise heldBind = gate.awaitHeldBind();
+      startupThread.interrupt();
+
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> startup.get(5, TimeUnit.SECONDS));
+      assertInstanceOf(InterruptedException.class, failure.getCause());
+      assertFalse(heldBind.channel().isOpen(), "listener still open after startup() threw");
+
+      gate.releaseBind();
+      assertTrue(heldBind.await(5, TimeUnit.SECONDS));
+      assertFalse(heldBind.isSuccess(), "abandoned bind took the port after startup() threw");
+    } finally {
+      gate.releaseBind();
+      startupThread.join(5_000);
+    }
+  }
+
+  // #2300: a failed startup must not throw until its listeners are closed, even when a concurrent
+  // shutdown() owns the close. A caller that binds the same address as soon as it catches the
+  // exception would otherwise find it still in use.
+  @Test
+  void failedStartupWaitsForListenerCloseOwnedByConcurrentShutdown() throws Exception {
+    BindGate gate = new BindGate(true);
+    CountDownLatch startupFailed = new CountDownLatch(1);
+    ExecutorService shutdownExecutor = Executors.newSingleThreadExecutor();
+
+    manager =
+        newManagerBuilder().setBootstrapCustomizer(bootstrap -> bootstrap.handler(gate)).build();
+    manager.addListener(
+        new ReverseConnectListener() {
+          @Override
+          public void onError(@NonNull Throwable error) {
+            startupFailed.countDown();
+          }
+        });
+
+    CompletableFuture<Void> startup = new CompletableFuture<>();
+    Thread startupThread = startupThread(manager, startup);
+    startupThread.start();
+
+    try {
+      ChannelPromise heldBind = gate.awaitHeldBind();
+
+      Future<?> concurrentShutdown = shutdownExecutor.submit(manager::shutdown);
+      waitUntil(() -> concurrentShutdown.isDone() || gate.closeHeld());
+
+      startupThread.interrupt();
+      assertTrue(startupFailed.await(5, TimeUnit.SECONDS), "startup() did not see the interrupt");
+
+      // From here startup() either throws at once, or parks until the held close completes.
+      waitUntil(() -> startup.isDone() || startupThread.getState() == Thread.State.WAITING);
+      assertFalse(startup.isDone(), "startup() threw while its listener was still open");
+
+      gate.releaseClose();
+
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> startup.get(5, TimeUnit.SECONDS));
+      assertInstanceOf(InterruptedException.class, failure.getCause());
+      assertFalse(heldBind.channel().isOpen(), "listener still open after startup() threw");
+
+      concurrentShutdown.get(5, TimeUnit.SECONDS);
+    } finally {
+      gate.releaseClose();
+      gate.releaseBind();
+      startupThread.join(5_000);
+      shutdownExecutor.shutdownNow();
+    }
+  }
+
+  // startup() on one of the manager's event-loop threads cannot wait for its bind there. Netty
+  // threw BlockingOperationException, and the bind already queued on the loop then took the port,
+  // with no owner left to close it.
+  @Test
+  void startupOnEventLoopLeavesPortFree() throws Exception {
+    int port = freePort();
+    manager = newManagerBuilder(new InetSocketAddress("127.0.0.1", port)).build();
+
+    Throwable failure =
+        eventLoop
+            .submit(
+                () -> {
+                  try {
+                    manager.startup();
+                    return null;
+                  } catch (Throwable t) {
+                    return t;
+                  }
+                })
+            .get(5, TimeUnit.SECONDS);
+
+    // Let the event loop run anything startup() left queued on it.
+    eventLoop.submit(() -> {}).get(5, TimeUnit.SECONDS);
+
+    assertTrue(isPortFree(port), "startup() on the event loop left its port bound");
+    assertInstanceOf(IllegalStateException.class, failure);
+    assertFalse(manager.snapshot().running());
+  }
+
+  // shutdown() once stopped at the first listener whose close failed. Later listeners stayed
+  // bound, waiting registrations were never cancelled, and no unbound event was reported.
+  @Test
+  void failedListenerCloseDoesNotStopShutdown() throws Exception {
+    AtomicBoolean failClose = new AtomicBoolean(true);
+    AtomicReference<Channel> failingListener = new AtomicReference<>();
+    AtomicInteger bootstraps = new AtomicInteger();
+    RecordingListener listener = new RecordingListener();
+
+    manager =
+        newManagerBuilder()
+            .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+            .setBootstrapCustomizer(
+                bootstrap -> {
+                  if (bootstraps.getAndIncrement() == 0) {
+                    bootstrap.handler(new FailingCloseHandler(failClose, failingListener));
+                  }
+                })
+            .build();
+    manager.addListener(listener);
+    manager.startup();
+
+    ReverseConnectRegistration registration = manager.registerSelector(candidate -> false);
+    SocketAddress secondAddress = manager.snapshot().listeners().get(1).boundAddress();
+    int secondPort = assertInstanceOf(InetSocketAddress.class, secondAddress).getPort();
+
+    try {
+      assertThrows(Exception.class, () -> manager.shutdown());
+
+      assertTrue(isPortFree(secondPort), "a failed close left a later listener bound");
+      assertTrue(registration.connectionFuture().isCompletedExceptionally());
+      assertEquals(1, listener.unboundListeners.size());
+    } finally {
+      failClose.set(false);
+      requireNonNull(failingListener.get()).close().sync();
+      manager = null;
+    }
+  }
+
+  // A claim that lands between a candidate being parked and its pending event once reached
+  // listeners first, so they heard claimed before pending: 5 of 300 dial-ins in a stress probe.
+  // This scheduler claims the candidate when the manager schedules its expiry, the earliest point
+  // another thread can see it pending.
+  @Test
+  void claimRacingParkIsHeardAfterPending() throws Exception {
+    Duration holdTime = Duration.ofMillis(7_321);
+    AtomicReference<ReverseConnectConnection> claimed = new AtomicReference<>();
+    AtomicReference<ReverseConnectManager> managerRef = new AtomicReference<>();
+    ScheduledExecutorService claimingScheduler =
+        new ScheduledThreadPoolExecutor(1) {
+          @Override
+          public @NonNull ScheduledFuture<?> schedule(
+              @NonNull Runnable command, long delay, @NonNull TimeUnit unit) {
+
+            if (unit.toMillis(delay) == holdTime.toMillis()) {
+              ReverseConnectManager m = managerRef.get();
+              m.snapshot().pendingCandidates().stream()
+                  .findFirst()
+                  .flatMap(candidate -> m.claim(candidate.id()))
+                  .ifPresent(claimed::set);
+            }
+
+            return super.schedule(command, delay, unit);
+          }
+        };
+    RecordingListener listener = new RecordingListener();
+
+    manager = newManagerBuilder(claimingScheduler).setPendingConnectionHoldTime(holdTime).build();
+    managerRef.set(manager);
+    manager.addListener(listener);
+    manager.startup();
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      waitUntil(() -> listener.events.size() == 3);
+
+      assertEquals(List.of("accepted", "pending", "claimed"), listener.events);
+    } finally {
+      if (claimed.get() != null) {
+        claimed.get().close().sync();
+      }
+    }
+  }
+
+  // shutdown() once returned when the listener's close completed. The JDK frees a registered
+  // socket only on the event loop's next selector pass, so an immediate rebind failed in 8 of 300
+  // cycles. Holding the loop in channelInactive delays that pass and catches an early return.
+  @Test
+  void shutdownReturnsOnlyOnceListenerPortIsFree() throws Exception {
+    int port = freePort();
+    CountDownLatch inactive = new CountDownLatch(1);
+    CountDownLatch releaseLoop = new CountDownLatch(1);
+
+    manager =
+        newManagerBuilder(new InetSocketAddress("127.0.0.1", port))
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelInboundHandlerAdapter() {
+                          @Override
+                          public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+                            inactive.countDown();
+                            releaseLoop.await(5, TimeUnit.SECONDS);
+                            super.channelInactive(ctx);
+                          }
+                        }))
+            .build();
+    manager.startup();
+
+    ExecutorService shutdownExecutor = Executors.newSingleThreadExecutor();
+    try {
+      Future<Boolean> portFreeOnReturn =
+          shutdownExecutor.submit(
+              () -> {
+                manager.shutdown();
+                return isPortFree(port);
+              });
+
+      assertTrue(inactive.await(5, TimeUnit.SECONDS));
+      try {
+        // An early return happens now, while the loop is held.
+        portFreeOnReturn.get(1, TimeUnit.SECONDS);
+      } catch (TimeoutException expected) {
+        // shutdown() is waiting for the selector pass.
+      }
+      releaseLoop.countDown();
+
+      assertTrue(
+          portFreeOnReturn.get(5, TimeUnit.SECONDS),
+          "shutdown() returned while the listener port was still bound");
+    } finally {
+      releaseLoop.countDown();
+      shutdownExecutor.shutdownNow();
+    }
+  }
+
+  // Waiting for the port must not wait forever: an event loop that never makes its selector pass
+  // would leave shutdown() hanging. The stop fails at its deadline with an error that names the
+  // listener, and no callback follows it.
+  @Test
+  void stopThatCannotFreePortFailsAtItsDeadline() throws Exception {
+    ManualScheduledExecutor manualScheduler = new ManualScheduledExecutor();
+    CountDownLatch inactive = new CountDownLatch(1);
+    CountDownLatch releaseLoop = new CountDownLatch(1);
+    RecordingListener listener = new RecordingListener();
+
+    manager =
+        newManagerBuilder(manualScheduler)
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelInboundHandlerAdapter() {
+                          @Override
+                          public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+                            inactive.countDown();
+                            releaseLoop.await(5, TimeUnit.SECONDS);
+                            super.channelInactive(ctx);
+                          }
+                        }))
+            .build();
+    manager.addListener(listener);
+    manager.startup();
+
+    try {
+      CompletableFuture<Void> stopped = manager.shutdownAsync();
+      assertTrue(inactive.await(5, TimeUnit.SECONDS));
+
+      Duration deadline = Duration.ofSeconds(5);
+      waitUntil(() -> manualScheduler.taskWithDelay(deadline).isPresent());
+      assertFalse(stopped.isDone(), "the stop finished while the event loop was held");
+      assertTrue(manualScheduler.taskWithDelay(deadline).orElseThrow().runIfPending());
+
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> stopped.get(5, TimeUnit.SECONDS));
+      UaException cause = assertInstanceOf(UaException.class, failure.getCause());
+      assertEquals(StatusCodes.Bad_Timeout, cause.getStatusCode().value());
+
+      releaseLoop.countDown();
+      eventLoop.submit(() -> {}).get(5, TimeUnit.SECONDS);
+      assertTrue(listener.unboundListeners.isEmpty(), "a callback arrived after the stop failed");
+    } finally {
+      releaseLoop.countDown();
+      manager = null;
+    }
+  }
+
+  // A manager's callbacks once kept arriving after shutdown() returned, from its callback queue.
+  // An application that replaced a stopped manager with a new one saw the old manager's late
+  // events overwrite the new one's.
+  @Test
+  void noCallbackArrivesAfterShutdownReturns() throws Exception {
+    ExecutorService callbacks = Executors.newSingleThreadExecutor();
+    CountDownLatch pendingDelivered = new CountDownLatch(1);
+    CountDownLatch releaseCallbacks = new CountDownLatch(1);
+    AtomicBoolean shutdownReturned = new AtomicBoolean(false);
+    List<String> lateEvents = new CopyOnWriteArrayList<>();
+
+    manager = newManagerBuilder().setExecutor(callbacks).build();
+    manager.addListener(
+        new ReverseConnectListener() {
+          @Override
+          public void onCandidatePending(@NonNull ReverseConnectCandidateSnapshot snapshot) {
+            pendingDelivered.countDown();
+            try {
+              releaseCallbacks.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          }
+
+          @Override
+          public void onCandidateRejected(@NonNull ReverseConnectCandidateSnapshot snapshot) {
+            recordIfLate("rejected");
+          }
+
+          @Override
+          public void onListenerUnbound(@NonNull ReverseConnectListenerSnapshot snapshot) {
+            recordIfLate("unbound");
+          }
+
+          private void recordIfLate(String event) {
+            if (shutdownReturned.get()) {
+              lateEvents.add(event);
+            }
+          }
+        });
+    manager.startup();
+
+    ExecutorService shutdownExecutor = Executors.newSingleThreadExecutor();
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      assertTrue(pendingDelivered.await(5, TimeUnit.SECONDS));
+
+      Future<?> shutdown =
+          shutdownExecutor.submit(
+              () -> {
+                manager.shutdown();
+                shutdownReturned.set(true);
+              });
+      try {
+        shutdown.get(1, TimeUnit.SECONDS);
+      } catch (TimeoutException expected) {
+        // shutdown() is waiting for its last callbacks.
+      }
+      releaseCallbacks.countDown();
+      shutdown.get(5, TimeUnit.SECONDS);
+
+      callbacks.submit(() -> {}).get(5, TimeUnit.SECONDS);
+      assertEquals(List.of(), lateEvents, "callbacks delivered after shutdown() returned");
+    } finally {
+      releaseCallbacks.countDown();
+      shutdownExecutor.shutdownNow();
+      callbacks.shutdownNow();
+    }
+  }
+
+  // shutdown() waits for the manager's last callback, so a callback cannot wait for it: the
+  // callbacks queued behind it run only after it returns. From a callback, shutdown() must start
+  // the stop and return at once.
+  @Test
+  void shutdownFromOwnCallbackReturnsAtOnce() throws Exception {
+    ExecutorService callbacks = Executors.newSingleThreadExecutor();
+    CompletableFuture<Void> returned = new CompletableFuture<>();
+
+    manager = newManagerBuilder().setExecutor(callbacks).build();
+    manager.addListener(
+        new ReverseConnectListener() {
+          @Override
+          public void onCandidatePending(@NonNull ReverseConnectCandidateSnapshot snapshot) {
+            manager.shutdown();
+            returned.complete(null);
+          }
+        });
+    manager.startup();
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      returned.get(5, TimeUnit.SECONDS);
+      manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+
+      assertFalse(manager.snapshot().running());
+    } finally {
+      // A callback stuck in shutdown() would hold the callback thread, and a blocking shutdown()
+      // here would wait for it.
+      manager.shutdownAsync();
+      manager = null;
+      callbacks.shutdownNow();
+    }
+  }
+
+  // Two managers can share an event-loop group. A shutdown() that waited on another loop of the
+  // group, from a loop of the group, deadlocked when each manager was stopped from the other's
+  // listener loop. On any loop of its group, shutdown() must not wait.
+  @Test
+  void managersSharingEventLoopsStopFromEachOthersLoops() throws Exception {
+    EventLoopGroup shared = new NioEventLoopGroup(2);
+    scheduler = Executors.newSingleThreadScheduledExecutor();
+
+    try {
+      ReverseConnectManager first = sharedLoopManager(shared);
+      ReverseConnectManager second = sharedLoopManager(shared);
+      first.startup();
+      second.startup();
+
+      ReverseConnectManager[] managers = {first, second};
+      CyclicBarrier together = new CyclicBarrier(2);
+      List<Future<?>> stops = new ArrayList<>();
+
+      for (EventExecutor loop : shared) {
+        stops.add(
+            loop.submit(
+                () -> {
+                  together.await(5, TimeUnit.SECONDS);
+                  for (ReverseConnectManager m : managers) {
+                    m.shutdown();
+                  }
+                  return null;
+                }));
+      }
+
+      for (Future<?> stop : stops) {
+        stop.get(5, TimeUnit.SECONDS);
+      }
+      first.shutdownAsync().get(5, TimeUnit.SECONDS);
+      second.shutdownAsync().get(5, TimeUnit.SECONDS);
+    } finally {
+      // Loops stuck in shutdown() would never terminate.
+      shared.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).await(5, TimeUnit.SECONDS);
+    }
+  }
+
+  // Part 6 §7.1.3, Table 78: a Client that lacks the resources to keep a reverse socket open sends
+  // an Error with Bad_ServerTooBusy.
+  @Test
+  void pendingLimitRejectsWithServerTooBusy() throws Exception {
+    RecordingListener listener = new RecordingListener();
+
+    manager = newManagerBuilder().setMaxPendingCandidates(0).build();
+    manager.addListener(listener);
+    manager.startup();
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      waitUntil(() -> !listener.rejected.isEmpty());
+    }
+
+    ReverseConnectCandidateSnapshot rejected = listener.rejected.get(0);
+    assertEquals(ReverseConnectRejectionReason.PENDING_LIMIT_EXCEEDED, rejected.rejectionReason());
+    assertEquals(
+        StatusCodes.Bad_ServerTooBusy, requireNonNull(rejected.rejectionStatusCode()).value());
+  }
+
+  // A claim completed on the event loop ran the claimer's continuation there, and the verifier and
+  // selectors ran there too. A continuation that waited on that loop, as shutdown() does,
+  // deadlocked. They now run on the callback executor.
+  @Test
+  void verifierSelectorAndClaimRunOffTheEventLoop() throws Exception {
+    ExecutorService callbacks = Executors.newSingleThreadExecutor();
+    List<Thread> threads = new CopyOnWriteArrayList<>();
+
+    manager =
+        newManagerBuilder()
+            .setExecutor(callbacks)
+            .setReverseHelloVerifier(
+                candidate -> {
+                  threads.add(Thread.currentThread());
+                  return ReverseConnectVerificationResult.accept();
+                })
+            .build();
+    manager.startup();
+
+    ReverseConnectRegistration registration =
+        manager.registerSelector(
+            candidate -> {
+              threads.add(Thread.currentThread());
+              return true;
+            });
+    CompletableFuture<ReverseConnectConnection> claimed =
+        registration
+            .connectionFuture()
+            .whenComplete((connection, ex) -> threads.add(Thread.currentThread()));
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      claimed.get(5, TimeUnit.SECONDS).close().sync();
+
+      assertEquals(3, threads.size());
+      for (Thread thread : threads) {
+        assertFalse(
+            eventLoop.next().inEventLoop(thread), "manager ran user code on its event loop");
+      }
+    } finally {
+      callbacks.shutdownNow();
+    }
+  }
+
   // A cancelled raw registration must leave later candidates available to another caller.
   @Test
   void cancelledRegistrationDoesNotClaimLaterCandidate() throws Exception {
@@ -166,22 +739,64 @@ class ReverseConnectManagerTest {
   // Completing a claim future can race cancellation after the manager relinquishes ownership.
   @Test
   void cancellationAfterClaimClosesUndeliverableConnection() throws Exception {
-    manager = newManagerBuilder().build();
+    ManualExecutor callbacks = new ManualExecutor();
+    manager = newManagerBuilder().setExecutor(callbacks).build();
+
+    try {
+      CompletableFuture<Void> started = manager.startupAsync();
+      callbacks.runUntil(started::isDone);
+
+      ReverseConnectRegistration registration =
+          manager.registerSelector(ReverseConnectSelector.any());
+
+      try (Socket socket = sendReverseHello(boundAddress(manager), endpointUrl())) {
+        // The manager claims the candidate, and queues its delivery to the registration.
+        callbacks.runUntil(() -> manager.snapshot().claimedCount() == 1);
+        registration.connectionFuture().cancel(false);
+        callbacks.runAll();
+
+        assertPeerClosed(socket);
+      }
+    } finally {
+      callbacks.runInline();
+    }
+  }
+
+  // Part 6 §7.1.3, Table 78: a Client may save a socket after ReverseHello for later use. A spare
+  // that expired after the hold time with an Error made the server wait its configured delay
+  // before it dialled again, so a client with an active Session had a spare only part of the time.
+  @Test
+  void keepNewestHoldsSpareWithoutExpiryUntilNewerOneReplacesIt() throws Exception {
+    Duration holdTime = Duration.ofMillis(50);
+    ManualScheduledExecutor manualScheduler = new ManualScheduledExecutor();
+    RecordingListener listener = new RecordingListener();
+
+    manager =
+        newManagerBuilder(manualScheduler)
+            .setPendingConnectionHoldTime(holdTime)
+            .setPendingConnectionHoldPolicy(ReverseConnectHoldPolicy.KEEP_NEWEST_PER_SERVER)
+            .build();
+    manager.addListener(listener);
     manager.startup();
-    ReverseConnectRegistration registration = manager.registerSelector(candidate -> false);
-    try (Socket socket = sendReverseHello(boundAddress(manager), endpointUrl())) {
-      waitUntil(() -> manager.snapshot().pendingCandidates().size() == 1);
-      UUID candidateId = manager.snapshot().pendingCandidates().get(0).id();
-      Method claim =
-          ReverseConnectManager.class.getDeclaredMethod("claimCandidate", UUID.class, UUID.class);
-      claim.setAccessible(true);
-      Object handoff = claim.invoke(manager, candidateId, registration.id());
-      registration.connectionFuture().cancel(false);
-      Method complete =
-          handoff.getClass().getDeclaredMethod("completeAndFire", ReverseConnectManager.class);
-      complete.setAccessible(true);
-      complete.invoke(handoff, manager);
-      assertPeerClosed(socket);
+
+    try (Socket older = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      waitUntil(() -> listener.pending.size() == 1);
+      assertTrue(manualScheduler.taskWithDelay(holdTime).isEmpty(), "spare scheduled to expire");
+
+      try (Socket ignoredNewer = sendReverseHello(boundAddress(manager), endpointUrl())) {
+        waitUntil(() -> listener.pending.size() == 2 && listener.rejected.size() == 1);
+
+        ReverseConnectCandidateSnapshot replaced = listener.rejected.get(0);
+        assertEquals(listener.pending.get(0).id(), replaced.id());
+        assertEquals(ReverseConnectRejectionReason.PENDING_REPLACED, replaced.rejectionReason());
+        assertEquals(
+            StatusCodes.Bad_ServerTooBusy, requireNonNull(replaced.rejectionStatusCode()).value());
+        assertPeerClosed(older);
+
+        List<ReverseConnectCandidateSnapshot> held = manager.snapshot().pendingCandidates();
+        assertEquals(1, held.size());
+        assertEquals(listener.pending.get(1).id(), held.get(0).id());
+      }
     }
   }
 
@@ -673,16 +1288,65 @@ class ReverseConnectManagerTest {
 
   private ReverseConnectManagerBuilder newManagerBuilder(
       ScheduledExecutorService scheduledExecutor) {
+    return newManagerBuilder(scheduledExecutor, new InetSocketAddress("127.0.0.1", 0));
+  }
+
+  private ReverseConnectManagerBuilder newManagerBuilder(InetSocketAddress bindAddress) {
+    return newManagerBuilder(Executors.newSingleThreadScheduledExecutor(), bindAddress);
+  }
+
+  private ReverseConnectManagerBuilder newManagerBuilder(
+      ScheduledExecutorService scheduledExecutor, InetSocketAddress bindAddress) {
     eventLoop = new NioEventLoopGroup(1);
     scheduler = scheduledExecutor;
 
     return ReverseConnectManager.builder()
-        .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+        .addBindAddress(bindAddress)
         .setExecutor(Runnable::run)
         .setScheduler(scheduler)
         .setEventLoop(eventLoop)
         .setFirstMessageTimeout(Duration.ofSeconds(1))
         .setPendingConnectionHoldTime(Duration.ofSeconds(1));
+  }
+
+  private ReverseConnectManager sharedLoopManager(EventLoopGroup shared) {
+    return ReverseConnectManager.builder()
+        .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+        .setExecutor(Runnable::run)
+        .setScheduler(scheduler)
+        .setEventLoop(shared)
+        .build();
+  }
+
+  private static Thread startupThread(
+      ReverseConnectManager manager, CompletableFuture<Void> result) {
+
+    return new Thread(
+        () -> {
+          try {
+            manager.startup();
+            result.complete(null);
+          } catch (Throwable t) {
+            result.completeExceptionally(t);
+          }
+        },
+        "reverse-connect-startup");
+  }
+
+  private static int freePort() throws Exception {
+    try (ServerSocket socket = new ServerSocket()) {
+      socket.bind(new InetSocketAddress("127.0.0.1", 0));
+      return socket.getLocalPort();
+    }
+  }
+
+  private static boolean isPortFree(int port) {
+    try (ServerSocket probe = new ServerSocket()) {
+      probe.bind(new InetSocketAddress("127.0.0.1", port));
+      return true;
+    } catch (Exception e) {
+      return false;
+    }
   }
 
   private static InetSocketAddress boundAddress(ReverseConnectManager manager) {
@@ -977,6 +1641,132 @@ class ReverseConnectManagerTest {
       }
 
       return get();
+    }
+  }
+
+  /**
+   * Holds a listener's bind, and optionally its close, without blocking the event loop, until the
+   * test releases them.
+   */
+  private static final class BindGate extends ChannelOutboundHandlerAdapter {
+
+    private final boolean holdClose;
+
+    private final CompletableFuture<ChannelPromise> heldBind = new CompletableFuture<>();
+    private final CompletableFuture<Void> heldClose = new CompletableFuture<>();
+    private final AtomicReference<@Nullable Runnable> proceedBind = new AtomicReference<>();
+    private final AtomicReference<@Nullable Runnable> proceedClose = new AtomicReference<>();
+
+    BindGate(boolean holdClose) {
+      this.holdClose = holdClose;
+    }
+
+    @Override
+    public void bind(
+        ChannelHandlerContext ctx, SocketAddress localAddress, ChannelPromise promise) {
+      proceedBind.set(() -> ctx.executor().execute(() -> ctx.bind(localAddress, promise)));
+      heldBind.complete(promise);
+    }
+
+    @Override
+    public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+      if (holdClose) {
+        proceedClose.set(() -> ctx.executor().execute(() -> ctx.close(promise)));
+        heldClose.complete(null);
+      } else {
+        ctx.close(promise);
+      }
+    }
+
+    ChannelPromise awaitHeldBind() throws Exception {
+      return heldBind.get(5, TimeUnit.SECONDS);
+    }
+
+    boolean closeHeld() {
+      return heldClose.isDone();
+    }
+
+    void releaseBind() {
+      release(proceedBind);
+    }
+
+    void releaseClose() {
+      release(proceedClose);
+    }
+
+    private static void release(AtomicReference<@Nullable Runnable> proceed) {
+      Runnable next = proceed.getAndSet(null);
+      if (next != null) {
+        next.run();
+      }
+    }
+  }
+
+  /** Queues tasks until the test runs them, or runs them at once after {@link #runInline()}. */
+  private static final class ManualExecutor implements Executor {
+
+    private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
+    private volatile boolean inline = false;
+
+    @Override
+    public void execute(Runnable task) {
+      tasks.add(task);
+      if (inline) {
+        runAll();
+      }
+    }
+
+    void runUntil(BooleanSupplier condition) {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+
+      while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+        Runnable task = tasks.poll();
+        if (task != null) {
+          task.run();
+        } else {
+          LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
+        }
+      }
+
+      assertTrue(condition.getAsBoolean());
+    }
+
+    void runAll() {
+      Runnable task;
+      while ((task = tasks.poll()) != null) {
+        task.run();
+      }
+    }
+
+    void runInline() {
+      inline = true;
+      runAll();
+    }
+  }
+
+  /** Fails a listener's close, leaving it open, while {@code failClose} is set. */
+  private static final class FailingCloseHandler extends ChannelOutboundHandlerAdapter {
+
+    private final AtomicBoolean failClose;
+    private final AtomicReference<Channel> channel;
+
+    FailingCloseHandler(AtomicBoolean failClose, AtomicReference<Channel> channel) {
+      this.failClose = failClose;
+      this.channel = channel;
+    }
+
+    @Override
+    public void handlerAdded(ChannelHandlerContext ctx) {
+      channel.set(ctx.channel());
+    }
+
+    @Override
+    public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+      if (failClose.get()) {
+        promise.setFailure(new IOException("close failed"));
+      } else {
+        ctx.close(promise);
+      }
     }
   }
 

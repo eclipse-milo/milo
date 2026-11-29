@@ -43,10 +43,12 @@
  * candidates and later candidates after their {@code ReverseHello} has been verified. The first
  * selector that matches claims the channel and transfers ownership to the returned {@link
  * org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectConnection}; after that handoff, manager
- * shutdown will not close the claimed child channel. Candidates that do not match remain pending
- * for the configured hold time. Rejection snapshots preserve whether the candidate failed because
- * the first message timed out, the {@code ReverseHello} was malformed, a verifier rejected it, an
- * application rejected it, the pending limit was exceeded, the hold time expired, the manager
+ * shutdown will not close the claimed child channel. Candidates that do not match remain pending as
+ * the {@link org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectHoldPolicy} says: for the
+ * configured hold time by default, or until a newer candidate from the same server replaces them.
+ * Rejection snapshots preserve whether the candidate failed because the first message timed out,
+ * the {@code ReverseHello} was malformed, a verifier rejected it, an application rejected it, the
+ * pending limit was exceeded, the hold time expired, a newer candidate replaced it, the manager
  * stopped, the peer closed the channel, or a selector threw.
  *
  * <p>Claimed snapshots, callbacks, and counters record ownership reserved for a selector. Delivery
@@ -54,12 +56,13 @@
  * prevents delivery, the manager closes the undelivered connection and logs a debug diagnostic; the
  * recorded claim remains part of the manager's history.
  *
- * <p>Listener callbacks are serialized on the manager callback executor. For a successfully claimed
- * candidate the callback order is accepted, then claimed if a selector was already waiting, or
- * accepted, pending, then claimed when the candidate first has to be parked. Rejected, expired, and
- * closed candidates are reported with the terminal snapshot. Manager snapshots expose current
- * pending candidates plus bounded retained histories of claimed and rejected terminal snapshots;
- * snapshots are immutable and can be safely retained by application code.
+ * <p>Listener callbacks are serialized on the manager callback executor, in the order the manager's
+ * state changed. For a successfully claimed candidate the callback order is accepted, then claimed
+ * if a selector was already waiting, or accepted, pending, then claimed when the candidate first
+ * has to be parked, even when another thread claims it the moment it becomes pending. Rejected,
+ * expired, and closed candidates are reported with the terminal snapshot. Manager snapshots expose
+ * current pending candidates plus bounded retained histories of claimed and rejected terminal
+ * snapshots; snapshots are immutable and can be safely retained by application code.
  *
  * <p>Dynamic applications can observe pending candidates, claim one exact candidate with {@link
  * org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager#claim(java.util.UUID)}, resolve
@@ -94,6 +97,32 @@
  * containing the claim-time routing snapshot and discovered endpoints. The discovery connection is
  * not reused for the production Session.
  *
+ * <h2>Manager lifecycle and threads</h2>
+ *
+ * <p>A manager starts once and stops once. {@link
+ * org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager#startupAsync()} binds the
+ * listeners in order and completes when every one is bound; if one cannot bind, the manager stops.
+ * {@link org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager#shutdownAsync()} closes
+ * the listeners and every candidate channel the manager owns, and cancels waiting registrations. A
+ * stop, and a startup that failed, complete only once the listener ports are free and the manager's
+ * last callback has returned. So a stopped manager's address can be bound again at once, and its
+ * events never arrive after a newer manager's. A failure to close one channel does not stop the
+ * others from closing, and a stop that an event loop does not let finish within 5 seconds fails
+ * with {@code Bad_Timeout} rather than wait forever. The blocking {@code startup()} and {@code
+ * shutdown()} wait for the same outcomes; an interrupted {@code startup()} stops the manager before
+ * it throws.
+ *
+ * <p>Netty's event loops only accept sockets, decode {@code ReverseHello}, and observe closes. The
+ * verifier, and the selectors matching a newly verified candidate, run on the callback executor,
+ * one candidate at a time, and so do listener callbacks and the completion of registration and
+ * lifecycle futures. A newly registered selector is matched against the candidates already pending
+ * on the thread that registers it, before {@code registerSelector} returns.
+ *
+ * <p>A blocking call never waits on a thread its own wait would need. {@code shutdown()} called on
+ * one of the manager's event-loop threads, or from one of its callbacks, starts the stop and
+ * returns at once. {@code startup()} called on one of the manager's event-loop threads throws
+ * without binding anything, and called from one of its callbacks finds the manager already started.
+ *
  * <h2>Transport handoff</h2>
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.client.reverse.ReverseTcpClientTransport} is the bridge back
@@ -107,11 +136,12 @@
  * before SecureChannel establishment do not.
  *
  * <p>Shutdown fences listener installation, including a startup still in application bootstrap
- * customization. A selector owns only its pending claim: cancelling or exceptionally completing the
- * registration future removes the selector, and a claim that races that completion closes its
- * undeliverable channel. A transport dispatch failure also releases the claimed channel and fails
- * the waiting connect operation. Channel observers receive connected and disconnected transitions
- * serially in state-change order, including when a callback itself disconnects the transport.
+ * customization or one waiting for a bind. A selector owns only its pending claim: cancelling or
+ * exceptionally completing the registration future removes the selector, and a claim that races
+ * that completion closes its undeliverable channel. A transport dispatch failure also releases the
+ * claimed channel and fails the waiting connect operation. Channel observers receive connected and
+ * disconnected transitions serially in state-change order, including when a callback itself
+ * disconnects the transport.
  *
  * <p>Stopping an acceptor suppresses new discovery work while preserving ownership of delivered
  * clients. Their channel transitions continue updating the reserved keys so restart can discover

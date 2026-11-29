@@ -16,30 +16,42 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFactory;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.ByteToMessageDecoder;
+import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.FutureListener;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.nio.channels.ServerSocketChannel;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -62,81 +74,122 @@ import org.slf4j.LoggerFactory;
 /**
  * Client-side listener and matching manager for OPC UA Reverse Connect.
  *
- * <p>The manager owns only the pre-UASC control plane: listener bind/unbind, first-message
- * validation, synchronous verifier and selector matching, pending candidate expiry, and immutable
+ * <p>The manager owns only the pre-UASC control plane: listener bind and unbind, first-message
+ * validation, verifier and selector matching, holding pending candidates, and immutable
  * observability. A claimed {@link ReverseConnectConnection} still needs later transport code to
  * attach the standard Milo client pipeline and continue with {@code Hello}, {@code Acknowledge},
  * SecureChannel, and Session negotiation.
  *
- * <p>The candidate state machine is intentionally small: an accepted socket is {@link
- * ReverseConnectCandidateState#WAITING_FOR_REVERSE_HELLO} until the first frame is decoded, then
- * becomes {@link ReverseConnectCandidateState#PENDING} if the {@link ReverseHelloVerifier} accepts
- * the decoded {@code ReverseHello}. From pending, exactly one terminal manager state is retained:
+ * <h2>Lifecycle</h2>
+ *
+ * <p>A manager starts once and stops once. {@link #startupAsync()} binds the configured listeners
+ * in order and completes once all of them are bound. If one cannot bind, the manager stops, and the
+ * future fails only after every listener it opened is closed and its port is free. {@link
+ * #shutdownAsync()} closes the listeners and unclaimed candidates and cancels waiting
+ * registrations. It completes once every listener port is free, every channel the manager owned has
+ * closed, and its last listener callback has returned. {@link #startup()} and {@link #shutdown()}
+ * wait for the same outcomes.
+ *
+ * <h2>Candidates</h2>
+ *
+ * <p>An accepted socket is {@link ReverseConnectCandidateState#WAITING_FOR_REVERSE_HELLO} until its
+ * first frame is decoded and the {@link ReverseHelloVerifier} has judged it, then becomes {@link
+ * ReverseConnectCandidateState#PENDING}. From pending, exactly one terminal state is recorded:
  * {@link ReverseConnectCandidateState#CLAIMED}, {@link ReverseConnectCandidateState#REJECTED},
  * {@link ReverseConnectCandidateState#EXPIRED}, or {@link ReverseConnectCandidateState#CLOSED}.
- * Claiming cancels pending expiry and transfers channel ownership to the caller; rejection, expiry,
- * shutdown, selector errors, malformed first messages, verifier rejection, and peer close keep
- * ownership in the manager long enough to close the channel and emit the terminal snapshot.
+ * Claiming transfers channel ownership to the caller. In every other terminal state the manager
+ * closes the channel itself. How long an unclaimed candidate is held is set by the {@link
+ * ReverseConnectHoldPolicy}.
  *
- * <p>Selectors are one-shot registrations. A new registration first checks current pending
- * candidates, then future verified candidates. Listener callbacks are serialized on the configured
- * callback executor and receive immutable snapshots: accepted before either claimed or pending,
- * pending before a later claim or expiry, and exactly one terminal rejected or expired callback for
- * unclaimed candidates. The bounded accepted and rejected snapshot histories are observability
- * records only; they do not imply continued channel ownership after claim.
+ * <p>Selectors are one-shot registrations. A new registration is matched against the pending
+ * candidates before {@link #registerSelector(ReverseConnectSelector)} returns, then against later
+ * candidates once their {@code ReverseHello} is verified.
+ *
+ * <h2>Threads and ordering</h2>
+ *
+ * <p>The manager runs no user code on Netty's event loops. The verifier, the selectors matching a
+ * newly verified candidate, listener callbacks, and the completion of registration and lifecycle
+ * futures run on the callback executor set by {@link ReverseConnectManagerBuilder#setExecutor}. The
+ * verifier and those selectors run one candidate at a time. A selector matched against the
+ * candidates already pending runs on the thread that registers it.
+ *
+ * <p>Listener callbacks are serialized and arrive in the order the manager's state changed: a
+ * listener's bound event before any of its candidates, and for each candidate accepted, then
+ * pending if it had to wait, then exactly one terminal event. Callbacks may call {@link
+ * #claim(UUID)}, {@link #reject(UUID, StatusCode, String)}, {@link #snapshot()}, and {@link
+ * #registerSelector(ReverseConnectSelector)}.
  */
 public final class ReverseConnectManager implements AutoCloseable {
 
   private static final int UACP_HEADER_LENGTH = 8;
   private static final int MAX_REVERSE_HELLO_MESSAGE_SIZE = UACP_HEADER_LENGTH + (2 * (4 + 4096));
 
+  private static final ChannelFactory<ListenerChannel> LISTENER_CHANNEL_FACTORY =
+      ListenerChannel::new;
+
+  /** How long a stop may take to close everything before it fails with Bad_Timeout. */
+  private static final Duration STOP_TIMEOUT = Duration.ofSeconds(5);
+
   private final Logger logger = LoggerFactory.getLogger(getClass());
 
   /*
    * Threading model:
    *
-   * A ReentrantLock is used instead of a monitor, so callers running on virtual threads can park
-   * without carrier-thread pinning on runtimes where synchronized blocks still have that behavior.
+   * lock is a short state lock. It guards every mutable field below, including those of Candidate
+   * and ListenerState, and it is never held across a wait, while user code runs, or while Netty
+   * does I/O. A ReentrantLock rather than a monitor lets virtual-thread callers park without
+   * pinning their carrier.
    *
-   * lock guards manager lifecycle (running, stopped), listener state, selector
-   * registrations, candidate maps and history, counters, lastError, and every mutable
-   * field on Candidate and ListenerState. Code that needs to inspect or mutate those
-   * fields must either hold lock or work from immutable snapshots copied while holding it.
+   * Each transition commits its listener event, or a future completion that must follow it, to the
+   * outbox while still holding the lock. After unlocking, drainEvents() moves the outbox, in commit
+   * order, into listenerQueue, which runs it serially on the callback executor. One thread drains
+   * at a time, so listeners hear transitions in the order they were made.
    *
-   * Do not call user code while holding the lock. Listener callbacks, verifiers, selectors,
-   * future completions, and Netty channel I/O must happen after leaving the critical
-   * section. Listener notifications are always sent through listenerQueue from copied
-   * snapshots; callback ordering is serialized, but callbacks must not observe mutable
-   * manager internals.
+   * Netty threads and timers only record what happened: an accepted socket, a decoded ReverseHello,
+   * a close, a deadline. The verifier and selectors run on matchQueue, serially on the callback
+   * executor, and a claim reaches its registration future through dispatch(), on the same executor.
    *
-   * Timers run on the manager scheduler. They re-enter the manager, validate the candidate
-   * state under lock, capture any channels or snapshots they need, then close, write, or
-   * notify outside the lock. A claimed candidate transfers channel ownership out of the
-   * manager; after CLAIMED, manager snapshots remain immutable history and shutdown does
-   * not close that child channel.
+   * A resource is owned from the moment it exists. Each ListenerState owns its bind, its channel,
+   * and its close: it is reserved as BINDING before bind() is called, and its closed future
+   * completes once its channel has closed and its socket is released. A candidate channel is owned
+   * from accept until it closes or is claimed. A stop retires every listener and owned channel at
+   * once, then finishes when all of their closes have settled, or at its deadline.
    */
   private final ReentrantLock lock = new ReentrantLock();
 
   private final List<ListenerState> listenerStates;
+  private final Executor executor;
   private final ScheduledExecutorService scheduler;
   private final EventLoopGroup eventLoop;
   private final Duration firstMessageTimeout;
   private final Duration pendingConnectionHoldTime;
+  private final ReverseConnectHoldPolicy holdPolicy;
   private final int maxPendingCandidates;
   private final int maxRetainedCandidateSnapshots;
   private final ReverseHelloVerifier reverseHelloVerifier;
   private final Consumer<ServerBootstrap> bootstrapCustomizer;
+
+  private final ExecutionQueue matchQueue;
   private final ExecutionQueue listenerQueue;
+  private final ThreadLocal<Boolean> runningManagerCode = new ThreadLocal<>();
+
+  // Completed through listenerQueue, after the events committed before them.
+  private final CompletableFuture<Void> startupFuture = new CompletableFuture<>();
+  private final CompletableFuture<Void> shutdownFuture = new CompletableFuture<>();
+
+  private State state = State.NEW;
+  private @Nullable Throwable startupFailure;
 
   private final Map<UUID, Candidate> candidates = new LinkedHashMap<>();
   private final Map<UUID, Candidate> pendingCandidates = new LinkedHashMap<>();
+  private final Set<Channel> ownedChannels = new HashSet<>();
   private final Map<UUID, SelectorRegistration> selectorRegistrations = new LinkedHashMap<>();
   private final Deque<ReverseConnectCandidateSnapshot> acceptedCandidates = new ArrayDeque<>();
   private final Deque<ReverseConnectCandidateSnapshot> rejectedCandidates = new ArrayDeque<>();
-  private final List<ReverseConnectListener> listeners = new ArrayList<>();
+  private List<ReverseConnectListener> listeners = List.of();
 
-  private boolean running = false;
-  private boolean stopped = false;
+  private final Deque<Runnable> outbox = new ArrayDeque<>();
+  private boolean draining = false;
 
   private long acceptedCount = 0;
   private long claimedCount = 0;
@@ -151,21 +204,25 @@ public final class ReverseConnectManager implements AutoCloseable {
       EventLoopGroup eventLoop,
       Duration firstMessageTimeout,
       Duration pendingConnectionHoldTime,
+      ReverseConnectHoldPolicy holdPolicy,
       int maxPendingCandidates,
       int maxRetainedCandidateSnapshots,
       ReverseHelloVerifier reverseHelloVerifier,
       Consumer<ServerBootstrap> bootstrapCustomizer) {
 
     this.listenerStates = bindAddresses.stream().map(ListenerState::new).toList();
+    this.executor = callbackExecutor;
     this.scheduler = scheduler;
     this.eventLoop = eventLoop;
     this.firstMessageTimeout = firstMessageTimeout;
     this.pendingConnectionHoldTime = pendingConnectionHoldTime;
+    this.holdPolicy = holdPolicy;
     this.maxPendingCandidates = maxPendingCandidates;
     this.maxRetainedCandidateSnapshots = maxRetainedCandidateSnapshots;
     this.reverseHelloVerifier = reverseHelloVerifier;
     this.bootstrapCustomizer = bootstrapCustomizer;
 
+    this.matchQueue = new ExecutionQueue(callbackExecutor);
     this.listenerQueue = new ExecutionQueue(callbackExecutor);
   }
 
@@ -179,144 +236,151 @@ public final class ReverseConnectManager implements AutoCloseable {
   }
 
   /**
-   * Bind all configured listener addresses synchronously.
+   * Bind all configured listener addresses, and wait until they are bound.
    *
-   * <p>If one listener fails to bind, its snapshot records the bind diagnostic, any listeners that
-   * were already bound are shut down, and the startup exception is rethrown to the caller.
+   * <p>If a listener fails to bind, its snapshot records the diagnostic, the manager stops, and the
+   * exception is thrown once every listener the manager opened is closed and its port is free. An
+   * interrupt while waiting stops the manager the same way before {@link InterruptedException} is
+   * thrown, so a failed startup never leaves a port bound.
    *
-   * @throws Exception if any listener fails to bind.
+   * <p>The wait ends on the callback executor, after the listeners' bound callbacks, so that
+   * executor must be free to run while a thread waits here.
+   *
+   * @throws IllegalStateException if called on one of the manager's event-loop threads, which must
+   *     run the bind; use {@link #startupAsync()} there. Also thrown if the manager has already
+   *     been started or stopped.
+   * @throws InterruptedException if the calling thread is interrupted while waiting.
+   * @throws Exception if a listener fails to bind, or the manager is shut down during startup.
    */
   public void startup() throws Exception {
-    lock.lock();
-    try {
-      if (running) {
-        throw new IllegalStateException("ReverseConnectManager is already running");
-      }
-      if (stopped) {
-        throw new IllegalStateException("ReverseConnectManager cannot be restarted");
-      }
-
-      running = true;
-    } finally {
-      lock.unlock();
+    if (inEventLoop()) {
+      throw new IllegalStateException(
+          "startup() cannot wait for a bind on the manager's event loop; use startupAsync()");
     }
 
     try {
-      for (ListenerState listenerState : listenerStates) {
-        try {
-          ServerBootstrap bootstrap = newServerBootstrap(listenerState);
-
-          bootstrapCustomizer.accept(bootstrap);
-
-          listenerQueue.pause();
-          lock.lock();
-          try {
-            if (!running) {
-              throw new CancellationException("ReverseConnectManager stopped during startup");
-            }
-
-            ChannelFuture bindFuture = bootstrap.bind(listenerState.bindAddress).sync();
-
-            listenerState.bindChannel = bindFuture.channel();
-            listenerState.boundAddress = bindFuture.channel().localAddress();
-            listenerState.lastError = null;
-
-            // Queue the bound event while accepted channels are still blocked on the manager lock,
-            // but keep listenerQueue paused so direct executors cannot invoke user code here.
-            fireListenerBound(listenerSnapshotLocked(listenerState));
-          } finally {
-            lock.unlock();
-            listenerQueue.resume();
-          }
-        } catch (Exception e) {
-          recordListenerError(listenerState, e);
-          throw e;
-        }
-      }
-    } catch (Exception e) {
+      startupAsync().get();
+    } catch (InterruptedException e) {
       recordError(e);
 
-      try {
-        shutdown();
-      } catch (Exception shutdownError) {
-        e.addSuppressed(shutdownError);
+      Throwable stopError = awaitQuietly(shutdownAsync());
+      if (stopError != null) {
+        e.addSuppressed(stopError);
       }
 
       throw e;
+    } catch (ExecutionException e) {
+      throw asException(e.getCause());
     }
   }
 
-  /** Stop all listeners synchronously and close unclaimed candidates. */
-  public void shutdown() {
-    List<SelectorRegistration> registrationsToCancel;
-    List<Channel> channelsToClose = new ArrayList<>();
-    List<ReverseConnectListenerSnapshot> unboundSnapshots = new ArrayList<>();
-    List<ReverseConnectCandidateSnapshot> rejectedSnapshots = new ArrayList<>();
-
+  /**
+   * Bind all configured listener addresses.
+   *
+   * <p>Listeners bind in the order they were configured. The future completes after every listener
+   * is bound and its {@link ReverseConnectListener#onListenerBound} callback has returned. If a
+   * listener fails to bind, the manager stops, and the future fails with that error once every
+   * listener the manager opened is closed and its port is free. A {@link #shutdownAsync()} during
+   * startup fails it with a {@link CancellationException} the same way.
+   *
+   * <p>The bootstrap customizer runs on the calling thread before this method returns.
+   *
+   * @return a future that completes when every listener is bound, or fails once a failed startup
+   *     has stopped the manager. It fails with {@link IllegalStateException} if the manager has
+   *     already been started or stopped.
+   */
+  public CompletableFuture<Void> startupAsync() {
     lock.lock();
     try {
-      stopped = true;
+      if (state != State.NEW) {
+        String message =
+            state == State.STARTING || state == State.RUNNING
+                ? "ReverseConnectManager is already running"
+                : "ReverseConnectManager cannot be restarted";
 
-      if (running) {
-        running = false;
-
-        for (ListenerState listenerState : listenerStates) {
-          Channel bindChannel = listenerState.bindChannel;
-          if (bindChannel != null) {
-            channelsToClose.add(bindChannel);
-
-            listenerState.bindChannel = null;
-            listenerState.boundAddress = null;
-
-            unboundSnapshots.add(listenerSnapshotLocked(listenerState));
-          } else {
-            listenerState.boundAddress = null;
-          }
-        }
-
-        for (Candidate candidate : candidates.values()) {
-          if (candidate.state == ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO
-              || candidate.state == ReverseConnectCandidateState.PENDING) {
-
-            cancelPendingExpiry(candidate);
-            pendingCandidates.remove(candidate.id);
-
-            candidate.state = ReverseConnectCandidateState.REJECTED;
-            candidate.completedAt = Instant.now();
-            candidate.rejectionReason = ReverseConnectRejectionReason.MANAGER_STOPPED;
-            candidate.rejectionStatusCode = new StatusCode(StatusCodes.Bad_Shutdown);
-            candidate.diagnostic = "ReverseConnectManager stopped";
-
-            rejectedCount++;
-            candidate.listenerState.rejectedCount++;
-
-            channelsToClose.add(candidate.channel);
-            ReverseConnectCandidateSnapshot rejectedSnapshot = candidate.snapshot();
-            retainRejectedCandidateLocked(rejectedSnapshot);
-            rejectedSnapshots.add(rejectedSnapshot);
-          }
-        }
-
-        candidates.clear();
-        pendingCandidates.clear();
+        return CompletableFuture.failedFuture(new IllegalStateException(message));
       }
 
-      registrationsToCancel = new ArrayList<>(selectorRegistrations.values());
-      selectorRegistrations.clear();
+      state = State.STARTING;
     } finally {
       lock.unlock();
     }
 
-    channelsToClose.forEach(ReverseConnectManager::closeSynchronously);
+    List<ServerBootstrap> bootstraps = new ArrayList<>();
+    try {
+      for (ListenerState listener : listenerStates) {
+        bootstraps.add(newServerBootstrap(listener));
+      }
+    } catch (Throwable t) {
+      failStartup(null, t);
+      return startupFuture.copy();
+    }
 
-    CancellationException cancellationException =
-        new CancellationException("ReverseConnectManager stopped");
+    bindNext(bootstraps, 0);
 
-    registrationsToCancel.forEach(
-        r -> r.connectionFuture.completeExceptionally(cancellationException));
+    return startupFuture.copy();
+  }
 
-    unboundSnapshots.forEach(this::fireListenerUnbound);
-    rejectedSnapshots.forEach(this::fireCandidateRejected);
+  /**
+   * Stop all listeners and close unclaimed candidates, and wait until the stop is complete.
+   *
+   * <p>On return, every listener port is free, every channel the manager owned has closed, waiting
+   * registrations have been cancelled, and no further listener callback will arrive. A failure to
+   * close one channel does not stop the others from closing.
+   *
+   * <p>The stop needs the manager's event loops, which free the ports, and its callback executor,
+   * which delivers the last callbacks. So this method starts the stop and returns at once, without
+   * waiting, when it is called on one of the manager's event-loop threads or from one of its own
+   * callbacks, including a continuation of a future it completed. Use {@link #shutdownAsync()}
+   * there to learn when the stop is complete.
+   *
+   * @throws RuntimeException if a channel failed to close, or the stop did not finish within 5
+   *     seconds. Every other channel was still closed.
+   */
+  public void shutdown() {
+    CompletableFuture<Void> stopped = shutdownAsync();
+
+    if (inEventLoop() || isRunningManagerCode()) {
+      return;
+    }
+
+    Throwable failure = awaitQuietly(stopped);
+
+    if (failure instanceof RuntimeException e) {
+      throw e;
+    } else if (failure instanceof Error e) {
+      throw e;
+    } else if (failure != null) {
+      throw new IllegalStateException("ReverseConnectManager shutdown failed", failure);
+    }
+  }
+
+  /**
+   * Stop all listeners, close unclaimed candidates, and cancel waiting registrations.
+   *
+   * <p>Every caller gets a future for the same stop. It completes once every listener port is free,
+   * every channel the manager owned has closed, and the manager's last listener callback has
+   * returned. If a channel fails to close, the others are still closed, and the future then fails
+   * with one close error, the rest attached as suppressed exceptions. A stop that an event loop has
+   * not let finish within 5 seconds fails with {@code Bad_Timeout}, naming the listeners whose
+   * ports may still be bound.
+   *
+   * @return a future that completes when the manager has stopped.
+   */
+  public CompletableFuture<Void> shutdownAsync() {
+    StopWork work;
+
+    lock.lock();
+    try {
+      work = beginStopLocked(null);
+    } finally {
+      lock.unlock();
+    }
+
+    runStop(work);
+    drainEvents();
+
+    return shutdownFuture.copy();
   }
 
   @Override
@@ -327,22 +391,23 @@ public final class ReverseConnectManager implements AutoCloseable {
   /**
    * Register a one-shot selector.
    *
-   * <p>If an existing pending candidate matches, the registration may complete immediately. If not,
-   * the registration remains active until a future candidate matches, the registration is closed,
-   * or the manager shuts down.
+   * <p>The selector is first matched, on the calling thread, against the candidates already
+   * pending, so a matching candidate is claimed before this method returns and no one else can
+   * claim it after. Later candidates are matched once their {@code ReverseHello} is verified. The
+   * registration stays active until a candidate matches, the registration is closed, or the manager
+   * shuts down. Its future completes on the callback executor.
    *
    * @param selector the selector used to claim a candidate.
    * @return the one-shot registration.
    */
   public ReverseConnectRegistration registerSelector(ReverseConnectSelector selector) {
     SelectorRegistration registration = new SelectorRegistration(selector);
-    IllegalStateException stoppedException = null;
+    boolean waiting;
 
     lock.lock();
     try {
-      if (stopped) {
-        stoppedException = new IllegalStateException("ReverseConnectManager is stopped");
-      } else {
+      waiting = state != State.STOPPING && state != State.STOPPED;
+      if (waiting) {
         selectorRegistrations.put(registration.id, registration);
       }
     } finally {
@@ -356,12 +421,11 @@ public final class ReverseConnectManager implements AutoCloseable {
           }
         });
 
-    if (stoppedException != null) {
-      registration.connectionFuture.completeExceptionally(stoppedException);
-    }
-
-    if (!registration.connectionFuture.isDone()) {
-      tryClaimPendingForRegistration(registration);
+    if (waiting) {
+      matchPendingCandidates(registration);
+    } else {
+      registration.connectionFuture.completeExceptionally(
+          new IllegalStateException("ReverseConnectManager is stopped"));
     }
 
     return new ReverseConnectRegistration(this, registration);
@@ -373,9 +437,9 @@ public final class ReverseConnectManager implements AutoCloseable {
    * <p>This is the primitive used by dynamic inbound-client factories. The application observes a
    * pending candidate, claims that exact candidate by id, and then either resolves an {@link
    * org.eclipse.milo.opcua.sdk.client.OpcUaClientConfig} for the returned {@link
-   * ReverseConnectConnection} or closes the connection itself. A successful claim cancels pending
-   * expiry, records the candidate as claimed, and transfers channel ownership out of the manager;
-   * later manager shutdown will not close the claimed channel.
+   * ReverseConnectConnection} or closes the connection itself. A successful claim ends the hold,
+   * records the candidate as claimed, and transfers channel ownership out of the manager; later
+   * manager shutdown will not close the claimed channel.
    *
    * @param candidateId the manager-assigned candidate id.
    * @return the claimed connection, or {@link Optional#empty()} if the candidate is unknown or is
@@ -384,21 +448,21 @@ public final class ReverseConnectManager implements AutoCloseable {
   public Optional<ReverseConnectConnection> claim(UUID candidateId) {
     requireNonNull(candidateId, "candidateId");
 
-    ClaimedCandidate claimedCandidate;
+    ReverseConnectConnection connection = null;
 
     lock.lock();
     try {
-      claimedCandidate = claimCandidateLocked(candidateId);
-      if (claimedCandidate == null) {
-        return Optional.empty();
+      Candidate candidate = candidates.get(candidateId);
+      if (candidate != null && candidate.phase.isClaimable()) {
+        connection = claimLocked(candidate);
       }
     } finally {
       lock.unlock();
     }
 
-    fireCandidateClaimed(claimedCandidate.snapshot());
+    drainEvents();
 
-    return Optional.of(claimedCandidate.connection());
+    return Optional.ofNullable(connection);
   }
 
   /**
@@ -406,9 +470,9 @@ public final class ReverseConnectManager implements AutoCloseable {
    *
    * <p>Applications can use this to fail an unknown or unauthorized inbound server immediately,
    * including a candidate that is still waiting for its first {@code ReverseHello}, instead of
-   * letting the candidate remain pending until its hold time expires. A successful rejection writes
-   * an OPC UA TCP {@code ErrorMessage} when the channel is still open, closes the channel, records
-   * the diagnostic in retained snapshots, and emits a rejected-candidate event.
+   * letting the candidate remain pending until its hold ends. A successful rejection writes an OPC
+   * UA TCP {@code ErrorMessage} when the channel is still open, closes the channel, records the
+   * diagnostic in retained snapshots, and emits a rejected-candidate event.
    *
    * @param candidateId the manager-assigned candidate id.
    * @param statusCode the TCP error status sent to the peer when possible.
@@ -420,8 +484,23 @@ public final class ReverseConnectManager implements AutoCloseable {
     requireNonNull(statusCode, "statusCode");
     requireNonNull(diagnostic, "diagnostic");
 
-    return rejectCandidate(
-        candidateId, ReverseConnectRejectionReason.APPLICATION_REJECTED, statusCode, diagnostic);
+    Candidate candidate;
+
+    lock.lock();
+    try {
+      candidate = candidates.get(candidateId);
+    } finally {
+      lock.unlock();
+    }
+
+    return candidate != null
+        && rejectCandidate(
+            candidate,
+            null,
+            ReverseConnectRejectionReason.APPLICATION_REJECTED,
+            statusCode,
+            diagnostic,
+            null);
   }
 
   void unregisterSelector(UUID registrationId) {
@@ -443,12 +522,18 @@ public final class ReverseConnectManager implements AutoCloseable {
   /**
    * Add a listener for serialized manager events.
    *
+   * <p>The listener hears every event of a state change made after this call returns.
+   *
    * @param listener the listener to add.
    */
   public void addListener(ReverseConnectListener listener) {
+    requireNonNull(listener, "listener");
+
     lock.lock();
     try {
-      listeners.add(listener);
+      List<ReverseConnectListener> updated = new ArrayList<>(listeners);
+      updated.add(listener);
+      listeners = List.copyOf(updated);
     } finally {
       lock.unlock();
     }
@@ -457,13 +542,18 @@ public final class ReverseConnectManager implements AutoCloseable {
   /**
    * Remove a previously added listener.
    *
+   * <p>Events of state changes made before this call may still reach the listener.
+   *
    * @param listener the listener to remove.
    * @return true if the listener was registered.
    */
   public boolean removeListener(ReverseConnectListener listener) {
     lock.lock();
     try {
-      return listeners.remove(listener);
+      List<ReverseConnectListener> updated = new ArrayList<>(listeners);
+      boolean removed = updated.remove(listener);
+      listeners = List.copyOf(updated);
+      return removed;
     } finally {
       lock.unlock();
     }
@@ -483,462 +573,849 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
   }
 
-  private ServerBootstrap newServerBootstrap(ListenerState listenerState) {
-    return new ServerBootstrap()
-        .channel(NioServerSocketChannel.class)
-        .group(eventLoop)
-        .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
-        .childOption(ChannelOption.TCP_NODELAY, true)
-        .childHandler(
-            new ChannelInitializer<SocketChannel>() {
-              @Override
-              protected void initChannel(SocketChannel channel) {
-                onAcceptedChannel(listenerState, channel);
+  // region Lifecycle
+
+  private ServerBootstrap newServerBootstrap(ListenerState listener) {
+    ServerBootstrap bootstrap =
+        new ServerBootstrap()
+            .channelFactory(LISTENER_CHANNEL_FACTORY)
+            .group(eventLoop)
+            .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
+            .childOption(ChannelOption.TCP_NODELAY, true)
+            .childHandler(
+                new ChannelInitializer<SocketChannel>() {
+                  @Override
+                  protected void initChannel(SocketChannel channel) {
+                    onAcceptedChannel(listener, channel);
+                  }
+                });
+
+    bootstrapCustomizer.accept(bootstrap);
+
+    // A listener accepts nothing until its bound event is committed, so no candidate event can
+    // precede it. Set after the customizer, so a customizer cannot lift the gate.
+    return bootstrap.option(ChannelOption.AUTO_READ, false);
+  }
+
+  private void bindNext(List<ServerBootstrap> bootstraps, int index) {
+    ListenerState listener = null;
+
+    lock.lock();
+    try {
+      if (state != State.STARTING) {
+        // A stop owns the rest of startup, and completes startupFuture when it finishes.
+        return;
+      }
+
+      if (index == bootstraps.size()) {
+        state = State.RUNNING;
+        commitLocked(() -> startupFuture.complete(null));
+      } else {
+        listener = listenerStates.get(index);
+        listener.phase = ListenerPhase.BINDING;
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (listener == null) {
+      drainEvents();
+      return;
+    }
+
+    ChannelFuture bindFuture = null;
+    Throwable bindError = null;
+    try {
+      bindFuture = bootstraps.get(index).bind(listener.bindAddress);
+    } catch (Throwable t) {
+      bindError = t;
+    }
+
+    Channel channel = bindFuture != null ? bindFuture.channel() : null;
+    boolean stopStarted;
+
+    lock.lock();
+    try {
+      listener.channel = channel;
+
+      // A stop that began while bind() ran retired this listener, but could not see its channel.
+      stopStarted = listener.phase == ListenerPhase.CLOSING;
+
+      if (channel == null && !stopStarted) {
+        listener.phase = ListenerPhase.UNBOUND;
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (stopStarted) {
+      if (channel != null) {
+        closeListener(listener, channel);
+      } else {
+        onListenerClosed(listener, null);
+      }
+    } else if (bindFuture != null) {
+      ListenerState bound = listener;
+      bindFuture.addListener(
+          (ChannelFutureListener) f -> onBindComplete(bootstraps, index, bound, f));
+    } else {
+      failStartup(listener, bindError);
+    }
+  }
+
+  private void onBindComplete(
+      List<ServerBootstrap> bootstraps, int index, ListenerState listener, ChannelFuture future) {
+
+    if (!future.isSuccess()) {
+      failStartup(listener, future.cause());
+      return;
+    }
+
+    Channel channel = future.channel();
+    boolean bound = false;
+
+    lock.lock();
+    try {
+      if (state == State.STARTING && listener.phase == ListenerPhase.BINDING) {
+        listener.phase = ListenerPhase.BOUND;
+        listener.boundAddress = channel.localAddress();
+        listener.lastError = null;
+        listener.announced = true;
+
+        ReverseConnectListenerSnapshot snapshot = listenerSnapshotLocked(listener);
+        commitEventLocked(l -> l.onListenerBound(snapshot));
+        bound = true;
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (bound) {
+      channel.config().setAutoRead(true);
+      drainEvents();
+      bindNext(bootstraps, index + 1);
+    }
+  }
+
+  private void failStartup(@Nullable ListenerState listener, Throwable cause) {
+    StopWork work = null;
+
+    lock.lock();
+    try {
+      // A failure after a stop began is that stop's doing, and not a startup error.
+      if (state == State.STARTING) {
+        if (listener != null) {
+          listener.lastError = errorDiagnostic(cause);
+        }
+        recordErrorLocked(cause);
+
+        work = beginStopLocked(cause);
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    runStop(work);
+    drainEvents();
+  }
+
+  private @Nullable StopWork beginStopLocked(@Nullable Throwable startupCause) {
+    if (state == State.STOPPING || state == State.STOPPED) {
+      return null;
+    }
+
+    if (state == State.STARTING) {
+      startupFailure =
+          startupCause != null
+              ? startupCause
+              : new CancellationException("ReverseConnectManager stopped during startup");
+    }
+
+    state = State.STOPPING;
+
+    List<RetiringListener> retiring = new ArrayList<>();
+    for (ListenerState listener : listenerStates) {
+      if (listener.phase == ListenerPhase.BINDING || listener.phase == ListenerPhase.BOUND) {
+        listener.phase = ListenerPhase.CLOSING;
+        retiring.add(new RetiringListener(listener, listener.channel));
+      }
+    }
+
+    for (Candidate candidate : List.copyOf(candidates.values())) {
+      terminateLocked(
+          candidate,
+          Phase.REJECTED,
+          ReverseConnectRejectionReason.MANAGER_STOPPED,
+          new StatusCode(StatusCodes.Bad_Shutdown),
+          "ReverseConnectManager stopped");
+    }
+
+    List<SelectorRegistration> cancelled = List.copyOf(selectorRegistrations.values());
+    selectorRegistrations.clear();
+
+    if (!cancelled.isEmpty()) {
+      CancellationException stopped = new CancellationException("ReverseConnectManager stopped");
+      commitLocked(() -> cancelled.forEach(r -> r.connectionFuture.completeExceptionally(stopped)));
+    }
+
+    return new StopWork(retiring, List.copyOf(ownedChannels));
+  }
+
+  private void runStop(@Nullable StopWork work) {
+    if (work == null) {
+      return;
+    }
+
+    List<CompletableFuture<Void>> closes = new ArrayList<>();
+
+    for (RetiringListener retiring : work.listeners()) {
+      // A listener without a channel is still inside bind(); bindNext() closes what it returns.
+      if (retiring.channel() != null) {
+        closeListener(retiring.listener(), retiring.channel());
+      }
+      closes.add(retiring.listener().closed);
+    }
+
+    for (Channel channel : work.channels()) {
+      closes.add(close(channel));
+    }
+
+    CompletableFuture<List<Throwable>> settled = failuresOf(closes);
+    ScheduledFuture<?> deadline = scheduleStopDeadline(settled);
+
+    settled.thenAccept(
+        failures -> {
+          if (deadline != null) {
+            deadline.cancel(false);
+          }
+          finishStop(failures);
+        });
+  }
+
+  /** Settle a stop that an event loop has not let finish in time, naming what is still open. */
+  private @Nullable ScheduledFuture<?> scheduleStopDeadline(
+      CompletableFuture<List<Throwable>> settled) {
+
+    try {
+      return scheduler.schedule(
+          () -> settled.complete(List.of(stopTimeout())),
+          STOP_TIMEOUT.toMillis(),
+          TimeUnit.MILLISECONDS);
+    } catch (RejectedExecutionException e) {
+      logger.debug("Scheduler refused the ReverseConnectManager stop deadline.", e);
+      return null;
+    }
+  }
+
+  private UaException stopTimeout() {
+    List<InetSocketAddress> unreleased = new ArrayList<>();
+
+    lock.lock();
+    try {
+      for (ListenerState listener : listenerStates) {
+        if (listener.phase == ListenerPhase.CLOSING) {
+          unreleased.add(listener.bindAddress);
+        }
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    return new UaException(
+        StatusCodes.Bad_Timeout,
+        "ReverseConnectManager did not stop within "
+            + STOP_TIMEOUT.toMillis()
+            + " ms; listeners whose ports may still be bound: "
+            + unreleased);
+  }
+
+  private void closeListener(ListenerState listener, Channel channel) {
+    channel
+        .close()
+        .addListener(
+            closed -> {
+              if (closed.isSuccess()) {
+                awaitSocketReleased(channel).thenRun(() -> onListenerClosed(listener, null));
+              } else {
+                onListenerClosed(listener, closed.cause());
               }
             });
   }
 
-  private void onAcceptedChannel(ListenerState listenerState, Channel channel) {
-    AcceptedCandidate acceptedCandidate = null;
-
+  private void onListenerClosed(ListenerState listener, @Nullable Throwable failure) {
     lock.lock();
     try {
-      if (running) {
-        Candidate candidate = new Candidate(listenerState, channel);
+      listener.phase = ListenerPhase.CLOSED;
 
-        candidates.put(candidate.id, candidate);
+      if (failure != null) {
+        listener.lastError = errorDiagnostic(failure);
+      } else {
+        listener.boundAddress = null;
 
-        acceptedCount++;
-        listenerState.acceptedCount++;
-
-        acceptedCandidate = new AcceptedCandidate(candidate.id, candidate.snapshot());
+        // After a stop that timed out has finished, no callback may follow it.
+        if (listener.announced && state == State.STOPPING) {
+          ReverseConnectListenerSnapshot snapshot = listenerSnapshotLocked(listener);
+          commitEventLocked(l -> l.onListenerUnbound(snapshot));
+        }
       }
     } finally {
       lock.unlock();
     }
 
-    if (acceptedCandidate == null) {
+    drainEvents();
+
+    if (failure != null) {
+      listener.closed.completeExceptionally(failure);
+    } else {
+      listener.closed.complete(null);
+    }
+  }
+
+  private void finishStop(List<Throwable> failures) {
+    Throwable stopFailure = null;
+    for (Throwable failure : failures) {
+      if (stopFailure == null) {
+        stopFailure = failure;
+      } else {
+        stopFailure.addSuppressed(failure);
+      }
+    }
+
+    lock.lock();
+    try {
+      state = State.STOPPED;
+
+      Throwable failedStartup = startupFailure;
+      Throwable failedStop = stopFailure;
+
+      commitLocked(
+          () -> {
+            if (failedStartup != null) {
+              if (failedStop != null && failedStop != failedStartup) {
+                failedStartup.addSuppressed(failedStop);
+              }
+              startupFuture.completeExceptionally(failedStartup);
+            }
+
+            if (failedStop != null) {
+              shutdownFuture.completeExceptionally(failedStop);
+            } else {
+              shutdownFuture.complete(null);
+            }
+          });
+    } finally {
+      lock.unlock();
+    }
+
+    drainEvents();
+  }
+
+  private static CompletableFuture<Void> close(Channel channel) {
+    CompletableFuture<Void> closed = new CompletableFuture<>();
+
+    channel
+        .close()
+        .addListener(
+            f -> {
+              if (f.isSuccess()) {
+                closed.complete(null);
+              } else {
+                closed.completeExceptionally(f.cause());
+              }
+            });
+
+    return closed;
+  }
+
+  /** Complete, once every future has settled, with the failures among them. */
+  private static CompletableFuture<List<Throwable>> failuresOf(
+      List<CompletableFuture<Void>> futures) {
+
+    List<Throwable> failures = Collections.synchronizedList(new ArrayList<>());
+
+    CompletableFuture<?>[] settled =
+        futures.stream()
+            .map(
+                f ->
+                    f.handle(
+                        (v, ex) -> {
+                          if (ex != null) {
+                            failures.add(ex instanceof CompletionException ? ex.getCause() : ex);
+                          }
+                          return null;
+                        }))
+            .toArray(CompletableFuture[]::new);
+
+    return CompletableFuture.allOf(settled).thenApply(v -> List.copyOf(failures));
+  }
+
+  // endregion
+
+  // region Candidates
+
+  private void onAcceptedChannel(ListenerState listener, Channel channel) {
+    Candidate candidate = null;
+
+    lock.lock();
+    try {
+      if (listener.phase == ListenerPhase.BOUND) {
+        candidate = new Candidate(listener, channel);
+        candidates.put(candidate.id, candidate);
+        ownedChannels.add(channel);
+
+        acceptedCount++;
+        listener.acceptedCount++;
+
+        ReverseConnectCandidateSnapshot snapshot = candidate.snapshot();
+        commitEventLocked(l -> l.onCandidateAccepted(snapshot));
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (candidate == null) {
       channel.close();
       return;
     }
 
-    UUID candidateId = acceptedCandidate.candidateId();
-    channel.closeFuture().addListener(future -> onCandidateChannelClosed(candidateId));
-    channel.pipeline().addLast(new ReverseHelloHandler(candidateId));
+    Candidate accepted = candidate;
+    channel.closeFuture().addListener(f -> onCandidateChannelClosed(accepted));
+    channel.pipeline().addLast(new ReverseHelloHandler(accepted));
 
-    fireCandidateAccepted(acceptedCandidate.snapshot());
+    drainEvents();
   }
 
-  private void onReverseHello(UUID candidateId, ReverseHelloMessage reverseHello) {
-    ReverseConnectCandidateSnapshot verificationSnapshot;
+  private void onReverseHello(Candidate candidate, ReverseHelloMessage reverseHello) {
+    ReverseConnectCandidateSnapshot snapshot;
 
     lock.lock();
     try {
-      Candidate candidate = candidates.get(candidateId);
-      if (candidate == null
-          || candidate.state != ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO) {
+      if (candidate.phase != Phase.AWAITING_HELLO) {
         return;
       }
 
-      // Avoid invoking the verifier for a channel that has already closed. If the peer closed the
-      // socket between the decode call and our re-acquisition of the lock, onCandidateChannelClosed
-      // has typically already removed the candidate and emitted a rejected snapshot. Returning
-      // before the verifier runs prevents the documented contract violation where a verifier
-      // observes a candidate that is no longer claimable.
-      if (!candidate.channel.isActive()) {
-        return;
-      }
-
+      candidate.phase = Phase.VERIFYING;
       candidate.serverUri = reverseHello.getServerUri();
       candidate.endpointUrl = reverseHello.getEndpointUrl();
       candidate.reverseHelloReceivedAt = Instant.now();
 
-      verificationSnapshot = candidate.snapshot();
+      snapshot = candidate.snapshot();
     } finally {
       lock.unlock();
     }
 
-    ReverseConnectVerificationResult verificationResult;
-    try {
-      verificationResult = reverseHelloVerifier.verify(verificationSnapshot);
-    } catch (Throwable t) {
-      recordError(t);
+    matchQueue.submit(asManagerCode(() -> verifyCandidate(candidate, snapshot)));
+  }
 
+  private void verifyCandidate(Candidate candidate, ReverseConnectCandidateSnapshot snapshot) {
+    ReverseConnectVerificationResult result;
+    try {
+      result = reverseHelloVerifier.verify(snapshot);
+    } catch (Throwable t) {
       rejectCandidate(
-          candidateId,
+          candidate,
+          Phase.VERIFYING,
           ReverseConnectRejectionReason.VERIFIER_REJECTED,
           new StatusCode(StatusCodes.Bad_TcpInternalError),
-          "ReverseHello verifier failed: " + t.getMessage());
+          "ReverseHello verifier failed: " + t.getMessage(),
+          t);
       return;
     }
 
-    if (!verificationResult.isAccepted()) {
-      StatusCode statusCode =
-          verificationResult.getStatusCode() != null
-              ? verificationResult.getStatusCode()
-              : new StatusCode(StatusCodes.Bad_TcpEndpointUrlInvalid);
-      ReverseConnectRejectionReason reason =
-          verificationResult.getRejectionReason() != null
-              ? verificationResult.getRejectionReason()
-              : ReverseConnectRejectionReason.VERIFIER_REJECTED;
-      String diagnostic =
-          verificationResult.getDiagnostic() != null
-              ? verificationResult.getDiagnostic()
-              : "ReverseHello rejected";
-
-      rejectCandidate(candidateId, reason, statusCode, diagnostic);
+    if (!result.isAccepted()) {
+      rejectCandidate(
+          candidate,
+          Phase.VERIFYING,
+          Objects.requireNonNullElse(
+              result.getRejectionReason(), ReverseConnectRejectionReason.VERIFIER_REJECTED),
+          Objects.requireNonNullElse(
+              result.getStatusCode(), new StatusCode(StatusCodes.Bad_TcpEndpointUrlInvalid)),
+          Objects.requireNonNullElse(result.getDiagnostic(), "ReverseHello rejected"),
+          null);
       return;
     }
 
-    ReverseConnectCandidateSnapshot matchingSnapshot;
+    matchCandidate(candidate);
+  }
+
+  private void matchCandidate(Candidate candidate) {
+    ReverseConnectCandidateSnapshot snapshot;
+    List<SelectorRegistration> waiting;
+
     lock.lock();
     try {
-      Candidate candidate = candidates.get(candidateId);
-      if (candidate == null
-          || candidate.state != ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO) {
+      if (candidate.phase != Phase.VERIFYING) {
         return;
       }
 
-      candidate.state = ReverseConnectCandidateState.PENDING;
-      matchingSnapshot = candidate.snapshot();
+      candidate.phase = Phase.MATCHING;
+      snapshot = candidate.snapshot();
+      waiting = List.copyOf(selectorRegistrations.values());
     } finally {
       lock.unlock();
     }
 
-    if (tryClaimCandidate(candidateId, matchingSnapshot)) {
-      return;
+    // A registration made after this point sees this candidate as pending, and matches it itself.
+    for (SelectorRegistration registration : waiting) {
+      if (matches(registration, snapshot) == Match.YES && claimFor(registration, candidate)) {
+        return;
+      }
     }
 
-    ParkResult parkResult = parkCandidate(candidateId);
-    parkResult.closeRejectedCandidate(this);
-    parkResult.fireEvents(this);
-
-    if (parkResult.pendingSnapshot != null) {
-      tryClaimCandidate(candidateId, parkResult.pendingSnapshot);
-    }
+    holdCandidate(candidate);
   }
 
-  private void onFirstMessageTimeout(UUID candidateId) {
-    rejectCandidate(
-        candidateId,
-        ReverseConnectRejectionReason.FIRST_MESSAGE_TIMEOUT,
-        new StatusCode(StatusCodes.Bad_Timeout),
-        "timed out waiting for ReverseHello",
-        ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO,
-        true);
-  }
-
-  private void onFirstMessageException(UUID candidateId, Throwable cause) {
-    StatusCode statusCode = statusCode(cause);
-    String message = cause.getMessage() != null ? cause.getMessage() : cause.toString();
-
-    rejectCandidate(
-        candidateId, ReverseConnectRejectionReason.MALFORMED_REVERSE_HELLO, statusCode, message);
-  }
-
-  private void onCandidateChannelClosed(UUID candidateId) {
-    ReverseConnectCandidateSnapshot closedSnapshot = null;
+  private void matchPendingCandidates(SelectorRegistration registration) {
+    List<Candidate> pending = new ArrayList<>();
+    List<ReverseConnectCandidateSnapshot> snapshots = new ArrayList<>();
 
     lock.lock();
     try {
-      Candidate candidate = candidates.remove(candidateId);
-      if (candidate == null) {
-        return;
-      }
-
-      if (candidate.state == ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO
-          || candidate.state == ReverseConnectCandidateState.PENDING) {
-
-        cancelPendingExpiry(candidate);
-        pendingCandidates.remove(candidate.id);
-
-        candidate.state = ReverseConnectCandidateState.CLOSED;
-        candidate.completedAt = Instant.now();
-        candidate.rejectionReason = ReverseConnectRejectionReason.CHANNEL_CLOSED;
-        candidate.rejectionStatusCode = new StatusCode(StatusCodes.Bad_ConnectionClosed);
-        candidate.diagnostic = "reverse-connect channel closed before it was claimed";
-
-        rejectedCount++;
-        candidate.listenerState.rejectedCount++;
-
-        closedSnapshot = candidate.snapshot();
-        retainRejectedCandidateLocked(closedSnapshot);
-      }
-    } finally {
-      lock.unlock();
-    }
-
-    if (closedSnapshot != null) {
-      fireCandidateRejected(closedSnapshot);
-    }
-  }
-
-  private boolean tryClaimCandidate(
-      UUID candidateId, ReverseConnectCandidateSnapshot candidateSnapshot) {
-
-    List<SelectorRegistration> registrations = selectorRegistrationsSnapshot();
-
-    for (SelectorRegistration registration : registrations) {
-      boolean matches;
-
-      try {
-        matches = registration.selector.matches(candidateSnapshot);
-      } catch (Throwable t) {
-        failSelectorRegistration(registration, t);
-        continue;
-      }
-
-      if (matches) {
-        ClaimResult claimResult = claimCandidate(candidateId, registration.id);
-
-        if (claimResult.claimed()) {
-          claimResult.completeAndFire(this);
-          return true;
+      // Matching candidates as well as held ones: a candidate's own matching saw only the
+      // registrations made before it began.
+      for (Candidate candidate : candidates.values()) {
+        if (candidate.phase.isClaimable()) {
+          pending.add(candidate);
+          snapshots.add(candidate.snapshot());
         }
       }
+    } finally {
+      lock.unlock();
     }
 
-    return false;
-  }
+    for (int i = 0; i < pending.size(); i++) {
+      Match match = matches(registration, snapshots.get(i));
 
-  private void tryClaimPendingForRegistration(SelectorRegistration registration) {
-    List<ReverseConnectCandidateSnapshot> snapshots;
-
-    lock.lock();
-    try {
-      if (!selectorRegistrations.containsKey(registration.id)) {
+      if (match == Match.FAILED) {
+        return;
+      } else if (match == Match.YES && claimFor(registration, pending.get(i))) {
         return;
       }
-
-      snapshots = pendingCandidates.values().stream().map(Candidate::snapshot).toList();
-    } finally {
-      lock.unlock();
-    }
-
-    for (ReverseConnectCandidateSnapshot snapshot : snapshots) {
-      boolean matches;
-
-      try {
-        matches = registration.selector.matches(snapshot);
-      } catch (Throwable t) {
-        failSelectorRegistration(registration, t);
-        return;
-      }
-
-      if (matches) {
-        ClaimResult claimResult = claimCandidate(snapshot.id(), registration.id);
-
-        if (claimResult.claimed()) {
-          claimResult.completeAndFire(this);
-          return;
-        }
-      }
     }
   }
 
-  private ClaimResult claimCandidate(UUID candidateId, UUID registrationId) {
-    ClaimedCandidate claimedCandidate;
-    SelectorRegistration registration;
+  private Match matches(
+      SelectorRegistration registration, ReverseConnectCandidateSnapshot snapshot) {
+
+    try {
+      return registration.selector.matches(snapshot) ? Match.YES : Match.NO;
+    } catch (Throwable t) {
+      failRegistration(registration, t);
+      return Match.FAILED;
+    }
+  }
+
+  private boolean claimFor(SelectorRegistration registration, Candidate candidate) {
+    ReverseConnectConnection connection;
 
     lock.lock();
     try {
-      registration = selectorRegistrations.get(registrationId);
-      if (registration == null) {
-        return ClaimResult.notClaimed();
-      }
-
-      claimedCandidate = claimCandidateLocked(candidateId);
-      if (claimedCandidate == null) {
-        return ClaimResult.notClaimed();
-      }
-
-      selectorRegistrations.remove(registrationId);
-    } finally {
-      lock.unlock();
-    }
-
-    return new ClaimResult(
-        claimedCandidate.connection(), registration, claimedCandidate.snapshot());
-  }
-
-  private @Nullable ClaimedCandidate claimCandidateLocked(UUID candidateId) {
-    Candidate candidate = candidates.get(candidateId);
-    if (candidate == null || candidate.state != ReverseConnectCandidateState.PENDING) {
-      return null;
-    }
-
-    pendingCandidates.remove(candidateId);
-    candidates.remove(candidateId);
-    cancelPendingExpiry(candidate);
-
-    candidate.state = ReverseConnectCandidateState.CLAIMED;
-    candidate.completedAt = Instant.now();
-
-    claimedCount++;
-    candidate.listenerState.claimedCount++;
-
-    ReverseConnectCandidateSnapshot claimedSnapshot = candidate.snapshot();
-    retainAcceptedCandidateLocked(claimedSnapshot);
-
-    return new ClaimedCandidate(
-        new ReverseConnectConnection(candidate.channel, claimedSnapshot), claimedSnapshot);
-  }
-
-  private ParkResult parkCandidate(UUID candidateId) {
-    Channel channelToClose = null;
-    ReverseConnectCandidateSnapshot pendingSnapshot = null;
-    ReverseConnectCandidateSnapshot rejectedSnapshot = null;
-    StatusCode statusCode = null;
-    String diagnostic = null;
-
-    lock.lock();
-    try {
-      Candidate candidate = candidates.get(candidateId);
-
-      if (candidate == null || candidate.state != ReverseConnectCandidateState.PENDING) {
-        return ParkResult.none();
-      }
-
-      if (pendingCandidates.size() >= maxPendingCandidates) {
-        candidate.state = ReverseConnectCandidateState.REJECTED;
-        candidate.completedAt = Instant.now();
-        candidate.rejectionReason = ReverseConnectRejectionReason.PENDING_LIMIT_EXCEEDED;
-        candidate.rejectionStatusCode = new StatusCode(StatusCodes.Bad_TcpNotEnoughResources);
-        candidate.diagnostic = "maximum pending reverse-connect candidates exceeded";
-
-        rejectedCount++;
-        candidate.listenerState.rejectedCount++;
-
-        channelToClose = candidate.channel;
-        statusCode = candidate.rejectionStatusCode;
-        diagnostic = candidate.diagnostic;
-        rejectedSnapshot = candidate.snapshot();
-        candidates.remove(candidate.id);
-        retainRejectedCandidateLocked(rejectedSnapshot);
-      } else {
-        pendingCandidates.put(candidate.id, candidate);
-        candidate.pendingExpiry =
-            scheduler.schedule(
-                () -> expirePendingCandidate(candidate.id),
-                pendingConnectionHoldTime.toMillis(),
-                TimeUnit.MILLISECONDS);
-
-        pendingSnapshot = candidate.snapshot();
-      }
-    } finally {
-      lock.unlock();
-    }
-
-    return new ParkResult(
-        channelToClose, statusCode, diagnostic, pendingSnapshot, rejectedSnapshot);
-  }
-
-  private void expirePendingCandidate(UUID candidateId) {
-    Channel channelToClose;
-    ReverseConnectCandidateSnapshot expiredSnapshot;
-
-    lock.lock();
-    try {
-      Candidate candidate = pendingCandidates.remove(candidateId);
-
-      if (candidate == null || candidate.state != ReverseConnectCandidateState.PENDING) {
-        return;
-      }
-
-      cancelPendingExpiry(candidate);
-
-      candidate.state = ReverseConnectCandidateState.EXPIRED;
-      candidate.completedAt = Instant.now();
-      candidate.rejectionReason = ReverseConnectRejectionReason.PENDING_EXPIRED;
-      candidate.rejectionStatusCode = new StatusCode(StatusCodes.Bad_Timeout);
-      candidate.diagnostic = "reverse-connect candidate was not claimed before hold time elapsed";
-
-      expiredCount++;
-      candidate.listenerState.expiredCount++;
-
-      channelToClose = candidate.channel;
-      expiredSnapshot = candidate.snapshot();
-      candidates.remove(candidateId);
-      retainRejectedCandidateLocked(expiredSnapshot);
-    } finally {
-      lock.unlock();
-    }
-
-    closeWithError(
-        channelToClose, expiredSnapshot.rejectionStatusCode(), expiredSnapshot.diagnostic());
-
-    fireCandidateExpired(expiredSnapshot);
-  }
-
-  private boolean rejectCandidate(
-      UUID candidateId,
-      ReverseConnectRejectionReason reason,
-      StatusCode statusCode,
-      String diagnostic) {
-    return rejectCandidate(candidateId, reason, statusCode, diagnostic, null, false);
-  }
-
-  private boolean rejectCandidate(
-      UUID candidateId,
-      ReverseConnectRejectionReason reason,
-      StatusCode statusCode,
-      String diagnostic,
-      @Nullable ReverseConnectCandidateState requiredState,
-      boolean requireReverseHelloNotReceived) {
-
-    Channel channelToClose;
-    ReverseConnectCandidateSnapshot rejectedSnapshot;
-
-    lock.lock();
-    try {
-      Candidate candidate = candidates.get(candidateId);
-      if (candidate == null
-          || candidate.state == ReverseConnectCandidateState.CLAIMED
-          || candidate.state == ReverseConnectCandidateState.REJECTED
-          || candidate.state == ReverseConnectCandidateState.EXPIRED
-          || candidate.state == ReverseConnectCandidateState.CLOSED
-          || (requiredState != null && candidate.state != requiredState)
-          || (requireReverseHelloNotReceived && candidate.reverseHelloReceivedAt != null)) {
+      if (!candidate.phase.isClaimable()
+          || selectorRegistrations.get(registration.id) != registration) {
         return false;
       }
 
-      pendingCandidates.remove(candidateId);
-      candidates.remove(candidateId);
-      cancelPendingExpiry(candidate);
-
-      candidate.state = ReverseConnectCandidateState.REJECTED;
-      candidate.completedAt = Instant.now();
-      candidate.rejectionReason = reason;
-      candidate.rejectionStatusCode = statusCode;
-      candidate.diagnostic = diagnostic;
-
-      rejectedCount++;
-      candidate.listenerState.rejectedCount++;
-
-      channelToClose = candidate.channel;
-      rejectedSnapshot = candidate.snapshot();
-      retainRejectedCandidateLocked(rejectedSnapshot);
+      selectorRegistrations.remove(registration.id);
+      connection = claimLocked(candidate);
     } finally {
       lock.unlock();
     }
 
-    closeWithError(channelToClose, statusCode, diagnostic);
+    dispatch(
+        () -> {
+          if (!registration.connectionFuture.complete(connection)) {
+            logger.debug(
+                "Closing claimed reverse-connect candidate {} because its registration future no"
+                    + " longer accepts delivery.",
+                connection.candidateId());
+            connection.close();
+          }
+        });
 
-    fireCandidateRejected(rejectedSnapshot);
+    drainEvents();
 
     return true;
   }
 
-  private List<SelectorRegistration> selectorRegistrationsSnapshot() {
+  private void holdCandidate(Candidate candidate) {
+    Candidate replaced = null;
+    ReverseConnectCandidateSnapshot rejected = null;
+    boolean expireNow = false;
+
     lock.lock();
     try {
-      return List.copyOf(selectorRegistrations.values());
+      if (candidate.phase != Phase.MATCHING) {
+        return;
+      }
+
+      if (holdPolicy == ReverseConnectHoldPolicy.KEEP_NEWEST_PER_SERVER) {
+        replaced = heldFromSameServerLocked(candidate);
+
+        if (replaced != null) {
+          terminateLocked(
+              replaced,
+              Phase.REJECTED,
+              ReverseConnectRejectionReason.PENDING_REPLACED,
+              new StatusCode(StatusCodes.Bad_ServerTooBusy),
+              "replaced by a newer reverse connection from the same server");
+        }
+      }
+
+      if (pendingCandidates.size() >= maxPendingCandidates) {
+        // OPC 10000-6 Table 78: a Client without the resources to keep a socket sends
+        // Bad_ServerTooBusy.
+        rejected =
+            terminateLocked(
+                candidate,
+                Phase.REJECTED,
+                ReverseConnectRejectionReason.PENDING_LIMIT_EXCEEDED,
+                new StatusCode(StatusCodes.Bad_ServerTooBusy),
+                "maximum pending reverse-connect candidates exceeded");
+      } else {
+        candidate.phase = Phase.HELD;
+        pendingCandidates.put(candidate.id, candidate);
+
+        ReverseConnectCandidateSnapshot snapshot = candidate.snapshot();
+        commitEventLocked(l -> l.onCandidatePending(snapshot));
+
+        if (holdPolicy == ReverseConnectHoldPolicy.EXPIRE) {
+          expireNow = !scheduleExpiryLocked(candidate);
+        }
+      }
     } finally {
       lock.unlock();
     }
+
+    if (replaced != null) {
+      closeWithError(
+          replaced.channel,
+          new StatusCode(StatusCodes.Bad_ServerTooBusy),
+          "replaced by a newer reverse connection from the same server");
+    }
+    if (rejected != null) {
+      closeWithError(candidate.channel, rejected.rejectionStatusCode(), rejected.diagnostic());
+    }
+    if (expireNow) {
+      expireCandidate(candidate);
+    }
+
+    drainEvents();
   }
 
-  private void failSelectorRegistration(SelectorRegistration registration, Throwable t) {
+  private @Nullable Candidate heldFromSameServerLocked(Candidate candidate) {
+    for (Candidate held : pendingCandidates.values()) {
+      if (Objects.equals(held.serverUri, candidate.serverUri)
+          && Objects.equals(held.endpointUrl, candidate.endpointUrl)) {
+        return held;
+      }
+    }
+
+    return null;
+  }
+
+  /** Returns false if the scheduler refused the expiry. */
+  private boolean scheduleExpiryLocked(Candidate candidate) {
+    ScheduledFuture<?> expiry;
+    try {
+      expiry =
+          scheduler.schedule(
+              () -> expireCandidate(candidate),
+              pendingConnectionHoldTime.toMillis(),
+              TimeUnit.MILLISECONDS);
+    } catch (RejectedExecutionException e) {
+      return false;
+    }
+
+    // A scheduler that runs code of its own may already have ended the hold.
+    if (candidate.phase == Phase.HELD) {
+      candidate.expiry = expiry;
+    } else {
+      expiry.cancel(false);
+    }
+
+    return true;
+  }
+
+  private void expireCandidate(Candidate candidate) {
+    ReverseConnectCandidateSnapshot expired = null;
+
+    lock.lock();
+    try {
+      if (candidate.phase == Phase.HELD) {
+        expired =
+            terminateLocked(
+                candidate,
+                Phase.EXPIRED,
+                ReverseConnectRejectionReason.PENDING_EXPIRED,
+                new StatusCode(StatusCodes.Bad_Timeout),
+                "reverse-connect candidate was not claimed before hold time elapsed");
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (expired != null) {
+      closeWithError(candidate.channel, expired.rejectionStatusCode(), expired.diagnostic());
+    }
+
+    drainEvents();
+  }
+
+  private void onFirstMessageTimeout(UUID candidateId) {
+    Candidate candidate;
+
+    lock.lock();
+    try {
+      candidate = candidates.get(candidateId);
+    } finally {
+      lock.unlock();
+    }
+
+    if (candidate != null) {
+      rejectCandidate(
+          candidate,
+          Phase.AWAITING_HELLO,
+          ReverseConnectRejectionReason.FIRST_MESSAGE_TIMEOUT,
+          new StatusCode(StatusCodes.Bad_Timeout),
+          "timed out waiting for ReverseHello",
+          null);
+    }
+  }
+
+  private void onFirstMessageException(Candidate candidate, Throwable cause) {
+    String message = cause.getMessage() != null ? cause.getMessage() : cause.toString();
+
+    rejectCandidate(
+        candidate,
+        null,
+        ReverseConnectRejectionReason.MALFORMED_REVERSE_HELLO,
+        statusCode(cause),
+        message,
+        null);
+  }
+
+  private void onCandidateChannelClosed(Candidate candidate) {
+    lock.lock();
+    try {
+      ownedChannels.remove(candidate.channel);
+
+      if (!candidate.phase.isTerminal()) {
+        terminateLocked(
+            candidate,
+            Phase.CLOSED,
+            ReverseConnectRejectionReason.CHANNEL_CLOSED,
+            new StatusCode(StatusCodes.Bad_ConnectionClosed),
+            "reverse-connect channel closed before it was claimed");
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    drainEvents();
+  }
+
+  /**
+   * Reject {@code candidate} if it has not ended, and is in {@code requiredPhase} when one is
+   * given.
+   *
+   * @return true if the candidate was rejected.
+   */
+  private boolean rejectCandidate(
+      Candidate candidate,
+      @Nullable Phase requiredPhase,
+      ReverseConnectRejectionReason reason,
+      StatusCode statusCode,
+      String diagnostic,
+      @Nullable Throwable error) {
+
+    boolean rejected = false;
+
+    lock.lock();
+    try {
+      if (error != null) {
+        recordErrorLocked(error);
+      }
+
+      if (!candidate.phase.isTerminal()
+          && (requiredPhase == null || candidate.phase == requiredPhase)) {
+
+        terminateLocked(candidate, Phase.REJECTED, reason, statusCode, diagnostic);
+        rejected = true;
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (rejected) {
+      closeWithError(candidate.channel, statusCode, diagnostic);
+    }
+
+    drainEvents();
+
+    return rejected;
+  }
+
+  private ReverseConnectConnection claimLocked(Candidate candidate) {
+    candidates.remove(candidate.id);
+    pendingCandidates.remove(candidate.id);
+    ownedChannels.remove(candidate.channel);
+    cancelExpiryLocked(candidate);
+
+    candidate.phase = Phase.CLAIMED;
+    candidate.completedAt = Instant.now();
+
+    claimedCount++;
+    candidate.listener.claimedCount++;
+
+    ReverseConnectCandidateSnapshot snapshot = candidate.snapshot();
+    retainSnapshotLocked(acceptedCandidates, snapshot);
+    commitEventLocked(l -> l.onCandidateClaimed(snapshot));
+
+    return new ReverseConnectConnection(candidate.channel, snapshot);
+  }
+
+  private ReverseConnectCandidateSnapshot terminateLocked(
+      Candidate candidate,
+      Phase terminal,
+      ReverseConnectRejectionReason reason,
+      StatusCode statusCode,
+      String diagnostic) {
+
+    candidates.remove(candidate.id);
+    pendingCandidates.remove(candidate.id);
+    cancelExpiryLocked(candidate);
+
+    candidate.phase = terminal;
+    candidate.completedAt = Instant.now();
+    candidate.rejectionReason = reason;
+    candidate.rejectionStatusCode = statusCode;
+    candidate.diagnostic = diagnostic;
+
+    ReverseConnectCandidateSnapshot snapshot = candidate.snapshot();
+    retainSnapshotLocked(rejectedCandidates, snapshot);
+
+    if (terminal == Phase.EXPIRED) {
+      expiredCount++;
+      candidate.listener.expiredCount++;
+      commitEventLocked(l -> l.onCandidateExpired(snapshot));
+    } else {
+      rejectedCount++;
+      candidate.listener.rejectedCount++;
+      commitEventLocked(l -> l.onCandidateRejected(snapshot));
+    }
+
+    return snapshot;
+  }
+
+  private static void cancelExpiryLocked(Candidate candidate) {
+    ScheduledFuture<?> expiry = candidate.expiry;
+    if (expiry != null) {
+      expiry.cancel(false);
+      candidate.expiry = null;
+    }
+  }
+
+  private void failRegistration(SelectorRegistration registration, Throwable t) {
     boolean removed;
 
     lock.lock();
@@ -950,10 +1427,87 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
 
     if (removed) {
-      registration.connectionFuture.completeExceptionally(t);
+      dispatch(() -> registration.connectionFuture.completeExceptionally(t));
     }
 
-    fireError(t);
+    drainEvents();
+  }
+
+  // endregion
+
+  // region Events
+
+  private void commitEventLocked(Consumer<ReverseConnectListener> event) {
+    List<ReverseConnectListener> targets = listeners;
+
+    if (!targets.isEmpty()) {
+      commitLocked(
+          () -> {
+            for (ReverseConnectListener listener : targets) {
+              try {
+                event.accept(listener);
+              } catch (Throwable t) {
+                logger.warn("ReverseConnectListener callback failed.", t);
+              }
+            }
+          });
+    }
+  }
+
+  private void commitLocked(Runnable task) {
+    outbox.add(asManagerCode(task));
+  }
+
+  /**
+   * Move committed events, in commit order, to {@link #listenerQueue}. Call after unlocking.
+   *
+   * <p>One thread drains at a time. Events committed while it drains, including by the callbacks it
+   * runs inline on a direct executor, are taken by that same thread.
+   */
+  private void drainEvents() {
+    // A reentrant call, from code run while the lock is held, leaves the drain to its outer caller.
+    if (lock.isHeldByCurrentThread()) {
+      return;
+    }
+
+    lock.lock();
+    try {
+      if (draining) {
+        return;
+      }
+      draining = true;
+    } finally {
+      lock.unlock();
+    }
+
+    try {
+      while (true) {
+        List<Runnable> batch;
+
+        lock.lock();
+        try {
+          if (outbox.isEmpty()) {
+            draining = false;
+            return;
+          }
+
+          batch = new ArrayList<>(outbox);
+          outbox.clear();
+        } finally {
+          lock.unlock();
+        }
+
+        batch.forEach(listenerQueue::submit);
+      }
+    } catch (Throwable t) {
+      lock.lock();
+      try {
+        draining = false;
+      } finally {
+        lock.unlock();
+      }
+      throw t;
+    }
   }
 
   private void recordError(Throwable t) {
@@ -964,33 +1518,151 @@ public final class ReverseConnectManager implements AutoCloseable {
       lock.unlock();
     }
 
-    fireError(t);
-  }
-
-  private void recordListenerError(ListenerState listenerState, Throwable t) {
-    lock.lock();
-    try {
-      recordListenerErrorLocked(listenerState, t);
-    } finally {
-      lock.unlock();
-    }
+    drainEvents();
   }
 
   private void recordErrorLocked(Throwable t) {
     lastError = errorDiagnostic(t);
-  }
-
-  private void recordListenerErrorLocked(ListenerState listenerState, Throwable t) {
-    listenerState.lastError = errorDiagnostic(t);
+    commitEventLocked(l -> l.onError(t));
   }
 
   private static String errorDiagnostic(Throwable t) {
     return t.getMessage() != null ? t.getMessage() : t.toString();
   }
 
+  // endregion
+
+  // region Threads
+
+  /** Run {@code task} on the callback executor, or on this thread if the executor refuses it. */
+  private void dispatch(Runnable task) {
+    Runnable managed = asManagerCode(task);
+
+    try {
+      executor.execute(managed);
+    } catch (RuntimeException e) {
+      managed.run();
+    }
+  }
+
+  /** Mark {@code task} as the manager's own code while it runs, for {@link #shutdown()}. */
+  private Runnable asManagerCode(Runnable task) {
+    return () -> {
+      if (runningManagerCode.get() != null) {
+        task.run();
+        return;
+      }
+
+      runningManagerCode.set(Boolean.TRUE);
+      try {
+        task.run();
+      } finally {
+        runningManagerCode.remove();
+      }
+    };
+  }
+
+  private boolean isRunningManagerCode() {
+    return runningManagerCode.get() != null;
+  }
+
+  private boolean inEventLoop() {
+    for (EventExecutor loop : eventLoop) {
+      if (loop.inEventLoop()) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static @Nullable Throwable awaitQuietly(CompletableFuture<?> future) {
+    try {
+      future.join();
+      return null;
+    } catch (CompletionException e) {
+      return e.getCause() != null ? e.getCause() : e;
+    } catch (CancellationException e) {
+      return e;
+    }
+  }
+
+  private static Exception asException(@Nullable Throwable t) {
+    if (t instanceof Exception e) {
+      return e;
+    } else if (t instanceof Error e) {
+      throw e;
+    } else {
+      return new IllegalStateException("ReverseConnectManager startup failed", t);
+    }
+  }
+
+  /**
+   * Complete once the operating system has released a closed listener's socket.
+   *
+   * <p>A closed {@link NioServerSocketChannel} keeps its port until the event loop's next selector
+   * pass: the JDK's selector deregisters the channel's key, then closes its descriptor, in one call
+   * on the event-loop thread. Checking on that same thread therefore cannot land between the two.
+   * The check repeats each millisecond until it succeeds; the stop's deadline bounds the wait.
+   */
+  private static CompletableFuture<Void> awaitSocketReleased(Channel channel) {
+    CompletableFuture<Void> released = new CompletableFuture<>();
+
+    if (!(channel instanceof ListenerChannel listenerChannel)) {
+      released.complete(null);
+      return released;
+    }
+
+    EventLoop loop;
+    try {
+      loop = channel.eventLoop();
+    } catch (IllegalStateException neverRegistered) {
+      // A socket never registered with a selector is closed outright.
+      released.complete(null);
+      return released;
+    }
+
+    // A loop that terminates closes its selector, which releases every socket registered with it.
+    io.netty.util.concurrent.Future<?> termination = loop.terminationFuture();
+    FutureListener<Object> onTermination = f -> released.complete(null);
+    termination.addListener(onTermination);
+    released.whenComplete((v, ex) -> termination.removeListener(onTermination));
+
+    if (loop.inEventLoop()) {
+      checkSocketReleased(listenerChannel, loop, released);
+    } else {
+      try {
+        loop.execute(() -> checkSocketReleased(listenerChannel, loop, released));
+      } catch (RejectedExecutionException e) {
+        // The loop is shutting down; its termination completes the future.
+      }
+    }
+
+    return released;
+  }
+
+  private static void checkSocketReleased(
+      ListenerChannel channel, EventLoop loop, CompletableFuture<Void> released) {
+
+    if (channel.isSocketReleased()) {
+      released.complete(null);
+      return;
+    }
+
+    try {
+      loop.schedule(() -> checkSocketReleased(channel, loop, released), 1, TimeUnit.MILLISECONDS);
+    } catch (RejectedExecutionException e) {
+      // The loop is shutting down; its termination completes the future.
+    }
+  }
+
+  // endregion
+
+  // region Snapshots
+
   private ReverseConnectManagerSnapshot managerSnapshotLocked() {
     return new ReverseConnectManagerSnapshot(
-        running,
+        state == State.STARTING || state == State.RUNNING,
         listenerStates.stream().map(this::listenerSnapshotLocked).toList(),
         pendingCandidates.values().stream().map(Candidate::snapshot).toList(),
         new ArrayList<>(acceptedCandidates),
@@ -1002,15 +1674,30 @@ public final class ReverseConnectManager implements AutoCloseable {
         lastError);
   }
 
-  private void retainAcceptedCandidateLocked(ReverseConnectCandidateSnapshot snapshot) {
-    retainCandidateSnapshotLocked(acceptedCandidates, snapshot);
+  private ReverseConnectListenerSnapshot listenerSnapshotLocked(ListenerState listener) {
+    int pendingCount = 0;
+    for (Candidate candidate : pendingCandidates.values()) {
+      if (candidate.listener == listener) {
+        pendingCount++;
+      }
+    }
+
+    Channel channel = listener.channel;
+    boolean bound = listener.announced && channel != null && channel.isOpen();
+
+    return new ReverseConnectListenerSnapshot(
+        listener.bindAddress,
+        listener.boundAddress,
+        bound,
+        listener.acceptedCount,
+        listener.claimedCount,
+        listener.rejectedCount,
+        listener.expiredCount,
+        pendingCount,
+        listener.lastError);
   }
 
-  private void retainRejectedCandidateLocked(ReverseConnectCandidateSnapshot snapshot) {
-    retainCandidateSnapshotLocked(rejectedCandidates, snapshot);
-  }
-
-  private void retainCandidateSnapshotLocked(
+  private void retainSnapshotLocked(
       Deque<ReverseConnectCandidateSnapshot> snapshots, ReverseConnectCandidateSnapshot snapshot) {
 
     if (maxRetainedCandidateSnapshots == 0) {
@@ -1024,88 +1711,7 @@ public final class ReverseConnectManager implements AutoCloseable {
     snapshots.addLast(snapshot);
   }
 
-  private ReverseConnectListenerSnapshot listenerSnapshotLocked(ListenerState listenerState) {
-    int listenerPendingCount = 0;
-    for (Candidate candidate : pendingCandidates.values()) {
-      if (candidate.listenerState == listenerState) {
-        listenerPendingCount++;
-      }
-    }
-
-    Channel bindChannel = listenerState.bindChannel;
-    boolean bound = bindChannel != null && bindChannel.isOpen();
-
-    return new ReverseConnectListenerSnapshot(
-        listenerState.bindAddress,
-        listenerState.boundAddress,
-        bound,
-        listenerState.acceptedCount,
-        listenerState.claimedCount,
-        listenerState.rejectedCount,
-        listenerState.expiredCount,
-        listenerPendingCount,
-        listenerState.lastError);
-  }
-
-  private List<ReverseConnectListener> listenersSnapshot() {
-    lock.lock();
-    try {
-      return List.copyOf(listeners);
-    } finally {
-      lock.unlock();
-    }
-  }
-
-  private void fireListenerBound(ReverseConnectListenerSnapshot snapshot) {
-    fireEvent(listener -> listener.onListenerBound(snapshot));
-  }
-
-  private void fireListenerUnbound(ReverseConnectListenerSnapshot snapshot) {
-    fireEvent(listener -> listener.onListenerUnbound(snapshot));
-  }
-
-  private void fireCandidateAccepted(ReverseConnectCandidateSnapshot snapshot) {
-    fireEvent(listener -> listener.onCandidateAccepted(snapshot));
-  }
-
-  private void fireCandidatePending(ReverseConnectCandidateSnapshot snapshot) {
-    fireEvent(listener -> listener.onCandidatePending(snapshot));
-  }
-
-  private void fireCandidateClaimed(ReverseConnectCandidateSnapshot snapshot) {
-    fireEvent(listener -> listener.onCandidateClaimed(snapshot));
-  }
-
-  private void fireCandidateRejected(ReverseConnectCandidateSnapshot snapshot) {
-    fireEvent(listener -> listener.onCandidateRejected(snapshot));
-  }
-
-  private void fireCandidateExpired(ReverseConnectCandidateSnapshot snapshot) {
-    fireEvent(listener -> listener.onCandidateExpired(snapshot));
-  }
-
-  private void fireError(Throwable t) {
-    fireEvent(listener -> listener.onError(t));
-  }
-
-  private void fireEvent(Consumer<ReverseConnectListener> consumer) {
-    List<ReverseConnectListener> listenersSnapshot = listenersSnapshot();
-
-    if (listenersSnapshot.isEmpty()) {
-      return;
-    }
-
-    listenerQueue.submit(
-        () -> {
-          for (ReverseConnectListener listener : listenersSnapshot) {
-            try {
-              consumer.accept(listener);
-            } catch (Throwable t) {
-              logger.warn("ReverseConnectListener callback failed.", t);
-            }
-          }
-        });
-  }
+  // endregion
 
   private void closeWithError(
       Channel channel, @Nullable StatusCode statusCode, @Nullable String diagnostic) {
@@ -1141,10 +1747,6 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
   }
 
-  private static void closeSynchronously(Channel channel) {
-    channel.close().syncUninterruptibly();
-  }
-
   private static StatusCode statusCode(Throwable t) {
     if (t instanceof UaException ex) {
       return ex.getStatusCode();
@@ -1155,18 +1757,58 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
   }
 
-  private static void cancelPendingExpiry(Candidate candidate) {
-    ScheduledFuture<?> pendingExpiry = candidate.pendingExpiry;
-    if (pendingExpiry != null) {
-      pendingExpiry.cancel(false);
-      candidate.pendingExpiry = null;
+  private enum State {
+    NEW,
+    STARTING,
+    RUNNING,
+    STOPPING,
+    STOPPED
+  }
+
+  private enum ListenerPhase {
+    UNBOUND,
+    BINDING,
+    BOUND,
+    CLOSING,
+    CLOSED
+  }
+
+  /** A candidate's phase, finer than the public state it reports. */
+  private enum Phase {
+    AWAITING_HELLO(ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO),
+    VERIFYING(ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO),
+    MATCHING(ReverseConnectCandidateState.PENDING),
+    HELD(ReverseConnectCandidateState.PENDING),
+    CLAIMED(ReverseConnectCandidateState.CLAIMED),
+    REJECTED(ReverseConnectCandidateState.REJECTED),
+    EXPIRED(ReverseConnectCandidateState.EXPIRED),
+    CLOSED(ReverseConnectCandidateState.CLOSED);
+
+    final ReverseConnectCandidateState state;
+
+    Phase(ReverseConnectCandidateState state) {
+      this.state = state;
+    }
+
+    boolean isClaimable() {
+      return state == ReverseConnectCandidateState.PENDING;
+    }
+
+    boolean isTerminal() {
+      return state != ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO
+          && state != ReverseConnectCandidateState.PENDING;
     }
   }
 
-  private record AcceptedCandidate(UUID candidateId, ReverseConnectCandidateSnapshot snapshot) {}
+  private enum Match {
+    YES,
+    NO,
+    FAILED
+  }
 
-  private record ClaimedCandidate(
-      ReverseConnectConnection connection, ReverseConnectCandidateSnapshot snapshot) {}
+  private record RetiringListener(ListenerState listener, @Nullable Channel channel) {}
+
+  private record StopWork(List<RetiringListener> listeners, List<Channel> channels) {}
 
   static final class SelectorRegistration {
 
@@ -1183,8 +1825,13 @@ public final class ReverseConnectManager implements AutoCloseable {
 
     final InetSocketAddress bindAddress;
 
-    @Nullable Channel bindChannel;
+    // Completes once the channel has closed and its socket is released, or with the close failure.
+    final CompletableFuture<Void> closed = new CompletableFuture<>();
+
+    ListenerPhase phase = ListenerPhase.UNBOUND;
+    @Nullable Channel channel;
     @Nullable SocketAddress boundAddress;
+    boolean announced;
     long acceptedCount;
     long claimedCount;
     long rejectedCount;
@@ -1199,13 +1846,13 @@ public final class ReverseConnectManager implements AutoCloseable {
   private static final class Candidate {
 
     final UUID id = UUID.randomUUID();
-    final ListenerState listenerState;
+    final ListenerState listener;
     final Channel channel;
-    final SocketAddress remoteAddress;
-    final SocketAddress localAddress;
+    final @Nullable SocketAddress remoteAddress;
+    final @Nullable SocketAddress localAddress;
     final Instant acceptedAt = Instant.now();
 
-    ReverseConnectCandidateState state = ReverseConnectCandidateState.WAITING_FOR_REVERSE_HELLO;
+    Phase phase = Phase.AWAITING_HELLO;
     @Nullable String serverUri;
     @Nullable String endpointUrl;
     @Nullable Instant reverseHelloReceivedAt;
@@ -1213,10 +1860,10 @@ public final class ReverseConnectManager implements AutoCloseable {
     @Nullable ReverseConnectRejectionReason rejectionReason;
     @Nullable StatusCode rejectionStatusCode;
     @Nullable String diagnostic;
-    @Nullable ScheduledFuture<?> pendingExpiry;
+    @Nullable ScheduledFuture<?> expiry;
 
-    Candidate(ListenerState listenerState, Channel channel) {
-      this.listenerState = listenerState;
+    Candidate(ListenerState listener, Channel channel) {
+      this.listener = listener;
       this.channel = channel;
       this.remoteAddress = channel.remoteAddress();
       this.localAddress = channel.localAddress();
@@ -1225,7 +1872,7 @@ public final class ReverseConnectManager implements AutoCloseable {
     ReverseConnectCandidateSnapshot snapshot() {
       return new ReverseConnectCandidateSnapshot(
           id,
-          state,
+          phase.state,
           serverUri,
           endpointUrl,
           remoteAddress,
@@ -1239,72 +1886,25 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
   }
 
-  private record ClaimResult(
-      @Nullable ReverseConnectConnection connection,
-      @Nullable SelectorRegistration registration,
-      @Nullable ReverseConnectCandidateSnapshot snapshot) {
+  /** A listener channel that can tell when the operating system has released its socket. */
+  private static final class ListenerChannel extends NioServerSocketChannel {
 
-    private static final ClaimResult NOT_CLAIMED = new ClaimResult(null, null, null);
+    /** Call on the channel's event loop. */
+    boolean isSocketReleased() {
+      ServerSocketChannel socket = javaChannel();
 
-    static ClaimResult notClaimed() {
-      return NOT_CLAIMED;
-    }
-
-    boolean claimed() {
-      return connection != null && registration != null && snapshot != null;
-    }
-
-    void completeAndFire(ReverseConnectManager manager) {
-      if (connection != null && registration != null && snapshot != null) {
-        if (!registration.connectionFuture.complete(connection)) {
-          manager.logger.debug(
-              "Closing claimed reverse-connect candidate {} because its registration future no"
-                  + " longer accepts delivery.",
-              snapshot.id());
-          connection.close();
-        }
-        manager.fireCandidateClaimed(snapshot);
-      }
-    }
-  }
-
-  private record ParkResult(
-      @Nullable Channel rejectedChannel,
-      @Nullable StatusCode rejectedStatusCode,
-      @Nullable String rejectedDiagnostic,
-      @Nullable ReverseConnectCandidateSnapshot pendingSnapshot,
-      @Nullable ReverseConnectCandidateSnapshot rejectedSnapshot) {
-
-    private static final ParkResult NONE = new ParkResult(null, null, null, null, null);
-
-    static ParkResult none() {
-      return NONE;
-    }
-
-    void closeRejectedCandidate(ReverseConnectManager manager) {
-      if (rejectedChannel != null) {
-        manager.closeWithError(rejectedChannel, rejectedStatusCode, rejectedDiagnostic);
-      }
-    }
-
-    void fireEvents(ReverseConnectManager manager) {
-      if (pendingSnapshot() != null) {
-        manager.fireCandidatePending(pendingSnapshot());
-      }
-      if (rejectedSnapshot() != null) {
-        manager.fireCandidateRejected(rejectedSnapshot());
-      }
+      return !socket.isOpen() && !socket.isRegistered();
     }
   }
 
   private final class ReverseHelloHandler extends ByteToMessageDecoder {
 
-    private final UUID candidateId;
-    private @Nullable ScheduledFuture<?> firstMessageTimeoutFuture;
+    private final Candidate candidate;
     private final AtomicBoolean firstMessageReceived = new AtomicBoolean(false);
+    private @Nullable ScheduledFuture<?> firstMessageTimeoutFuture;
 
-    ReverseHelloHandler(UUID candidateId) {
-      this.candidateId = candidateId;
+    ReverseHelloHandler(Candidate candidate) {
+      this.candidate = candidate;
     }
 
     @Override
@@ -1313,7 +1913,7 @@ public final class ReverseConnectManager implements AutoCloseable {
           scheduler.schedule(
               () -> {
                 if (!firstMessageReceived.get()) {
-                  onFirstMessageTimeout(candidateId);
+                  onFirstMessageTimeout(candidate.id);
                 }
               },
               firstMessageTimeout.toMillis(),
@@ -1369,7 +1969,7 @@ public final class ReverseConnectManager implements AutoCloseable {
 
       ctx.pipeline().remove(this);
 
-      onReverseHello(candidateId, reverseHello);
+      onReverseHello(candidate, reverseHello);
     }
 
     @Override
@@ -1377,7 +1977,7 @@ public final class ReverseConnectManager implements AutoCloseable {
       firstMessageReceived.set(true);
       cancelFirstMessageTimeout();
 
-      onFirstMessageException(candidateId, cause);
+      onFirstMessageException(candidate, cause);
     }
 
     private void cancelFirstMessageTimeout() {

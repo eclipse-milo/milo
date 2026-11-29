@@ -30,6 +30,12 @@ public enum ReverseConnectRejectionReason {
   /** The pending hold time elapsed before any selector claimed the candidate. */
   PENDING_EXPIRED,
 
+  /**
+   * A newer pending candidate from the same server replaced this one, under {@link
+   * ReverseConnectHoldPolicy#KEEP_NEWEST_PER_SERVER}.
+   */
+  PENDING_REPLACED,
+
   /** The manager shut down before the candidate was claimed. */
   MANAGER_STOPPED,
 
