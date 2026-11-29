@@ -844,13 +844,15 @@ public class AddressSpace {
 
       return local
           .map(CompletableFuture::completedFuture)
-          .orElse(
-              client
-                  .readNamespaceTableAsync()
-                  .thenCompose(
-                      namespaceTable ->
-                          completedFuture(xni.toNodeId(namespaceTable).orElse(NodeId.NULL_VALUE)))
-                  .exceptionally(e -> NodeId.NULL_VALUE));
+          .orElseGet(
+              () ->
+                  client
+                      .readNamespaceTableAsync()
+                      .thenCompose(
+                          namespaceTable ->
+                              completedFuture(
+                                  xni.toNodeId(namespaceTable).orElse(NodeId.NULL_VALUE)))
+                      .exceptionally(e -> NodeId.NULL_VALUE));
     } else {
       return completedFuture(NodeId.NULL_VALUE);
     }
