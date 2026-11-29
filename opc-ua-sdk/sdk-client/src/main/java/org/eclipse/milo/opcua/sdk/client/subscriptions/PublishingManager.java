@@ -1835,6 +1835,9 @@ public class PublishingManager {
    * out. The entry's registration is what distinguishes the two: it is dropped the moment its
    * Subscription is.
    *
+   * <p>A NotificationData element that can't be decoded is skipped and reported as lost data in its
+   * place; the elements after it are delivered as usual.
+   *
    * @param details the entry for the Subscription the message was received on.
    * @param notificationMessage the {@link NotificationMessage} to deliver.
    */
@@ -1866,7 +1869,32 @@ public class PublishingManager {
       details.subscription.notifyKeepAliveReceived();
     } else {
       for (ExtensionObject xo : notificationData) {
-        Object notification = xo.decode(client.getStaticEncodingContext());
+        Object notification;
+
+        try {
+          notification = xo.decode(client.getStaticEncodingContext());
+        } catch (RuntimeException e) {
+          // Each element's body was split from the others when the response was decoded, so one
+          // that can't be decoded is skipped without costing the elements after it. Its
+          // notifications are lost all the same: the message was acknowledged on receipt, and a
+          // Republish would return the same bytes.
+          StatusCode status =
+              UaException.extractStatusCode(e)
+                  .orElse(new StatusCode(StatusCodes.Bad_DecodingError));
+
+          logger.warn(
+              "Discarding NotificationData that could not be decoded, subscriptionId={}, "
+                  + "sequenceNumber={}, encodingId={}, status={}: {}",
+              details.subscriptionId,
+              notificationMessage.getSequenceNumber(),
+              xo.getEncodingOrTypeId(),
+              status,
+              e.getMessage());
+
+          details.subscription.notifyNotificationDataLostDuringDelivery();
+
+          continue;
+        }
 
         if (notification instanceof DataChangeNotification dataChange) {
           MonitoredItemNotification[] monitoredItems = dataChange.getMonitoredItems();
