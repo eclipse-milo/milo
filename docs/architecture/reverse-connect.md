@@ -413,8 +413,8 @@ selector registrations, and feed many `ReverseTcpClientTransport`s.
 **Responsibilities:**
 
 - Bind and unbind one or more Netty `ServerBootstrap` listeners, and report a
-  stop complete only once their ports are free and every accepted socket it
-  owned has closed.
+  stop complete only once their ports are free and each accepted socket it
+  owned has the result of its close.
 - Decode the first inbound message as a `ReverseHello` (or reject with
   `MALFORMED_REVERSE_HELLO` / `FIRST_MESSAGE_TIMEOUT`).
 - Run the configured `ReverseHelloVerifier` to admit or reject the candidate.
@@ -452,35 +452,42 @@ caller of `shutdownAsync()` the outcome of the one stop. A startup that failed
 reports its own failure to every caller, while its stop is still closing what
 it opened and after.
 
-**Retiring an accepted socket.** The manager owns a child socket from the
+**Owning an accepted socket.** The manager owns a child socket from the
 moment its listener accepts it. The listener channel creates each child
 itself, as a `NioSocketChannel` subclass, in its own `doReadMessages`, before
-Netty hands the child to a child event loop to register. Unless it is claimed,
-a child leaves the manager's ownership one way: when it closes, by whatever
-path. That is the peer's close, the manager's own, or Netty's forced close of a
-child whose registration a child loop refused, and the child's `doClose()`
-reports every one of them, at the moment its close future completes. The
-manager does not listen to the close future itself: Netty notifies its
-listeners on the child's event loop, and a loop that refused the registration,
-because it was full or shutting down, can refuse the notification too.
+Netty hands the child to a child event loop to register. It owns the child
+until the child's close future completes, or a claim hands it over. Nothing
+else ends ownership, and no stop is needed for it: a listener whose close
+failed keeps accepting after the stop has ended, and the sockets it accepts
+then are closed and let go like any other.
 
-Retirement does not depend on a stop. A listener whose close failed keeps
-accepting after the stop has ended, and the sockets it accepts then are closed
-and retired like any other. A close the manager requests, by a stop or for a
-child that registers after it was rejected, goes through one close operation;
-if it fails, the child is retired with that failure, which counts against the
-stop.
+Two facts are kept apart:
 
-**The stop.** One `Stop` object owns each listener it is closing. A socket
-accepted while the listener is closing is rejected at once, and closed once it
-registers. A failed close does not stop the others. The stop settles once each
-listener is released or has failed to close, and the manager owns no accepted
-socket:
+- **The socket closed.** A registered child's close future completes on its
+  own loop, and the manager listens to it there. The one close that happens
+  unregistered is Netty's forced close of a child whose registration a child
+  loop refused, because the loop was full or shutting down. Netty completes
+  that close future from the refusing caller's thread, so its listeners can be
+  lost, and the child's `doClose()` reports that close instead.
+- **A close the manager asked for has its result.** The manager asks on the
+  channel's own loop, where the result is reported. A loop that refuses the
+  request is a result too: one that is shutting down closes its sockets as it
+  ends, and its termination stands for the result; one that is full reports
+  its refusal. A failed request leaves the child owned and open, so the stop
+  that follows asks again, and only a stop records a failure.
+
+**The stop.** One `Stop` object holds what it waits for: each listener it is
+closing, and each child it owned or accepted while closing. A child it is
+waiting for registers before its close is asked for, or is closed
+unregistered by Netty. A failed close does not stop the others. The stop
+settles exactly once, when each listener is released or has failed to close
+and each child has the result of its close:
 
 - with no failure, it completes;
 - with one close failure, it fails with that failure;
 - with several, it fails with a `UaException` carrying each distinct failure
-  as a suppressed exception.
+  as a suppressed exception, and naming the listener addresses that may still
+  be bound and the accepted sockets still open.
 
 A listener counts as released only once the operating system has released its
 socket. The JDK frees a registered NIO channel's descriptor on the event loop's
@@ -489,37 +496,39 @@ listener keeps its port. The selector deregisters the key and then closes the
 descriptor in one call on the event-loop thread, so the manager checks the
 socket on that same thread, each millisecond, until it is released; a check
 there cannot fall between the two. This holds for the OpenJDK selectors;
-another provider could differ. An accepted socket needs only to have closed.
+another provider could differ. The check reschedules itself from the loop, into
+the loop's queue of scheduled tasks, which has no bound, and a loop that ends
+releases every socket registered with it.
 
-If the stop has not settled within 5 seconds, it fails with `Bad_Timeout`,
-naming the listener addresses that may still be bound and the accepted sockets
-that have yet to close or failed to close, each by its local and remote
-address, with any close failures suppressed. The JDK's own delay thread keeps the deadline, so neither a
-refusing scheduler nor a stuck event loop can lose it. At the deadline it
-starts a thread of the manager's own that settles the stop: application code
-never runs on the JVM-wide delay thread, and the outcome does not wait behind
-a refused callback on the manager's fallback thread. Once the stop settles,
-the release checks stop polling, and no listener event is committed after it.
+**No deadline.** The stop waits as long as its closes take. Each result above
+arrives by itself on an event loop that runs, as Netty's own `close()` does;
+an event loop blocked for good, or a handler that never completes a close it
+was given, keeps the stop waiting. A caller that wants a bound puts it on the
+future it got, with `orTimeout` or `get(timeout)`, which ends that caller's
+wait and no one else's. Once the stop settles, no listener event is committed
+after it.
 
 **Which addresses are free.** The stop promises released ports for the
 listeners alone. The operating system can keep a closed accepted connection
 for a while, in `TIME_WAIT` or while the peer has yet to close its end, and
-the manager does not wait for it. The listeners set `SO_REUSEADDR`, which their
-accepted sockets inherit, so such a connection does not keep a new listener
-from binding the same address:
+the manager does not wait for it. On Linux and macOS the listeners set
+`SO_REUSEADDR`, which their accepted sockets inherit, so such a connection does
+not keep a new listener from binding the same address:
 
-| Platform | What the listener's bind does | A lingering accepted connection |
+| Platform | What the manager sets | A lingering accepted connection |
 | --- | --- | --- |
 | Linux | `SO_REUSEADDR`, inherited by each accepted socket | does not block a new listener with `SO_REUSEADDR` |
 | macOS | `SO_REUSEADDR`, as on Linux | does not block a new listener with `SO_REUSEADDR` |
-| Windows | the JDK keeps `SO_REUSEADDR` only as a flag, and binds with `SO_EXCLUSIVEADDRUSE` | can keep the address until Windows releases it |
+| Windows | nothing; the option keeps its default | can keep the address until Windows releases it |
 
-On Windows the JDK binds every server socket for exclusive use by default
-(`sun.net.useExclusiveBind`), which keeps any other socket from taking over a
-bound port. Windows' own `SO_REUSEADDR` lets a socket bind a port another
-socket is actively using, so the manager does not ask for it: exclusive
-binding is the safe equivalent, and it stays. Its cost is that a port is free
-again only once Windows has let go of the connections accepted on it.
+On Windows `SO_REUSEADDR` means something else: it lets a socket bind a port
+another socket is actively using. The JDK binds every server socket there for
+exclusive use (`SO_EXCLUSIVEADDRUSE`) unless `sun.net.useExclusiveBind` is
+false, and keeps `SO_REUSEADDR` only as a flag while it does. With exclusive
+binding turned off, an option the manager set would reach Winsock, so the
+manager sets none. Exclusive binding is the safe default, and its cost is that
+a port is free again only once Windows has let go of the connections accepted
+on it.
 
 A connection someone claimed is theirs to close, and another process can still
 hold an address.
@@ -534,7 +543,7 @@ for independent callers, and wait, as Netty's `sync()` does:
 
 They refuse only where the wait could never end: the manager's own event loops,
 which run its binds and closes, and its own threads, which run what the
-callback executor refuses and settle the stop at its deadline. They promise nothing on other
+callback executor refuses. They promise nothing on other
 executors' threads, since no test sees every Netty executor. Code the manager
 runs, such as listener callbacks, the verifier, selectors and continuations of
 the manager's futures, composes with `startupAsync()` and `shutdownAsync()`,
@@ -619,12 +628,13 @@ is separate, so a slow verifier cannot delay an unrelated listener.
 | callback executor | completing a registration's future with its claimed connection |
 | the thread calling `registerSelector()` | matching the new selector against candidates already pending |
 | scheduler | the first-message and hold deadlines, which only record the transition |
-| JDK delay thread, then a thread the manager starts for it | the stop's deadline |
-| the manager's own daemon thread | any task the callback executor refuses |
+| the manager's own daemon threads | any task the callback executor refuses, each on a thread of its own |
 
 A task the executor refuses runs on a daemon thread of the manager's own
-instead, never on the thread that submitted it; the JVM's common pool is not
-used, since it may have no worker at all. A task runs at most once, even if the
+instead, never on the thread that submitted it, and never behind another
+refused task, so the events lane does not wait behind a verifier on the
+matching lane. The JVM's common pool is not used, since it may have no worker
+at all. A task runs at most once, even if the
 executor runs it and then throws. An executor that runs tasks inline, such as
 `Runnable::run`, runs those tasks on whichever thread caused them, event loops
 included.
@@ -1627,13 +1637,13 @@ selector. It also holds the lifecycle contract:
   one exception, waits for a socket still registering on another loop,
   retires a socket whose registration a full loop refused, reports a failed
   close of a socket registering during the stop, completes only once the
-  listener socket is released, and fails at its deadline with its close
-  failures, the bound addresses and the accepted sockets not yet closed, even
-  when the scheduler refuses work or a refused callback holds the manager's
-  fallback thread;
-- sockets accepted after a failed stop retired, not kept, and a listener's
+  listener socket is released, waits for the result of each close it asks
+  for, closes a socket whose earlier close failed, names what may still hold
+  an address, has no deadline of its own, ends on an event loop that has shut
+  down, and completes while a refused verifier still runs;
+- sockets accepted after a failed stop retired, not kept, a listener's
   address bound again at once while an accepted socket lingers, outside
-  Windows;
+  Windows, and `SO_REUSEADDR` left at its default on Windows;
 - every caller of a failed startup told its failure, during its rollback and
   after;
 - no callback, and no error from a late verifier, after the stop completes;
@@ -1770,9 +1780,17 @@ the manager runs is documented as not blocking on it.
 The stop promises free ports for the listeners alone. Waiting for every
 accepted socket's release as well took a check on each child's event loop,
 which a loop that is full or shutting down can refuse, and a cleanup path that
-had to outlive a stop that had already ended. `SO_REUSEADDR` on the listeners
-gives a new listener its address without that wait. On Windows the JDK binds
-for exclusive use instead, which is the safer default there, and is kept.
+had to outlive a stop that had already ended. `SO_REUSEADDR` on the listeners,
+on Linux and macOS, gives a new listener its address without that wait. On
+Windows the JDK's exclusive binding is the safer default, and is kept.
+
+The stop has no deadline. An earlier revision had one, of five seconds, and
+three reviews found faults in it and in the delivery around it: an expired
+stop reported as on time, an outcome queued behind a refused verifier, two
+outcomes racing for one stop. Every step the stop waits for finishes by itself
+on an event loop that runs, as Netty's own `close()` does, so a deadline
+guarded only a blocked loop or a handler that never completes a close. A
+caller that wants a bound puts it on the future it got.
 
 ### Capability-Based Transport SPIs
 

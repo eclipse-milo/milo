@@ -108,27 +108,28 @@
  * every caller gets the outcome of the one stop.
  *
  * <p>The manager owns an accepted socket from the moment its listener accepts it, before Netty
- * registers it with a child event loop, and retires it one way: once it has closed, by whatever
- * path, whether or not a stop is under way. A socket whose registration a child loop refused is
- * closed by Netty and retired the same way. A stop, and a startup that failed, complete only once
- * every listener socket is closed and released by the operating system, every accepted socket the
- * manager owns is closed, and the manager's last callback has returned, so a stopped manager's
- * events never arrive after a newer manager's. A failure to close one socket does not stop the
- * others from closing, and is reported by the stop. A stop that an event loop does not let finish
- * within 5 seconds fails with {@code Bad_Timeout}, naming the listener addresses that may still be
- * bound and the accepted sockets not yet closed. The JDK's own delay thread keeps that deadline,
- * and a thread the manager starts for it settles the stop, so neither the application's scheduler,
- * executors, and event loops nor the manager's fallback thread can hold it up.
+ * registers it with a child event loop, until its close future completes or a claim hands it over,
+ * whether or not a stop is under way. A close that fails leaves the socket the manager's. A stop
+ * asks each event loop to close the listeners and accepted sockets on it, and waits for each
+ * result: a listener's close and then its release by the operating system, and an accepted socket's
+ * close. A stop, and a startup that failed, complete once they have every result and the manager's
+ * last callback has returned, so a stopped manager's events never arrive after a newer manager's. A
+ * failure to close one socket does not stop the others from closing, and is reported by the stop.
+ *
+ * <p>A stop has no deadline. Each result arrives by itself on an event loop that runs, as Netty's
+ * own {@code close()} does: a loop that refuses a close because it is shutting down closes its
+ * sockets as it ends, and its termination stands for the result. Only an event loop blocked for
+ * good, or a handler that never completes a close, keeps a stop waiting. A caller that wants a
+ * bound puts it on the future it got, which ends that caller's wait and no one else's.
  *
  * <p>Only the listeners' addresses are promised free. The operating system can keep a closed
- * accepted connection for a while, and the manager does not wait for it. Listeners set {@code
- * SO_REUSEADDR}, which their accepted sockets inherit, so on Linux and macOS such a connection does
- * not keep a new listener from binding the same address. On Windows the JDK binds listeners with
- * {@code SO_EXCLUSIVEADDRUSE} instead and keeps {@code SO_REUSEADDR} only as a flag; that keeps
- * another socket from taking over a bound port, and lets a lingering connection keep the address
- * until Windows releases it. Running the JVM with {@code -Dsun.net.useExclusiveBind=false} would
- * give Windows' own {@code SO_REUSEADDR}, which lets any socket bind a port already in use, so the
- * manager leaves exclusive binding in place.
+ * accepted connection for a while, and the manager does not wait for it. On Linux and macOS,
+ * listeners set {@code SO_REUSEADDR}, which their accepted sockets inherit, so such a connection
+ * does not keep a new listener from binding the same address. On Windows the option has another
+ * meaning, which lets any socket bind a port already in use, and the manager leaves it at its
+ * default. There the JDK binds listeners with {@code SO_EXCLUSIVEADDRUSE} unless {@code
+ * sun.net.useExclusiveBind} is false; that keeps another socket from taking over a bound port, and
+ * lets a lingering connection keep the address until Windows releases it.
  *
  * <p>The blocking {@code startup()} and {@code shutdown()} wrap the asynchronous forms for
  * independent callers, and wait. Code the manager runs, such as listener callbacks, the verifier,
@@ -142,9 +143,9 @@
  * verifier, and the selectors matching a newly verified candidate, run on the callback executor,
  * one candidate at a time, and so do listener callbacks and the completion of claims and lifecycle
  * futures. A task the executor refuses runs, once, on a daemon thread of the manager's own, never
- * on the Netty thread that submitted it. A newly registered selector is matched against the
- * candidates already pending on the thread that registers it, before {@code registerSelector}
- * returns, so a selector can be evaluated on two threads at once.
+ * on the Netty thread that submitted it, and never behind another refused task. A newly registered
+ * selector is matched against the candidates already pending on the thread that registers it,
+ * before {@code registerSelector} returns, so a selector can be evaluated on two threads at once.
  *
  * <h2>Transport handoff</h2>
  *

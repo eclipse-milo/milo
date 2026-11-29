@@ -61,7 +61,6 @@ public final class ReverseConnectManagerBuilder {
   private Duration firstMessageTimeout = Duration.ofSeconds(5);
   private Duration pendingConnectionHoldTime = Duration.ofSeconds(30);
   private ReverseConnectHoldPolicy holdPolicy = ReverseConnectHoldPolicy.EXPIRE;
-  private Duration stopTimeout = Duration.ofSeconds(5);
   private int maxPendingCandidates = 64;
   private int maxRetainedCandidateSnapshots = 1024;
   private ReverseHelloVerifier reverseHelloVerifier = ReverseHelloVerifier.acceptAll();
@@ -253,9 +252,13 @@ public final class ReverseConnectManagerBuilder {
   /**
    * Customize each Netty {@link ServerBootstrap} before it binds.
    *
-   * <p>The manager sets {@code SO_REUSEADDR} on each listener before the customizer runs, so that
-   * an accepted connection the operating system has yet to release does not keep a new listener
-   * from binding the same address. A customizer that turns it off gives that up.
+   * <p>On Linux and macOS the manager sets {@code SO_REUSEADDR} on each listener before the
+   * customizer runs, so that an accepted connection the operating system has yet to release does
+   * not keep a new listener from binding the same address. A customizer that turns it off gives
+   * that up. On Windows the option keeps its default.
+   *
+   * <p>A stop waits for every close it requests. A handler the customizer adds must pass each
+   * accepted channel on, and complete each close it is given, or the stop waits for it.
    *
    * @param bootstrapCustomizer the customizer.
    * @return this builder.
@@ -264,12 +267,6 @@ public final class ReverseConnectManagerBuilder {
       Consumer<ServerBootstrap> bootstrapCustomizer) {
 
     this.bootstrapCustomizer = bootstrapCustomizer;
-    return this;
-  }
-
-  /** Set how long a stop may take before it fails with {@code Bad_Timeout}; for tests. */
-  ReverseConnectManagerBuilder setStopTimeout(Duration stopTimeout) {
-    this.stopTimeout = requireNonNegative(stopTimeout, "stopTimeout");
     return this;
   }
 
@@ -299,8 +296,7 @@ public final class ReverseConnectManagerBuilder {
         maxPendingCandidates,
         maxRetainedCandidateSnapshots,
         reverseHelloVerifier,
-        bootstrapCustomizer,
-        stopTimeout);
+        bootstrapCustomizer);
   }
 
   private static Duration requireNonNegative(Duration duration, String name) {
