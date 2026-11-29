@@ -121,7 +121,9 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     binaryEncoder = new OpcUaBinaryEncoder(application.getEncodingContext());
     binaryDecoder = new OpcUaBinaryDecoder(application.getEncodingContext());
 
-    chunkEncoder = new ChunkEncoder(channelParameters);
+    // The symmetric handler encodes with this encoder too, so every response over the client's
+    // MaxChunkCount is refused with the status Part 6 7.1.2.3 names.
+    chunkEncoder = new ChunkEncoder(channelParameters, StatusCodes.Bad_ResponseTooLarge);
     chunkDecoder =
         new ChunkDecoder(channelParameters, application.getEncodingContext().getEncodingLimits());
 
@@ -446,7 +448,8 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       long requestId,
       AsymmetricSecurityHeader header,
       OpenSecureChannelRequest request,
-      byte @Nullable [] requestSignature) {
+      byte @Nullable [] requestSignature)
+      throws Exception {
 
     ByteBuf messageBuffer = BufferUtil.pooledBuffer();
 
@@ -505,11 +508,13 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
       LOGGER.debug("Sent OpenSecureChannelResponse.");
     } catch (MessageEncodeException e) {
+      // This handler answers a failure with an Error, such as the Bad_ResponseTooLarge of Part 6
+      // 7.1.2.3. The handlers after it in the pipeline don't answer the client at all.
       LOGGER.error("Error encoding OpenSecureChannelResponse: {}", e.getMessage(), e);
-      ctx.fireExceptionCaught(e);
+      exceptionCaught(ctx, e);
     } catch (UaSerializationException e) {
       LOGGER.error("Error serializing OpenSecureChannelResponse: {}", e.getMessage(), e);
-      ctx.fireExceptionCaught(e);
+      exceptionCaught(ctx, e);
     } catch (UaException e) {
       LOGGER.error("Error installing security token: {}", e.getStatusCode(), e);
       ctx.close();

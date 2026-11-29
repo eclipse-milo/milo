@@ -106,9 +106,33 @@ public final class ChunkEncoder {
   private long currentNonLegacyTokenId = -1L;
 
   private final ChannelParameters parameters;
+  private final long chunkCountExceededStatus;
 
+  /**
+   * Create an encoder that refuses a message over the peer's MaxChunkCount with {@link
+   * StatusCodes#Bad_EncodingLimitsExceeded}.
+   *
+   * @param parameters the parameters negotiated for the connection.
+   */
   public ChunkEncoder(ChannelParameters parameters) {
+    this(parameters, StatusCodes.Bad_EncodingLimitsExceeded);
+  }
+
+  /**
+   * Create an encoder that refuses a message over the peer's MaxChunkCount with the given status.
+   *
+   * <p>Part 6 names that status by the side that sends the message: {@link
+   * StatusCodes#Bad_ResponseTooLarge} for a server's response (§7.1.2.3) and {@link
+   * StatusCodes#Bad_RequestTooLarge} for a client's request (§7.1.2.4). The encoder can't tell
+   * which it is encoding, so its owner says.
+   *
+   * @param parameters the parameters negotiated for the connection.
+   * @param chunkCountExceededStatus the status of a message refused because it needs more chunks
+   *     than the peer's MaxChunkCount allows.
+   */
+  public ChunkEncoder(ChannelParameters parameters, long chunkCountExceededStatus) {
     this.parameters = parameters;
+    this.chunkCountExceededStatus = chunkCountExceededStatus;
   }
 
   /**
@@ -334,8 +358,7 @@ public final class ChunkEncoder {
       if (remoteMaxChunkCount > 0
           && messageBuffer.readableBytes() > (long) maxBodySize * remoteMaxChunkCount) {
         throw new UaException(
-            StatusCodes.Bad_EncodingLimitsExceeded,
-            "remote chunk count exceeded: " + remoteMaxChunkCount);
+            chunkCountExceededStatus, "remote chunk count exceeded: " + remoteMaxChunkCount);
       }
 
       byte[] lastSignature = null;

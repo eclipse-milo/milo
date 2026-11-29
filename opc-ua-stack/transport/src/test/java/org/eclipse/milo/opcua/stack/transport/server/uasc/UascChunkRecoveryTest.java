@@ -43,7 +43,9 @@ import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.ServerSecureChannel;
 import org.eclipse.milo.opcua.stack.core.channel.headers.AsymmetricSecurityHeader;
+import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
+import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
@@ -87,6 +89,15 @@ class UascChunkRecoveryTest {
       new ChannelParameters(100_000, 8192, 8192, 20, 0, 8192, 8192, 1);
   private static final ChannelParameters ABORT_PARAMETERS =
       new ChannelParameters(100_000, 8192, 8192, 1, 0, 8192, 8192, 1);
+  // A client MaxMessageSize too small for any response, an OpenSecureChannel response included.
+  private static final ChannelParameters TINY_REMOTE_MESSAGE_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 8192, 20, 16, 8192, 8192, 0);
+  // A 100-byte send buffer leaves an unsecured OpenSecureChannel response 21 bytes of body per
+  // chunk, and the client accepts one chunk. A 79-byte one leaves no room for any body.
+  private static final ChannelParameters ONE_REMOTE_CHUNK_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 100, 20, 0, 8192, 8192, 1);
+  private static final ChannelParameters NO_BODY_ROOM_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 79, 20, 0, 8192, 8192, 1);
 
   // A peer may advertise unlimited message size but limit the number of chunks. The fallback
   // ServiceFault must use the next sequence number the peer expects, including its AEAD nonce.
@@ -157,6 +168,58 @@ class UascChunkRecoveryTest {
       assertEquals(unavailable, sent.getResponseHeader().getServiceResult());
       assertNull(sent.getResponseHeader().getStringTable(), "sent again without diagnostics");
       assertTrue(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Part 6 §7.1.2.3: an OpenSecureChannel response over the client's MaxMessageSize gets a
+  // Bad_ResponseTooLarge Error. The failure used to be passed to the handlers after this one,
+  // none of which answers the client, and the client heard nothing until its request timed out.
+  // The Error also needs the status of a UaSerializationException, which isn't a UaException;
+  // ExceptionHandler used to send Bad_UnexpectedError for one.
+  @Test
+  void openSecureChannelResponseOverMaxMessageSizeIsAnError() throws Exception {
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_ResponseTooLarge),
+        openSecureChannelError(TINY_REMOTE_MESSAGE_PARAMETERS).getError());
+  }
+
+  // Part 6 §7.1.2.3: an OpenSecureChannel response over the client's MaxChunkCount gets a
+  // Bad_ResponseTooLarge Error too. ChunkEncoder refuses it, and the server's encoder has to name
+  // the status, since the same check refuses a client's request with Bad_RequestTooLarge. A send
+  // buffer with no room for any body is the server's own limit, not the client's.
+  @Test
+  void openSecureChannelResponseOverMaxChunkCountIsAnError() throws Exception {
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_ResponseTooLarge),
+        openSecureChannelError(ONE_REMOTE_CHUNK_PARAMETERS).getError());
+
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_EncodingLimitsExceeded),
+        openSecureChannelError(NO_BODY_ROOM_PARAMETERS).getError(),
+        "a send buffer too small for any body is not the client's limit");
+  }
+
+  /** Send an OpenSecureChannel Issue request and return the Error the server answers with. */
+  private ErrorMessage openSecureChannelError(ChannelParameters parameters) throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    var handler =
+        new UascServerAsymmetricHandler(
+            CONFIG, fixture.application(), TransportProfile.TCP_UASC_UABINARY, parameters);
+    EmbeddedChannel channel = new EmbeddedChannel(handler);
+    try {
+      channel.attr(UascServerHelloHandler.ENDPOINT_URL_KEY).set(ENDPOINT_URL);
+      channel.writeInbound(fixture.asymmetricChunk('F', 1, openRequestBody()));
+
+      ByteBuf errorBuffer = outbound(channel);
+      try {
+        ErrorMessage error = TcpMessageDecoder.decodeError(errorBuffer);
+        assertFalse(channel.isOpen(), "an Error closes the channel");
+        return error;
+      } finally {
+        errorBuffer.release();
+      }
     } finally {
       channel.finishAndReleaseAll();
     }
@@ -273,25 +336,7 @@ class UascChunkRecoveryTest {
       assertEquals(0, abort.refCnt());
       assertTrue(channel.isOpen());
 
-      ByteBuf body = Unpooled.buffer();
-      try {
-        new OpcUaBinaryEncoder(ENCODING)
-            .setBuffer(body)
-            .encodeMessage(
-                null,
-                new OpenSecureChannelRequest(
-                    requestHeader(),
-                    uint(0),
-                    SecurityTokenRequestType.Issue,
-                    MessageSecurityMode.None,
-                    ByteString.NULL_VALUE,
-                    uint(60_000)));
-        byte[] bytes = new byte[body.readableBytes()];
-        body.readBytes(bytes);
-        channel.writeInbound(fixture.asymmetricChunk('F', 3, bytes));
-      } finally {
-        body.release();
-      }
+      channel.writeInbound(fixture.asymmetricChunk('F', 3, openRequestBody()));
       ByteBuf response = outbound(channel);
       try {
         var decoded =
@@ -397,6 +442,28 @@ class UascChunkRecoveryTest {
   private static RequestHeader requestHeader() {
     return new RequestHeader(
         NodeId.NULL_VALUE, DateTime.now(), uint(1), uint(0), null, uint(1000), null);
+  }
+
+  private static byte[] openRequestBody() {
+    ByteBuf body = Unpooled.buffer();
+    try {
+      new OpcUaBinaryEncoder(ENCODING)
+          .setBuffer(body)
+          .encodeMessage(
+              null,
+              new OpenSecureChannelRequest(
+                  requestHeader(),
+                  uint(0),
+                  SecurityTokenRequestType.Issue,
+                  MessageSecurityMode.None,
+                  ByteString.NULL_VALUE,
+                  uint(60_000)));
+      byte[] bytes = new byte[body.readableBytes()];
+      body.readBytes(bytes);
+      return bytes;
+    } finally {
+      body.release();
+    }
   }
 
   private static ByteBuf encodeRequest(ChunkEncoder encoder, ClientSecureChannel channel)

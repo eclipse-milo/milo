@@ -409,9 +409,9 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
       // failed instead of reporting the encoding failure.
       statusCode = original.getResponseHeader().getServiceResult();
     } else {
+      // A UaSerializationException carries its status but is not a UaException.
       statusCode =
-          UaException.extract(fault)
-              .map(UaException::getStatusCode)
+          UaException.extractStatusCode(fault)
               .orElse(new StatusCode(StatusCodes.Bad_InternalError));
     }
 
