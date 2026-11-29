@@ -2974,6 +2974,19 @@ public class OpcUaSubscription {
   }
 
   /**
+   * Called from {@link PublishingManager} while already executing on {@link #deliveryQueue}, when
+   * the NotificationMessage being delivered, or an element of it, can't be delivered. The listener
+   * is invoked inline, so the loss is reported in order with the callbacks around it, and a
+   * listener that throws does not abort delivery of the rest of the message.
+   */
+  void notifyNotificationDataLostDuringDelivery() {
+    SubscriptionListener listener = this.listener;
+    if (listener != null) {
+      deliverToListener("onNotificationDataLost", () -> listener.onNotificationDataLost(this));
+    }
+  }
+
+  /**
    * Reset this Subscription and enqueue its transfer-failure listener notification.
    *
    * <p>Session transfer uses {@link #handleTransferFailure(StatusCode)} so the reset cannot be
@@ -3345,9 +3358,28 @@ public class OpcUaSubscription {
     default void onKeepAliveReceived(OpcUaSubscription subscription) {}
 
     /**
-     * Called when attempts to recover missed data notifications have failed, i.e. the Republish
-     * service was called for one or more missing sequence numbers but the Server was unable to
-     * fulfill the requests.
+     * Called when notifications the Server sent for this Subscription will never be delivered.
+     *
+     * <p>This happens when:
+     *
+     * <ul>
+     *   <li>a NotificationMessage went missing and could not be recovered with Republish;
+     *   <li>a NotificationMessage, or the rest of one, was still waiting to be delivered when the
+     *       Subscription it was received on was reset; or
+     *   <li>a NotificationData element of a NotificationMessage could not be decoded, for example
+     *       because a value in it exceeds the client's EncodingLimits. The element is skipped, this
+     *       callback is called in its place, and the rest of the NotificationMessage is delivered
+     *       as usual.
+     * </ul>
+     *
+     * <p>Which notifications were lost, and which MonitoredItems they were for, is not reported, so
+     * no MonitoredItem listener is told. An element that could not be decoded may have been a
+     * StatusChangeNotification saying the Subscription no longer exists on the Server. The
+     * Subscription is kept all the same; if it then goes silent, {@link #onWatchdogTimerElapsed} is
+     * called.
+     *
+     * <p>Take care not to block unnecessarily in this callback, for the same reason as in {@link
+     * #onDataReceived}.
      *
      * @param subscription the Subscription that missed data notifications.
      */
