@@ -46,6 +46,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataTypeDefinition;
 import org.eclipse.milo.opcua.stack.core.types.structured.OptionSet;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
+import org.eclipse.milo.opcua.stack.core.types.structured.StructureDefinition;
 import org.eclipse.milo.opcua.stack.core.util.ArrayUtil;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -171,7 +172,10 @@ public class AttributeWriter {
       updateVariant = Variant.NULL_VALUE;
     }
 
-    if (indexRange != null && !indexRange.isEmpty()) {
+    Object suppliedContent = updateVariant.value();
+    boolean hasIndexRange = indexRange != null && !indexRange.isEmpty();
+
+    if (hasIndexRange) {
       try {
         NumericRange range = NumericRange.parse(indexRange);
 
@@ -216,7 +220,7 @@ public class AttributeWriter {
 
     if (attributeId == AttributeId.Value) {
       try {
-        value = validateValue(node, value);
+        value = validateValue(node, value, hasIndexRange ? suppliedContent : null);
       } catch (UaException e) {
         e.getDiagnostic().ifPresent(diagnostics);
         return e.getStatusCode();
@@ -409,7 +413,8 @@ public class AttributeWriter {
     }
   }
 
-  private static DataValue validateValue(UaServerNode node, DataValue value) throws UaException {
+  private static DataValue validateValue(
+      UaServerNode node, DataValue value, @Nullable Object indexedWriteContent) throws UaException {
     NodeId dataTypeId;
     Integer valueRank;
     UInteger[] arrayDimensions;
@@ -434,6 +439,7 @@ public class AttributeWriter {
     Object raw = value.value().value();
     boolean allowNulls = false;
     if (node instanceof UaVariableNode variableNode
+        && indexedWriteContent == null
         && (raw == null || (raw instanceof ExtensionObject xo && xo.isNull()))) {
       Boolean b = variableNode.getAllowNulls();
       allowNulls = b != null && b;
@@ -460,11 +466,13 @@ public class AttributeWriter {
     }
 
     OpcUaServer server = node.getNodeContext().getServer();
-    DataTypeTree dataTypeTree = server.getDataTypeTree();
+    DataTypeValidationCache cache = getValidationCache(server);
+    DataTypeTree dataTypeTree = cache.dataTypeTree;
     boolean refreshedTree = false;
 
     if (!dataTypeTree.containsType(dataTypeId)) {
-      dataTypeTree = server.updateDataTypeTree();
+      cache = refreshValidationCache(server);
+      dataTypeTree = cache.dataTypeTree;
       refreshedTree = true;
 
       if (!dataTypeTree.containsType(dataTypeId)) {
@@ -477,11 +485,16 @@ public class AttributeWriter {
     value = validateDataType(dataTypeTree, dataTypeId, expectedClass, value);
     value = validateArrayType(valueRank, arrayDimensions, value);
 
+    // For indexed writes, shape checks apply to the merged array/Matrix while content checks apply
+    // only to the elements supplied by the write (OPC 10000-4 §5.11.4.2).
+    Object contentToValidate =
+        indexedWriteContent != null ? indexedWriteContent : value.value().value();
+
     if (expectedClass == ExtensionObject.class) {
       validateStructureContent(
-          server, dataTypeTree, refreshedTree, dataTypeId, value.value().value(), allowNulls);
+          server, cache, refreshedTree, dataTypeId, contentToValidate, allowNulls);
     } else if (expectedClass == Integer.class && dataTypeTree.isEnumType(dataTypeId)) {
-      validateEnumerationContent(server, dataTypeTree, dataTypeId, value.value().value());
+      validateEnumerationContent(server, cache, dataTypeId, contentToValidate);
     }
 
     return value;
@@ -581,7 +594,7 @@ public class AttributeWriter {
 
   private static void validateStructureContent(
       OpcUaServer server,
-      DataTypeTree dataTypeTree,
+      DataTypeValidationCache cache,
       boolean refreshedTree,
       NodeId expectedDataTypeId,
       @Nullable Object value,
@@ -594,7 +607,7 @@ public class AttributeWriter {
 
     if (value instanceof ExtensionObject xo) {
       validateExtensionObject(
-          server, dataTypeTree, refreshedTree, expectedDataTypeId, xo, true, allowNulls, null);
+          server, cache, refreshedTree, expectedDataTypeId, xo, true, allowNulls, null);
       return;
     }
 
@@ -603,7 +616,7 @@ public class AttributeWriter {
       return;
     }
 
-    var state = new StructureValidationState(dataTypeTree, refreshedTree);
+    var state = new StructureValidationState(cache, refreshedTree);
     validateExtensionObjectArray(server, state, expectedDataTypeId, elements);
   }
 
@@ -614,14 +627,7 @@ public class AttributeWriter {
     if (array instanceof ExtensionObject[] xos) {
       for (ExtensionObject xo : xos) {
         validateExtensionObject(
-            server,
-            state.dataTypeTree,
-            state.refreshedTree,
-            expectedDataTypeId,
-            xo,
-            false,
-            false,
-            state);
+            server, state.cache, state.refreshedTree, expectedDataTypeId, xo, false, false, state);
       }
     } else if (array instanceof Object[] objects) {
       for (Object element : objects) {
@@ -630,7 +636,7 @@ public class AttributeWriter {
         } else if (element instanceof ExtensionObject xo) {
           validateExtensionObject(
               server,
-              state.dataTypeTree,
+              state.cache,
               state.refreshedTree,
               expectedDataTypeId,
               xo,
@@ -650,7 +656,7 @@ public class AttributeWriter {
 
   private static void validateExtensionObject(
       OpcUaServer server,
-      DataTypeTree dataTypeTree,
+      DataTypeValidationCache cache,
       boolean refreshedTree,
       NodeId expectedDataTypeId,
       @Nullable ExtensionObject xo,
@@ -677,22 +683,14 @@ public class AttributeWriter {
       return;
     }
 
-    DataTypeTree tree = state != null ? state.dataTypeTree : dataTypeTree;
-    DataTypeValidationCache cache = getValidationCache(server, tree);
-    DataType valueDataType = cache.resolveExtensionObjectDataType(xo);
+    DataTypeValidationCache activeCache = state != null ? state.cache : cache;
+    DataType valueDataType = activeCache.resolveExtensionObjectDataType(xo);
 
     if (valueDataType == null) {
-      boolean alreadyRefreshed = state != null ? state.refreshedTree : refreshedTree;
-
-      if (!alreadyRefreshed && mightBeUnindexedEncodingOrType(server, tree, xo)) {
-        tree = server.updateDataTypeTree();
-        cache = getValidationCache(server, tree);
-        if (state != null) {
-          state.dataTypeTree = tree;
-          state.refreshedTree = true;
-        }
-        valueDataType = cache.resolveExtensionObjectDataType(xo);
-      }
+      StructureValidationState missState =
+          state != null ? state : new StructureValidationState(activeCache, refreshedTree);
+      valueDataType = resolveStructureDataTypeOnMiss(server, missState, expectedDataTypeId, xo);
+      activeCache = missState.cache;
     }
 
     // OPC 10000-3 §5.8.3: concrete values can never be of an abstract DataType.
@@ -702,6 +700,7 @@ public class AttributeWriter {
 
     // OPC 10000-4 §5.11.4.2: the written value's DataType must be the same type or a subtype of
     // the Attribute's DataType.
+    DataTypeTree tree = activeCache.dataTypeTree;
     NodeId valueDataTypeId = valueDataType.getNodeId();
     if (!valueDataTypeId.equals(expectedDataTypeId)
         && !tree.isSubtypeOf(valueDataTypeId, expectedDataTypeId)) {
@@ -711,48 +710,137 @@ public class AttributeWriter {
     UaStructuredType decoded = decodeExtensionObjectIfSupported(server, xo);
 
     if (decoded != null && tree.isSubtypeOf(valueDataTypeId, NodeIds.OptionSet)) {
-      validateOptionSet(server, cache, valueDataTypeId, decoded);
+      validateOptionSet(server, activeCache, valueDataTypeId, decoded);
     }
   }
 
   /**
-   * Check whether {@code xo}'s encoding or type NodeId points to an encoding Object or DataType
-   * Node that exists in the AddressSpace and is not yet indexed in {@code tree}. This avoids
-   * rebuilding {@link DataTypeTree} on writes carrying unknown or unrelated NodeIds.
+   * Resolve a structure {@link DataType} when {@link DataTypeValidationCache}'s default encoding
+   * maps miss: consults format-specific registered mappings in the server's DataTypeManagers, live
+   * {@link StructureDefinition#getDefaultEncodingId()}, and AddressSpace encoding Objects
+   * (including alternate encodings with custom BrowseNames) or late-registered DataType nodes.
    */
-  private static boolean mightBeUnindexedEncodingOrType(
-      OpcUaServer server, DataTypeTree tree, ExtensionObject xo) {
+  private static @Nullable DataType resolveStructureDataTypeOnMiss(
+      OpcUaServer server,
+      StructureValidationState state,
+      NodeId expectedDataTypeId,
+      ExtensionObject xo) {
+
+    NodeId managerDataTypeId = resolveDataTypeIdFromManagers(server, xo);
+    if (managerDataTypeId != null) {
+      DataType candidate = lookupStructureDataType(server, state, managerDataTypeId);
+      if (candidate != null) {
+        return candidate;
+      }
+    }
+
+    if (xo instanceof ExtensionObject.Binary) {
+      DataType expected = state.cache.dataTypeTree.getDataType(expectedDataTypeId);
+      if (expected != null
+          && expected.getDataTypeDefinition() instanceof StructureDefinition sd
+          && xo.getEncodingOrTypeId().equals(sd.getDefaultEncodingId())) {
+        return expected;
+      }
+    }
+
+    return resolveFromAddressSpace(server, state, xo);
+  }
+
+  private static @Nullable NodeId resolveDataTypeIdFromManagers(
+      OpcUaServer server, ExtensionObject xo) {
+
+    NodeId id = resolveDataTypeIdFromManager(server.getStaticDataTypeManager(), xo);
+    if (id != null) {
+      return id;
+    }
+    return resolveDataTypeIdFromManager(server.getDynamicDataTypeManager(), xo);
+  }
+
+  private static @Nullable NodeId resolveDataTypeIdFromManager(
+      @Nullable DataTypeManager manager, ExtensionObject xo) {
+
+    if (manager == null) {
+      return null;
+    }
+
+    NodeId id = xo.getEncodingOrTypeId();
+    NodeId dataTypeId = manager.getDataTypeId(id);
+    if (dataTypeId == null) {
+      return null;
+    }
+
+    if (xo instanceof ExtensionObject.Binary) {
+      return id.equals(manager.getBinaryEncodingId(dataTypeId)) ? dataTypeId : null;
+    } else if (xo instanceof ExtensionObject.Xml) {
+      return (id.equals(manager.getXmlEncodingId(dataTypeId)) || id.equals(dataTypeId))
+          ? dataTypeId
+          : null;
+    } else if (xo instanceof ExtensionObject.Json) {
+      return (id.equals(manager.getJsonEncodingId(dataTypeId)) || id.equals(dataTypeId))
+          ? dataTypeId
+          : null;
+    }
+
+    return null;
+  }
+
+  private static boolean isRegisteredForDifferentFormat(OpcUaServer server, ExtensionObject xo) {
+    return isRegisteredForDifferentFormat(server.getStaticDataTypeManager(), xo)
+        || isRegisteredForDifferentFormat(server.getDynamicDataTypeManager(), xo);
+  }
+
+  private static boolean isRegisteredForDifferentFormat(
+      @Nullable DataTypeManager manager, ExtensionObject xo) {
+
+    if (manager == null) {
+      return false;
+    }
+
+    NodeId id = xo.getEncodingOrTypeId();
+    NodeId dataTypeId = manager.getDataTypeId(id);
+    if (dataTypeId == null) {
+      return false;
+    }
+
+    if (xo instanceof ExtensionObject.Binary) {
+      return !id.equals(manager.getBinaryEncodingId(dataTypeId));
+    } else if (xo instanceof ExtensionObject.Xml) {
+      return !id.equals(manager.getXmlEncodingId(dataTypeId)) && !id.equals(dataTypeId);
+    } else if (xo instanceof ExtensionObject.Json) {
+      return !id.equals(manager.getJsonEncodingId(dataTypeId)) && !id.equals(dataTypeId);
+    }
+
+    return false;
+  }
+
+  private static @Nullable DataType resolveFromAddressSpace(
+      OpcUaServer server, StructureValidationState state, ExtensionObject xo) {
 
     AddressSpaceManager addressSpaceManager = server.getAddressSpaceManager();
     if (addressSpaceManager == null) {
-      return false;
+      return null;
     }
 
     NodeId id = xo.getEncodingOrTypeId();
     UaNode node = addressSpaceManager.getManagedNode(id).orElse(null);
     if (node == null) {
-      return false;
+      return null;
     }
 
     if (node instanceof UaDataTypeNode) {
-      return !(xo instanceof ExtensionObject.Binary) && !tree.containsType(id);
+      if (xo instanceof ExtensionObject.Binary) {
+        return null;
+      }
+      return lookupStructureDataType(server, state, id);
     }
 
     if (node.getNodeClass() != NodeClass.Object) {
-      return false;
+      return null;
     }
 
-    QualifiedName browseName = node.getBrowseName();
-    boolean matchingEncodingName =
-        (xo instanceof ExtensionObject.Binary
-                && DataTypeEncoding.BINARY_ENCODING_NAME.equals(browseName))
-            || (xo instanceof ExtensionObject.Xml
-                && DataTypeEncoding.XML_ENCODING_NAME.equals(browseName))
-            || (xo instanceof ExtensionObject.Json
-                && DataTypeEncoding.JSON_ENCODING_NAME.equals(browseName));
-
-    if (!matchingEncodingName) {
-      return false;
+    if (isWrongStandardEncodingName(node.getBrowseName(), xo)
+        || isRegisteredForDifferentFormat(server, xo)) {
+      return null;
     }
 
     for (Reference reference :
@@ -760,24 +848,52 @@ public class AttributeWriter {
             id, r -> r.isInverse() && NodeIds.HasEncoding.equals(r.getReferenceTypeId()))) {
       NodeId targetDataTypeId =
           reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElse(null);
-      if (targetDataTypeId != null) {
-        DataType existing = tree.getDataType(targetDataTypeId);
-        if (existing == null) {
-          return true;
-        }
-        NodeId indexedId =
-            xo instanceof ExtensionObject.Binary
-                ? existing.getBinaryEncodingId()
-                : xo instanceof ExtensionObject.Xml
-                    ? existing.getXmlEncodingId()
-                    : existing.getJsonEncodingId();
-        if (!id.equals(indexedId)) {
-          return true;
-        }
+      if (targetDataTypeId == null) {
+        continue;
+      }
+
+      DataType candidate = lookupStructureDataType(server, state, targetDataTypeId);
+      if (candidate != null) {
+        return candidate;
       }
     }
 
+    return null;
+  }
+
+  private static boolean isWrongStandardEncodingName(QualifiedName browseName, ExtensionObject xo) {
+    if (xo instanceof ExtensionObject.Binary) {
+      return DataTypeEncoding.XML_ENCODING_NAME.equals(browseName)
+          || DataTypeEncoding.JSON_ENCODING_NAME.equals(browseName);
+    } else if (xo instanceof ExtensionObject.Xml) {
+      return DataTypeEncoding.BINARY_ENCODING_NAME.equals(browseName)
+          || DataTypeEncoding.JSON_ENCODING_NAME.equals(browseName);
+    } else if (xo instanceof ExtensionObject.Json) {
+      return DataTypeEncoding.BINARY_ENCODING_NAME.equals(browseName)
+          || DataTypeEncoding.XML_ENCODING_NAME.equals(browseName);
+    }
     return false;
+  }
+
+  private static @Nullable DataType lookupStructureDataType(
+      OpcUaServer server, StructureValidationState state, NodeId dataTypeId) {
+
+    DataTypeTree tree = state.cache.dataTypeTree;
+    DataType candidate = tree.getDataType(dataTypeId);
+
+    if (candidate == null && !state.refreshedTree) {
+      AddressSpaceManager addressSpaceManager = server.getAddressSpaceManager();
+      if (addressSpaceManager != null
+          && addressSpaceManager.getManagedNode(dataTypeId).orElse(null)
+              instanceof UaDataTypeNode) {
+        state.cache = refreshValidationCache(server);
+        state.refreshedTree = true;
+        tree = state.cache.dataTypeTree;
+        candidate = tree.getDataType(dataTypeId);
+      }
+    }
+
+    return (candidate != null && tree.isStructType(candidate.getNodeId())) ? candidate : null;
   }
 
   private static @Nullable UaStructuredType decodeExtensionObjectIfSupported(
@@ -814,8 +930,10 @@ public class AttributeWriter {
     }
 
     try {
-      // ExtensionObject caches the decoded instance lazily, so later callers do not decode twice.
-      UaStructuredType decoded = xo.decode(encodingContext, encoding);
+      // Decode through DataTypeEncoding directly instead of ExtensionObject.decode(...) so
+      // validation does not populate ExtensionObject's context-independent decoded cache with a
+      // Java representation from a different DataTypeManager than application code will later use.
+      UaStructuredType decoded = encoding.decode(encodingContext, xo);
       if (decoded == null) {
         throw new UaException(StatusCodes.Bad_TypeMismatch);
       }
@@ -869,29 +987,18 @@ public class AttributeWriter {
       throw new UaException(StatusCodes.Bad_OutOfRange);
     }
 
-    DataTypeValidationCache.IntValueSet definedBits =
-        cache.getOptionSetBits(server, optionSetDataTypeId);
-    if (definedBits == null || validBits == null || validBits.isNullOrEmpty()) {
+    if (validBits == null || validBits.isNullOrEmpty()) {
       return;
     }
 
-    byte[] bytes = validBits.bytesOrEmpty();
-    for (int byteIndex = 0; byteIndex < bytes.length; byteIndex++) {
-      int b = bytes[byteIndex] & 0xFF;
-      while (b != 0) {
-        int bitInByte = Integer.numberOfTrailingZeros(b);
-        int bitIndex = byteIndex * 8 + bitInByte;
-        if (!definedBits.contains(bitIndex)) {
-          throw new UaException(StatusCodes.Bad_OutOfRange);
-        }
-        b &= b - 1;
-      }
+    if (!cache.areValidOptionSetBits(server, optionSetDataTypeId, validBits.bytesOrEmpty())) {
+      throw new UaException(StatusCodes.Bad_OutOfRange);
     }
   }
 
   private static void validateEnumerationContent(
       OpcUaServer server,
-      DataTypeTree dataTypeTree,
+      DataTypeValidationCache cache,
       NodeId expectedDataTypeId,
       @Nullable Object value)
       throws UaException {
@@ -900,15 +1007,8 @@ public class AttributeWriter {
       return;
     }
 
-    DataTypeValidationCache cache = getValidationCache(server, dataTypeTree);
-    DataTypeValidationCache.IntValueSet validValues =
-        cache.getEnumValues(server, expectedDataTypeId);
-    if (validValues == null) {
-      return;
-    }
-
     if (value instanceof Integer i) {
-      if (!validValues.contains(i)) {
+      if (!cache.isValidEnumValue(server, expectedDataTypeId, i)) {
         throw new UaException(StatusCodes.Bad_OutOfRange);
       }
       return;
@@ -916,6 +1016,28 @@ public class AttributeWriter {
 
     Object elements = (value instanceof Matrix matrix) ? matrix.getElements() : value;
     if (elements == null) {
+      return;
+    }
+
+    if (elements instanceof Integer[] ints && ints.length == 1) {
+      Integer single = ints[0];
+      if (single == null) {
+        throw new UaException(StatusCodes.Bad_TypeMismatch);
+      }
+      if (!cache.isValidEnumValue(server, expectedDataTypeId, single)) {
+        throw new UaException(StatusCodes.Bad_OutOfRange);
+      }
+      return;
+    } else if (elements instanceof int[] ints && ints.length == 1) {
+      if (!cache.isValidEnumValue(server, expectedDataTypeId, ints[0])) {
+        throw new UaException(StatusCodes.Bad_OutOfRange);
+      }
+      return;
+    }
+
+    DataTypeValidationCache.IntValueSet validValues =
+        cache.getEnumValues(server, expectedDataTypeId);
+    if (validValues == null) {
       return;
     }
 
@@ -959,19 +1081,25 @@ public class AttributeWriter {
     }
   }
 
-  private static DataTypeValidationCache getValidationCache(
-      OpcUaServer server, DataTypeTree dataTypeTree) {
+  private static DataTypeValidationCache getValidationCache(OpcUaServer server) {
+    DataTypeValidationCache cache = server.getDataTypeValidationCache();
+    return cache != null ? cache : new DataTypeValidationCache(server.getDataTypeTree());
+  }
 
-    DataTypeValidationCache cache = server.getDataTypeValidationCache(dataTypeTree);
-    return cache != null ? cache : new DataTypeValidationCache(dataTypeTree);
+  private static DataTypeValidationCache refreshValidationCache(OpcUaServer server) {
+    DataTypeTree refreshed = server.updateDataTypeTree();
+    DataTypeValidationCache cache = server.getDataTypeValidationCache();
+    return (cache != null && cache.dataTypeTree == refreshed)
+        ? cache
+        : new DataTypeValidationCache(refreshed);
   }
 
   private static final class StructureValidationState {
-    DataTypeTree dataTypeTree;
+    DataTypeValidationCache cache;
     boolean refreshedTree;
 
-    StructureValidationState(DataTypeTree dataTypeTree, boolean refreshedTree) {
-      this.dataTypeTree = dataTypeTree;
+    StructureValidationState(DataTypeValidationCache cache, boolean refreshedTree) {
+      this.cache = cache;
       this.refreshedTree = refreshedTree;
     }
   }

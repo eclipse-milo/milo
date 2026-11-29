@@ -14,11 +14,19 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import org.eclipse.milo.opcua.sdk.core.nodes.VariableNode;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataTypeTree;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.UaSerializationException;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingManager;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncoding;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
+import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
@@ -27,6 +35,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.DataTypeDefinition;
 import org.eclipse.milo.opcua.stack.core.types.structured.EnumDefinition;
 import org.eclipse.milo.opcua.stack.core.types.structured.EnumField;
 import org.eclipse.milo.opcua.stack.core.types.structured.EnumValueType;
+import org.eclipse.milo.opcua.stack.core.types.structured.StructureDefinition;
 import org.eclipse.milo.opcua.stack.core.util.Lazy;
 import org.eclipse.milo.opcua.stack.core.util.Tree;
 import org.jspecify.annotations.NullMarked;
@@ -47,9 +56,7 @@ final class DataTypeValidationCache {
   final DataTypeTree dataTypeTree;
 
   private final Lazy<EncodingMaps> encodingMaps = new Lazy<>();
-  private final ConcurrentHashMap<NodeId, CachedIntValues> enumValueCache =
-      new ConcurrentHashMap<>();
-  private final ConcurrentHashMap<NodeId, CachedIntValues> optionSetBitCache =
+  private final ConcurrentHashMap<NodeId, CachedDecodedEnumValues> decodedEnumValueCache =
       new ConcurrentHashMap<>();
 
   DataTypeValidationCache(DataTypeTree dataTypeTree) {
@@ -97,6 +104,57 @@ final class DataTypeValidationCache {
   }
 
   /**
+   * Check whether a single Int32 value is defined on the enumeration DataType (or any ancestor
+   * subtype of {@link NodeIds#Enumeration}). Returns {@code true} if no ancestor defines values.
+   */
+  boolean isValidEnumValue(OpcUaServer server, NodeId dataTypeId, int value) {
+    Tree<DataType> treeNode = dataTypeTree.getTreeNode(dataTypeId);
+
+    while (treeNode != null) {
+      DataType dataType = treeNode.getValue();
+      NodeId currentId = dataType.getNodeId();
+      if (NodeIds.Enumeration.equals(currentId)) {
+        return true;
+      }
+
+      DataTypeDefinition definition = dataType.getDataTypeDefinition();
+      if (definition instanceof EnumDefinition enumDefinition) {
+        EnumField[] fields = enumDefinition.getFields();
+        if (fields != null && fields.length > 0) {
+          return containsEnumValue(fields, value);
+        }
+      }
+
+      UaDataTypeNode dataTypeNode = findManagedDataTypeNode(server, currentId);
+      if (dataTypeNode != null) {
+        DataValue enumValuesDv = readPropertyValue(dataTypeNode, ENUM_VALUES_NAME);
+        if (enumValuesDv != null) {
+          Object raw = enumValuesDv.value().value();
+          if (raw instanceof EnumValueType[] enumValues && enumValues.length > 0) {
+            return containsEnumValue(enumValues, value);
+          } else if (raw instanceof ExtensionObject[] xos && xos.length > 0) {
+            IntValueSet decoded = getDecodedEnumValues(server, currentId, enumValuesDv, xos);
+            if (decoded != null) {
+              return decoded.contains(value);
+            }
+          }
+        }
+
+        DataValue enumStringsDv = readPropertyValue(dataTypeNode, ENUM_STRINGS_NAME);
+        if (enumStringsDv != null
+            && enumStringsDv.value().value() instanceof LocalizedText[] enumStrings
+            && enumStrings.length > 0) {
+          return value >= 0 && value < enumStrings.length;
+        }
+      }
+
+      treeNode = treeNode.getParent();
+    }
+
+    return true;
+  }
+
+  /**
    * Return the defined Int32 values for an enumeration DataType, or {@code null} if neither the
    * DataType nor any ancestor subtype of {@link NodeIds#Enumeration} defines values.
    *
@@ -114,125 +172,155 @@ final class DataTypeValidationCache {
         return null;
       }
 
-      IntValueSet values = resolveDirectEnumValues(server, dataType);
-      if (values != null) {
-        return values;
+      DataTypeDefinition definition = dataType.getDataTypeDefinition();
+      if (definition instanceof EnumDefinition enumDefinition) {
+        EnumField[] fields = enumDefinition.getFields();
+        if (fields != null && fields.length > 0) {
+          return IntValueSet.fromEnumValues(fields);
+        }
+      }
+
+      UaDataTypeNode dataTypeNode = findManagedDataTypeNode(server, currentId);
+      if (dataTypeNode != null) {
+        DataValue enumValuesDv = readPropertyValue(dataTypeNode, ENUM_VALUES_NAME);
+        if (enumValuesDv != null) {
+          Object raw = enumValuesDv.value().value();
+          if (raw instanceof EnumValueType[] enumValues && enumValues.length > 0) {
+            return IntValueSet.fromEnumValues(enumValues);
+          } else if (raw instanceof ExtensionObject[] xos && xos.length > 0) {
+            IntValueSet decoded = getDecodedEnumValues(server, currentId, enumValuesDv, xos);
+            if (decoded != null) {
+              return decoded;
+            }
+          }
+        }
+
+        DataValue enumStringsDv = readPropertyValue(dataTypeNode, ENUM_STRINGS_NAME);
+        if (enumStringsDv != null
+            && enumStringsDv.value().value() instanceof LocalizedText[] enumStrings
+            && enumStrings.length > 0) {
+          return IntValueSet.range(0, enumStrings.length - 1);
+        }
       }
 
       treeNode = treeNode.getParent();
-    }
-
-    return null;
-  }
-
-  private @Nullable IntValueSet resolveDirectEnumValues(OpcUaServer server, DataType dataType) {
-    NodeId dataTypeId = dataType.getNodeId();
-    CachedIntValues cached = enumValueCache.get(dataTypeId);
-
-    DataTypeDefinition definition = dataType.getDataTypeDefinition();
-    if (definition instanceof EnumDefinition enumDefinition) {
-      if (cached != null && cached.sourceRef == enumDefinition) {
-        if (cached.values != null) {
-          return cached.values;
-        }
-      } else {
-        EnumField[] fields = enumDefinition.getFields();
-        if (fields != null && fields.length > 0) {
-          IntValueSet values = IntValueSet.fromEnumValues(fields);
-          enumValueCache.put(dataTypeId, new CachedIntValues(enumDefinition, values));
-          return values;
-        }
-      }
-    }
-
-    AddressSpaceManager addressSpaceManager = server.getAddressSpaceManager();
-    if (addressSpaceManager == null) {
-      return null;
-    }
-
-    UaNode managedNode = addressSpaceManager.getManagedNode(dataTypeId).orElse(null);
-    if (!(managedNode instanceof UaDataTypeNode dataTypeNode)) {
-      return null;
-    }
-
-    Object rawEnumValues = dataTypeNode.getProperty(ENUM_VALUES_NAME).orElse(null);
-    if (rawEnumValues != null) {
-      if (cached != null && cached.sourceRef == rawEnumValues) {
-        if (cached.values != null) {
-          return cached.values;
-        }
-      } else {
-        EnumValueType[] enumValues = dataTypeNode.getEnumValues();
-        if (enumValues != null && enumValues.length > 0) {
-          IntValueSet values = IntValueSet.fromEnumValues(enumValues);
-          enumValueCache.put(dataTypeId, new CachedIntValues(rawEnumValues, values));
-          return values;
-        }
-      }
-    }
-
-    Object rawEnumStrings = dataTypeNode.getProperty(ENUM_STRINGS_NAME).orElse(null);
-    if (rawEnumStrings instanceof LocalizedText[] enumStrings && enumStrings.length > 0) {
-      if (cached != null && cached.sourceRef == rawEnumStrings && cached.values != null) {
-        return cached.values;
-      }
-      IntValueSet values = IntValueSet.range(0, enumStrings.length - 1);
-      enumValueCache.put(dataTypeId, new CachedIntValues(rawEnumStrings, values));
-      return values;
     }
 
     return null;
   }
 
   /**
-   * Return the defined bit indices for a structured {@link NodeIds#OptionSet} subtype, or {@code
-   * null} if neither the DataType nor any ancestor subtype of {@link NodeIds#OptionSet} defines
-   * bits.
-   *
-   * @param server the {@link OpcUaServer} used to inspect DataType properties when needed.
-   * @param dataTypeId the {@link NodeId} of the OptionSet subtype.
-   * @return the defined bit indices, or {@code null} if unconstrained.
+   * Check whether every bit set to 1 in {@code validBitsBytes} is defined on the structured {@link
+   * NodeIds#OptionSet} subtype (or any ancestor subtype of {@link NodeIds#OptionSet}). Returns
+   * {@code true} if no ancestor defines bit indices.
    */
-  @Nullable IntValueSet getOptionSetBits(OpcUaServer server, NodeId dataTypeId) {
+  boolean areValidOptionSetBits(OpcUaServer server, NodeId dataTypeId, byte[] validBitsBytes) {
     Tree<DataType> treeNode = dataTypeTree.getTreeNode(dataTypeId);
 
     while (treeNode != null) {
       DataType dataType = treeNode.getValue();
       NodeId currentId = dataType.getNodeId();
       if (NodeIds.OptionSet.equals(currentId)) {
-        return null;
+        return true;
       }
 
-      IntValueSet bits = resolveDirectOptionSetBits(server, dataType);
-      if (bits != null) {
-        return bits;
+      DataTypeDefinition definition = dataType.getDataTypeDefinition();
+      if (definition instanceof EnumDefinition enumDefinition) {
+        EnumField[] fields = enumDefinition.getFields();
+        if (fields != null && fields.length > 0) {
+          return allSetBitsDefinedInFields(validBitsBytes, fields);
+        }
+      }
+
+      UaDataTypeNode dataTypeNode = findManagedDataTypeNode(server, currentId);
+      if (dataTypeNode != null) {
+        DataValue optionSetDv = readPropertyValue(dataTypeNode, OPTION_SET_VALUES_NAME);
+        if (optionSetDv != null
+            && optionSetDv.value().value() instanceof LocalizedText[] optionSetValues
+            && optionSetValues.length > 0) {
+          return allSetBitsDefinedInLabels(validBitsBytes, optionSetValues);
+        }
       }
 
       treeNode = treeNode.getParent();
     }
 
-    return null;
+    return true;
   }
 
-  private @Nullable IntValueSet resolveDirectOptionSetBits(OpcUaServer server, DataType dataType) {
-    NodeId dataTypeId = dataType.getNodeId();
-    CachedIntValues cached = optionSetBitCache.get(dataTypeId);
+  private @Nullable IntValueSet getDecodedEnumValues(
+      OpcUaServer server, NodeId dataTypeId, DataValue dataValue, ExtensionObject[] xos) {
 
-    DataTypeDefinition definition = dataType.getDataTypeDefinition();
-    if (definition instanceof EnumDefinition enumDefinition) {
-      if (cached != null && cached.sourceRef == enumDefinition) {
-        if (cached.values != null) {
-          return cached.values;
-        }
-      } else {
-        EnumField[] fields = enumDefinition.getFields();
-        if (fields != null && fields.length > 0) {
-          IntValueSet bits = IntValueSet.fromBitIndices(fields);
-          optionSetBitCache.put(dataTypeId, new CachedIntValues(enumDefinition, bits));
-          return bits;
-        }
+    CachedDecodedEnumValues cached = decodedEnumValueCache.get(dataTypeId);
+    if (cached != null && cached.matches(dataValue, xos)) {
+      return cached.values;
+    }
+
+    ExtensionObject[] snapshot = xos.clone();
+    EnumValueType[] decoded = new EnumValueType[snapshot.length];
+    int count = 0;
+
+    for (ExtensionObject xo : snapshot) {
+      if (xo == null || xo.isNull()) {
+        continue;
+      }
+      UaStructuredType struct = decodePropertyExtensionObject(server, xo);
+      if (struct instanceof EnumValueType enumValue) {
+        decoded[count++] = enumValue;
       }
     }
+
+    if (count == 0) {
+      return null;
+    }
+
+    IntValueSet values =
+        IntValueSet.fromEnumValues(
+            count == decoded.length ? decoded : Arrays.copyOf(decoded, count));
+    decodedEnumValueCache.put(dataTypeId, new CachedDecodedEnumValues(dataValue, snapshot, values));
+    return values;
+  }
+
+  private static @Nullable UaStructuredType decodePropertyExtensionObject(
+      OpcUaServer server, ExtensionObject xo) {
+
+    EncodingContext context = server.getStaticEncodingContext();
+    if (context == null) {
+      return null;
+    }
+
+    DataTypeEncoding encoding;
+    if (xo instanceof ExtensionObject.Binary) {
+      encoding = OpcUaDefaultBinaryEncoding.getInstance();
+    } else if (xo instanceof ExtensionObject.Xml) {
+      EncodingManager encodingManager = server.getEncodingManager();
+      encoding =
+          encodingManager != null
+              ? encodingManager.getEncoding(DataTypeEncoding.XML_ENCODING_NAME)
+              : null;
+    } else if (xo instanceof ExtensionObject.Json) {
+      EncodingManager encodingManager = server.getEncodingManager();
+      encoding =
+          encodingManager != null
+              ? encodingManager.getEncoding(DataTypeEncoding.JSON_ENCODING_NAME)
+              : null;
+    } else {
+      encoding = null;
+    }
+
+    if (encoding == null) {
+      return null;
+    }
+
+    try {
+      return encoding.decode(context, xo);
+    } catch (UaSerializationException e) {
+      return null;
+    }
+  }
+
+  private static @Nullable UaDataTypeNode findManagedDataTypeNode(
+      OpcUaServer server, NodeId dataTypeId) {
 
     AddressSpaceManager addressSpaceManager = server.getAddressSpaceManager();
     if (addressSpaceManager == null) {
@@ -240,25 +328,93 @@ final class DataTypeValidationCache {
     }
 
     UaNode managedNode = addressSpaceManager.getManagedNode(dataTypeId).orElse(null);
-    if (!(managedNode instanceof UaDataTypeNode dataTypeNode)) {
-      return null;
-    }
-
-    Object rawOptionSetValues = dataTypeNode.getProperty(OPTION_SET_VALUES_NAME).orElse(null);
-    if (rawOptionSetValues instanceof LocalizedText[] optionSetValues
-        && optionSetValues.length > 0) {
-      if (cached != null && cached.sourceRef == rawOptionSetValues && cached.values != null) {
-        return cached.values;
-      }
-      IntValueSet bits = IntValueSet.fromOptionSetValues(optionSetValues);
-      optionSetBitCache.put(dataTypeId, new CachedIntValues(rawOptionSetValues, bits));
-      return bits;
-    }
-
-    return null;
+    return (managedNode instanceof UaDataTypeNode dataTypeNode) ? dataTypeNode : null;
   }
 
-  private record CachedIntValues(Object sourceRef, @Nullable IntValueSet values) {}
+  private static @Nullable DataValue readPropertyValue(
+      UaDataTypeNode dataTypeNode, QualifiedName propertyName) {
+
+    VariableNode propertyNode = dataTypeNode.getPropertyNode(propertyName).orElse(null);
+    return propertyNode != null ? propertyNode.getValue() : null;
+  }
+
+  private static boolean containsEnumValue(EnumValueType[] entries, int value) {
+    for (EnumValueType entry : entries) {
+      if (entry != null && entry.getValue() != null && entry.getValue() == value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean allSetBitsDefinedInFields(byte[] validBitsBytes, EnumField[] fields) {
+    for (int byteIndex = 0; byteIndex < validBitsBytes.length; byteIndex++) {
+      int b = validBitsBytes[byteIndex] & 0xFF;
+      while (b != 0) {
+        int bitInByte = Integer.numberOfTrailingZeros(b);
+        int bitIndex = byteIndex * 8 + bitInByte;
+        if (!containsBitIndex(fields, bitIndex)) {
+          return false;
+        }
+        b &= b - 1;
+      }
+    }
+    return true;
+  }
+
+  private static boolean containsBitIndex(EnumField[] fields, int bitIndex) {
+    for (EnumField field : fields) {
+      if (field != null && field.getValue() != null && field.getValue() == bitIndex) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean allSetBitsDefinedInLabels(
+      byte[] validBitsBytes, LocalizedText[] optionSetValues) {
+
+    for (int byteIndex = 0; byteIndex < validBitsBytes.length; byteIndex++) {
+      int b = validBitsBytes[byteIndex] & 0xFF;
+      while (b != 0) {
+        int bitInByte = Integer.numberOfTrailingZeros(b);
+        int bitIndex = byteIndex * 8 + bitInByte;
+        if (bitIndex >= optionSetValues.length) {
+          return false;
+        }
+        LocalizedText label = optionSetValues[bitIndex];
+        if (label == null || label.isNull()) {
+          return false;
+        }
+        b &= b - 1;
+      }
+    }
+    return true;
+  }
+
+  private static final class CachedDecodedEnumValues {
+    final DataValue dataValue;
+    final ExtensionObject[] snapshot;
+    final IntValueSet values;
+
+    CachedDecodedEnumValues(DataValue dataValue, ExtensionObject[] snapshot, IntValueSet values) {
+      this.dataValue = dataValue;
+      this.snapshot = snapshot;
+      this.values = values;
+    }
+
+    boolean matches(DataValue dv, ExtensionObject[] current) {
+      if (this.dataValue != dv || snapshot.length != current.length) {
+        return false;
+      }
+      for (int i = 0; i < snapshot.length; i++) {
+        if (snapshot[i] != current[i]) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
 
   private static final class EncodingMaps {
     final Map<NodeId, DataType> byBinaryEncodingId;
@@ -290,6 +446,15 @@ final class DataTypeValidationCache {
               NodeId binaryId = dataType.getBinaryEncodingId();
               if (binaryId != null && binaryId.isNotNull()) {
                 byBinary.put(binaryId, dataType);
+              }
+
+              // OPC 10000-3 §8.48 Table 33: StructureDefinition.defaultEncodingId identifies the
+              // default binary encoding even when no managed encoding Object is exposed.
+              if (dataType.getDataTypeDefinition() instanceof StructureDefinition sd) {
+                NodeId defaultEncodingId = sd.getDefaultEncodingId();
+                if (defaultEncodingId != null && defaultEncodingId.isNotNull()) {
+                  byBinary.putIfAbsent(defaultEncodingId, dataType);
+                }
               }
 
               NodeId xmlId = dataType.getXmlEncodingId();
@@ -348,36 +513,6 @@ final class DataTypeValidationCache {
       }
 
       return fromUnsorted(values, count);
-    }
-
-    static IntValueSet fromBitIndices(EnumField[] fields) {
-      int[] bits = new int[fields.length];
-      int count = 0;
-
-      for (EnumField field : fields) {
-        if (field != null && field.getValue() != null) {
-          long bit = field.getValue();
-          if (bit >= 0 && bit <= Integer.MAX_VALUE) {
-            bits[count++] = (int) bit;
-          }
-        }
-      }
-
-      return fromUnsorted(bits, count);
-    }
-
-    static IntValueSet fromOptionSetValues(LocalizedText[] optionSetValues) {
-      int[] bits = new int[optionSetValues.length];
-      int count = 0;
-
-      for (int i = 0; i < optionSetValues.length; i++) {
-        LocalizedText label = optionSetValues[i];
-        if (label != null && label.isNotNull()) {
-          bits[count++] = i;
-        }
-      }
-
-      return fromUnsorted(bits, count);
     }
 
     private static IntValueSet fromUnsorted(int[] values, int count) {
