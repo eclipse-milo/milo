@@ -57,6 +57,7 @@ import org.eclipse.milo.opcua.sdk.test.TestPortAllocator;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.channel.SecurityKeyset;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.security.CertificateGroup;
 import org.eclipse.milo.opcua.stack.core.security.CertificateManager;
@@ -120,7 +121,7 @@ class EccSessionIntegrationTest {
   private static final String CLIENT_URI = "urn:eclipse:milo:ecc-session-test:client";
   private static final String USERNAME = "user1";
   private static final String PASSWORD = "password";
-  private static final int RENEWAL_TEST_LIFETIME_MILLIS = 1_000;
+  private static final int RENEWAL_TEST_LIFETIME_MILLIS = 5_000;
 
   private static final Map<CertificateKey, CertificateMaterial> CERTIFICATES =
       new LinkedHashMap<>();
@@ -364,9 +365,9 @@ class EccSessionIntegrationTest {
   }
 
   // Renewal is profile-sensitive because nonces, sequence numbers, and AEAD keys are all
-  // profile-specific. The lifetime is short enough to force renewal in the test, but still leaves
-  // margin for RSA-DH finite-field key generation before the server lifetime timer closes the
-  // channel.
+  // profile-specific. The 5 s lifetime leaves 1.25 s between the client's 75% renewal trigger and
+  // the server's close timer so concurrent runs under CPU load do not expire the channel, while the
+  // channel-id and active-channel assertions ensure a silent reconnect cannot satisfy the test.
   @ParameterizedTest
   @MethodSource("representativeEnhancedPolicies")
   void renewsSecureChannelWithActiveSession(SecurityPolicy securityPolicy, NodeId certificateTypeId)
@@ -376,8 +377,8 @@ class EccSessionIntegrationTest {
         securityPolicy, certificateTypeId, MessageSecurityMode.SignAndEncrypt);
   }
 
-  // ECC Sign renewals must install fresh AEAD keys and keep the active Session usable after
-  // renewal.
+  // ECC Sign renewals must install fresh AEAD keys on the original SecureChannel and keep the
+  // active Session usable after renewal.
   @ParameterizedTest
   @MethodSource("representativeEccSignPolicies")
   void renewsSecureChannelWithActiveSessionOverEccSign(
@@ -391,6 +392,7 @@ class EccSessionIntegrationTest {
       SecurityPolicy securityPolicy, NodeId certificateTypeId, MessageSecurityMode securityMode)
       throws Exception {
 
+    List<SecurityKeyset> observedKeysets = Collections.synchronizedList(new ArrayList<>());
     CountDownLatch clientKeysCreated = new CountDownLatch(2);
 
     CertificateGroup clientCertificateGroup =
@@ -402,13 +404,45 @@ class EccSessionIntegrationTest {
             securityMode,
             clientCertificateGroup,
             b -> b.setChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS)),
-            b -> b.setSecurityKeysListener(keyset -> clientKeysCreated.countDown()));
+            b ->
+                b.setSecurityKeysListener(
+                    keyset -> {
+                      observedKeysets.add(keyset);
+                      clientKeysCreated.countDown();
+                    }));
 
     try {
+      Channel initialChannel = activeTcpChannel(client);
+
       assertTrue(
-          clientKeysCreated.await(5, TimeUnit.SECONDS),
+          clientKeysCreated.await(10, TimeUnit.SECONDS),
           "client did not observe SecureChannel renewal");
+
+      SecurityKeyset initialKeyset = observedKeysets.get(0);
+      SecurityKeyset renewedKeyset = observedKeysets.get(1);
+
+      assertEquals(
+          initialKeyset.channelId(),
+          renewedKeyset.channelId(),
+          "expected renewal on the original SecureChannel, not a replacement channel");
+      assertNotEquals(
+          initialKeyset.tokenId(),
+          renewedKeyset.tokenId(),
+          "expected SecureChannel renewal to issue a new security token");
+
       readWriteTestNode(client, sharedRenewalServer.namespaceIndex());
+
+      assertTrue(
+          initialChannel.isActive(),
+          "original TCP channel closed before post-renewal read/write completed");
+      synchronized (observedKeysets) {
+        for (SecurityKeyset keyset : observedKeysets) {
+          assertEquals(
+              initialKeyset.channelId(),
+              keyset.channelId(),
+              "SecureChannel was replaced before post-renewal read/write completed");
+        }
+      }
     } finally {
       disconnectQuietly(client);
     }
@@ -1484,11 +1518,13 @@ class EccSessionIntegrationTest {
     }
   }
 
-  private static void closeActiveTcpChannel(OpcUaClient client) throws Exception {
+  private static Channel activeTcpChannel(OpcUaClient client) throws Exception {
     OpcTcpClientTransport transport = (OpcTcpClientTransport) client.getTransport();
-    Channel channel = transport.getChannelFsm().getChannel().get(5, TimeUnit.SECONDS);
+    return transport.getChannelFsm().getChannel().get(5, TimeUnit.SECONDS);
+  }
 
-    channel.close().sync();
+  private static void closeActiveTcpChannel(OpcUaClient client) throws Exception {
+    activeTcpChannel(client).close().sync();
   }
 
   private record RunningServer(
