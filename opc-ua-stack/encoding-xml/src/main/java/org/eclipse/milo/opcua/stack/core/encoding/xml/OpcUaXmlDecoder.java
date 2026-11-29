@@ -260,6 +260,17 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
     }
   }
 
+  /**
+   * Decodes {@code EncodingMask} as written, including bits past the last optional field.
+   *
+   * <p>OPC 10000-6 §5.3.6 says XML "decoders shall ignore unused bits", so a mask that sets them
+   * decodes; Binary refuses such a mask.
+   */
+  @Override
+  public UInteger decodeEncodingMask(String... optionalFieldNames) throws UaSerializationException {
+    return decodeUInt32("EncodingMask");
+  }
+
   @Override
   public ULong decodeUInt64(String field) throws UaSerializationException {
     if (currentNode(field)) {
