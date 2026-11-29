@@ -1036,37 +1036,51 @@ the transport config's `reverseConnectBootstrapCustomizer`, and returns a new
 
 **Per-attempt sequence:**
 
-1. Inside the connector's lock: re-check the closed flag, call
-   `bootstrap.connect()`, store the connect future on the attempt, then add
-   the attempt to the bookkeeping set. (The order matters: if
-   `bootstrap.connect()` throws synchronously, the attempt does not leak into
-   the in-flight set. See commit `Harden reverse TCP attempt handling`.)
+1. Inside the connector's lock: re-check the closed flag, mark the attempt as
+   bootstrap-pending, add it to the bookkeeping set, and release the lock
+   before calling `bootstrap.connect()` so shutdown started during
+   `EventLoopGroup.register(Channel)` owns the in-progress admission rather
+   than treating the connector as drained. If `bootstrap.connect()` throws
+   synchronously, `completeBootstrapFailed()` marks the attempt closed and
+   removes it from the bookkeeping set before rethrowing (per Netty's
+   `Bootstrap` contract, `register(Channel)` must return a failed
+   `ChannelFuture` rather than registering a channel and throwing). Once
+   `bootstrap.connect()` returns, `completeBootstrap(connectFuture)` stores
+   the connect future and checks whether a close was requested during
+   registration; if so, `connect()` immediately closes the channel through
+   `OpcTcpServerTransport.closeOrForce(Channel)`.
 2. Emit `CONNECTING` to the observer. If `connectFuture` has already failed
    (for example, registration rejected on a terminated or incompatible
    `EventLoopGroup`, or `Bootstrap.init(Channel)` failure where Netty calls
    `unsafe().closeForcibly()` without setting `channel.closeFuture()`),
-   fail the attempt and settle `attempt.closeFuture()` directly when the
-   channel is already closed without a Netty callback (`closeFuture().isDone()`
-   or `!isRegistered() && !isOpen()`), keeping the Netty `closeFuture`
-   barrier for registered channels. Otherwise attach both the connect listener
-   and the `connectFuture.channel().closeFuture()` observer immediately so
-   `attempt.closeFuture()` settles as soon as the Netty channel closes—even if
-   an outer connect promise is uncancellable and held when the attempt is
-   cancelled or closed, or if asynchronous registration fails without
-   registering the channel.
+   fail the attempt and close/settle through `closeOrForce(Channel)`, which
+   treats `!isRegistered() && !isOpen()` as already closed while keeping
+   Netty's `closeFuture` barrier for registered channels. Otherwise attach the
+   `connectFuture.channel().closeFuture()` observer before the connect
+   listener so `attempt.closeFuture()` settles as soon as the Netty channel
+   closes—even if an outer connect promise is uncancellable and held when the
+   attempt is cancelled or closed, or if asynchronous registration fails
+   without registering the channel.
 3. The connect listener fires (on a Netty I/O thread). On failure, classify
    via `connectFailureStatusCode(cause)` (`Bad_Timeout` for
    `ConnectTimeoutException`, `Bad_ConnectionRejected` for
    `ConnectException` / `UnknownHostException` / `NoRouteToHostException`,
    `Bad_ConnectionClosed` otherwise) and fail the attempt. On success,
    atomically check `!closed && !channelClosed && attempt.attachChannel(channel)`
-   and register `channel` in `channels` under the connector lock (so
-   concurrent `close()`, `cancel()`, or early channel closure cannot leak an
-   open socket), and emit `CONNECTED`. Each accessor on
+   under the connector lock (so concurrent `close()`, `cancel()`, or early
+   channel closure cannot leak an open socket; each attempt remains tracked
+   until its socket closes), and emit `CONNECTED`. Each accessor on
    `OpcTcpServerReverseConnectAttempt` (`channelFuture()`,
-   `secureChannelFuture()`, `closeFuture()`) returns a caller-owned
-   dependent future backed by the attempt's private completion so one
-   caller's timeout or completion cannot affect other consumers.
+   `secureChannelFuture()`, `closeFuture()`, `closeAsync()`, `cancelAsync()`)
+   returns a caller-owned dependent future backed by the attempt's private
+   completion so one caller's timeout or completion cannot affect other
+   consumers. Before handoff, `closeAsync()` and `cancelAsync()` close the
+   socket through `OpcTcpServerTransport.closeOrForce(Channel)` (which asks
+   the pipeline once and forces closure past the pipeline with one warning if
+   refused, stalled past the 5 s bound, or sitting unregistered on a shut-down
+   event loop) and return a copy of `closeFuture()`; after `HANDOFF`, they
+   return an already-completed future without closing the handed-off channel
+   while connector/transport shutdown still closes it.
 4. `channel.eventLoop().execute(() -> writeReverseHello(...))`. Encode
    `new ReverseHelloMessage(serverUri, endpointUrl)` via
    `TcpMessageEncoder.encode(...)` and `writeAndFlush`. On failure → `FAILED`
@@ -1083,16 +1097,20 @@ the transport config's `reverseConnectBootstrapCustomizer`, and returns a new
    without rate limiting or the passive `Hello` deadline. Emit
    `HELLO_HANDLER_INSTALLED`.
 6. The response handler decides the terminal: `HEL/F` from the client →
-   `onHelloReceived` → emit `HANDOFF`, complete `channelFuture` with the
-   channel, forward the retained Hello buffer into `UascServerHelloHandler`.
-   `UascServerHelloHandler` installs `UascServerAsymmetricHandler`, which
-   enforces `getOpenSecureChannelDeadline()` on reverse channels and fires
+   `onHelloReceived` → emit `HANDOFF` and complete `channelFuture` with the
+   channel; only when `onHelloReceived` wins the terminal transition does the
+   handler remove itself and forward the retained Hello buffer into
+   `UascServerHelloHandler` (dropping inbound bytes once the attempt is
+   already terminal). `UascServerHelloHandler` installs
+   `UascServerAsymmetricHandler`, which enforces
+   `getOpenSecureChannelDeadline()` on reverse channels and fires
    `SecureChannelOpenedEvent` when the initial `OpenSecureChannelResponse`
    write succeeds — completing `attempt.secureChannelFuture()`. If the channel
    closes or times out before `OpenSecureChannel` completes,
    `secureChannelFuture()` fails with `Bad_ConnectionClosed` or `Bad_Timeout`.
-   `ERR/F` → `onClientError` → emit `CLIENT_ERROR`. Anything else (or
-   exception in the handler) → `onFirstMessageInvalid` → emit `FAILED`.
+   `ERR/F` → `onClientError` → emit `CLIENT_ERROR` and close through
+   `closeOrForce`. Anything else (or exception in the handler) →
+   `onFirstMessageInvalid` → emit `FAILED` and close through `closeOrForce`.
 
 **Attempt state machine** (mirrored in
 `OpcTcpServerReverseConnectAttemptState` and the SDK
@@ -1183,7 +1201,11 @@ public OpcTcpServerReverseConnectAttempt connectReverse(
 
 public void openReverseConnect();
 
+public boolean isInEventLoop();
+
 public CompletableFuture<Void> unbindAsync();
+
+public static CompletableFuture<Void> closeOrForce(Channel channel);
 ```
 
 `OpcTcpServerTransport` uses a short internal lock only to admit, retire, or
@@ -1205,32 +1227,58 @@ its address, and resets `reverseConnectsClosed = false` once bound;
 reverse-only callers that restart after shutdown without calling `bind()` call
 `openReverseConnect()` to re-enable reverse connects.
 
-`unbindAsync()` is the nonblocking shutdown core: it increments the transport
-generation, retires active and admitted listeners, attempts every listener and
-accepted child channel close (retaining failed or cancelled listeners and
-children for retry), closes the reverse connector, and returns a caller-owned
-dependent `CompletableFuture<Void>` backed by the retiring generation's private
-completion. That completion waits for every participant to settle—including
-cancelled close promises and already-admitted binds—and fails with the first
-failure plus remaining distinct failures attached via `addSuppressed`.
-Overlapping `unbindAsync()` calls with nothing new to retire or retry observe
-the same retiring generation, while keeping each caller's future isolated so
-timing out, completing, or cancelling one caller's future never releases
-another caller or an independent `unbind()` / `bind()`.
+All channel closes—passive listeners, accepted children, and reverse-connect
+sockets—go through `OpcTcpServerTransport.closeOrForce(Channel)`. It asks the
+pipeline to close once; if the close is refused, stalls past the 5 s bound, or
+cannot run on a terminated event loop, it logs one warning and forces closure
+past the pipeline (`channel.unsafe().close(voidPromise())` on the owning live
+event loop, or `channel.unsafe().closeForcibly()` on a daemon worker for a
+deregistered channel whose loop has ended). Each call receives its own
+caller-owned future, published independently once the socket is physically
+closed (`!channel.isOpen()`), and never fails. While a live loop owns the
+channel, forced closure drains outbound buffers and completes Netty's
+`closeFuture()`; once a channel has been deregistered and its loop has
+terminated, Netty only permits off-loop `closeForcibly()`, which closes the OS
+socket without draining queued outbound writes or completing Netty's
+`closeFuture()`.
 
-`unbind()` is for independent callers and waits for the retiring generation to
-settle, then rethrows any aggregate failure. It refuses immediately with
-`BlockingOperationException` (without waiting or starting shutdown) **only**
-when called on one of the transport's own event loops
-(`config.getEventLoop()`), just as Netty's `await()` refuses on its event loop.
-`unbind()` promises nothing about other executors (such as a separate pipeline
-`EventExecutor` or `UnorderedThreadPoolEventExecutor`): a handler or callback
-on another executor that blocks in `unbind()` on a close it must forward will
-deadlock, as it would in Netty. Callbacks and handlers—including a
-`bootstrapCustomizer`, an `EventLoopGroup.register(Channel)` hook, a pipeline
-handler on any executor, or a reverse-connect attempt observer—must call
-`unbindAsync()`. Shutdown waits for Netty channel-close completion and does not
-promise OS-level port release beyond Netty's close contract.
+This forced-close contract is promised for Milo's own transports on Netty event
+loops in their normal states—either running or terminated normally. It is not
+promised for channels deregistered and moved between event loops while a close
+is pending, custom `RejectedExecutionHandler` implementations that park the
+submitting thread, or application code that blocks a synchronous close
+continuation while waiting on another caller's close.
+
+`unbindAsync()` is the nonblocking shutdown core: it increments the transport
+generation, retires active and admitted listeners, closes every listener,
+accepted child, and open reverse-connect channel through `closeOrForce`, and
+returns a caller-owned dependent `CompletableFuture<Void>` backed by the
+retiring generation's private completion. That completion waits for every
+participant in the retiring generation—including already-admitted binds and
+open reverse-connect sockets—to close, and completes normally once all sockets
+have closed (no retry-after-failure state or suppressed close failures).
+Overlapping `unbindAsync()` calls with nothing new to retire observe the same
+retiring generation, while keeping each caller's future isolated so timing out,
+completing, or cancelling one caller's future never releases another caller or
+an independent `unbind()` / `bind()`.
+
+`unbind()`—and on `OpcTcpServerReverseConnectAttempt`, the blocking `close()`
+and `cancel()` methods—are for independent callers and wait until their
+underlying async close future settles. They refuse immediately with
+`BlockingOperationException` (without waiting or starting shutdown/close)
+**only** when called on one of the transport's own event loops
+(`config.getEventLoop()`, exposed via `isInEventLoop()`), just as Netty's
+`await()` refuses on its event loop. They promise nothing about other
+executors (such as a separate pipeline `EventExecutor` or
+`UnorderedThreadPoolEventExecutor`): a handler or callback on another executor
+that blocks in `unbind()`, `attempt.close()`, or `attempt.cancel()` on a close
+it must forward will deadlock, as it would in Netty. Callbacks and
+handlers—including a `bootstrapCustomizer`, an
+`EventLoopGroup.register(Channel)` hook, a pipeline handler on any executor, or
+a reverse-connect attempt observer—must call `unbindAsync()`,
+`attempt.closeAsync()`, or `attempt.cancelAsync()`. Shutdown waits for Netty
+channel-close completion and does not promise OS-level port release beyond
+Netty's close contract.
 
 ### 5.6 `OpcUaServer` Integration
 

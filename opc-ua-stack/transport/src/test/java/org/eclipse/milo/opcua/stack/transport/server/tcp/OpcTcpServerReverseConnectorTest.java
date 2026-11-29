@@ -35,9 +35,16 @@ import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.DefaultChannelPromise;
 import io.netty.channel.DefaultEventLoopGroup;
+import io.netty.channel.DefaultSelectStrategyFactory;
+import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.util.concurrent.BlockingOperationException;
+import io.netty.util.concurrent.DefaultEventExecutorChooserFactory;
+import io.netty.util.concurrent.DefaultEventExecutorGroup;
 import io.netty.util.concurrent.GlobalEventExecutor;
+import io.netty.util.concurrent.RejectedExecutionHandlers;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -46,17 +53,20 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.nio.channels.spi.SelectorProvider;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -64,6 +74,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -529,10 +540,12 @@ class OpcTcpServerReverseConnectorTest {
       OpcTcpServerReverseConnectAttempt attempt =
           connector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
 
-      eventLoop.next().submit(attempt::cancel).get(3, TimeUnit.SECONDS);
+      CompletableFuture<Void> cancelled =
+          eventLoop.next().submit(attempt::cancelAsync).get(3, TimeUnit.SECONDS);
 
       assertThrows(
           CancellationException.class, () -> attempt.channelFuture().get(3, TimeUnit.SECONDS));
+      cancelled.get(3, TimeUnit.SECONDS);
       waitUntil(() -> observer.states().contains(OpcTcpServerReverseConnectAttemptState.CANCELLED));
 
       assertFalse(observer.states().contains(OpcTcpServerReverseConnectAttemptState.FAILED));
@@ -550,10 +563,12 @@ class OpcTcpServerReverseConnectorTest {
       OpcTcpServerReverseConnectAttempt attempt =
           connector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
 
-      eventLoop.next().submit(attempt::close).get(3, TimeUnit.SECONDS);
+      CompletableFuture<Void> closed =
+          eventLoop.next().submit(attempt::closeAsync).get(3, TimeUnit.SECONDS);
 
       assertThrows(
           ExecutionException.class, () -> attempt.channelFuture().get(3, TimeUnit.SECONDS));
+      closed.get(3, TimeUnit.SECONDS);
       waitUntil(() -> observer.states().contains(OpcTcpServerReverseConnectAttemptState.CLOSED));
 
       assertFalse(observer.states().contains(OpcTcpServerReverseConnectAttemptState.FAILED));
@@ -910,7 +925,7 @@ class OpcTcpServerReverseConnectorTest {
                     .states()
                     .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
 
-        attempt.close();
+        CompletableFuture<Void> closeAsync = attempt.closeAsync();
         Runnable releaseClose = releaseHeldClose.get(3, TimeUnit.SECONDS);
 
         assertEquals(OpcTcpServerReverseConnectAttemptState.CLOSED, attempt.state());
@@ -919,8 +934,10 @@ class OpcTcpServerReverseConnectorTest {
         assertFalse(
             attempt.closeFuture().isDone(),
             "closeFuture() must remain pending until the underlying channel closes");
+        assertFalse(closeAsync.isDone());
 
         releaseClose.run();
+        closeAsync.get(3, TimeUnit.SECONDS);
         attempt.closeFuture().get(3, TimeUnit.SECONDS);
         assertFalse(channelRef.get().isOpen());
         assertEquals(-1, socket.getInputStream().read());
@@ -1256,6 +1273,858 @@ class OpcTcpServerReverseConnectorTest {
     } finally {
       asyncFailConnector.close();
       failingGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  // After HANDOFF, closeAsync() and cancelAsync() must return already-completed futures without
+  // closing the handed-off channel, while connector.close() still closes it and completes
+  // closeFuture().
+  @Test
+  void closeAsyncAndCancelAsyncAfterHandoffDoNotCloseChannel() throws Exception {
+    var observer = new RecordingObserver();
+
+    try (ServerSocket listener = newListener()) {
+      connector = newConnector(5_000);
+
+      OpcTcpServerReverseConnectAttempt attempt =
+          connector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        writeMessage(socket, TcpMessageEncoder.encode(newHelloMessage()));
+        Channel channel = attempt.channelFuture().get(3, TimeUnit.SECONDS);
+        readAcknowledge(socket);
+
+        CompletableFuture<Void> lifetimeClose = attempt.closeFuture();
+        assertFalse(lifetimeClose.isDone());
+
+        attempt.closeAsync().get(1, TimeUnit.SECONDS);
+        attempt.cancelAsync().get(1, TimeUnit.SECONDS);
+
+        assertTrue(channel.isOpen(), "post-HANDOFF closeAsync/cancelAsync must not close channel");
+        assertFalse(lifetimeClose.isDone());
+        assertEquals(OpcTcpServerReverseConnectAttemptState.HANDOFF, attempt.state());
+
+        connector.close();
+        lifetimeClose.get(3, TimeUnit.SECONDS);
+        assertFalse(channel.isOpen());
+        assertEquals(-1, socket.getInputStream().read());
+      }
+    }
+  }
+
+  // C5: Once an attempt is already terminal (for example cancelled), OpcTcpServerReverseConnect-
+  // ResponseHandler must drop an arriving Hello rather than forwarding it into the UASC Hello
+  // handler.
+  @Test
+  void helloAfterCancelledAttemptIsNotForwarded() throws Exception {
+    connector = newConnector(5_000);
+    var observer = new RecordingObserver();
+    var attempt =
+        new OpcTcpServerReverseConnectAttempt(
+            connector, newParameters(new InetSocketAddress("127.0.0.1", 1), SERVER_URI, observer));
+
+    assertTrue(
+        attempt.cancelFuture(
+            new StatusCode(StatusCodes.Bad_RequestCancelledByClient),
+            new CancellationException("cancelled"),
+            "cancelled"));
+
+    var forwarded = new AtomicBoolean(false);
+    var channel =
+        new EmbeddedChannel(
+            new OpcTcpServerReverseConnectResponseHandler(connector, attempt),
+            new ChannelInboundHandlerAdapter() {
+              @Override
+              public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                forwarded.set(true);
+                if (msg instanceof ByteBuf buf) {
+                  buf.release();
+                }
+              }
+            });
+
+    try {
+      ByteBuf helloBuffer =
+          TcpMessageEncoder.encode(new HelloMessage(0, 65536, 65536, 0, 0, ENDPOINT_URL));
+
+      assertFalse(channel.writeInbound(helloBuffer));
+      assertFalse(forwarded.get(), "Hello on a terminal attempt must not be forwarded");
+      assertEquals(OpcTcpServerReverseConnectAttemptState.CANCELLED, attempt.state());
+      assertEquals(0, helloBuffer.refCnt());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Forced close #1 (handler refusing every close): when a pipeline handler refuses every close(),
+  // Milo asks the pipeline once, forces the socket closed past the pipeline with one warning, and
+  // completes closeAsync() and closeFuture() normally once the socket is closed.
+  @Test
+  void refusingCloseHandlerForcesAttemptSocketClosed() throws Exception {
+    var observer = new RecordingObserver();
+    var closeCalls = new AtomicInteger(0);
+    var channelRef = new AtomicReference<Channel>();
+
+    try (ServerSocket listener = newListener()) {
+      connector =
+          newConnector(
+              5_000,
+              pipeline -> {
+                pipeline.addFirst(
+                    new ChannelOutboundHandlerAdapter() {
+                      @Override
+                      public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                        closeCalls.incrementAndGet();
+                        promise.setFailure(new IOException("refused close"));
+                      }
+                    });
+                channelRef.set(pipeline.channel());
+              });
+
+      OpcTcpServerReverseConnectAttempt attempt =
+          connector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        CompletableFuture<Void> lifetimeClose = attempt.closeFuture();
+        CompletableFuture<Void> closeResult = attempt.closeAsync();
+        assertNotSame(lifetimeClose, closeResult);
+
+        closeResult.get(3, TimeUnit.SECONDS);
+        lifetimeClose.get(3, TimeUnit.SECONDS);
+
+        assertEquals(1, closeCalls.get(), "pipeline must be asked once before forcing close");
+        assertEquals(OpcTcpServerReverseConnectAttemptState.CLOSED, attempt.state());
+        assertFalse(channelRef.get().isOpen());
+        assertEquals(-1, socket.getInputStream().read());
+      }
+    }
+  }
+
+  // Forced close #2 (handler holding the close): when a pipeline handler holds close() without
+  // forwarding or settling it, Milo forces the socket closed past the pipeline once the bound
+  // expires and completes closeAsync() and closeFuture() normally.
+  @Test
+  void heldCloseHandlerForcesAttemptSocketClosedAfterBound() throws Exception {
+    var observer = new RecordingObserver();
+    var closeCalls = new AtomicInteger(0);
+    var closeEntered = new CountDownLatch(1);
+    var channelRef = new AtomicReference<Channel>();
+
+    long previousTimeout = ServerChannelClose.forceCloseTimeoutMillis;
+    ServerChannelClose.forceCloseTimeoutMillis = 100L;
+
+    try (ServerSocket listener = newListener()) {
+      connector =
+          newConnector(
+              5_000,
+              pipeline -> {
+                pipeline.addFirst(
+                    new ChannelOutboundHandlerAdapter() {
+                      @Override
+                      public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                        closeCalls.incrementAndGet();
+                        closeEntered.countDown();
+                        // Intentionally hold promise forever without forwarding ctx.close().
+                      }
+                    });
+                channelRef.set(pipeline.channel());
+              });
+
+      OpcTcpServerReverseConnectAttempt attempt =
+          connector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        CompletableFuture<Void> lifetimeClose = attempt.closeFuture();
+        CompletableFuture<Void> closeResult = attempt.closeAsync();
+
+        assertTrue(closeEntered.await(3, TimeUnit.SECONDS));
+
+        closeResult.get(3, TimeUnit.SECONDS);
+        lifetimeClose.get(3, TimeUnit.SECONDS);
+
+        assertEquals(1, closeCalls.get(), "pipeline must be asked once before forcing close");
+        assertEquals(OpcTcpServerReverseConnectAttemptState.CLOSED, attempt.state());
+        assertFalse(channelRef.get().isOpen());
+        assertEquals(-1, socket.getInputStream().read());
+      }
+    } finally {
+      ServerChannelClose.forceCloseTimeoutMillis = previousTimeout;
+    }
+  }
+
+  // Forced close #3 (deregistered channel on an ended loop): a channel deregistered before its
+  // EventLoopGroup shuts down is missed by NioEventLoop.closeAll(); closeOrForce() / closeAsync()
+  // forces it closed via unsafe().closeForcibly() off-loop and completes normally.
+  @Test
+  void deregisteredChannelOnEndedLoopForcesSocketClosed() throws Exception {
+    var dedicatedLoop = new NioEventLoopGroup(1);
+    var observer = new RecordingObserver();
+    var channelRef = new AtomicReference<Channel>();
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(dedicatedLoop)
+            .setHelloDeadline(uint(5_000))
+            .setChannelPipelineCustomizer(pipeline -> channelRef.set(pipeline.channel()))
+            .build();
+    var dedicatedConnector = new OpcTcpServerReverseConnector(config);
+
+    try (ServerSocket listener = newListener()) {
+      OpcTcpServerReverseConnectAttempt attempt =
+          dedicatedConnector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        Channel channel = channelRef.get();
+        assertNotNull(channel);
+
+        // Deregister the channel while still open, then terminate its EventLoopGroup.
+        channel.deregister().sync();
+        dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+        assertFalse(channel.isRegistered());
+        assertTrue(channel.isOpen(), "deregistered channel stays open across loop shutdown");
+        assertTrue(channel.eventLoop().isShutdown());
+
+        CompletableFuture<Void> lifetimeClose = attempt.closeFuture();
+        assertFalse(lifetimeClose.isDone());
+
+        attempt.closeAsync().get(3, TimeUnit.SECONDS);
+        lifetimeClose.get(3, TimeUnit.SECONDS);
+
+        assertFalse(channel.isOpen());
+        assertEquals(-1, socket.getInputStream().read());
+
+        // Calling OpcTcpServerTransport.closeOrForce() directly on an already-closed channel
+        // also returns a completed future without failing.
+        OpcTcpServerTransport.closeOrForce(channel).get(1, TimeUnit.SECONDS);
+      }
+    } finally {
+      dedicatedConnector.close();
+      dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  // B3: When the channel's EventLoopGroup shuts down with SO_LINGER configured so Netty's
+  // doClose0() finishes on GlobalEventExecutor after the event loop has terminated (dropping
+  // closeFuture() listener notifications), the reverse attempt must still observe socket closure
+  // and complete its lifetime, channel, and secureChannel futures.
+  @Test
+  void loopInitiatedShutdownWithSoLingerCompletesAttemptFutures() throws Exception {
+    var dedicatedLoop = new NioEventLoopGroup(1);
+    var observer = new RecordingObserver();
+    var channelRef = new AtomicReference<Channel>();
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(dedicatedLoop)
+            .setHelloDeadline(uint(5_000))
+            .setReverseConnectBootstrapCustomizer(b -> b.option(ChannelOption.SO_LINGER, 1))
+            .setChannelPipelineCustomizer(pipeline -> channelRef.set(pipeline.channel()))
+            .build();
+    var dedicatedConnector = new OpcTcpServerReverseConnector(config);
+
+    var gateEntered = new CountDownLatch(1);
+    var releaseGlobalExecutor = new CountDownLatch(1);
+
+    try (ServerSocket listener = newListener()) {
+      OpcTcpServerReverseConnectAttempt attempt =
+          dedicatedConnector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        Channel channel = channelRef.get();
+        assertNotNull(channel);
+
+        // Hold Netty's GlobalEventExecutor briefly so NioEventLoop terminates before SO_LINGER's
+        // doClose0() finishes and triggers Netty's dropped closeFuture listener path.
+        GlobalEventExecutor.INSTANCE.execute(
+            () -> {
+              gateEntered.countDown();
+              try {
+                releaseGlobalExecutor.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
+        assertTrue(gateEntered.await(3, TimeUnit.SECONDS));
+
+        dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+        releaseGlobalExecutor.countDown();
+
+        attempt.closeFuture().get(3, TimeUnit.SECONDS);
+        assertThrows(
+            ExecutionException.class, () -> attempt.channelFuture().get(3, TimeUnit.SECONDS));
+        assertThrows(
+            ExecutionException.class, () -> attempt.secureChannelFuture().get(3, TimeUnit.SECONDS));
+        assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
+        assertFalse(channel.isOpen());
+      }
+    } finally {
+      releaseGlobalExecutor.countDown();
+      dedicatedConnector.close();
+      dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  // Finding 2(a): When a reverse-connect channel with SO_LINGER is migrated to a second loop and
+  // that second loop terminates during the linger close while the original loop stays alive,
+  // Netty drops the closeFuture() listener notification; the attempt must still observe physical
+  // closure and complete its lifetime, channel, and secureChannel futures.
+  @Test
+  void migratedLoopTerminationDuringSoLingerCloseCompletesAttemptFutures() throws Exception {
+    var loop1 = new NioEventLoopGroup(1);
+    var loop2 = new NioEventLoopGroup(1);
+    var observer = new RecordingObserver();
+    var channelRef = new AtomicReference<Channel>();
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(loop1)
+            .setHelloDeadline(uint(5_000))
+            .setReverseConnectBootstrapCustomizer(b -> b.option(ChannelOption.SO_LINGER, 1))
+            .setChannelPipelineCustomizer(pipeline -> channelRef.set(pipeline.channel()))
+            .build();
+    var dedicatedConnector = new OpcTcpServerReverseConnector(config);
+
+    var gateEntered = new CountDownLatch(1);
+    var releaseGlobalExecutor = new CountDownLatch(1);
+
+    try (ServerSocket listener = newListener()) {
+      OpcTcpServerReverseConnectAttempt attempt =
+          dedicatedConnector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        Channel channel = channelRef.get();
+        assertNotNull(channel);
+
+        // Migrate the channel to loop2 while loop1 remains alive.
+        channel.deregister().sync();
+        loop2.register(channel).sync();
+
+        GlobalEventExecutor.INSTANCE.execute(
+            () -> {
+              gateEntered.countDown();
+              try {
+                releaseGlobalExecutor.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
+        assertTrue(gateEntered.await(3, TimeUnit.SECONDS));
+
+        loop2.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+        releaseGlobalExecutor.countDown();
+
+        attempt.closeFuture().get(2, TimeUnit.SECONDS);
+        assertThrows(
+            ExecutionException.class, () -> attempt.channelFuture().get(2, TimeUnit.SECONDS));
+        assertThrows(
+            ExecutionException.class, () -> attempt.secureChannelFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
+        assertFalse(channel.isOpen());
+        assertFalse(loop1.isShutdown());
+      }
+    } finally {
+      releaseGlobalExecutor.countDown();
+      dedicatedConnector.close();
+      loop1.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+      loop2.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  // Finding 2(b): When a SO_LINGER close completes while the channel's live loop has a full
+  // bounded queue, Netty drops the closeFuture() listener notification; after the loop recovers,
+  // the attempt must still observe physical closure and settle all futures.
+  @Test
+  void droppedCloseNotificationOnFullLoopQueueCompletesAttemptFutures() throws Exception {
+    EventLoopGroup boundedLoopGroup =
+        new NioEventLoopGroup(
+            1,
+            (Executor) null,
+            DefaultEventExecutorChooserFactory.INSTANCE,
+            SelectorProvider.provider(),
+            DefaultSelectStrategyFactory.INSTANCE,
+            RejectedExecutionHandlers.reject(),
+            maxCapacity -> new ArrayBlockingQueue<>(16));
+    var observer = new RecordingObserver();
+    var channelRef = new AtomicReference<Channel>();
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(boundedLoopGroup)
+            .setHelloDeadline(uint(5_000))
+            .setReverseConnectBootstrapCustomizer(b -> b.option(ChannelOption.SO_LINGER, 1))
+            .setChannelPipelineCustomizer(pipeline -> channelRef.set(pipeline.channel()))
+            .build();
+    var dedicatedConnector = new OpcTcpServerReverseConnector(config);
+
+    var gateEntered = new CountDownLatch(1);
+    var releaseGlobalExecutor = new CountDownLatch(1);
+    var loopBlocked = new CountDownLatch(1);
+    var holdLoop = new CountDownLatch(1);
+
+    try (ServerSocket listener = newListener()) {
+      OpcTcpServerReverseConnectAttempt attempt =
+          dedicatedConnector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        Channel channel = channelRef.get();
+        assertNotNull(channel);
+
+        GlobalEventExecutor.INSTANCE.execute(
+            () -> {
+              gateEntered.countDown();
+              try {
+                releaseGlobalExecutor.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
+        assertTrue(gateEntered.await(3, TimeUnit.SECONDS));
+
+        // Start a spontaneous SO_LINGER close on the channel's loop, then fill the loop's bounded
+        // queue before releasing GlobalEventExecutor so Netty drops the closeFuture notification.
+        EventLoop loop = channel.eventLoop();
+        channel.close();
+        loop.submit(() -> {}).get(3, TimeUnit.SECONDS);
+
+        loop.execute(
+            () -> {
+              loopBlocked.countDown();
+              try {
+                holdLoop.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
+        assertTrue(loopBlocked.await(3, TimeUnit.SECONDS));
+
+        boolean rejected = false;
+        for (int i = 0; i < 64; i++) {
+          try {
+            loop.execute(() -> {});
+          } catch (RejectedExecutionException e) {
+            rejected = true;
+            break;
+          }
+        }
+        assertTrue(rejected, "bounded event loop queue must reject submissions while full");
+
+        releaseGlobalExecutor.countDown();
+        waitUntil(() -> channel.closeFuture().isDone() && !channel.isOpen());
+
+        holdLoop.countDown();
+        long recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (true) {
+          try {
+            loop.submit(() -> {}).get(3, TimeUnit.SECONDS);
+            break;
+          } catch (RejectedExecutionException e) {
+            if (System.nanoTime() >= recoveryDeadline) {
+              throw e;
+            }
+            Thread.sleep(5);
+          }
+        }
+
+        attempt.closeFuture().get(2, TimeUnit.SECONDS);
+        assertThrows(
+            ExecutionException.class, () -> attempt.channelFuture().get(2, TimeUnit.SECONDS));
+        assertThrows(
+            ExecutionException.class, () -> attempt.secureChannelFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
+        assertFalse(channel.isOpen());
+      }
+    } finally {
+      releaseGlobalExecutor.countDown();
+      holdLoop.countDown();
+      dedicatedConnector.close();
+      boundedLoopGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  // Finding 2(c): When a reverse-connect channel is deregistered, its loop terminates, and an
+  // external caller then closes the socket via public OpcTcpServerTransport.closeOrForce(channel),
+  // the attempt must observe closure and settle its lifetime, channel, and secureChannel futures.
+  @Test
+  void publicCloseOrForceOnDeregisteredEndedLoopSocketCompletesAttemptFutures() throws Exception {
+    var dedicatedLoop = new NioEventLoopGroup(1);
+    var observer = new RecordingObserver();
+    var channelRef = new AtomicReference<Channel>();
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(dedicatedLoop)
+            .setHelloDeadline(uint(5_000))
+            .setChannelPipelineCustomizer(pipeline -> channelRef.set(pipeline.channel()))
+            .build();
+    var dedicatedConnector = new OpcTcpServerReverseConnector(config);
+
+    try (ServerSocket listener = newListener()) {
+      OpcTcpServerReverseConnectAttempt attempt =
+          dedicatedConnector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        Channel channel = channelRef.get();
+        assertNotNull(channel);
+
+        channel.deregister().sync();
+        dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+        // Allow any post-termination poll cycle to run while the socket is still open.
+        Thread.sleep(100);
+        assertTrue(channel.isOpen());
+        assertFalse(attempt.closeFuture().isDone());
+
+        OpcTcpServerTransport.closeOrForce(channel).get(2, TimeUnit.SECONDS);
+        assertFalse(channel.isOpen());
+
+        attempt.closeFuture().get(2, TimeUnit.SECONDS);
+        assertThrows(
+            ExecutionException.class, () -> attempt.channelFuture().get(2, TimeUnit.SECONDS));
+        assertThrows(
+            ExecutionException.class, () -> attempt.secureChannelFuture().get(2, TimeUnit.SECONDS));
+        assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
+        assertEquals(-1, socket.getInputStream().read());
+      }
+    } finally {
+      dedicatedConnector.close();
+      dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  // B11 (attempt continuation held): A held continuation on a reverse attempt's lifetime future
+  // must not delay either an earlier public closeOrForce(channel) future or an independent late
+  // closeOrForce(channel) call once the socket has closed, on both live and ended loops.
+  @Test
+  void heldAttemptContinuationDoesNotBlockPublicCloseOrForce() throws Exception {
+    verifyHeldAttemptContinuationDoesNotBlockPublicClose(false);
+    verifyHeldAttemptContinuationDoesNotBlockPublicClose(true);
+  }
+
+  private void verifyHeldAttemptContinuationDoesNotBlockPublicClose(boolean endLoopFirst)
+      throws Exception {
+    var dedicatedLoop = new NioEventLoopGroup(1);
+    var observer = new RecordingObserver();
+    var channelRef = new AtomicReference<Channel>();
+    var continuationEntered = new CountDownLatch(1);
+    var releaseContinuation = new CountDownLatch(1);
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(dedicatedLoop)
+            .setHelloDeadline(uint(5_000))
+            .setChannelPipelineCustomizer(pipeline -> channelRef.set(pipeline.channel()))
+            .build();
+    var dedicatedConnector = new OpcTcpServerReverseConnector(config);
+
+    try (ServerSocket listener = newListener()) {
+      OpcTcpServerReverseConnectAttempt attempt =
+          dedicatedConnector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        Channel channel = channelRef.get();
+        assertNotNull(channel);
+
+        attempt
+            .closeFuture()
+            .thenRun(
+                () -> {
+                  continuationEntered.countDown();
+                  try {
+                    releaseContinuation.await(5, TimeUnit.SECONDS);
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                  }
+                });
+
+        if (endLoopFirst) {
+          channel.deregister().sync();
+          dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+        }
+
+        CompletableFuture<Void> earlyPublicClose = OpcTcpServerTransport.closeOrForce(channel);
+
+        assertTrue(
+            continuationEntered.await(3, TimeUnit.SECONDS),
+            "attempt lifetime continuation must run on physical close");
+        assertEquals(-1, socket.getInputStream().read());
+        assertFalse(channel.isOpen());
+
+        // While the attempt continuation is still blocked, both the earlier public close future and
+        // an independent late public close call must complete without waiting on application code.
+        earlyPublicClose.get(1, TimeUnit.SECONDS);
+        CompletableFuture<Void> latePublicClose = OpcTcpServerTransport.closeOrForce(channel);
+        assertTrue(
+            latePublicClose.isDone(),
+            "late closeOrForce() on an already-closed socket must return immediately completed"
+                + " (endLoopFirst="
+                + endLoopFirst
+                + ")");
+
+        releaseContinuation.countDown();
+        assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
+      }
+    } finally {
+      releaseContinuation.countDown();
+      dedicatedConnector.close();
+      dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  // B11 (reverse direction — public close continuation held): A held continuation on a public
+  // closeOrForce(channel) future must not delay attempt teardown and lifetime completion, on both
+  // live and ended loops.
+  @Test
+  void heldPublicCloseContinuationDoesNotBlockAttemptRetirement() throws Exception {
+    verifyHeldPublicCloseContinuationDoesNotBlockAttemptRetirement(false);
+    verifyHeldPublicCloseContinuationDoesNotBlockAttemptRetirement(true);
+  }
+
+  private void verifyHeldPublicCloseContinuationDoesNotBlockAttemptRetirement(boolean endLoopFirst)
+      throws Exception {
+    var dedicatedLoop = new NioEventLoopGroup(1);
+    var observer = new RecordingObserver();
+    var channelRef = new AtomicReference<Channel>();
+    var publicContinuationEntered = new CountDownLatch(1);
+    var releasePublicContinuation = new CountDownLatch(1);
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(dedicatedLoop)
+            .setHelloDeadline(uint(5_000))
+            .setChannelPipelineCustomizer(pipeline -> channelRef.set(pipeline.channel()))
+            .build();
+    var dedicatedConnector = new OpcTcpServerReverseConnector(config);
+
+    try (ServerSocket listener = newListener()) {
+      OpcTcpServerReverseConnectAttempt attempt =
+          dedicatedConnector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        Channel channel = channelRef.get();
+        assertNotNull(channel);
+
+        if (endLoopFirst) {
+          channel.deregister().sync();
+          dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+        }
+
+        CompletableFuture<Void> publicClose = OpcTcpServerTransport.closeOrForce(channel);
+        publicClose.thenRun(
+            () -> {
+              publicContinuationEntered.countDown();
+              try {
+                releasePublicContinuation.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
+
+        assertTrue(
+            publicContinuationEntered.await(3, TimeUnit.SECONDS),
+            "public close continuation must run on physical close");
+
+        // While the public close continuation is still blocked, attempt teardown must still finish
+        // and settle the attempt's own futures in order.
+        attempt.closeFuture().get(1, TimeUnit.SECONDS);
+        assertThrows(
+            ExecutionException.class, () -> attempt.channelFuture().get(1, TimeUnit.SECONDS));
+        assertThrows(
+            ExecutionException.class, () -> attempt.secureChannelFuture().get(1, TimeUnit.SECONDS));
+        assertEquals(OpcTcpServerReverseConnectAttemptState.FAILED, attempt.state());
+        assertFalse(channel.isOpen());
+        assertEquals(-1, socket.getInputStream().read());
+
+        releasePublicContinuation.countDown();
+      }
+    } finally {
+      releasePublicContinuation.countDown();
+      dedicatedConnector.close();
+      dedicatedLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  // B6: Under Kevin's blocking contract, attempt.close() and attempt.cancel() wait for the socket
+  // to close before returning to an independent caller, and refuse immediately with
+  // BlockingOperationException (without closing/cancelling) only on the transport's own event
+  // loops.
+  @Test
+  void blockingAttemptCloseAndCancelWaitForSocketAndRefuseOnTransportEventLoop() throws Exception {
+    verifyBlockingAttemptShutdown(true);
+    verifyBlockingAttemptShutdown(false);
+  }
+
+  private void verifyBlockingAttemptShutdown(boolean useCancel) throws Exception {
+    var localLoop = new NioEventLoopGroup(2);
+    var unrelatedExecutor = new DefaultEventExecutorGroup(1);
+    var observer = new RecordingObserver();
+    var releaseHeldClose = new CompletableFuture<Runnable>();
+    var channelRef = new AtomicReference<Channel>();
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(localLoop)
+            .setHelloDeadline(uint(5_000))
+            .setChannelPipelineCustomizer(
+                pipeline -> {
+                  channelRef.set(pipeline.channel());
+                  pipeline.addFirst(
+                      new ChannelOutboundHandlerAdapter() {
+                        @Override
+                        public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                          releaseHeldClose.complete(
+                              () -> ctx.executor().execute(() -> ctx.close(promise)));
+                        }
+                      });
+                })
+            .build();
+    var localConnector = new OpcTcpServerReverseConnector(config);
+
+    try (ServerSocket listener = newListener()) {
+      OpcTcpServerReverseConnectAttempt attempt =
+          localConnector.connect(newParameters(boundAddress(listener), SERVER_URI, observer));
+
+      try (Socket socket = accept(listener)) {
+        readReverseHello(socket);
+        waitUntil(
+            () ->
+                observer
+                    .states()
+                    .contains(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED));
+
+        Channel channel = channelRef.get();
+        assertNotNull(channel);
+
+        // Both the channel's own loop and sibling loops in config.getEventLoop() must refuse
+        // immediately without closing or cancelling the attempt.
+        for (io.netty.util.concurrent.EventExecutor executor : localLoop) {
+          ExecutionException onLoopEx =
+              assertThrows(
+                  ExecutionException.class,
+                  () ->
+                      executor
+                          .submit(
+                              () -> {
+                                if (useCancel) {
+                                  attempt.cancel();
+                                } else {
+                                  attempt.close();
+                                }
+                                return null;
+                              })
+                          .get(3, TimeUnit.SECONDS));
+          assertInstanceOf(BlockingOperationException.class, onLoopEx.getCause());
+          assertTrue(
+              channel.isOpen(), "refused on-loop blocking call must leave the reverse socket open");
+          assertEquals(
+              OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED, attempt.state());
+        }
+
+        // An independent caller on an unrelated executor waits until the held close finishes.
+        var callerDone =
+            unrelatedExecutor.submit(
+                () -> {
+                  if (useCancel) {
+                    attempt.cancel();
+                  } else {
+                    attempt.close();
+                  }
+                  return null;
+                });
+
+        Runnable releaseClose = releaseHeldClose.get(3, TimeUnit.SECONDS);
+        assertThrows(
+            TimeoutException.class,
+            () -> callerDone.get(150, TimeUnit.MILLISECONDS),
+            "blocking attempt."
+                + (useCancel ? "cancel()" : "close()")
+                + " must wait until the socket closes");
+        assertTrue(channel.isOpen());
+        assertFalse(attempt.closeFuture().isDone());
+
+        releaseClose.run();
+        callerDone.get(3, TimeUnit.SECONDS);
+        assertFalse(channel.isOpen());
+        assertTrue(attempt.closeFuture().isDone());
+        assertEquals(
+            useCancel
+                ? OpcTcpServerReverseConnectAttemptState.CANCELLED
+                : OpcTcpServerReverseConnectAttemptState.CLOSED,
+            attempt.state());
+        assertEquals(-1, socket.getInputStream().read());
+      }
+    } finally {
+      Runnable release = releaseHeldClose.getNow(null);
+      if (release != null) {
+        release.run();
+      }
+      localConnector.close();
+      unrelatedExecutor.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+      localLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
     }
   }
 

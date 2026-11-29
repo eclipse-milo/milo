@@ -46,6 +46,11 @@ final class OpcTcpServerReverseConnectResponseHandler extends ByteToMessageDecod
   protected void decode(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out)
       throws Exception {
 
+    if (attempt.isComplete()) {
+      buffer.skipBytes(buffer.readableBytes());
+      return;
+    }
+
     if (buffer.readableBytes() < HEADER_LENGTH) {
       return;
     }
@@ -89,10 +94,17 @@ final class OpcTcpServerReverseConnectResponseHandler extends ByteToMessageDecod
       boolean forwarded = false;
 
       try {
-        ctx.pipeline().remove(this);
-        connector.onHelloReceived(attempt, ctx.channel());
-        ctx.fireChannelRead(helloBuffer);
-        forwarded = true;
+        if (!connector.onHelloReceived(attempt, ctx.channel())) {
+          buffer.skipBytes(buffer.readableBytes());
+          return;
+        }
+        if (ctx.pipeline().context(this) != null) {
+          ctx.pipeline().remove(this);
+        }
+        if (ctx.channel().isOpen()) {
+          ctx.fireChannelRead(helloBuffer);
+          forwarded = true;
+        }
       } finally {
         if (!forwarded && helloBuffer.refCnt() > 0) {
           helloBuffer.release();
@@ -103,6 +115,9 @@ final class OpcTcpServerReverseConnectResponseHandler extends ByteToMessageDecod
 
   @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+    if (attempt.isComplete()) {
+      return;
+    }
     connector.onFirstMessageInvalid(attempt, ctx, cause);
   }
 }

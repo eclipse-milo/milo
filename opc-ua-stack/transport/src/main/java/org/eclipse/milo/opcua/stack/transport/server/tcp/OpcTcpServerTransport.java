@@ -34,7 +34,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -73,10 +72,10 @@ public class OpcTcpServerTransport implements OpcServerTransport {
    * separated from binding so a concurrent {@link #unbindAsync()} or {@link #unbind()} revokes
    * permission to bind before a registered channel acquires its address. If the calling thread is
    * interrupted, invoked on one of the transport's own event loops when binding or waiting would
-   * block, or fails while registering or binding, any created listener channel is closed before the
-   * failure is thrown so the address does not stay bound without an owner. If that cleanup close
-   * fails, its cause is attached as suppressed and the listener remains owned for retry on a
-   * subsequent shutdown. Neither the bind wait nor cleanup closes hold the transport lock.
+   * block, or fails while registering or binding, any created listener channel is closed (forcing
+   * closure past the pipeline if refused or stalled) before the failure is thrown so the address
+   * does not stay bound without an owner. Neither the bind wait nor cleanup closes hold the
+   * transport lock.
    */
   @Override
   public void bind(ServerApplicationContext applicationContext, InetSocketAddress bindAddress)
@@ -101,7 +100,7 @@ public class OpcTcpServerTransport implements OpcServerTransport {
             }
             barriersToAwait = List.of(existing.bindAttemptDone);
           } else {
-            if (isInTransportEventLoop()) {
+            if (isInEventLoop()) {
               throw new BlockingOperationException(
                   "OpcTcpServerTransport.bind() cannot be called on its event loop");
             }
@@ -112,7 +111,7 @@ public class OpcTcpServerTransport implements OpcServerTransport {
       }
 
       if (!barriersToAwait.isEmpty()) {
-        if (isInTransportEventLoop()) {
+        if (isInEventLoop()) {
           throw new BlockingOperationException(
               "OpcTcpServerTransport.bind() cannot be called on its event loop");
         }
@@ -186,8 +185,8 @@ public class OpcTcpServerTransport implements OpcServerTransport {
       if (revokedClose != null) {
         initiateListenerClose(
             revokedClose.entry(), revokedClose.channel(), revokedClose.completion());
-        Throwable closeError = awaitFailureUninterruptibly(revokedClose.completion());
-        throw cancelledDuringBind(closeError);
+        awaitUninterruptibly(revokedClose.completion());
+        throw new CancellationException("transport unbound during bind");
       }
 
       try {
@@ -223,14 +222,11 @@ public class OpcTcpServerTransport implements OpcServerTransport {
           cleanup = entry.retireLocked();
         }
 
-        Throwable closeError = executeAndAwaitRetire(cleanup);
+        executeAndAwaitRetire(cleanup);
         Throwable toThrow =
             (retired && (t instanceof ClosedChannelException || t instanceof CancellationException))
                 ? new CancellationException("transport unbound during bind")
                 : t;
-        if (closeError != null && closeError != toThrow) {
-          toThrow.addSuppressed(closeError);
-        }
         rethrow(toThrow);
       }
 
@@ -250,8 +246,8 @@ public class OpcTcpServerTransport implements OpcServerTransport {
         return;
       }
 
-      Throwable closeError = executeAndAwaitRetire(postBindCleanup);
-      throw cancelledDuringBind(closeError);
+      executeAndAwaitRetire(postBindCleanup);
+      throw new CancellationException("transport unbound during bind");
     } catch (Throwable t) {
       CompletableFuture<Void> strayPending = null;
       synchronized (lock) {
@@ -281,18 +277,17 @@ public class OpcTcpServerTransport implements OpcServerTransport {
     }
 
     if (!accepted) {
-      channel.close();
+      ServerChannelClose.closeOrForce(channel);
       return;
     }
 
-    channel
-        .closeFuture()
-        .addListener(
-            future -> {
-              synchronized (lock) {
-                children.remove(entry);
-              }
-            });
+    ServerChannelClose.observeClose(
+        channel,
+        () -> {
+          synchronized (lock) {
+            children.remove(entry);
+          }
+        });
 
     OpcTcpServerChannelInitializer.initializePassiveChannel(channel, config, applicationContext);
   }
@@ -301,20 +296,14 @@ public class OpcTcpServerTransport implements OpcServerTransport {
    * Request shutdown of the current generation without blocking and return a caller-owned
    * completion for the retiring generation.
    *
-   * <p>Every active or admitted listener, every previously failed listener still owned for retry,
-   * every accepted child channel, and any active reverse connector are retired outside the
-   * transport lock. Every close is attempted even if one fails or is cancelled, and failed or
-   * cancelled listener and child channels remain owned by the transport for retry on a subsequent
-   * shutdown.
-   *
-   * <p>The returned future completes only once every retiring listener (including binds already
-   * admitted before this call) and every accepted child channel in the retiring generation has
-   * settled. If any close failed or was cancelled, the returned future completes exceptionally with
-   * the first failure and attaches remaining distinct failures via {@link
-   * Throwable#addSuppressed(Throwable)}. Overlapping calls with nothing new to retire or retry
-   * observe the same retiring generation, and each call receives its own dependent future so
-   * completing, cancelling, or timing out one caller's future does not affect other callers or an
-   * independent {@link #unbind()}.
+   * <p>Every active or admitted listener, every accepted child channel, and every open
+   * reverse-connect socket are retired outside the transport lock through {@link
+   * #closeOrForce(Channel)}. If a pipeline handler refuses a close or stalls past the force-close
+   * bound, the channel is forced closed past the pipeline with one warning logged, and shutdown
+   * completes normally once every socket in the retiring generation has closed. Overlapping calls
+   * with nothing new to retire observe the same retiring generation, and each call receives its own
+   * dependent future so completing, cancelling, or timing out one caller's future does not affect
+   * other callers or an independent {@link #unbind()}.
    *
    * <p>Callbacks and handlers — including a {@code bootstrapCustomizer}, an {@link
    * io.netty.channel.EventLoopGroup#register(Channel)} hook, a pipeline handler on any executor, or
@@ -332,6 +321,7 @@ public class OpcTcpServerTransport implements OpcServerTransport {
 
   private CompletableFuture<Void> unbindAsyncInternal() {
     OpcTcpServerReverseConnector connectorToClose;
+    List<OpcTcpServerReverseConnectAttempt> reverseAttemptsToClose = List.of();
     List<PendingListenerClose> listenersToInitiate = new ArrayList<>();
     List<PendingChildClose> childrenToInitiate = new ArrayList<>();
     List<CompletableFuture<Void>> participants = new ArrayList<>();
@@ -342,10 +332,19 @@ public class OpcTcpServerTransport implements OpcServerTransport {
       generation++;
       reverseConnectsClosed = true;
 
+      boolean hadNewWork = !activeListeners.isEmpty();
+
       connectorToClose = reverseConnector;
       reverseConnector = null;
-
-      boolean hadNewWork = !activeListeners.isEmpty();
+      if (connectorToClose != null) {
+        reverseAttemptsToClose = connectorToClose.markClosedAndSnapshotAttempts();
+        for (OpcTcpServerReverseConnectAttempt attempt : reverseAttemptsToClose) {
+          participants.add(attempt.closeFuture());
+        }
+        if (!reverseAttemptsToClose.isEmpty()) {
+          hadNewWork = true;
+        }
+      }
 
       retiringListeners.addAll(activeListeners.values());
       activeListeners.clear();
@@ -373,26 +372,27 @@ public class OpcTcpServerTransport implements OpcServerTransport {
         }
       }
 
-      if (!participants.isEmpty()) {
-        if (!hadNewWork && currentShutdown != null) {
-          shutdown = currentShutdown;
-        } else {
-          GenerationShutdown created =
-              new GenerationShutdown(
-                  participants,
-                  completedShutdown -> {
-                    synchronized (lock) {
-                      inFlightShutdowns.remove(completedShutdown);
-                      if (currentShutdown == completedShutdown) {
-                        currentShutdown = null;
-                      }
-                    }
-                  });
-          inFlightShutdowns.add(created);
-          currentShutdown = created;
-          shutdown = created;
-          newShutdownToAttach = created;
+      if (!hadNewWork && currentShutdown != null) {
+        shutdown = currentShutdown;
+      } else if (!participants.isEmpty()) {
+        if (currentShutdown != null) {
+          participants.add(currentShutdown.completion());
         }
+        GenerationShutdown created =
+            new GenerationShutdown(
+                participants,
+                completedShutdown -> {
+                  synchronized (lock) {
+                    inFlightShutdowns.remove(completedShutdown);
+                    if (currentShutdown == completedShutdown) {
+                      currentShutdown = null;
+                    }
+                  }
+                });
+        inFlightShutdowns.add(created);
+        currentShutdown = created;
+        shutdown = created;
+        newShutdownToAttach = created;
       }
     }
 
@@ -408,40 +408,19 @@ public class OpcTcpServerTransport implements OpcServerTransport {
       initiateChildClose(pending.entry(), pending.completion());
     }
 
-    Throwable connectorError = null;
     if (connectorToClose != null) {
-      try {
-        connectorToClose.close();
-      } catch (Throwable t) {
-        connectorError = t;
-      }
+      connectorToClose.closeAttempts(reverseAttemptsToClose);
     }
 
-    CompletableFuture<Void> completion =
-        shutdown != null ? shutdown.completion() : CompletableFuture.completedFuture(null);
-
-    if (connectorError != null) {
-      Throwable error = connectorError;
-      return completion.handle(
-          (ignored, shutdownError) -> {
-            Throwable aggregate =
-                shutdownError != null
-                    ? recordFailure(error, unwrapCompletionException(shutdownError))
-                    : error;
-            throw new CompletionException(aggregate);
-          });
-    }
-
-    return completion;
+    return shutdown != null ? shutdown.completion() : CompletableFuture.completedFuture(null);
   }
 
   /**
    * {@inheritDoc}
    *
    * <p>Blocking shutdown for independent callers. Requests shutdown of the current generation and
-   * waits until every participant in the retiring generation settles (including cancelled close
-   * promises and binds already admitted before shutdown), then throws the first failure with
-   * remaining distinct failures attached via {@link Throwable#addSuppressed(Throwable)}.
+   * waits until every participant in the retiring generation (including binds already admitted
+   * before shutdown and open reverse-connect sockets) has closed.
    *
    * <p>Refuses immediately with {@link BlockingOperationException} (without waiting or starting
    * shutdown) when invoked on one of this transport's own event loops ({@link
@@ -460,15 +439,60 @@ public class OpcTcpServerTransport implements OpcServerTransport {
    */
   @Override
   public void unbind() {
-    if (isInTransportEventLoop()) {
+    if (isInEventLoop()) {
       throw new BlockingOperationException(
           "OpcTcpServerTransport.unbind() cannot be called on its event loop; use unbindAsync()");
     }
 
-    Throwable failure = awaitFailureUninterruptibly(unbindAsyncInternal());
-    if (failure != null) {
-      rethrow(failure);
+    awaitUninterruptibly(unbindAsyncInternal());
+  }
+
+  /**
+   * Return whether the current thread is one of this transport's own event loops ({@link
+   * OpcTcpServerTransportConfig#getEventLoop()}).
+   *
+   * <p>Higher-level managers built on this transport can use this predicate to enforce the same
+   * contract as {@link #unbind()}: refuse blocking waits immediately with {@link
+   * BlockingOperationException} on the transport's own event loops while making no guarantee about
+   * unrelated executors.
+   *
+   * @return {@code true} if the current thread is one of this transport's own event loops.
+   */
+  public boolean isInEventLoop() {
+    for (EventExecutor executor : config.getEventLoop()) {
+      if (executor.inEventLoop()) {
+        return true;
+      }
     }
+    return false;
+  }
+
+  /**
+   * Close a Netty channel cleanly through its pipeline once, and force it closed past the pipeline
+   * if the close is refused, stalls past the force-close bound, or its event loop has shut down.
+   *
+   * <p>This contract is promised for Milo's own transports on Netty event loops in their normal
+   * states—running or terminated normally. It is not promised for channels deregistered and moved
+   * between event loops while a close is pending, custom {@link
+   * io.netty.util.concurrent.RejectedExecutionHandler}s that park the submitting thread, or
+   * application code that blocks a synchronous close continuation while waiting on another caller's
+   * close.
+   *
+   * <p>Each call returns its own caller-owned future, published independently once the socket is
+   * physically closed ({@code !channel.isOpen()}), that never completes exceptionally. At most one
+   * warning is logged when a forced close is required. While a live event loop owns the channel,
+   * forced closure runs {@code channel.unsafe().close(voidPromise())} on that loop (draining
+   * outbound buffers and completing Netty's {@code closeFuture()}). Once a channel has been
+   * deregistered and its loop has terminated, Netty only permits off-loop {@code
+   * channel.unsafe().closeForcibly()}, which runs on a daemon worker so callers are not blocked and
+   * closes the OS socket without draining queued outbound writes or completing Netty's {@code
+   * closeFuture()}.
+   *
+   * @param channel the Netty channel to close.
+   * @return a caller-owned future that completes once the channel is closed.
+   */
+  public static CompletableFuture<Void> closeOrForce(Channel channel) {
+    return ServerChannelClose.closeOrForce(channel);
   }
 
   /**
@@ -493,6 +517,10 @@ public class OpcTcpServerTransport implements OpcServerTransport {
    * require a passive server listener. The returned attempt owns the channel only until handoff;
    * after the client sends {@code Hello}, normal server transport and SecureChannel handling own
    * the channel lifecycle.
+   *
+   * <p>Per Netty's {@link io.netty.bootstrap.Bootstrap} contract, {@link
+   * io.netty.channel.EventLoopGroup#register(Channel)} must report registration failure through a
+   * failed {@link ChannelFuture} rather than registering a channel and then throwing synchronously.
    *
    * @param parameters the reverse-connect attempt parameters.
    * @return a handle that observes and controls the attempt.
@@ -520,157 +548,72 @@ public class OpcTcpServerTransport implements OpcServerTransport {
     }
   }
 
-  private @Nullable Throwable executeAndAwaitRetire(RetireAction action) {
+  private void executeAndAwaitRetire(RetireAction action) {
     if (action.toInitiate() != null) {
       PendingListenerClose pending = action.toInitiate();
       initiateListenerClose(pending.entry(), pending.channel(), pending.completion());
     }
     CompletableFuture<Void> completion = action.completion();
-    return completion != null ? awaitFailureUninterruptibly(completion) : null;
+    if (completion != null) {
+      awaitUninterruptibly(completion);
+    }
   }
 
   private void initiateListenerClose(
-      ListenerEntry entry, Channel channel, CompletableFuture<Void> attempt) {
+      ListenerEntry entry, Channel channel, CompletableFuture<Void> completion) {
 
-    if (!channel.isRegistered() && !channel.isOpen()) {
-      finishListenerClose(entry, channel, attempt, null);
-      return;
-    }
-
-    try {
-      // Attach the listener before invoking close so completion runs inline inside Netty's close
-      // path rather than being queued behind channelInactive on the event loop.
-      ChannelPromise closePromise = channel.newPromise();
-      closePromise.addListener(
-          future -> finishListenerClose(entry, channel, attempt, closeFailureCause(future)));
-      channel.close(closePromise);
-    } catch (Throwable t) {
-      finishListenerClose(entry, channel, attempt, t);
-    }
+    ServerChannelClose.closeOrForce(channel)
+        .whenComplete(
+            (ignored, error) -> {
+              boolean handled;
+              synchronized (lock) {
+                if (entry.closeInFlight != completion) {
+                  return;
+                }
+                handled = true;
+                entry.finishCloseLocked(completion);
+                retiringListeners.remove(entry);
+              }
+              if (handled) {
+                completion.complete(null);
+              }
+            });
   }
 
-  private void finishListenerClose(
-      ListenerEntry entry,
-      Channel channel,
-      CompletableFuture<Void> attempt,
-      @Nullable Throwable cause) {
-
-    boolean handled;
-    synchronized (lock) {
-      if (entry.closeInFlight != attempt) {
-        return;
-      }
-      handled = true;
-      if (entry.finishCloseLocked(attempt, cause)) {
-        retiringListeners.remove(entry);
-      }
-    }
-
-    if (handled) {
-      if (cause == null) {
-        attempt.complete(null);
-      } else {
-        LOGGER.warn("Error closing listener channel: {}", channel, cause);
-        attempt.completeExceptionally(cause);
-      }
-    }
-  }
-
-  private void initiateChildClose(ChildEntry entry, CompletableFuture<Void> attempt) {
+  private void initiateChildClose(ChildEntry entry, CompletableFuture<Void> completion) {
     LOGGER.info("Closing child channel: {}", entry.channel);
 
-    if (!entry.channel.isRegistered() && !entry.channel.isOpen()) {
-      finishChildClose(entry, attempt, null);
-      return;
-    }
-
-    try {
-      ChannelPromise closePromise = entry.channel.newPromise();
-      closePromise.addListener(
-          future -> finishChildClose(entry, attempt, closeFailureCause(future)));
-      entry.channel.close(closePromise);
-    } catch (Throwable t) {
-      finishChildClose(entry, attempt, t);
-    }
-  }
-
-  private void finishChildClose(
-      ChildEntry entry, CompletableFuture<Void> attempt, @Nullable Throwable cause) {
-
-    synchronized (lock) {
-      if (entry.closeInFlight != attempt) {
-        return;
-      }
-      entry.closeInFlight = null;
-      if (cause == null) {
-        children.remove(entry);
-      }
-    }
-
-    if (cause == null) {
-      attempt.complete(null);
-    } else {
-      LOGGER.warn("Error closing child channel: {}", entry.channel, cause);
-      attempt.completeExceptionally(cause);
-    }
-  }
-
-  private static @Nullable Throwable closeFailureCause(io.netty.util.concurrent.Future<?> future) {
-    if (future.isSuccess()) {
-      return null;
-    }
-    Throwable cause = future.cause();
-    if (cause != null) {
-      return cause;
-    }
-    return future.isCancelled()
-        ? new CancellationException("Channel close cancelled")
-        : new IllegalStateException("Channel close failed without cause");
-  }
-
-  private static CancellationException cancelledDuringBind(@Nullable Throwable closeError) {
-    var cancellation = new CancellationException("transport unbound during bind");
-    if (closeError != null && closeError != cancellation) {
-      cancellation.addSuppressed(closeError);
-    }
-    return cancellation;
-  }
-
-  private boolean isInTransportEventLoop() {
-    for (EventExecutor executor : config.getEventLoop()) {
-      if (executor.inEventLoop()) {
-        return true;
-      }
-    }
-    return false;
+    ServerChannelClose.closeOrForce(entry.channel)
+        .whenComplete(
+            (ignored, error) -> {
+              synchronized (lock) {
+                if (entry.closeInFlight != completion) {
+                  return;
+                }
+                entry.closeInFlight = null;
+                children.remove(entry);
+              }
+              completion.complete(null);
+            });
   }
 
   private static CompletableFuture<Void> dependentCopy(CompletableFuture<Void> source) {
     var copy = new CompletableFuture<Void>();
-    source.whenComplete(
-        (ignored, error) -> {
-          if (error == null) {
-            copy.complete(null);
-          } else {
-            copy.completeExceptionally(unwrapCompletionException(error));
-          }
-        });
+    source.whenComplete((ignored, error) -> copy.complete(null));
     return copy;
   }
 
-  private static @Nullable Throwable awaitFailureUninterruptibly(CompletableFuture<Void> future) {
+  private static void awaitUninterruptibly(CompletableFuture<Void> future) {
     boolean interrupted = false;
     try {
       while (true) {
         try {
           future.get();
-          return null;
+          return;
         } catch (InterruptedException e) {
           interrupted = true;
-        } catch (CancellationException e) {
-          return e;
-        } catch (ExecutionException e) {
-          return e.getCause() != null ? e.getCause() : e;
+        } catch (CancellationException | ExecutionException e) {
+          return;
         }
       }
     } finally {
@@ -678,29 +621,6 @@ public class OpcTcpServerTransport implements OpcServerTransport {
         Thread.currentThread().interrupt();
       }
     }
-  }
-
-  private static Throwable unwrapCompletionException(Throwable throwable) {
-    Throwable current = throwable;
-    while (current instanceof CompletionException && current.getCause() != null) {
-      current = current.getCause();
-    }
-    return current;
-  }
-
-  private static Throwable recordFailure(@Nullable Throwable firstFailure, Throwable failure) {
-    if (firstFailure == null) {
-      return failure;
-    }
-    if (failure != firstFailure) {
-      for (Throwable existing : firstFailure.getSuppressed()) {
-        if (existing == failure) {
-          return firstFailure;
-        }
-      }
-      firstFailure.addSuppressed(failure);
-    }
-    return firstFailure;
   }
 
   @SuppressWarnings("unchecked")
@@ -716,7 +636,7 @@ public class OpcTcpServerTransport implements OpcServerTransport {
   }
 
   /**
-   * Owns one bound or binding address through close or retry.
+   * Owns one bound or binding address through retirement and close.
    *
    * <p>Who finishes this listener's close is determined solely by {@code state}, {@code channel},
    * and {@code closeInFlight} (all guarded by the enclosing transport lock):
@@ -725,11 +645,9 @@ public class OpcTcpServerTransport implements OpcServerTransport {
    *   <li>{@code RETIRING} with {@code channel == null}: the bind path completes {@code
    *       closeInFlight} either by aborting before registration or by closing the channel in {@link
    *       #attachChannelLocked(Channel)}.
-   *   <li>{@code RETIRING} with {@code channel != null} and {@code closeInFlight != null}: an
-   *       active Netty {@code channel.close()} listener completes {@code closeInFlight} via {@link
-   *       #finishCloseLocked(CompletableFuture, Throwable)}.
-   *   <li>{@code RETIRING} with {@code channel != null} and {@code closeInFlight == null}: a prior
-   *       close failed or was cancelled; the next {@link #retireLocked()} call retries it.
+   *   <li>{@code RETIRING} with {@code channel != null} and {@code closeInFlight != null}: {@link
+   *       ServerChannelClose#closeOrForce(Channel)} closes the channel and completes {@code
+   *       closeInFlight} via {@link #finishCloseLocked(CompletableFuture)}.
    * </ul>
    */
   private static final class ListenerEntry {
@@ -786,15 +704,11 @@ public class OpcTcpServerTransport implements OpcServerTransport {
       return pending;
     }
 
-    boolean finishCloseLocked(CompletableFuture<Void> attempt, @Nullable Throwable cause) {
-      if (closeInFlight == attempt) {
+    void finishCloseLocked(CompletableFuture<Void> completion) {
+      if (closeInFlight == completion) {
         closeInFlight = null;
       }
-      if (cause == null) {
-        state = ListenerState.CLOSED;
-        return true;
-      }
-      return false;
+      state = ListenerState.CLOSED;
     }
   }
 
@@ -808,9 +722,8 @@ public class OpcTcpServerTransport implements OpcServerTransport {
   }
 
   /**
-   * Shared completion for one retiring generation. Waits for every participant to settle—including
-   * failures and cancellations—runs {@code onSettled} before completing the public future, and
-   * aggregates failures with remaining distinct causes attached via {@code addSuppressed}.
+   * Shared completion for one retiring generation. Waits for every participant to close and runs
+   * {@code onSettled} before completing the shared future.
    */
   private static final class GenerationShutdown {
 
@@ -836,30 +749,13 @@ public class OpcTcpServerTransport implements OpcServerTransport {
       }
 
       var remaining = new AtomicInteger(participants.size());
-      var failureLock = new Object();
-      Throwable[] aggregate = new Throwable[1];
 
       for (CompletableFuture<Void> participant : participants) {
         participant.whenComplete(
             (ignored, error) -> {
-              if (error != null) {
-                Throwable cause = unwrapCompletionException(error);
-                synchronized (failureLock) {
-                  aggregate[0] = recordFailure(aggregate[0], cause);
-                }
-              }
-
               if (remaining.decrementAndGet() == 0) {
                 onSettled.accept(this);
-                Throwable finalFailure;
-                synchronized (failureLock) {
-                  finalFailure = aggregate[0];
-                }
-                if (finalFailure == null) {
-                  completion.complete(null);
-                } else {
-                  completion.completeExceptionally(finalFailure);
-                }
+                completion.complete(null);
               }
             });
       }

@@ -14,6 +14,7 @@ import static org.eclipse.milo.opcua.stack.transport.TestPortAllocator.allocateP
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -436,15 +437,15 @@ class OpcTcpServerTransportTest {
     }
   }
 
-  // A3: An asynchronous (deferred) close failure on whichever listener closes first must not
-  // abort unbind() or leave remaining listeners open; the failure is surfaced to the off-loop
-  // caller while the failed listener stays owned for retry and subsequent same-address rebind.
+  // A handler refusing every close on one listener must not abort unbind() or leave either
+  // listener open: the refusing listener is forced closed past the pipeline, the healthy listener
+  // closes cleanly, and both addresses can be rebound immediately.
   @Test
-  void unbindClosesRemainingListenersWhenOneCloseFails() throws Exception {
+  void unbindForcesRefusingListenerClosedAndClosesRemainingListener() throws Exception {
     eventLoop = new NioEventLoopGroup(1);
-    var failFirstClose = new AtomicBoolean(true);
+    var refuseFirstListener = new AtomicBoolean(true);
     var listeners = new CopyOnWriteArrayList<Channel>();
-    var failedListener = new AtomicReference<Channel>();
+    var refusingListener = new AtomicReference<Channel>();
 
     OpcTcpServerTransportConfig config =
         OpcTcpServerTransportConfig.newBuilder()
@@ -460,13 +461,14 @@ class OpcTcpServerTransportTest {
 
                           @Override
                           public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
-                            if (failFirstClose.compareAndSet(true, false)) {
-                              failedListener.set(ctx.channel());
+                            if (refusingListener.get() == ctx.channel()
+                                || (refuseFirstListener.compareAndSet(true, false)
+                                    && refusingListener.compareAndSet(null, ctx.channel()))) {
                               ctx.executor()
                                   .execute(
                                       () ->
                                           promise.setFailure(
-                                              new IOException("deferred listener close failure")));
+                                              new IOException("refused listener close")));
                             } else {
                               ctx.close(promise);
                             }
@@ -483,35 +485,30 @@ class OpcTcpServerTransportTest {
       transport.bind(newServerApplicationContext(), secondAddress);
 
       assertEquals(2, listeners.size());
-      assertThrows(IOException.class, transport::unbind);
-
-      Channel failed = failedListener.get();
-      assertTrue(failed != null && failed.isOpen(), "failed listener must remain open until retry");
-
-      Channel healthy = listeners.get(0) == failed ? listeners.get(1) : listeners.get(0);
-      assertFalse(healthy.isOpen(), "remaining listener must still close despite the first error");
-
-      // A second unbind() retries the failed listener and closes it cleanly.
       transport.unbind();
-      assertFalse(failed.isOpen(), "retry unbind must close the previously failed listener");
 
-      // Both addresses can be rebound cleanly after retry succeeds.
+      Channel refused = refusingListener.get();
+      assertNotNull(refused);
+      assertFalse(refused.isOpen(), "refusing listener must be forced closed on unbind()");
+
+      Channel healthy = listeners.get(0) == refused ? listeners.get(1) : listeners.get(0);
+      assertFalse(healthy.isOpen(), "remaining listener must still close");
+
+      // Both addresses can be rebound immediately without needing a retry unbind.
       bindWithTransientRetry(transport, newServerApplicationContext(), firstAddress);
       bindWithTransientRetry(transport, newServerApplicationContext(), secondAddress);
     } finally {
-      failFirstClose.set(false);
       transport.unbind();
     }
   }
 
-  // A3: When both a listener close and an accepted child close fail during an off-loop unbind(),
-  // both closes are attempted, the first failure is thrown with the second attached via
-  // addSuppressed, both channels stay owned for retry, and the next unbind() closes both.
+  // When handlers refuse every close on both a passive listener and an accepted child, a single
+  // unbind() forces both closed past their pipelines and completes normally.
   @Test
-  void unbindSurfacesFirstCloseFailureWithRemainingFailuresSuppressed() throws Exception {
+  void unbindForcesListenerAndChildClosedWhenHandlersRefuseEveryClose() throws Exception {
     eventLoop = new NioEventLoopGroup(1);
-    var failListenerOnce = new AtomicBoolean(true);
-    var failChildOnce = new AtomicBoolean(true);
+    var listenerCloseCalls = new AtomicInteger(0);
+    var childCloseCalls = new AtomicInteger(0);
     var listenerChannel = new AtomicReference<Channel>();
     var childChannel = new AtomicReference<Channel>();
     var childAccepted = new CountDownLatch(1);
@@ -530,15 +527,12 @@ class OpcTcpServerTransportTest {
 
                           @Override
                           public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
-                            if (failListenerOnce.compareAndSet(true, false)) {
-                              ctx.executor()
-                                  .execute(
-                                      () ->
-                                          promise.setFailure(
-                                              new IOException("deferred listener close failure")));
-                            } else {
-                              ctx.close(promise);
-                            }
+                            listenerCloseCalls.incrementAndGet();
+                            ctx.executor()
+                                .execute(
+                                    () ->
+                                        promise.setFailure(
+                                            new IOException("refused listener close")));
                           }
                         }))
             .setChannelPipelineCustomizer(
@@ -547,15 +541,10 @@ class OpcTcpServerTransportTest {
                       new ChannelOutboundHandlerAdapter() {
                         @Override
                         public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
-                          if (failChildOnce.compareAndSet(true, false)) {
-                            ctx.executor()
-                                .execute(
-                                    () ->
-                                        promise.setFailure(
-                                            new IOException("deferred child close failure")));
-                          } else {
-                            ctx.close(promise);
-                          }
+                          childCloseCalls.incrementAndGet();
+                          ctx.executor()
+                              .execute(
+                                  () -> promise.setFailure(new IOException("refused child close")));
                         }
                       });
                   childChannel.set(pipeline.channel());
@@ -572,22 +561,14 @@ class OpcTcpServerTransportTest {
       socket.connect(bindAddress);
       assertTrue(childAccepted.await(3, TimeUnit.SECONDS));
 
-      IOException thrown = assertThrows(IOException.class, transport::unbind);
-      assertEquals(
-          1,
-          thrown.getSuppressed().length,
-          "second close failure must be attached via addSuppressed");
-      assertInstanceOf(IOException.class, thrown.getSuppressed()[0]);
-      assertTrue(listenerChannel.get().isOpen());
-      assertTrue(childChannel.get().isOpen());
-
       transport.unbind();
+
+      assertEquals(1, listenerCloseCalls.get());
+      assertEquals(1, childCloseCalls.get());
       assertFalse(listenerChannel.get().isOpen());
       assertFalse(childChannel.get().isOpen());
       assertEquals(-1, socket.getInputStream().read());
     } finally {
-      failListenerOnce.set(false);
-      failChildOnce.set(false);
       transport.unbind();
     }
   }
@@ -674,16 +655,15 @@ class OpcTcpServerTransportTest {
     }
   }
 
-  // A3: When an on-loop unbindAsync() leaves an asynchronous close in flight, a subsequent
-  // off-loop unbind() must wait until that pending close settles and surface its failure if it
-  // fails.
+  // When an on-loop unbindAsync() leaves an asynchronous close in flight, a subsequent off-loop
+  // unbind() waits until that pending close settles; failing the held close forces the socket
+  // closed past the pipeline and wakes both callers normally.
   @Test
-  void offLoopUnbindWaitsForPendingOnLoopCloseAndSurfacesFailure() throws Exception {
+  void offLoopUnbindWaitsForPendingOnLoopCloseUntilForced() throws Exception {
     eventLoop = new NioEventLoopGroup(1);
     var closeEntered = new CountDownLatch(1);
     var heldPromise = new AtomicReference<ChannelPromise>();
     var listenerChannel = new AtomicReference<Channel>();
-    var failFirst = new AtomicBoolean(true);
 
     OpcTcpServerTransportConfig config =
         OpcTcpServerTransportConfig.newBuilder()
@@ -699,12 +679,8 @@ class OpcTcpServerTransportTest {
 
                           @Override
                           public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
-                            if (failFirst.compareAndSet(true, false)) {
-                              heldPromise.set(promise);
-                              closeEntered.countDown();
-                            } else {
-                              ctx.close(promise);
-                            }
+                            heldPromise.set(promise);
+                            closeEntered.countDown();
                           }
                         }))
             .build();
@@ -739,26 +715,16 @@ class OpcTcpServerTransportTest {
           () -> offLoopUnbindResult.get(150, TimeUnit.MILLISECONDS),
           "off-loop unbind must wait for the pending on-loop close to settle");
 
-      // Failing the pending close wakes both callers with that IOException.
+      // Failing the held close forces the listener closed past the pipeline and wakes both callers.
       eventLoop
           .next()
           .execute(
               () -> heldPromise.get().setFailure(new IOException("pending on-loop close failed")));
 
-      ExecutionException ex =
-          assertThrows(
-              ExecutionException.class, () -> offLoopUnbindResult.get(3, TimeUnit.SECONDS));
-      assertInstanceOf(IOException.class, ex.getCause());
-      ExecutionException asyncEx =
-          assertThrows(ExecutionException.class, () -> asyncShutdown.get(3, TimeUnit.SECONDS));
-      assertInstanceOf(IOException.class, asyncEx.getCause());
-      assertTrue(listenerChannel.get().isOpen());
-
-      // Retry unbind succeeds and closes the listener.
-      transport.unbind();
+      offLoopUnbindResult.get(3, TimeUnit.SECONDS);
+      asyncShutdown.get(3, TimeUnit.SECONDS);
       assertFalse(listenerChannel.get().isOpen());
     } finally {
-      failFirst.set(false);
       ChannelPromise pending = heldPromise.get();
       if (pending != null && !pending.isDone()) {
         eventLoop.next().execute(() -> pending.tryFailure(new IOException("cleanup")));
@@ -979,134 +945,6 @@ class OpcTcpServerTransportTest {
     shutdown2.get(2, TimeUnit.SECONDS);
     assertTrue(ch1.closeFuture().await(2, TimeUnit.SECONDS));
     assertTrue(ch2.closeFuture().await(2, TimeUnit.SECONDS));
-  }
-
-  // A3: An asynchronous (deferred) close failure during an on-loop unbindAsync() must keep the
-  // listener owned by the transport so a subsequent off-loop unbind() retries the close and
-  // surfaces close failures.
-  @Test
-  void deferredCloseFailureDuringOnLoopUnbindAsyncRetainsOwnershipAndSurfacesOnRetry()
-      throws Exception {
-    eventLoop = new NioEventLoopGroup(1);
-    var closeCalls = new AtomicInteger(0);
-    var listenerChannelRef = new AtomicReference<Channel>();
-    var firstFailureCompleted = new CountDownLatch(1);
-
-    OpcTcpServerTransportConfig config =
-        OpcTcpServerTransportConfig.newBuilder()
-            .setEventLoop(eventLoop)
-            .setBootstrapCustomizer(
-                b ->
-                    b.handler(
-                        new ChannelOutboundHandlerAdapter() {
-                          @Override
-                          public void handlerAdded(ChannelHandlerContext ctx) {
-                            listenerChannelRef.set(ctx.channel());
-                          }
-
-                          @Override
-                          public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
-                            int attempt = closeCalls.incrementAndGet();
-                            if (attempt <= 2) {
-                              ctx.executor()
-                                  .execute(
-                                      () -> {
-                                        promise.setFailure(
-                                            new IOException("deferred close failure #" + attempt));
-                                        if (attempt == 1) {
-                                          firstFailureCompleted.countDown();
-                                        }
-                                      });
-                            } else {
-                              ctx.close(promise);
-                            }
-                          }
-                        }))
-            .build();
-
-    var transport = new OpcTcpServerTransport(config);
-    var bindAddress = new InetSocketAddress("127.0.0.1", allocatePort());
-    transport.bind(newServerApplicationContext(), bindAddress);
-
-    try {
-      // Trigger first shutdown via unbindAsync() on the event loop; close fails one turn later.
-      CompletableFuture<Void> firstShutdown =
-          eventLoop.next().submit(transport::unbindAsync).get(3, TimeUnit.SECONDS);
-      assertTrue(firstFailureCompleted.await(3, TimeUnit.SECONDS));
-      ExecutionException firstEx =
-          assertThrows(ExecutionException.class, () -> firstShutdown.get(3, TimeUnit.SECONDS));
-      assertInstanceOf(IOException.class, firstEx.getCause());
-      assertTrue(listenerChannelRef.get().isOpen());
-
-      // Second unbind off-loop must retry the close and surface the deferred IOException.
-      assertThrows(IOException.class, transport::unbind);
-      assertEquals(2, closeCalls.get(), "failed listener must stay owned for retry");
-      assertTrue(listenerChannelRef.get().isOpen());
-
-      // Third unbind succeeds and closes the listener cleanly.
-      transport.unbind();
-      assertEquals(3, closeCalls.get());
-      assertFalse(listenerChannelRef.get().isOpen());
-    } finally {
-      closeCalls.set(10);
-      transport.unbind();
-    }
-  }
-
-  // A3 (child ownership): A failed child channel close must remain owned for retry and surface
-  // its failure to an off-loop unbind().
-  @Test
-  void failedChildCloseRetainsOwnershipAndSurfacesFailure() throws Exception {
-    eventLoop = new NioEventLoopGroup(1);
-    var childCloseCalls = new AtomicInteger(0);
-    var acceptedChild = new AtomicReference<Channel>();
-    var childAccepted = new CountDownLatch(1);
-
-    OpcTcpServerTransportConfig config =
-        OpcTcpServerTransportConfig.newBuilder()
-            .setEventLoop(eventLoop)
-            .setChannelPipelineCustomizer(
-                pipeline -> {
-                  pipeline.addFirst(
-                      new ChannelOutboundHandlerAdapter() {
-                        @Override
-                        public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
-                          if (childCloseCalls.incrementAndGet() == 1) {
-                            ctx.executor()
-                                .execute(
-                                    () ->
-                                        promise.setFailure(
-                                            new IOException("deferred child close failure")));
-                          } else {
-                            ctx.close(promise);
-                          }
-                        }
-                      });
-                  acceptedChild.set(pipeline.channel());
-                  childAccepted.countDown();
-                })
-            .build();
-
-    var transport = new OpcTcpServerTransport(config);
-    var bindAddress = new InetSocketAddress("127.0.0.1", allocatePort());
-
-    try (var socket = new Socket()) {
-      transport.bind(newServerApplicationContext(), bindAddress);
-      socket.connect(bindAddress);
-      assertTrue(childAccepted.await(3, TimeUnit.SECONDS));
-
-      assertThrows(IOException.class, transport::unbind);
-      assertEquals(1, childCloseCalls.get());
-      assertTrue(
-          acceptedChild.get().isOpen(), "child with failed close must stay open until retry");
-
-      transport.unbind();
-      assertEquals(2, childCloseCalls.get());
-      assertFalse(acceptedChild.get().isOpen());
-    } finally {
-      childCloseCalls.set(10);
-      transport.unbind();
-    }
   }
 
   // A4: A bind() already admitted before unbind() starts must count in unbind()'s completion so
@@ -1620,13 +1458,12 @@ class OpcTcpServerTransportTest {
     }
   }
 
-  // A3 (probes-2): A cancelled listener close promise must be treated as a close failure that
-  // still waits for every other participant (such as a held accepted child close) to settle before
-  // off-loop unbind() throws, while retaining the listener for retry.
+  // A cancelled listener close promise forces the listener closed past the pipeline while still
+  // waiting for every other participant (such as a held accepted child close) to close before
+  // off-loop unbind() returns.
   @Test
-  void cancelledListenerCloseStillWaitsForHeldChildCloseBeforeThrowing() throws Exception {
+  void cancelledListenerCloseForcesListenerAndStillWaitsForHeldChildClose() throws Exception {
     eventLoop = new NioEventLoopGroup(1);
-    var cancelFirstListenerClose = new AtomicBoolean(true);
     var listenerChannel = new AtomicReference<Channel>();
     var childChannel = new CompletableFuture<Channel>();
     var releaseHeldChildClose = new CompletableFuture<Runnable>();
@@ -1645,11 +1482,7 @@ class OpcTcpServerTransportTest {
 
                           @Override
                           public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
-                            if (cancelFirstListenerClose.compareAndSet(true, false)) {
-                              assertTrue(promise.cancel(false));
-                            } else {
-                              ctx.close(promise);
-                            }
+                            assertTrue(promise.cancel(false));
                           }
                         }))
             .setChannelPipelineCustomizer(
@@ -1702,15 +1535,10 @@ class OpcTcpServerTransportTest {
       assertTrue(child.isOpen());
 
       releaseChild.run();
-      assertThrows(CancellationException.class, () -> unbindDone.get(3, TimeUnit.SECONDS));
+      unbindDone.get(3, TimeUnit.SECONDS);
       assertFalse(child.isOpen(), "child channel must be closed before unbind() returns");
-      assertTrue(listenerChannel.get().isOpen(), "cancelled listener must remain owned for retry");
-
-      // Retry unbind closes the retained listener cleanly.
-      transport.unbind();
-      assertFalse(listenerChannel.get().isOpen());
+      assertFalse(listenerChannel.get().isOpen(), "cancelled listener must be forced closed");
     } finally {
-      cancelFirstListenerClose.set(false);
       Runnable release = releaseHeldChildClose.getNow(null);
       if (release != null) {
         release.run();
@@ -1985,6 +1813,112 @@ class OpcTcpServerTransportTest {
     transport.unbind();
   }
 
+  // isInEventLoop() must return true only on the transport's own event loops
+  // (config.getEventLoop()) and false on caller threads, separate DefaultEventExecutorGroups, and
+  // UnorderedThreadPoolEventExecutors so higher-level managers can enforce the same contract as
+  // unbind().
+  @Test
+  void isInEventLoopMatchesTransportEventLoopsOnly() throws Exception {
+    eventLoop = new NioEventLoopGroup(2);
+    var otherOrdered = new DefaultEventExecutorGroup(1);
+    var otherUnordered = new UnorderedThreadPoolEventExecutor(1);
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder().setEventLoop(eventLoop).build();
+    var transport = new OpcTcpServerTransport(config);
+
+    try {
+      assertFalse(
+          transport.isInEventLoop(), "calling thread is not one of the transport's event loops");
+
+      for (EventExecutor executor : eventLoop) {
+        assertTrue(
+            executor.submit(transport::isInEventLoop).get(3, TimeUnit.SECONDS),
+            "each event loop in config.getEventLoop() must report isInEventLoop() == true");
+      }
+
+      assertFalse(
+          otherOrdered.submit(transport::isInEventLoop).get(3, TimeUnit.SECONDS),
+          "a separate DefaultEventExecutorGroup must report isInEventLoop() == false");
+      assertFalse(
+          otherUnordered.submit(transport::isInEventLoop).get(3, TimeUnit.SECONDS),
+          "an UnorderedThreadPoolEventExecutor must report isInEventLoop() == false");
+    } finally {
+      otherOrdered.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).await(2, TimeUnit.SECONDS);
+      otherUnordered.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).await(2, TimeUnit.SECONDS);
+    }
+  }
+
+  // Admission before bootstrap.connect(): calling unbindAsync() inside
+  // EventLoopGroup.register(Channel) owns the reverse attempt, forces the socket closed even when
+  // a handler refuses every close, and completes normally once the socket is closed.
+  @Test
+  void unbindDuringReverseChannelRegistrationForcesRefusedSocketClosed() throws Exception {
+    var transportRef = new AtomicReference<@Nullable OpcTcpServerTransport>();
+    var shutdownDuringRegister = new AtomicReference<@Nullable CompletableFuture<Void>>();
+    var registeredChannel = new AtomicReference<@Nullable Channel>();
+    var closeCalls = new AtomicInteger(0);
+
+    eventLoop =
+        new NioEventLoopGroup(1) {
+          @Override
+          public ChannelFuture register(Channel channel) {
+            registeredChannel.set(channel);
+            ChannelFuture reg = super.register(channel);
+            OpcTcpServerTransport transport = transportRef.get();
+            if (transport != null) {
+              shutdownDuringRegister.compareAndSet(null, transport.unbindAsync());
+            }
+            return reg;
+          }
+        };
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(eventLoop)
+            .setReverseConnectBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelOutboundHandlerAdapter() {
+                          @Override
+                          public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                            closeCalls.incrementAndGet();
+                            promise.setFailure(new IOException("refused registration close"));
+                          }
+                        }))
+            .build();
+    var transport = new OpcTcpServerTransport(config);
+    transportRef.set(transport);
+
+    try (ServerSocket listener = new ServerSocket()) {
+      listener.bind(new InetSocketAddress("127.0.0.1", 0));
+      listener.setSoTimeout(3_000);
+
+      var parameters =
+          OpcTcpServerReverseConnectParameters.fromAddress(
+              newServerApplicationContext(),
+              new InetSocketAddress("127.0.0.1", listener.getLocalPort()),
+              ENDPOINT_URL,
+              SERVER_URI,
+              5_000,
+              event -> {});
+
+      OpcTcpServerReverseConnectAttempt attempt = transport.connectReverse(parameters);
+
+      CompletableFuture<Void> firstShutdown = shutdownDuringRegister.get();
+      Channel channel = registeredChannel.get();
+      assertNotNull(firstShutdown);
+      assertNotNull(channel);
+
+      firstShutdown.get(3, TimeUnit.SECONDS);
+      attempt.closeFuture().get(3, TimeUnit.SECONDS);
+      assertTrue(closeCalls.get() >= 1);
+      assertFalse(channel.isOpen());
+    } finally {
+      transport.unbind();
+    }
+  }
+
   // unbind() guarantees Netty channel-close completion, not OS-level fd release after NIO selector
   // deregistration. Retry transient BindException briefly so same-address rebind assertions test
   // transport cleanup rather than NIO selector flush timing.
@@ -2113,9 +2047,14 @@ class OpcTcpServerTransportTest {
 
     private final CompletableFuture<Void> heldClose = new CompletableFuture<>();
     private final AtomicReference<@Nullable Runnable> proceedClose = new AtomicReference<>();
+    private volatile boolean released = false;
 
     @Override
     public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+      if (released) {
+        ctx.close(promise);
+        return;
+      }
       proceedClose.set(() -> ctx.executor().execute(() -> ctx.close(promise)));
       heldClose.complete(null);
     }
@@ -2125,6 +2064,7 @@ class OpcTcpServerTransportTest {
     }
 
     void releaseClose() {
+      released = true;
       Runnable next = proceedClose.getAndSet(null);
       if (next != null) {
         next.run();

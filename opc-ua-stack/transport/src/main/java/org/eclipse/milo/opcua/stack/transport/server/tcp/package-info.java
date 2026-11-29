@@ -36,9 +36,10 @@
  * integration belong in higher layers. The types here provide the primitives those layers can
  * schedule and observe: connection parameters, caller-owned attempt futures ({@code
  * channelFuture()} at {@code Hello} handoff, {@code secureChannelFuture()} once the initial {@code
- * OpenSecureChannel} response write succeeds, and {@code closeFuture()} once the underlying channel
- * closes in any terminal state, observed as soon as the channel exists), attempt state transitions,
- * Netty pipeline handoff, and connector-owned channel cleanup.
+ * OpenSecureChannel} response write succeeds, {@code closeFuture()} once the underlying channel
+ * closes in any terminal state—observed as soon as the channel exists—and {@code closeAsync()} /
+ * {@code cancelAsync()} which return a caller-owned copy of {@code closeFuture()} before handoff),
+ * attempt state transitions, Netty pipeline handoff, and connector-owned channel cleanup.
  *
  * <h2>Reverse-connect attempt state machine</h2>
  *
@@ -74,17 +75,25 @@
  * unbindAsync()}, {@code unbind()}, {@code connectReverse()} callbacks, or Netty waits. {@link
  * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#unbindAsync()} is the
  * nonblocking core: it retires active listeners (splitting registration from binding so retirement
- * revokes permission to bind before a registered channel acquires its address), attempts every
- * listener and child channel close, keeps failed or cancelled channels owned for retry, and returns
- * a caller-owned dependent future backed by the retiring generation's private completion (which
- * aggregates all failures, including cancellations, via {@code addSuppressed}). {@code unbind()} is
- * the blocking wrapper for independent callers: it refuses immediately with {@link
+ * revokes permission to bind before a registered channel acquires its address), closes every
+ * listener, accepted child, and reverse-connect channel through {@link
+ * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#closeOrForce(io.netty.channel.Channel)}
+ * (forcing closure past the pipeline with one warning if a handler refuses or stalls past the close
+ * bound, or if an unregistered channel sits on a shut-down event loop), and returns a caller-owned
+ * dependent future that completes normally once every socket in the retiring generation has closed.
+ * {@code unbind()} (and {@link
+ * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerReverseConnectAttempt#close()} /
+ * {@code cancel()}) are the blocking wrappers for independent callers: they wait until their
+ * underlying close settles, refuse immediately with {@link
  * io.netty.util.concurrent.BlockingOperationException} only on the transport's own event loops
- * ({@code config.getEventLoop()}) and makes no guarantee about other executors—a handler or
+ * ({@code config.getEventLoop()}), and make no guarantee about other executors—a handler or
  * callback on another executor (such as a separate pipeline executor or {@code
- * UnorderedThreadPoolEventExecutor}) that blocks in {@code unbind()} on a close it must forward
- * will deadlock, just as it would in Netty. Callbacks and handlers must call {@code unbindAsync()}.
- * Reverse-only callers can call {@link
+ * UnorderedThreadPoolEventExecutor}) that blocks in {@code unbind()} or attempt {@code close()} /
+ * {@code cancel()} on a close it must forward will deadlock, just as it would in Netty. Callbacks
+ * and handlers must call {@code unbindAsync()}, {@code closeAsync()}, or {@code cancelAsync()}.
+ * {@link org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#isInEventLoop()}
+ * exposes the same transport event-loop predicate for higher-level managers. Reverse-only callers
+ * can call {@link
  * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#openReverseConnect()} to
  * restart after shutdown without binding a passive listener. Observers on reverse-connect attempts
  * must stay lightweight because transitions may be emitted on an event-loop thread.

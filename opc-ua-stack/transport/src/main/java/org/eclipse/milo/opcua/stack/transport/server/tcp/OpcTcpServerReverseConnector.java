@@ -24,13 +24,17 @@ import io.netty.channel.ConnectTimeoutException;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.util.AttributeKey;
+import io.netty.util.concurrent.EventExecutor;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.UnknownHostException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -97,7 +101,6 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
   private final Object lock = new Object();
   private final OpcTcpServerTransportConfig config;
   private final Set<OpcTcpServerReverseConnectAttempt> attempts = new HashSet<>();
-  private final Set<Channel> channels = new HashSet<>();
 
   private boolean closed = false;
 
@@ -113,13 +116,24 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
    * caller's control point for the attempt future, cancellation, and state observation; this method
    * does not block for TCP connection, {@code ReverseHello} flush, or client {@code Hello}.
    *
+   * <p>The attempt is admitted before invoking {@code bootstrap.connect(...)} so a concurrent
+   * shutdown during {@link io.netty.channel.EventLoopGroup#register(Channel)} owns the socket once
+   * registration returns. Per Netty's {@link Bootstrap} contract, {@code register(Channel)} must
+   * report registration failure through a failed {@link ChannelFuture} rather than registering a
+   * channel and then throwing synchronously; a {@code register(Channel)} implementation that
+   * registers a channel and throws leaves that channel unowned in Netty itself.
+   *
    * @param parameters the listener destination, advertised endpoint values, timeout, application
    *     context, and observer for this attempt.
    * @return the attempt handle.
    * @throws IllegalStateException if the connector has already been closed.
    */
   OpcTcpServerReverseConnectAttempt connect(OpcTcpServerReverseConnectParameters parameters) {
-    var attempt = new OpcTcpServerReverseConnectAttempt(this, parameters);
+    OpcTcpServerReverseConnectAttempt[] attemptRef = new OpcTcpServerReverseConnectAttempt[1];
+    var attempt =
+        new OpcTcpServerReverseConnectAttempt(this, parameters, () -> removeAttempt(attemptRef[0]));
+    attemptRef[0] = attempt;
+
     Bootstrap bootstrap =
         new Bootstrap()
             .channel(NioSocketChannel.class)
@@ -135,20 +149,26 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
 
     config.getReverseConnectBootstrapCustomizer().accept(bootstrap);
 
-    ChannelFuture connectFuture;
+    // Admit the attempt before invoking Netty so shutdown during EventLoopGroup.register(Channel)
+    // owns this in-progress admission. Release lock before calling bootstrap.connect() so
+    // callbacks inside register(Channel) can enter shutdown.
     synchronized (lock) {
       if (closed) {
         throw new ConnectorClosedException();
       }
-
-      // Start the connect attempt before registering it. If bootstrap.connect() throws
-      // synchronously (for example, a misconfigured reverseConnectBootstrapCustomizer or a
-      // shutting-down event loop), the exception propagates to the caller without leaking the
-      // attempt into the bookkeeping set.
-      connectFuture = bootstrap.connect(parameters.clientListenerAddress());
-      attempt.setConnectFuture(connectFuture);
+      attempt.beginBootstrap();
       attempts.add(attempt);
     }
+
+    ChannelFuture connectFuture;
+    try {
+      connectFuture = bootstrap.connect(parameters.clientListenerAddress());
+    } catch (Throwable t) {
+      attempt.completeBootstrapFailed();
+      throw t;
+    }
+
+    boolean closeRequestedDuringBootstrap = attempt.completeBootstrap(connectFuture);
 
     attempt.transition(
         OpcTcpServerReverseConnectAttemptState.CONNECTING,
@@ -160,20 +180,21 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
     // notification, which is rejected when the channel's event loop is already terminated.
     if (connectFuture.isDone() && !connectFuture.isSuccess()) {
       onConnectFailed(attempt, connectFuture.cause());
-      closeChannel(connectChannel);
-      finishUnregisteredClose(attempt, connectChannel);
+      closeAttemptChannel(attempt, connectChannel, connectFuture);
       return attempt;
     }
 
     if (connectChannel == null) {
+      if (closeRequestedDuringBootstrap) {
+        connectFuture.cancel(false);
+      }
       connectFuture.addListener(
           (ChannelFutureListener)
               future -> {
                 if (!future.isSuccess()) {
                   onConnectFailed(attempt, future.cause());
                 }
-                closeChannel(future.channel());
-                finishUnregisteredClose(attempt, future.channel());
+                closeAttemptChannel(attempt, future.channel(), future);
               });
       return attempt;
     }
@@ -198,7 +219,10 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
             } else if (!attempt.isComplete()) {
               if (isClosed()) {
                 closeAttempt(
-                    attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse connector closed");
+                    attempt,
+                    new StatusCode(StatusCodes.Bad_Shutdown),
+                    "reverse connector closed",
+                    connectChannel);
               } else if (connectFuture.isDone() && !connectFuture.isSuccess()) {
                 onConnectFailed(attempt, connectFuture.cause());
               } else {
@@ -210,13 +234,23 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
           }
         };
 
+    // Observe physical channel closure reliably as soon as the channel exists—including across
+    // loop-initiated SO_LINGER shutdowns (B3), channel re-registration (B2), and failing physical
+    // closes (B4)—so spontaneous and requested closures alike retire the attempt only once the
+    // socket is actually closed.
+    ServerChannelClose.observeClose(connectChannel, onObservedChannelClose);
+
+    if (closeRequestedDuringBootstrap) {
+      closeAttemptChannel(attempt, connectChannel, connectFuture);
+    }
+
     connectFuture.addListener(
         (ChannelFutureListener)
             future -> {
               if (!future.isSuccess()) {
                 onConnectFailed(attempt, future.cause());
-                closeChannel(connectChannel);
-                if (isChannelClosedWithoutCallback(connectChannel)) {
+                closeAttemptChannel(attempt, connectChannel, connectFuture);
+                if (ServerChannelClose.isSettledClosed(connectChannel)) {
                   onObservedChannelClose.run();
                 }
                 return;
@@ -229,7 +263,6 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
                 if (!closed
                     && !channelLifecycle.channelClosed
                     && attempt.attachChannel(connectChannel)) {
-                  channels.add(connectChannel);
                   channelLifecycle.channelRegistered = true;
                   registered = true;
                 } else {
@@ -242,10 +275,12 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
                   closeAttempt(
                       attempt,
                       new StatusCode(StatusCodes.Bad_Shutdown),
-                      "reverse connector closed");
+                      "reverse connector closed",
+                      connectChannel);
+                } else {
+                  closeAttemptChannel(attempt, connectChannel, connectFuture);
                 }
-                closeChannel(connectChannel);
-                if (isChannelClosedWithoutCallback(connectChannel)) {
+                if (ServerChannelClose.isSettledClosed(connectChannel)) {
                   onObservedChannelClose.run();
                 }
                 return;
@@ -258,25 +293,20 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
               connectChannel.eventLoop().execute(() -> writeReverseHello(attempt, connectChannel));
             });
 
-    // Observe channel closure as soon as the channel exists, independent of connectFuture
-    // completion, so cancelling or closing an attempt with a held connect promise still completes
-    // attempt.closeFuture() once the Netty channel closes.
-    connectChannel.closeFuture().addListener(f -> onObservedChannelClose.run());
-
     // Re-check for a concurrent event-loop shutdown or force-closed unregistered channel that will
     // not deliver a Netty listener callback.
-    if (connectFuture.isDone() && isChannelExecutorShutdown(connectChannel)) {
+    if (connectFuture.isDone() && ServerChannelClose.isExecutorShutdown(connectChannel)) {
       if (connectFuture.isSuccess()) {
-        closeChannel(connectChannel);
+        closeAttemptChannel(attempt, connectChannel, connectFuture);
         if (!attempt.isComplete()) {
           onConnectFailed(attempt, new RejectedExecutionException("event executor terminated"));
         }
       } else {
         onConnectFailed(attempt, connectFuture.cause());
-        closeChannel(connectChannel);
+        closeAttemptChannel(attempt, connectChannel, connectFuture);
       }
     }
-    if (isChannelClosedWithoutCallback(connectChannel)) {
+    if (ServerChannelClose.isSettledClosed(connectChannel)) {
       onObservedChannelClose.run();
     }
 
@@ -286,15 +316,16 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
   /**
    * Complete an attempt when the client's first {@code Hello} has been accepted for handoff.
    *
-   * <p>{@link OpcTcpServerReverseConnectResponseHandler} calls this immediately before forwarding
-   * the retained {@code Hello} frame to the normal {@code UascServerHelloHandler}. At this point
-   * the attempt leaves the pre-{@code Hello} attempt set, but the connector still tracks the
-   * channel so connector shutdown can close server-owned reverse sockets.
+   * <p>{@link OpcTcpServerReverseConnectResponseHandler} calls this before removing itself and
+   * forwarding the retained {@code Hello} frame to the normal {@code UascServerHelloHandler}. The
+   * attempt remains tracked by the connector until its socket physically closes so connector
+   * shutdown can close server-owned reverse sockets.
+   *
+   * @return {@code true} if this call won the terminal {@code HANDOFF} transition and the frame may
+   *     be forwarded.
    */
-  void onHelloReceived(OpcTcpServerReverseConnectAttempt attempt, Channel channel) {
-    if (attempt.handoff(channel)) {
-      removeAttempt(attempt);
-    }
+  boolean onHelloReceived(OpcTcpServerReverseConnectAttempt attempt, Channel channel) {
+    return attempt.handoff(channel);
   }
 
   /**
@@ -317,12 +348,14 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
 
     var exception = new UaException(statusCode, message);
 
-    if (attempt.fail(
-        OpcTcpServerReverseConnectAttemptState.CLIENT_ERROR, exception, statusCode, message)) {
-      removeAttempt(attempt);
-    }
-
-    ctx.close();
+    terminateAndClose(
+        attempt,
+        OpcTcpServerReverseConnectAttemptState.CLIENT_ERROR,
+        statusCode,
+        exception,
+        message,
+        ctx.channel(),
+        false);
   }
 
   /**
@@ -346,47 +379,95 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
   /**
    * Cancel a caller-owned attempt before it reaches handoff.
    *
-   * <p>The attempt future is marked terminal before the Netty connect future is cancelled. Netty
-   * can notify listeners inline when cancellation is initiated from the channel event loop, so this
-   * ordering prevents the connect listener from reporting a cancelled attempt as a generic connect
-   * failure.
+   * <p>The attempt state is marked terminal before closing its channel so inline Netty callbacks on
+   * the event loop cannot report a cancelled attempt as a generic connect failure. Before handoff,
+   * the returned future is a caller-owned copy of {@link
+   * OpcTcpServerReverseConnectAttempt#closeFuture()}.
    */
-  void cancel(OpcTcpServerReverseConnectAttempt attempt) {
+  CompletableFuture<Void> cancelAsync(OpcTcpServerReverseConnectAttempt attempt) {
     var statusCode = new StatusCode(StatusCodes.Bad_RequestCancelledByClient);
     var exception = new CancellationException("reverse-connect attempt cancelled");
     String message = "reverse-connect attempt cancelled";
 
-    try {
-      if (attempt.cancelFuture(statusCode, exception, message)) {
-        Channel channelToClose = attempt.channel();
-        ChannelFuture connectFuture = attempt.connectFuture();
-        if (connectFuture != null) {
-          connectFuture.cancel(false);
-          if (channelToClose == null) {
-            channelToClose = connectFuture.channel();
-          }
-        }
-
-        closeChannel(channelToClose);
-        if (channelToClose != null && isChannelClosedWithoutCallback(channelToClose)) {
-          attempt.markClosed();
-        }
-      }
-    } finally {
-      removeAttempt(attempt);
-    }
+    return terminateAndClose(
+        attempt,
+        OpcTcpServerReverseConnectAttemptState.CANCELLED,
+        statusCode,
+        exception,
+        message,
+        null,
+        false);
   }
 
   /**
    * Close a caller-owned attempt before it reaches handoff.
    *
-   * <p>Closing is used by the attempt handle and by connector shutdown. It completes the attempt
-   * exceptionally with the supplied shutdown state, cancels any pending connect future, and closes
-   * any channel already associated with the attempt.
+   * <p>Before handoff, this transitions the attempt to {@code CLOSED}, closes any opened channel
+   * (forcing closure past the pipeline on refusal or timeout), and returns a caller-owned copy of
+   * {@link OpcTcpServerReverseConnectAttempt#closeFuture()}. After handoff, it returns an
+   * already-completed future without closing the handed-off channel.
    */
-  void close(OpcTcpServerReverseConnectAttempt attempt) {
-    closeAttempt(
-        attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse-connect attempt closed");
+  CompletableFuture<Void> closeAsync(OpcTcpServerReverseConnectAttempt attempt) {
+    var statusCode = new StatusCode(StatusCodes.Bad_Shutdown);
+    String message = "reverse-connect attempt closed";
+
+    return terminateAndClose(
+        attempt,
+        OpcTcpServerReverseConnectAttemptState.CLOSED,
+        statusCode,
+        new UaException(statusCode, message),
+        message,
+        null,
+        false);
+  }
+
+  /**
+   * Mark the connector closed and snapshot all attempts whose sockets have not yet closed.
+   *
+   * <p>Callers follow this with {@link #closeAttempts(List)} outside any transport lock.
+   */
+  List<OpcTcpServerReverseConnectAttempt> markClosedAndSnapshotAttempts() {
+    synchronized (lock) {
+      closed = true;
+      return List.copyOf(attempts);
+    }
+  }
+
+  /**
+   * Initiate closure for every snapshotted attempt (including handed-off channels) before running
+   * terminal observers, so an off-loop {@code CLOSED} observer calling {@code unbind()} or {@code
+   * bind()} does not deadlock waiting for a close that has not yet been submitted to Netty.
+   */
+  void closeAttempts(List<OpcTcpServerReverseConnectAttempt> attemptsToClose) {
+    var statusCode = new StatusCode(StatusCodes.Bad_Shutdown);
+    String message = "reverse connector closed";
+
+    List<OpcTcpServerReverseConnectAttempt> wonTerminals = new ArrayList<>();
+    List<Throwable> exceptions = new ArrayList<>();
+
+    try {
+      for (OpcTcpServerReverseConnectAttempt attempt : attemptsToClose) {
+        var exception = new UaException(statusCode, message);
+        boolean wonTerminal =
+            attempt.state() != OpcTcpServerReverseConnectAttemptState.HANDOFF
+                && attempt.startTerminal(OpcTcpServerReverseConnectAttemptState.CLOSED);
+        if (wonTerminal) {
+          wonTerminals.add(attempt);
+          exceptions.add(exception);
+        }
+        initiateAttemptClose(attempt, null);
+      }
+    } finally {
+      for (int i = 0; i < wonTerminals.size(); i++) {
+        wonTerminals
+            .get(i)
+            .publishTerminal(
+                OpcTcpServerReverseConnectAttemptState.CLOSED,
+                statusCode,
+                exceptions.get(i),
+                message);
+      }
+    }
   }
 
   /**
@@ -398,27 +479,7 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
    */
   @Override
   public void close() {
-    Set<OpcTcpServerReverseConnectAttempt> attemptsSnapshot;
-    Set<Channel> channelsSnapshot;
-
-    synchronized (lock) {
-      if (closed) {
-        return;
-      }
-
-      closed = true;
-      attemptsSnapshot = Set.copyOf(attempts);
-      channelsSnapshot = Set.copyOf(channels);
-      attempts.clear();
-      channels.clear();
-    }
-
-    attemptsSnapshot.forEach(
-        attempt ->
-            closeAttempt(
-                attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse connector closed"));
-
-    channelsSnapshot.forEach(this::closeChannel);
+    closeAttempts(markClosedAndSnapshotAttempts());
   }
 
   /**
@@ -456,8 +517,8 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
    */
   private void writeReverseHello(OpcTcpServerReverseConnectAttempt attempt, Channel channel) {
     if (isClosed() || attempt.isComplete()) {
-      closeAttempt(attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse connector closed");
-      closeChannel(channel);
+      closeAttempt(
+          attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse connector closed", channel);
       return;
     }
 
@@ -513,8 +574,8 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
   private void installServerHelloPath(OpcTcpServerReverseConnectAttempt attempt, Channel channel) {
 
     if (isClosed() || attempt.isComplete()) {
-      closeAttempt(attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse connector closed");
-      closeChannel(channel);
+      closeAttempt(
+          attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse connector closed", channel);
       return;
     }
 
@@ -551,7 +612,8 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
     }
 
     if (isClosed()) {
-      closeAttempt(attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse connector closed");
+      closeAttempt(
+          attempt, new StatusCode(StatusCodes.Bad_Shutdown), "reverse connector closed", null);
       return;
     }
 
@@ -561,13 +623,11 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
             ? new UaException(statusCode.value(), "reverse-connect TCP connect failed", cause)
             : new UaException(statusCode, "reverse-connect TCP connect failed");
 
-    if (attempt.fail(
+    attempt.fail(
         OpcTcpServerReverseConnectAttemptState.FAILED,
         exception,
         statusCode,
-        exception.getMessage())) {
-      removeAttempt(attempt);
-    }
+        exception.getMessage());
   }
 
   /**
@@ -579,64 +639,48 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
    */
   private void onChannelClosed(OpcTcpServerReverseConnectAttempt attempt, Channel channel) {
 
-    removeChannel(channel);
-
     if (!attempt.isComplete()) {
       failClosedBeforeHello(attempt);
     } else if (attempt.state() == OpcTcpServerReverseConnectAttemptState.HANDOFF
         && !attempt.isSecureChannelDone()) {
-      boolean timedOut = Boolean.TRUE.equals(channel.attr(OPEN_SECURE_CHANNEL_TIMED_OUT_KEY).get());
-      StatusCode statusCode =
-          timedOut
-              ? new StatusCode(StatusCodes.Bad_Timeout)
-              : new StatusCode(StatusCodes.Bad_ConnectionClosed);
-      String message =
-          timedOut
-              ? "reverse-connect channel timed out waiting for OpenSecureChannel"
-              : "reverse-connect channel closed before SecureChannel was established";
-      attempt.failSecureChannel(new UaException(statusCode, message));
+      failPendingSecureChannel(attempt, channel);
     }
+  }
+
+  private void failPendingSecureChannel(
+      OpcTcpServerReverseConnectAttempt attempt, Channel channel) {
+    boolean timedOut = Boolean.TRUE.equals(channel.attr(OPEN_SECURE_CHANNEL_TIMED_OUT_KEY).get());
+    StatusCode statusCode =
+        timedOut
+            ? new StatusCode(StatusCodes.Bad_Timeout)
+            : new StatusCode(StatusCodes.Bad_ConnectionClosed);
+    String message =
+        timedOut
+            ? "reverse-connect channel timed out waiting for OpenSecureChannel"
+            : "reverse-connect channel closed before SecureChannel was established";
+    attempt.failSecureChannel(new UaException(statusCode, message));
   }
 
   /**
    * Complete an attempt as closed and release any connect/channel resources it owns.
    *
-   * <p>The attempt is marked terminal before the Netty connect future is cancelled so inline Netty
-   * cancellation callbacks cannot report a later non-terminal or failed state.
+   * <p>The attempt state is marked terminal before closing its channel so inline Netty callbacks on
+   * the event loop cannot report a later non-terminal or failed state.
    */
   private void closeAttempt(
-      OpcTcpServerReverseConnectAttempt attempt, StatusCode statusCode, String message) {
+      OpcTcpServerReverseConnectAttempt attempt,
+      StatusCode statusCode,
+      String message,
+      @Nullable Channel explicitChannel) {
 
-    if (attempt.state() == OpcTcpServerReverseConnectAttemptState.HANDOFF) {
-      removeAttempt(attempt);
-      return;
-    }
-
-    var exception = new UaException(statusCode, message);
-
-    try {
-      boolean completed =
-          attempt.fail(
-              OpcTcpServerReverseConnectAttemptState.CLOSED, exception, statusCode, message);
-
-      if (completed) {
-        Channel channelToClose = attempt.channel();
-        ChannelFuture connectFuture = attempt.connectFuture();
-        if (connectFuture != null) {
-          connectFuture.cancel(false);
-          if (channelToClose == null) {
-            channelToClose = connectFuture.channel();
-          }
-        }
-
-        closeChannel(channelToClose);
-        if (channelToClose != null && isChannelClosedWithoutCallback(channelToClose)) {
-          attempt.markClosed();
-        }
-      }
-    } finally {
-      removeAttempt(attempt);
-    }
+    terminateAndClose(
+        attempt,
+        OpcTcpServerReverseConnectAttemptState.CLOSED,
+        statusCode,
+        new UaException(statusCode, message),
+        message,
+        explicitChannel,
+        false);
   }
 
   /**
@@ -650,10 +694,7 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
 
     var exception = new UaException(statusCode, message);
 
-    if (attempt.fail(
-        OpcTcpServerReverseConnectAttemptState.FAILED, exception, statusCode, message)) {
-      removeAttempt(attempt);
-    }
+    attempt.fail(OpcTcpServerReverseConnectAttemptState.FAILED, exception, statusCode, message);
   }
 
   /**
@@ -671,16 +712,104 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
 
     var exception = new UaException(statusCode.value(), message, cause);
 
-    try {
-      if (attempt.fail(
-          OpcTcpServerReverseConnectAttemptState.FAILED, exception, statusCode, message)) {
-        closeChannel(channel);
-      } else if (attempt.state() != OpcTcpServerReverseConnectAttemptState.HANDOFF) {
-        closeChannel(channel);
-      }
-    } finally {
-      removeAttempt(attempt);
+    terminateAndClose(
+        attempt,
+        OpcTcpServerReverseConnectAttemptState.FAILED,
+        statusCode,
+        exception,
+        message,
+        channel,
+        false);
+  }
+
+  private CompletableFuture<Void> terminateAndClose(
+      OpcTcpServerReverseConnectAttempt attempt,
+      OpcTcpServerReverseConnectAttemptState terminalState,
+      StatusCode statusCode,
+      Throwable exception,
+      String message,
+      @Nullable Channel explicitChannel,
+      boolean closeAfterHandoff) {
+
+    if (!closeAfterHandoff && attempt.state() == OpcTcpServerReverseConnectAttemptState.HANDOFF) {
+      return CompletableFuture.completedFuture(null);
     }
+
+    boolean wonTerminal =
+        attempt.state() != OpcTcpServerReverseConnectAttemptState.HANDOFF
+            && attempt.startTerminal(terminalState);
+
+    if (!closeAfterHandoff && attempt.state() == OpcTcpServerReverseConnectAttemptState.HANDOFF) {
+      return CompletableFuture.completedFuture(null);
+    }
+
+    try {
+      initiateAttemptClose(attempt, explicitChannel);
+    } finally {
+      if (wonTerminal) {
+        attempt.publishTerminal(terminalState, statusCode, exception, message);
+      }
+    }
+
+    return attempt.closeFuture();
+  }
+
+  private void initiateAttemptClose(
+      OpcTcpServerReverseConnectAttempt attempt, @Nullable Channel explicitChannel) {
+
+    if (attempt.markCloseRequested()) {
+      // bootstrap.connect() has not returned yet; connect() will close the channel once Netty
+      // returns the ConnectFuture.
+      return;
+    }
+
+    ChannelFuture connectFuture = attempt.connectFuture();
+    Channel channelToClose = explicitChannel != null ? explicitChannel : attempt.channel();
+    if (channelToClose == null && connectFuture != null) {
+      channelToClose = connectFuture.channel();
+    }
+
+    closeAttemptChannel(attempt, channelToClose, connectFuture);
+  }
+
+  private void closeAttemptChannel(
+      OpcTcpServerReverseConnectAttempt attempt,
+      @Nullable Channel channel,
+      @Nullable ChannelFuture connectFuture) {
+
+    if (channel != null) {
+      ServerChannelClose.closeOrForce(channel)
+          .whenComplete(
+              (ignored, error) -> {
+                if (attempt.state() == OpcTcpServerReverseConnectAttemptState.HANDOFF
+                    && !attempt.isSecureChannelDone()) {
+                  failPendingSecureChannel(attempt, channel);
+                }
+                attempt.markClosed();
+              });
+      // Only cancel connectFuture directly when no channel was ever registered; Netty's Bootstrap
+      // attaches ChannelFutureListener.CLOSE_ON_FAILURE to connectFuture in doResolveAndConnect0,
+      // so cancelling connectFuture for a registered channel issues an extra channel.close().
+      if (connectFuture != null && !channel.isRegistered() && !channel.isOpen()) {
+        connectFuture.cancel(false);
+      }
+    } else if (connectFuture != null) {
+      connectFuture.cancel(false);
+      if (connectFuture.isDone() && connectFuture.channel() == null) {
+        attempt.markClosed();
+      }
+    } else {
+      attempt.markClosed();
+    }
+  }
+
+  boolean isInEventLoop() {
+    for (EventExecutor executor : config.getEventLoop()) {
+      if (executor.inEventLoop()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private boolean isClosed() {
@@ -689,59 +818,9 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
     }
   }
 
-  private void removeChannel(Channel channel) {
-    synchronized (lock) {
-      channels.remove(channel);
-    }
-  }
-
   private void removeAttempt(OpcTcpServerReverseConnectAttempt attempt) {
     synchronized (lock) {
       attempts.remove(attempt);
-    }
-  }
-
-  private void closeChannel(@Nullable Channel channel) {
-    if (channel == null || !channel.isOpen()) {
-      return;
-    }
-    if (!channel.isRegistered() && isChannelExecutorShutdown(channel)) {
-      channel.unsafe().closeForcibly();
-    } else {
-      channel.close();
-    }
-  }
-
-  private void finishUnregisteredClose(
-      OpcTcpServerReverseConnectAttempt attempt, @Nullable Channel channel) {
-    if (channel == null
-        || channel.closeFuture().isDone()
-        || (!channel.isRegistered() && !channel.isOpen())) {
-      attempt.markClosed();
-      return;
-    }
-    channel.closeFuture().addListener(f -> attempt.markClosed());
-    if (isChannelClosedWithoutCallback(channel)) {
-      attempt.markClosed();
-    }
-  }
-
-  /**
-   * Returns {@code true} when {@code channel} is already closed and Netty will not deliver a {@code
-   * closeFuture()} listener notification for it—either because Netty force-closed it without ever
-   * registering it (leaving {@code closeFuture()} incomplete) or because its event loop is already
-   * shut down after {@code closeFuture()} completed.
-   */
-  private static boolean isChannelClosedWithoutCallback(Channel channel) {
-    return (!channel.isRegistered() && !channel.isOpen())
-        || (channel.closeFuture().isDone() && isChannelExecutorShutdown(channel));
-  }
-
-  private static boolean isChannelExecutorShutdown(Channel channel) {
-    try {
-      return channel.eventLoop().isShutdown();
-    } catch (IllegalStateException e) {
-      return true;
     }
   }
 
