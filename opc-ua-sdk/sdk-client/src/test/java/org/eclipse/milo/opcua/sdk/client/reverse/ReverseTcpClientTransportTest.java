@@ -19,17 +19,22 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.util.HashedWheelTimer;
 import io.netty.util.Timeout;
 import io.netty.util.TimerTask;
 import io.netty.util.internal.ThreadExecutorMap;
 import java.lang.reflect.Field;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -670,6 +675,182 @@ class ReverseTcpClientTransportTest {
       assertEquals(!secureChannelOpen, !channel.isOpen(), "closed at once without a SecureChannel");
     } finally {
       channel.finishAndReleaseAll();
+    }
+  }
+
+  // A selector still deciding when disconnect() ends its wait must not claim afterwards. The
+  // manager would hand the transport a socket it no longer wants, and the transport would close a
+  // dial-in that another client could use.
+  @Test
+  void selectorReturningAfterDisconnectLeavesCandidatePending() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    CountDownLatch matching = new CountDownLatch(1);
+    CountDownLatch releaseMatching = new CountDownLatch(1);
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(
+            transportConfig(),
+            manager,
+            candidate -> {
+              matching.countDown();
+              awaitGate(releaseMatching);
+              return true;
+            });
+
+    try (Socket pending = sendReverseHello(manager, ENDPOINT_URL)) {
+      waitUntil(() -> manager.snapshot().pendingCandidates().size() == 1);
+
+      CompletableFuture<?> connecting =
+          CompletableFuture.supplyAsync(() -> transport.connect(applicationContext()));
+      awaitGate(matching);
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      releaseMatching.countDown();
+      connecting.get(5, TimeUnit.SECONDS);
+
+      assertEquals(1, manager.snapshot().pendingCandidates().size(), "pending candidates");
+    } finally {
+      releaseMatching.countDown();
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      manager.shutdown();
+    }
+  }
+
+  // connect() must return the outcome of the attempt it started or joined. A claim that fails at
+  // once, inside registration, starts the next attempt; the caller must still see its own fail.
+  @Test
+  void connectReturnsItsOwnAttemptWhenTheClaimFailsAtOnce() throws Exception {
+    ReverseConnectManager manager =
+        ReverseConnectManager.builder()
+            .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+            .setExecutor(Runnable::run)
+            .setScheduler(scheduledExecutor())
+            .build();
+    manager.startup();
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(transportConfig(), manager, ReverseConnectSelector.any());
+
+    try (Socket blank = sendReverseHello(manager, " ")) {
+      waitUntil(() -> manager.snapshot().pendingCandidates().size() == 1);
+
+      CompletableFuture<?> connected = transport.connect(applicationContext());
+
+      ExecutionException exception =
+          assertThrows(ExecutionException.class, () -> connected.get(5, TimeUnit.SECONDS));
+      UaException cause = assertInstanceOf(UaException.class, unwrap(exception.getCause()));
+      assertEquals(StatusCodes.Bad_TcpEndpointUrlInvalid, cause.getStatusCode().value());
+    } finally {
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      manager.shutdown();
+    }
+  }
+
+  // A connect() still registering when disconnect() and a second connect() overtake it must return
+  // its own attempt, which disconnect() ended, not the second connect()'s, which may never end.
+  @Test
+  void overtakenConnectReturnsItsOwnAttempt() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    CountDownLatch matching = new CountDownLatch(1);
+    CountDownLatch releaseMatching = new CountDownLatch(1);
+    AtomicBoolean blockedOnce = new AtomicBoolean(false);
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(
+            transportConfig(),
+            manager,
+            candidate -> {
+              if (blockedOnce.compareAndSet(false, true)) {
+                matching.countDown();
+                awaitGate(releaseMatching);
+              }
+              return false;
+            });
+
+    try (Socket unmatched = sendReverseHello(manager, OTHER_ENDPOINT_URL)) {
+      waitUntil(() -> manager.snapshot().pendingCandidates().size() == 1);
+
+      CompletableFuture<CompletableFuture<?>> first =
+          CompletableFuture.supplyAsync(() -> transport.connect(applicationContext()));
+      awaitGate(matching);
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      CompletableFuture<?> second = transport.connect(applicationContext());
+      releaseMatching.countDown();
+
+      CompletableFuture<?> original = first.get(5, TimeUnit.SECONDS);
+      assertThrows(ExecutionException.class, () -> original.get(5, TimeUnit.SECONDS));
+      assertFalse(second.isDone(), "the second connect() is still waiting");
+    } finally {
+      releaseMatching.countDown();
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      manager.shutdown();
+    }
+  }
+
+  // A channel-bound request that waits for the first handshake can be built only once that
+  // handshake has been acted on. If the socket closed in between, building the request would spend
+  // a single-use key on a channel that is already dead; it must wait for the next one instead.
+  @Test
+  void channelBoundRequestWaitingForHandshakeIsNotBuiltOnAClosedChannel() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    QueuingExecutorService queuedExecutor = new QueuingExecutorService();
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(
+            transportConfig(queuedExecutor), manager, ReverseConnectSelector.any());
+    AtomicBoolean built = new AtomicBoolean(false);
+
+    try (Socket first = sendReverseHello(manager, ENDPOINT_URL)) {
+      transport.connect(applicationContext());
+      waitUntil(() -> transport.getCurrentChannel() != null);
+      Channel channel = requireCurrentChannel(transport);
+
+      transport.sendRequestMessage(
+          () -> {
+            built.set(true);
+            return readRequest();
+          },
+          0);
+      completeHandshake(channel);
+      channel.close().sync();
+      queuedExecutor.drain();
+
+      assertFalse(built.get(), "the request was built for the closed channel");
+    } finally {
+      transport.disconnect();
+      queuedExecutor.drain();
+      manager.shutdown();
+    }
+  }
+
+  // Netty notifies close listeners on the channel's event loop, and cannot once that loop has
+  // terminated. A disconnect after that must still settle from the socket's own close.
+  @Test
+  void disconnectSettlesWhenTheChannelsEventLoopHasTerminated() throws Exception {
+    QueuingExecutorService queuedExecutor = queuingExecutor();
+    NioEventLoopGroup group = new NioEventLoopGroup(1);
+
+    try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      Channel channel =
+          new Bootstrap()
+              .group(group)
+              .channel(NioSocketChannel.class)
+              .handler(new ChannelInboundHandlerAdapter())
+              .connect(server.getLocalSocketAddress())
+              .sync()
+              .channel();
+
+      try (Socket peer = server.accept()) {
+        ReverseTcpClientTransport transport =
+            new ReverseTcpClientTransport(transportConfig(queuedExecutor), newConnection(channel));
+        transport.connect(applicationContext());
+        waitUntil(() -> channel.pipeline().get(UascClientAcknowledgeHandler.class) != null);
+
+        group.shutdownGracefully(0, 2, TimeUnit.SECONDS).sync();
+        assertTrue(channel.closeFuture().isSuccess(), "the socket closed with its loop");
+
+        CompletableFuture<?> disconnected = transport.disconnect();
+        queuedExecutor.drain();
+
+        assertTrue(disconnected.isDone(), "disconnect() settled");
+      }
+    } finally {
+      group.shutdownGracefully(0, 2, TimeUnit.SECONDS).sync();
     }
   }
 

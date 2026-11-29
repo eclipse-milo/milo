@@ -792,40 +792,56 @@ stateDiagram-v2
 in direct mode. `Idle` and `Closed` report `DISCONNECTED`, `Waiting` and
 `Handshaking` report `CONNECTING`, and `Connected` reports `CONNECTED`.
 
-Each state holds what it owns: the future that `connect()` callers and
-waiting requests join, the registration it waits on, or the channel it
-handshakes on or serves. Every event (a claim, a handshake's outcome, a
-channel's close, `connect()`, `disconnect()`) acts only if the state is still
-the one the event is about, compared by identity, and a late event changes
-nothing. Each state's future is completed once, by the transition that leaves
-it, after the lock is released, and callers get dependent futures.
-`disconnect()` owns the channel of the state it leaves, and closes it; every
-other way out of `Handshaking` or `Connected` is that channel failing or
-closing.
+An **attempt** is one try at getting a channel, from a `connect()` or from the
+transport waiting again, until it connects, fails or is ended. Its future is
+the one that `connect()` callers and waiting requests join. Each state
+belongs to one attempt, and holds what it owns: the registration it waits on,
+or the channel it handshakes on or serves. `connect()` takes the attempt it
+starts or joins once, under the lock, and returns that attempt's outcome,
+whatever a claim or a handshake failure starts while it runs.
 
-Three rules keep a wait's effect on the shared manager inside the wait's
-lifetime:
+Every event (a claim, a handshake's outcome, a channel's close, `connect()`,
+`disconnect()`) acts only if the state is still the one the event is about,
+compared by identity, and a late event changes nothing. An attempt's future is
+completed once, by the transition that ends it, after the lock is released,
+and callers get dependent futures. `disconnect()` owns the channel of the
+state it leaves, and closes it; every other way out of `Handshaking` or
+`Connected` is that channel failing or closing.
 
-- **A wait claims only while it lasts.** A wait is identified by its future,
-  and its selector matches only while the transport is still in that wait. So
-  a wait that a callback ends before it registers, or that `disconnect()` ends
-  while the manager is matching it against pending candidates, claims
-  nothing, and a registration that completes after the transport has moved on
-  is closed.
-- **No request is built for a dead channel.** The connected channel's close
-  listener records its loss from the transport's executor. A channel-bound
-  request or a `connect()` that finds the channel inactive first records the
-  loss itself, and waits for the next channel. A plain request in that
-  interval fails with the dead channel, as on `OpcTcpClientTransport`, so a
-  CloseSession for the lost channel's Session does not wait for a channel that
-  may never come. Registering the next wait and notifying listeners follow on
-  the executor.
+Three rules keep an attempt's effect on the shared manager, and on its
+channel, inside the attempt's lifetime:
+
+- **An attempt claims only while it lasts.** Its selector may claim only
+  while the transport is still waiting on that attempt. The transport checks
+  that before the application's selector runs and again after it returns, so
+  an attempt that a callback ends before it registers, or that `disconnect()`
+  ends while the selector decides, claims nothing. A registration that
+  completes after the attempt has ended is closed. A few instructions remain
+  between that last check and the manager's own commit of the claim, which
+  only the manager can close: it returns the registration, which the
+  transport could cancel, only once matching is done.
+- **No request is built for a dead channel.** A channel-bound request is
+  built only for a channel it has just found serving, at the moment it finds
+  it. A channel that closes before that is skipped, and the request waits for
+  the next one within the same deadline; one lost while the request is built
+  fails it with `Bad_SecureChannelClosed`. The connected channel's close
+  listener records the loss from the transport's executor, and a channel-bound
+  request or a `connect()` that finds the channel inactive first records it
+  itself. A plain request in that interval fails with the dead channel, as on
+  `OpcTcpClientTransport`, so a CloseSession for the lost channel's Session
+  does not wait for a channel that may never come. Registering the next
+  attempt and notifying listeners follow on the executor.
 - **A loss is reported after its replacement had its chance.** Each transition
   queues its notice under the lock, and notices are delivered one at a time,
   in that order. A lost channel's notice is held, with every notice after it,
-  until the next wait has registered, so a listener that then scans the
+  until the next attempt has registered, so a listener that then scans the
   manager's pending candidates no longer finds one the transport claimed, even
-  if another `connect()` joins the wait meanwhile.
+  if another `connect()` joins the attempt meanwhile.
+
+Netty notifies close listeners on the channel's event loop, and drops the
+notice once that loop has shut down. As in `OpcTcpServerReverseConnector`, a
+close that has completed by then is acted on where it is observed, so a
+`disconnect()` settles even when the channel's loop has terminated.
 
 **Threads.** Event loops only report a handshake's outcome and a channel's
 close; the transport acts on them elsewhere.
@@ -1718,10 +1734,12 @@ covers direct-mode terminal stickiness, the `Bad_TcpEndpointUrlInvalid` rearm
 path, transition-listener ordering when a callback disconnects the transport,
 the rearm-before-disconnect-notification ordering guarantee, also with a
 joining `connect()`, the selector running off the event loop when the
-transport rearms, waits that end before or while they register claiming
-nothing, channel-bound requests around a lost channel, CloseSecureChannel for
-a disconnect during the handshake, and the forced close surviving a cancelled
-`disconnect()` future.
+transport rearms, attempts that end before they register or while their
+selector decides claiming nothing, each `connect()` answering for its own
+attempt, channel-bound requests around a lost channel, CloseSecureChannel for
+a disconnect during the handshake, the forced close surviving a cancelled
+`disconnect()` future, and a disconnect settling after the channel's event loop
+has terminated.
 
 `DiscoveryFirstReverseConnectClientCancellationTest` covers cancellation
 of the public future, cancellation of the production-stage future, and

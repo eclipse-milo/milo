@@ -26,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -78,9 +79,9 @@ import org.jspecify.annotations.Nullable;
  * <p>Like the outbound {@link
  * org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport}, this transport reports
  * the thumbprint and certificates of its open SecureChannel, which enhanced security policies sign
- * over in CreateSession and ActivateSession. It builds a channel-bound request only once a channel
- * is open, and fails it if that channel is lost while the request is built. On {@link
- * #disconnect()} it closes an open SecureChannel with CloseSecureChannel before the socket.
+ * over in CreateSession and ActivateSession. It builds a channel-bound request only for a channel
+ * that is open at that moment, and fails it if that channel is lost while the request is built. On
+ * {@link #disconnect()} it closes an open SecureChannel with CloseSecureChannel before the socket.
  *
  * <h2>Threads</h2>
  *
@@ -122,33 +123,41 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   /*
    * Threading model:
    *
-   * state says what the transport is doing, and holds what that state owns: the future that
-   * callers waiting for a channel join, the registration it waits on, the channel it handshakes on
-   * or serves. Each state is immutable. lock guards every change of state, and of the other fields
-   * below it; it is never held while user code runs, a future completes, or the manager or Netty
-   * is called. state is volatile, so the getters read it without the lock.
+   * An attempt is one try at getting a channel, from a connect() or from the transport waiting
+   * again, until it connects, fails or is ended. Its future is the one that connect() callers and
+   * waiting requests join. connect() takes the attempt it starts or joins once, under the lock, and
+   * returns that attempt's outcome, whatever its callbacks start meanwhile.
+   *
+   * state says what the transport is doing, belongs to one attempt, and holds what it owns: the
+   * registration it waits on, or the channel it handshakes on or serves. Each state is immutable.
+   * lock guards every change of state, and of the other fields below it; it is never held while
+   * user code runs, a future completes, or the manager or Netty is called. state is volatile, so
+   * the getters read it without the lock.
    *
    * Every event (a claim, a handshake's outcome, a channel's close, connect(), disconnect()) acts
    * only if the state is still the one the event is about, compared by identity. An event that
-   * arrives late changes nothing. So each state is left once, by one event, and the future it owns
-   * has one outcome: the transition that leaves the state completes it, after unlocking. A future
-   * that is already done is never handed on to a later state.
+   * arrives late changes nothing. So each state is left once, by one event, and an attempt's future
+   * has one outcome: the transition that ends the attempt completes it, after unlocking.
    *
    * disconnect() owns the channel of the state it leaves, and closes it. Every other transition
    * out of a handshaking or connected state is caused by that channel failing or closing.
    *
-   * A wait is identified by its future. Its selector matches only while the transport is still in
-   * that wait, so a wait that ends, even before it registers, claims nothing.
+   * A waiting attempt's selector may claim only while the transport is still waiting on that
+   * attempt: the right is checked before the selector runs and again after it returns, so an
+   * attempt that ends, even before it registers or while its selector decides, claims nothing.
    *
    * A connected channel that has closed is lost. Its close listener records the loss from the
    * executor. A channel-bound request or a connect() that finds the channel inactive first records
-   * it then and there, so no request is built for a dead channel. Registering the next wait and
-   * notifying listeners follow on the executor.
+   * it then and there. A channel-bound request is built only for a channel it has just found
+   * serving, and fails if the channel stops serving while it is built.
+   *
+   * Netty notifies close listeners on the channel's event loop, and cannot once that loop has shut
+   * down; a close that completed then is acted on where it is observed instead.
    *
    * Each transition queues its connected or disconnected notice under the lock. One thread at a
    * time delivers them from the executor, in the order they were queued. A lost channel's notice is
-   * held, along with every notice after it, until the next wait has registered, so listeners hear
-   * of the loss only once its replacement had its chance to claim a pending candidate.
+   * held, along with every notice after it, until the next attempt has registered, so listeners
+   * hear of the loss only once its replacement had its chance to claim a pending candidate.
    */
   private final ReentrantLock lock = new ReentrantLock();
 
@@ -159,8 +168,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   private final List<ChannelStateObservable.TransitionListener> transitionListeners =
       new CopyOnWriteArrayList<>();
 
-  // Requests sent before the first connect() wait for the channel it opens.
-  private volatile State state = new Idle(new CompletableFuture<>());
+  // Requests sent before the first connect() wait for the channel its attempt opens.
+  private volatile State state = new Idle(Attempt.start());
   private volatile @Nullable ClientSecureChannel lastSecureChannel;
   private @Nullable ClientApplicationContext applicationContext;
 
@@ -233,67 +242,58 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    *
    * @param applicationContext the client application context used for endpoint and security
    *     configuration.
-   * @return a future that completes when a claimed channel is ready for Session creation.
+   * @return a future for the outcome of the attempt this call started or joined.
    */
   @Override
   public CompletableFuture<Unit> connect(ClientApplicationContext applicationContext) {
     requireNonNull(applicationContext, "applicationContext");
 
-    ReverseConnectConnection connection = directConnection;
-
-    if (connection != null) {
-      connectDirect(applicationContext, connection);
-    } else {
-      connectThroughManager(applicationContext);
-    }
-
-    return usableChannel().thenApply(channel -> Unit.VALUE);
-  }
-
-  private void connectThroughManager(ClientApplicationContext application) {
+    Attempt attempt;
+    Loss loss = null;
     Waiting waiting = null;
-
-    lock.lock();
-    try {
-      this.applicationContext = application;
-
-      if (state instanceof Idle idle) {
-        CompletableFuture<Channel> next =
-            idle.ready().isDone() ? new CompletableFuture<>() : idle.ready();
-        waiting = new Waiting(next, null);
-        state = waiting;
-      }
-    } finally {
-      lock.unlock();
-    }
-
-    if (waiting != null) {
-      register(waiting);
-    }
-  }
-
-  private void connectDirect(
-      ClientApplicationContext application, ReverseConnectConnection connection) {
-
     Handshaking handshaking = null;
 
     lock.lock();
     try {
-      this.applicationContext = application;
+      this.applicationContext = applicationContext;
 
-      // Only a direct transport that has not consumed its connection yet is idle.
-      if (state instanceof Idle idle) {
-        handshaking =
-            new Handshaking(idle.ready(), connection.channel(), new CompletableFuture<>());
-        state = handshaking;
+      if (state instanceof Connected connected && !connected.channel().isActive()) {
+        // The channel has closed, and the transport is yet to act on it; this connect() does.
+        loss = loseLocked(connected);
       }
+
+      if (state instanceof Idle idle) {
+        ReverseConnectConnection connection = directConnection;
+
+        if (connection != null) {
+          // Only a direct transport that has not consumed its connection yet is idle.
+          handshaking =
+              new Handshaking(idle.attempt(), connection.channel(), new CompletableFuture<>());
+          state = handshaking;
+        } else {
+          Attempt next = idle.attempt().isPending() ? idle.attempt() : Attempt.start();
+          waiting = new Waiting(next, null);
+          state = waiting;
+        }
+      }
+
+      // Taken once: whatever the calls below start, this call answers for this attempt.
+      attempt = state.attempt();
     } finally {
       lock.unlock();
     }
 
-    if (handshaking != null) {
-      startHandshake(handshaking, connection.endpointUrl());
+    if (loss != null) {
+      afterLoss(loss);
     }
+    if (waiting != null) {
+      register(waiting);
+    }
+    if (handshaking != null) {
+      startHandshake(handshaking, requireNonNull(directConnection).endpointUrl());
+    }
+
+    return attempt.ready().thenApply(channel -> Unit.VALUE);
   }
 
   /**
@@ -320,12 +320,12 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       if (directConnection == null) {
         state =
             new Idle(
-                failedChannel(
+                Attempt.failed(
                     new UaException(StatusCodes.Bad_ConnectionClosed, "transport disconnected")));
       } else if (!(previous instanceof Closed)) {
         state =
             new Closed(
-                failedChannel(
+                Attempt.failed(
                     new UaException(
                         StatusCodes.Bad_ConnectionClosed,
                         "reverse-connect direct connection has been disconnected")));
@@ -342,7 +342,10 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     execute(this::deliverNotices);
 
-    previous.ready().completeExceptionally(new UaException(StatusCodes.Bad_SessionClosed));
+    previous
+        .attempt()
+        .ready()
+        .completeExceptionally(new UaException(StatusCodes.Bad_SessionClosed));
 
     if (previous instanceof Waiting waiting && waiting.registration() != null) {
       waiting.registration().close();
@@ -383,46 +386,56 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   /**
    * {@inheritDoc}
    *
-   * <p>The request is built only once a claimed channel's SecureChannel is open, so a channel-bound
-   * signature covers that channel. If the channel is lost or replaced while the request is built,
-   * the request fails with {@code Bad_SecureChannelClosed} instead of being sent.
+   * <p>The request is built only for a channel whose SecureChannel is open at that moment, so a
+   * channel-bound signature covers that channel. A channel that closes before the request can be
+   * built is skipped, and the request waits for the next one, within the same deadline. If the
+   * channel is lost or replaced while the request is built, the request fails with {@code
+   * Bad_SecureChannelClosed} instead of being sent.
    */
   @Override
   public CompletableFuture<UaResponseMessageType> sendRequestMessage(
       Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
 
-    // A copy, so the timeout fails only this request's wait.
-    CompletableFuture<Channel> channelReady = usableChannel().copy();
+    CompletableFuture<Channel> acquired = new CompletableFuture<>();
     if (channelTimeoutMillis > 0) {
-      channelReady.orTimeout(channelTimeoutMillis, TimeUnit.MILLISECONDS);
+      // One deadline for finding a channel, however many channels the request waits through.
+      acquired.orTimeout(channelTimeoutMillis, TimeUnit.MILLISECONDS);
     }
 
-    return channelReady
-        .exceptionallyCompose(
-            error ->
-                CompletableFuture.failedFuture(
-                    error instanceof TimeoutException
-                        ? new UaException(StatusCodes.Bad_Timeout, "timed out waiting for channel")
-                        : error))
-        .thenCompose(
-            channel -> {
-              UaRequestMessageType request;
-              try {
-                request = requestSupplier.call();
-              } catch (Exception e) {
-                return CompletableFuture.failedFuture(e);
-              }
+    // Attached before the channel is acquired, so the request is built right as it is found.
+    CompletableFuture<UaResponseMessageType> response =
+        acquired
+            .exceptionallyCompose(
+                error ->
+                    CompletableFuture.failedFuture(
+                        error instanceof TimeoutException
+                            ? new UaException(
+                                StatusCodes.Bad_Timeout, "timed out waiting for channel")
+                            : error))
+            .thenCompose(
+                channel -> {
+                  UaRequestMessageType request;
+                  try {
+                    request = requestSupplier.call();
+                  } catch (Exception e) {
+                    return CompletableFuture.failedFuture(e);
+                  }
 
-              // The supplier read the transport's current SecureChannel, which may have changed.
-              if (!isServing(channel)) {
-                return CompletableFuture.failedFuture(
-                    new UaException(
-                        StatusCodes.Bad_SecureChannelClosed,
-                        "the channel was lost while the request was built"));
-              }
+                  // The supplier read the transport's current SecureChannel, which may have
+                  // changed.
+                  if (!isServing(channel)) {
+                    return CompletableFuture.failedFuture(
+                        new UaException(
+                            StatusCodes.Bad_SecureChannelClosed,
+                            "the channel was lost while the request was built"));
+                  }
 
-              return sendRequestMessage(request, channel);
-            });
+                  return sendRequestMessage(request, channel);
+                });
+
+    acquire(acquired);
+
+    return response;
   }
 
   // AbstractUascClientTransport only observes this future; nothing outside the transport sees it.
@@ -431,7 +444,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   // wait for a channel that may never come.
   @Override
   protected CompletableFuture<Channel> getChannel() {
-    return state.ready();
+    return state.attempt().ready();
   }
 
   @Override
@@ -498,15 +511,35 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   }
 
   /**
-   * The future of the channel that channel-bound requests and {@code connect()} callers use: the
-   * current state's, once a connected channel that has closed is recorded as lost.
+   * Complete {@code target} with a channel that is serving at the moment it completes, waiting
+   * through channels that close before they can be used. A channel-bound request is built on this
+   * completion, so its supplier never runs for a channel already known to be closed.
    */
-  private CompletableFuture<Channel> usableChannel() {
-    if (state instanceof Connected connected && !connected.channel().isActive()) {
+  private void acquire(CompletableFuture<Channel> target) {
+    State current = state;
+
+    if (current instanceof Connected connected && !connected.channel().isActive()) {
       channelLost(connected);
+      current = state;
     }
 
-    return state.ready();
+    current
+        .attempt()
+        .ready()
+        .whenComplete(
+            (channel, failure) -> {
+              if (target.isDone()) {
+                return;
+              }
+
+              if (failure != null) {
+                target.completeExceptionally(failure);
+              } else if (isServing(channel)) {
+                target.complete(channel);
+              } else {
+                acquire(target);
+              }
+            });
   }
 
   private boolean isServing(Channel channel) {
@@ -524,17 +557,21 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   private void register(Waiting waiting) {
     ReverseConnectManager manager = requireNonNull(this.manager, "manager");
     ReverseConnectSelector selector = requireNonNull(this.selector, "selector");
-    CompletableFuture<Channel> wait = waiting.ready();
+    Attempt attempt = waiting.attempt();
 
-    // A callback, such as a connect-failure listener, may have ended the wait already.
-    if (!isWaitingOn(wait)) {
+    // A callback, such as a connect-failure listener, may have ended the attempt already.
+    if (!isWaitingOn(attempt)) {
       return;
     }
 
     ReverseConnectRegistration registration;
     try {
+      // The right to claim is the attempt's. It is checked again once the selector returns, since
+      // the attempt can end while the selector decides.
       registration =
-          manager.registerSelector(candidate -> isWaitingOn(wait) && selector.matches(candidate));
+          manager.registerSelector(
+              candidate ->
+                  isWaitingOn(attempt) && selector.matches(candidate) && isWaitingOn(attempt));
     } catch (Throwable t) {
       registrationFailed(waiting, t);
       return;
@@ -544,11 +581,11 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     lock.lock();
     try {
-      // Still the same wait: no disconnect(), and no newer wait, while the selector registered.
+      // Still the same wait: no disconnect(), and no newer attempt, while the selector registered.
       current = state == waiting;
 
       if (current) {
-        state = new Waiting(wait, registration);
+        state = new Waiting(attempt, registration);
       }
     } finally {
       lock.unlock();
@@ -564,8 +601,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     }
   }
 
-  private boolean isWaitingOn(CompletableFuture<Channel> wait) {
-    return state instanceof Waiting waiting && waiting.ready() == wait;
+  private boolean isWaitingOn(Attempt attempt) {
+    return state instanceof Waiting waiting && waiting.attempt() == attempt;
   }
 
   /**
@@ -588,10 +625,10 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
         if (connection != null) {
           handshaking =
-              new Handshaking(current.ready(), connection.channel(), new CompletableFuture<>());
+              new Handshaking(current.attempt(), connection.channel(), new CompletableFuture<>());
           state = handshaking;
         } else {
-          state = new Idle(failedChannel(cause));
+          state = new Idle(Attempt.failed(cause));
         }
       }
     } finally {
@@ -601,9 +638,9 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     if (handshaking != null) {
       startHandshake(handshaking, requireNonNull(connection).endpointUrl());
     } else if (waiting != null) {
-      waiting.ready().completeExceptionally(cause);
+      waiting.attempt().ready().completeExceptionally(cause);
     } else if (connection != null) {
-      // Claimed for a wait the transport has since left.
+      // Claimed for an attempt that has since ended.
       connection.close();
     }
   }
@@ -616,14 +653,14 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       current = state == waiting;
 
       if (current) {
-        state = new Idle(failedChannel(failure));
+        state = new Idle(Attempt.failed(failure));
       }
     } finally {
       lock.unlock();
     }
 
     if (current) {
-      waiting.ready().completeExceptionally(failure);
+      waiting.attempt().ready().completeExceptionally(failure);
     }
   }
 
@@ -655,23 +692,22 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     // Fail the handshake if the channel closes before or while the initializer installs the
     // pipeline; until the acknowledge handler is added, nothing else would.
-    channel
-        .closeFuture()
-        .addListener(
-            future -> {
-              if (!handshake.isDone()) {
-                var failure =
-                    new UaException(
-                        StatusCodes.Bad_ConnectionClosed,
-                        "reverse-connect channel closed before handshake completed");
-                // Netty completes closeFuture before firing channelInactive. If the OPN handler
-                // is installed, preserve its phase marker here before it can report the closure.
-                handshake.completeExceptionally(
-                    channel.pipeline().get(UascClientMessageHandler.class) != null
-                        ? new SecureChannelHandshakeException(failure)
-                        : failure);
-              }
-            });
+    onClosed(
+        channel,
+        () -> {
+          if (!handshake.isDone()) {
+            var failure =
+                new UaException(
+                    StatusCodes.Bad_ConnectionClosed,
+                    "reverse-connect channel closed before handshake completed");
+            // Netty completes closeFuture before firing channelInactive. If the OPN handler is
+            // installed, preserve its phase marker here before it can report the closure.
+            handshake.completeExceptionally(
+                channel.pipeline().get(UascClientMessageHandler.class) != null
+                    ? new SecureChannelHandshakeException(failure)
+                    : failure);
+          }
+        });
 
     try {
       channel
@@ -717,11 +753,11 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   }
 
   private void handshakeCompleted(Handshaking handshaking, ClientSecureChannel secureChannel) {
-    Connected connected = new Connected(handshaking.ready(), handshaking.channel());
+    Connected connected = new Connected(handshaking.attempt(), handshaking.channel());
 
     // Attached before the state is published, so no close can go unseen. It does nothing if this
     // handshake is stale.
-    connected.channel().closeFuture().addListener(future -> execute(() -> channelLost(connected)));
+    onClosed(connected.channel(), () -> execute(() -> channelLost(connected)));
 
     boolean current;
 
@@ -743,7 +779,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       return;
     }
 
-    connected.ready().complete(connected.channel());
+    connected.attempt().ready().complete(connected.channel());
     deliverNotices();
 
     // A channel that closed before its close listener could see it connected.
@@ -762,10 +798,10 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
       if (current) {
         if (directConnection == null) {
-          next = new Waiting(new CompletableFuture<>(), null);
+          next = new Waiting(Attempt.start(), null);
           state = next;
         } else {
-          state = new Closed(failedChannel(failure));
+          state = new Closed(Attempt.failed(failure));
         }
       }
     } finally {
@@ -778,9 +814,9 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     }
 
     handshaking.channel().close();
-    handshaking.ready().completeExceptionally(failure);
+    handshaking.attempt().ready().completeExceptionally(failure);
 
-    // Before the next wait, so a listener can refresh the endpoint the next handshake reads.
+    // Before the next attempt, so a listener can refresh the endpoint its handshake reads.
     notifyConnectFailure(failure);
 
     if (next != null) {
@@ -797,42 +833,53 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    * executor, wait again or report it.
    */
   private void channelLost(Connected connected) {
-    Waiting next = null;
-    Notice notice = null;
+    Loss loss = null;
 
     lock.lock();
     try {
       if (state == connected) {
-        if (directConnection == null) {
-          next = new Waiting(new CompletableFuture<>(), null);
-          state = next;
-        } else {
-          state = new Closed(failedChannel(channelClosed()));
-        }
-
-        // Held until the next wait has registered; a direct transport has none.
-        notice = new Notice(false, next != null);
-        notices.add(notice);
+        loss = loseLocked(connected);
       }
     } finally {
       lock.unlock();
     }
 
-    if (notice == null) {
-      return;
+    if (loss != null) {
+      afterLoss(loss);
+    }
+  }
+
+  /** Leave {@code connected} for the next attempt, or for the end of a direct transport. */
+  private Loss loseLocked(Connected connected) {
+    Waiting next = null;
+
+    if (directConnection == null) {
+      next = new Waiting(Attempt.start(), null);
+      state = next;
+    } else {
+      state =
+          new Closed(
+              Attempt.failed(
+                  new UaException(
+                      StatusCodes.Bad_ConnectionClosed, "reverse-connect channel closed")));
     }
 
-    Waiting rearm = next;
-    Notice loss = notice;
+    // Held until the next attempt has registered; a direct transport has none.
+    Notice notice = new Notice(false, next != null);
+    notices.add(notice);
 
+    return new Loss(next, notice);
+  }
+
+  private void afterLoss(Loss loss) {
     execute(
         () -> {
           try {
-            if (rearm != null) {
-              register(rearm);
+            if (loss.next() != null) {
+              register(loss.next());
             }
           } finally {
-            release(loss);
+            release(loss.notice());
           }
         });
   }
@@ -847,10 +894,14 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
         config
             .getWheelTimer()
             .newTimeout(t -> channel.close(), CLOSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-    channel.closeFuture().addListener(future -> deadline.cancel());
 
     var closed = new CompletableFuture<Unit>();
-    channel.closeFuture().addListener(future -> execute(() -> closed.complete(Unit.VALUE)));
+    onClosed(
+        channel,
+        () -> {
+          deadline.cancel();
+          execute(() -> closed.complete(Unit.VALUE));
+        });
 
     close.run();
 
@@ -887,6 +938,46 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
         new RequestHeader(NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), null, uint(0), null);
 
     channel.pipeline().fireUserEventTriggered(new CloseSecureChannelRequest(requestHeader));
+  }
+
+  /**
+   * Run {@code action} once {@code channel} has closed.
+   *
+   * <p>Netty notifies close listeners on the channel's event loop, and drops the notice once that
+   * loop has shut down. A close that has completed by then is acted on here instead, on the calling
+   * thread.
+   */
+  private static void onClosed(Channel channel, Runnable action) {
+    AtomicBoolean ran = new AtomicBoolean(false);
+    Runnable once =
+        () -> {
+          if (ran.compareAndSet(false, true)) {
+            action.run();
+          }
+        };
+
+    channel.closeFuture().addListener(future -> once.run());
+
+    if (isClosedWithoutCallback(channel)) {
+      once.run();
+    }
+  }
+
+  /**
+   * Whether {@code channel} has closed in a way Netty will not report to a close listener: it was
+   * never registered, or its event loop has shut down.
+   */
+  private static boolean isClosedWithoutCallback(Channel channel) {
+    return (!channel.isRegistered() && !channel.isOpen())
+        || (channel.closeFuture().isDone() && isEventLoopShutdown(channel));
+  }
+
+  private static boolean isEventLoopShutdown(Channel channel) {
+    try {
+      return channel.eventLoop().isShutdown();
+    } catch (IllegalStateException e) {
+      return true;
+    }
   }
 
   private static boolean succeeded(CompletableFuture<?> future) {
@@ -972,14 +1063,6 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     }
   }
 
-  private static CompletableFuture<Channel> failedChannel(Throwable failure) {
-    return CompletableFuture.failedFuture(failure);
-  }
-
-  private static UaException channelClosed() {
-    return new UaException(StatusCodes.Bad_ConnectionClosed, "reverse-connect channel closed");
-  }
-
   private static Throwable unwrap(@Nullable Throwable ex) {
     if (ex instanceof CompletionException && ex.getCause() != null) {
       return ex.getCause();
@@ -987,6 +1070,26 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       return ex;
     } else {
       return new UaException(StatusCodes.Bad_UnexpectedError);
+    }
+  }
+
+  /**
+   * One try at getting a channel, from a {@code connect()} or from the transport waiting again,
+   * until it connects, fails or is ended. Its future is what {@code connect()} callers and waiting
+   * requests join; the transition that ends the attempt completes it.
+   */
+  private record Attempt(CompletableFuture<Channel> ready) {
+
+    static Attempt start() {
+      return new Attempt(new CompletableFuture<>());
+    }
+
+    static Attempt failed(Throwable failure) {
+      return new Attempt(CompletableFuture.failedFuture(failure));
+    }
+
+    boolean isPending() {
+      return !ready.isDone();
     }
   }
 
@@ -1004,41 +1107,34 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     }
   }
 
-  /**
-   * What the transport is doing. Each state owns {@code ready}, the future that requests and {@code
-   * connect()} callers waiting for a channel join; the transition that leaves the state completes
-   * it, unless the next state takes it over.
-   */
+  /** What losing a connected channel leaves to do: wait again, if there is a next attempt. */
+  private record Loss(@Nullable Waiting next, Notice notice) {}
+
+  /** What the transport is doing, for one attempt. */
   private sealed interface State permits Idle, Waiting, Handshaking, Connected, Closed {
 
-    CompletableFuture<Channel> ready();
+    Attempt attempt();
   }
 
   /**
    * Neither connected nor waiting: before the first {@code connect()}, after {@code disconnect()},
-   * or after the manager could not hand over a channel. Only the first idle state's future is
+   * or after the manager could not hand over a channel. Only the first idle state's attempt is
    * pending; later ones have failed.
    */
-  private record Idle(CompletableFuture<Channel> ready) implements State {}
+  private record Idle(Attempt attempt) implements State {}
 
-  /**
-   * Waiting for a claim. The future identifies the wait; the registration is null while the
-   * selector is being registered.
-   */
-  private record Waiting(
-      CompletableFuture<Channel> ready, @Nullable ReverseConnectRegistration registration)
+  /** Waiting for a claim. The registration is null while the selector is being registered. */
+  private record Waiting(Attempt attempt, @Nullable ReverseConnectRegistration registration)
       implements State {}
 
   /** Opening a SecureChannel on a claimed channel; {@code handshake} completes on its loop. */
   private record Handshaking(
-      CompletableFuture<Channel> ready,
-      Channel channel,
-      CompletableFuture<ClientSecureChannel> handshake)
+      Attempt attempt, Channel channel, CompletableFuture<ClientSecureChannel> handshake)
       implements State {}
 
-  /** Serving an open SecureChannel. Its future has completed with the channel. */
-  private record Connected(CompletableFuture<Channel> ready, Channel channel) implements State {}
+  /** Serving an open SecureChannel. Its attempt's future has completed with the channel. */
+  private record Connected(Attempt attempt, Channel channel) implements State {}
 
   /** A transport made from one pre-claimed connection has used it, and cannot connect again. */
-  private record Closed(CompletableFuture<Channel> ready) implements State {}
+  private record Closed(Attempt attempt) implements State {}
 }
