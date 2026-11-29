@@ -128,7 +128,7 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
     ChannelFuture connectFuture;
     synchronized (lock) {
       if (closed) {
-        throw new IllegalStateException("OpcTcpServerReverseConnector is closed");
+        throw new ConnectorClosedException();
       }
 
       // Start the connect attempt before registering it. If bootstrap.connect() throws
@@ -587,6 +587,12 @@ final class OpcTcpServerReverseConnector implements AutoCloseable {
       return new StatusCode(StatusCodes.Bad_ConnectionRejected);
     } else {
       return new StatusCode(StatusCodes.Bad_ConnectionClosed);
+    }
+  }
+
+  static final class ConnectorClosedException extends IllegalStateException {
+    ConnectorClosedException() {
+      super("OpcTcpServerReverseConnector is closed");
     }
   }
 }

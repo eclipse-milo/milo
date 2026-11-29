@@ -57,9 +57,27 @@
  * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerReverseConnectAttemptState#CLOSED}
  * for connector or attempt shutdown before handoff.
  *
- * <p>Pipeline mutation and protocol I/O are performed on each Netty channel's event loop. Small
- * synchronized sections protect connector bookkeeping such as open attempts, open channels, and
- * shutdown state; observers must stay lightweight because attempt events may be emitted from an
- * event-loop thread.
+ * <h2>Threading and lifecycle boundaries</h2>
+ *
+ * <p>Pipeline mutation and protocol I/O run on each Netty channel's event loop. {@link
+ * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport} holds its internal lock
+ * only to admit, retire, or snapshot entries and never across {@code bind()}, {@code
+ * unbindAsync()}, {@code unbind()}, {@code connectReverse()} callbacks, or Netty waits. {@link
+ * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#unbindAsync()} is the
+ * nonblocking core: it retires active listeners (splitting registration from binding so retirement
+ * revokes permission to bind before a registered channel acquires its address), attempts every
+ * listener and child channel close, keeps failed or cancelled channels owned for retry, and returns
+ * a caller-owned dependent future backed by the retiring generation's private completion (which
+ * aggregates all failures, including cancellations, via {@code addSuppressed}). {@code unbind()} is
+ * the blocking wrapper for independent callers: it refuses immediately with {@link
+ * io.netty.util.concurrent.BlockingOperationException} only on the transport's own event loops
+ * ({@code config.getEventLoop()}) and makes no guarantee about other executors—a handler or
+ * callback on another executor (such as a separate pipeline executor or {@code
+ * UnorderedThreadPoolEventExecutor}) that blocks in {@code unbind()} on a close it must forward
+ * will deadlock, just as it would in Netty. Callbacks and handlers must call {@code unbindAsync()}.
+ * Reverse-only callers can call {@link
+ * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#openReverseConnect()} to
+ * restart after shutdown without binding a passive listener. Observers on reverse-connect attempts
+ * must stay lightweight because transitions may be emitted on an event-loop thread.
  */
 package org.eclipse.milo.opcua.stack.transport.server.tcp;

@@ -15,18 +15,13 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.netty.channel.Channel;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -54,22 +49,15 @@ import org.junit.jupiter.api.Test;
 class OpcTcpServerChannelInitializerTest {
 
   @Test
-  void passiveInitializerAddsRateLimitingHelloHandlerCustomizerAndTracking() {
-    Set<Channel> childChannelReferences = Collections.synchronizedSet(new HashSet<>());
+  void passiveInitializerAddsRateLimitingHelloHandlerAndCustomizer() {
     EmbeddedChannel channel = new EmbeddedChannel();
 
     try {
       OpcTcpServerChannelInitializer.initializePassiveChannel(
-          channel, newServerConfig(), newServerApplicationContext(), childChannelReferences);
+          channel, newServerConfig(), newServerApplicationContext());
 
       assertNotNull(channel.pipeline().get(RateLimitingHandler.class));
       assertServerPipelineInitialized(channel);
-      assertTrue(childChannelReferences.contains(channel));
-
-      channel.close().syncUninterruptibly();
-      channel.runPendingTasks();
-
-      assertFalse(childChannelReferences.contains(channel));
     } finally {
       channel.finishAndReleaseAll();
     }

@@ -323,7 +323,10 @@ Modified: `AbstractUascClientTransport`, `OpcTcpClientTransport`,
 | `transport/.../server/tcp/OpcTcpServerChannelInitializer.java` | Shared server UASC pipeline installer (passive and reverse paths) |
 | `transport/.../server/tcp/package-info.java` | Architectural framing for the package |
 
-Modified: `OpcTcpServerTransport` (adds `connectReverse`),
+Modified: `OpcTcpServerTransport` (adds `connectReverse`, `openReverseConnect`,
+and nonblocking `unbindAsync()`; entry-owned lock-free lifecycle splitting
+registration from binding, event-loop-checked blocking `unbind()`, caller-owned
+dependent completion futures, and aggregate failure/cancellation propagation),
 `OpcTcpServerTransportConfig` (adds `getReverseConnectBootstrapCustomizer`),
 `UascServerHelloHandler` (idempotent Hello deadline + `helloDeadlineFuture` cancel).
 
@@ -1139,24 +1142,62 @@ on the error path.
 
 ### 5.5 `OpcTcpServerTransport` Integration
 
-The reverse-connect entry point on the transport is one new public method:
+The reverse-connect and lifecycle entry points on the transport are:
 
 ```java
 public OpcTcpServerReverseConnectAttempt connectReverse(
     OpcTcpServerReverseConnectParameters parameters);
+
+public void openReverseConnect();
+
+public CompletableFuture<Void> unbindAsync();
 ```
 
-The transport synchronizes this method with `bind()` / `unbind()` on the
-same monitor. If unbinding has set `reverseConnectsClosed = true`, the
-method throws `IllegalStateException("transport is unbound")` before
-touching the connector, avoiding the misleading `OpcTcpServerReverseConnector
-is closed` that would otherwise come from a race between unbind and
-connect-reverse.
+`OpcTcpServerTransport` uses a short internal lock only to admit, retire, or
+snapshot entries and never holds it across `bind()`, `unbindAsync()`,
+`unbind()`, bootstrap customizers, channel closes, or
+`connector.connect(parameters)` callbacks. If shutdown has set
+`reverseConnectsClosed = true`, `connectReverse(...)` throws
+`IllegalStateException("transport is unbound")` before opening a socket.
+If a concurrent shutdown closes the connector right after
+`connectReverse(...)` releases the transport lock, `ConnectorClosedException`
+is translated into the same `IllegalStateException("transport is unbound")`.
 
-The connector itself is held in a `Lazy<OpcTcpServerReverseConnector>` so
-servers that never use reverse connect pay no cost beyond a tiny holder.
-`bind()` resets the closed flag and re-arms the lazy holder; `unbind()`
-closes the connector if any exists and clears the holder.
+The connector itself is created lazily on the first `connectReverse(...)` call
+so servers that never use reverse connect pay no cost beyond a null reference.
+`bind()` splits Netty channel registration (`bootstrap.register()`) from
+binding (`channel.bind(...)`) so retirement requested before or during
+registration revokes permission to bind before a registered channel acquires
+its address, and resets `reverseConnectsClosed = false` once bound;
+reverse-only callers that restart after shutdown without calling `bind()` call
+`openReverseConnect()` to re-enable reverse connects.
+
+`unbindAsync()` is the nonblocking shutdown core: it increments the transport
+generation, retires active and admitted listeners, attempts every listener and
+accepted child channel close (retaining failed or cancelled listeners and
+children for retry), closes the reverse connector, and returns a caller-owned
+dependent `CompletableFuture<Void>` backed by the retiring generation's private
+completion. That completion waits for every participant to settle—including
+cancelled close promises and already-admitted binds—and fails with the first
+failure plus remaining distinct failures attached via `addSuppressed`.
+Overlapping `unbindAsync()` calls with nothing new to retire or retry observe
+the same retiring generation, while keeping each caller's future isolated so
+timing out, completing, or cancelling one caller's future never releases
+another caller or an independent `unbind()` / `bind()`.
+
+`unbind()` is for independent callers and waits for the retiring generation to
+settle, then rethrows any aggregate failure. It refuses immediately with
+`BlockingOperationException` (without waiting or starting shutdown) **only**
+when called on one of the transport's own event loops
+(`config.getEventLoop()`), just as Netty's `await()` refuses on its event loop.
+`unbind()` promises nothing about other executors (such as a separate pipeline
+`EventExecutor` or `UnorderedThreadPoolEventExecutor`): a handler or callback
+on another executor that blocks in `unbind()` on a close it must forward will
+deadlock, as it would in Netty. Callbacks and handlers—including a
+`bootstrapCustomizer`, an `EventLoopGroup.register(Channel)` hook, a pipeline
+handler on any executor, or a reverse-connect attempt observer—must call
+`unbindAsync()`. Shutdown waits for Netty channel-close completion and does not
+promise OS-level port release beyond Netty's close contract.
 
 ### 5.6 `OpcUaServer` Integration
 

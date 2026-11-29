@@ -11,7 +11,6 @@
 package org.eclipse.milo.opcua.stack.transport.server.tcp;
 
 import io.netty.channel.Channel;
-import java.util.Set;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
 import org.eclipse.milo.opcua.stack.transport.CoalescingFlushHandler;
 import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
@@ -34,20 +33,15 @@ final class OpcTcpServerChannelInitializer {
    * Initializes a child channel accepted by a passive TCP listener.
    *
    * <p>This path preserves listener behavior by installing inbound rate limiting, the normal {@link
-   * UascServerHelloHandler}, the configured pipeline customizer, and close-time child-channel
-   * cleanup.
+   * UascServerHelloHandler}, and the configured pipeline customizer.
    */
   static void initializePassiveChannel(
       Channel channel,
       OpcTcpServerTransportConfig config,
-      ServerApplicationContext applicationContext,
-      Set<Channel> childChannelReferences) {
+      ServerApplicationContext applicationContext) {
 
     channel.pipeline().addLast(RateLimitingHandler.getInstance());
     initializeHelloChannel(channel, config, applicationContext);
-
-    childChannelReferences.add(channel);
-    channel.closeFuture().addListener(future -> childChannelReferences.remove(channel));
   }
 
   /**
