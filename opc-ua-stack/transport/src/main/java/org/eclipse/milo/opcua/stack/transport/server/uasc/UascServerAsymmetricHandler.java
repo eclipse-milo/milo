@@ -15,10 +15,11 @@ import static org.eclipse.milo.opcua.stack.core.util.NonceUtil.generateNonce;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import io.netty.util.AttributeKey;
-import io.netty.util.Timeout;
+import io.netty.util.concurrent.ScheduledFuture;
 import java.io.IOException;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
@@ -29,7 +30,6 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
@@ -82,10 +82,21 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
   static final AttributeKey<EndpointDescription> ENDPOINT_KEY = AttributeKey.valueOf("endpoint");
 
+  // Matches OpcTcpServerReverseConnector.OPEN_SECURE_CHANNEL_TIMED_OUT_KEY so reverse-connect
+  // attempts can distinguish a negotiation deadline expiration from a peer disconnect.
+  static final AttributeKey<Boolean> OPEN_SECURE_CHANNEL_TIMED_OUT_KEY =
+      AttributeKey.valueOf(
+          "org.eclipse.milo.opcua.stack.transport.server.open-secure-channel-timed-out");
+
   private static final Logger LOGGER = LoggerFactory.getLogger(UascServerAsymmetricHandler.class);
 
   private ServerSecureChannel secureChannel;
-  private Timeout secureChannelTimeout;
+  private ScheduledFuture<?> secureChannelTimeout;
+
+  private final SecurityTokenDeadlines tokenDeadlines = new SecurityTokenDeadlines();
+
+  private NegotiationState negotiationState = NegotiationState.PENDING;
+  private @Nullable ScheduledFuture<?> openSecureChannelDeadlineFuture;
 
   private boolean symmetricHandlerAdded = false;
 
@@ -120,7 +131,9 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     binaryEncoder = new OpcUaBinaryEncoder(application.getEncodingContext());
     binaryDecoder = new OpcUaBinaryDecoder(application.getEncodingContext());
 
-    chunkEncoder = new ChunkEncoder(channelParameters);
+    // The symmetric handler encodes with this encoder too, so every response over the client's
+    // MaxChunkCount is refused with the status Part 6 7.1.2.3 names.
+    chunkEncoder = new ChunkEncoder(channelParameters, StatusCodes.Bad_ResponseTooLarge);
     chunkDecoder =
         new ChunkDecoder(channelParameters, application.getEncodingContext().getEncodingLimits());
 
@@ -129,11 +142,29 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
   }
 
   @Override
+  public void channelActive(ChannelHandlerContext ctx) throws Exception {
+    scheduleOpenSecureChannelDeadline(ctx);
+
+    super.channelActive(ctx);
+  }
+
+  @Override
+  public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+    if (ctx.channel().isActive()) {
+      scheduleOpenSecureChannelDeadline(ctx);
+    }
+
+    super.handlerAdded(ctx);
+  }
+
+  @Override
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
     chunkBuffers.releaseAll();
 
+    closeNegotiationIfPending();
+
     if (secureChannelTimeout != null) {
-      secureChannelTimeout.cancel();
+      secureChannelTimeout.cancel(false);
       secureChannelTimeout = null;
     }
 
@@ -144,12 +175,67 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
   protected void handlerRemoved0(ChannelHandlerContext ctx) throws Exception {
     chunkBuffers.releaseAll();
 
+    closeNegotiationIfPending();
+
     super.handlerRemoved0(ctx);
+  }
+
+  private void scheduleOpenSecureChannelDeadline(ChannelHandlerContext ctx) {
+    if (config == null
+        || negotiationState != NegotiationState.PENDING
+        || openSecureChannelDeadlineFuture != null
+        || !Boolean.TRUE.equals(
+            ctx.channel().attr(UascServerHelloHandler.REVERSE_CONNECT_KEY).get())) {
+      return;
+    }
+
+    long deadlineMs = config.getOpenSecureChannelDeadline().longValue();
+
+    LOGGER.debug(
+        "[remote={}] Scheduling reverse OpenSecureChannel deadline for +{}ms",
+        ctx.channel().remoteAddress(),
+        deadlineMs);
+
+    openSecureChannelDeadlineFuture =
+        ctx.executor()
+            .schedule(
+                () -> {
+                  openSecureChannelDeadlineFuture = null;
+                  if (negotiationState == NegotiationState.PENDING) {
+                    negotiationState = NegotiationState.TIMED_OUT;
+                    LOGGER.debug(
+                        "[remote={}] No initial OpenSecureChannel completed after {}ms;"
+                            + " closing channel.",
+                        ctx.channel().remoteAddress(),
+                        deadlineMs);
+
+                    ctx.channel().attr(OPEN_SECURE_CHANNEL_TIMED_OUT_KEY).set(Boolean.TRUE);
+                    ctx.close();
+                  }
+                },
+                deadlineMs,
+                TimeUnit.MILLISECONDS);
+  }
+
+  private void closeNegotiationIfPending() {
+    if (negotiationState == NegotiationState.PENDING) {
+      negotiationState = NegotiationState.CLOSED;
+    }
+    cancelOpenSecureChannelDeadline();
+  }
+
+  private void cancelOpenSecureChannelDeadline() {
+    ScheduledFuture<?> future = openSecureChannelDeadlineFuture;
+    if (future != null) {
+      openSecureChannelDeadlineFuture = null;
+      future.cancel(false);
+    }
   }
 
   @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
     chunkBuffers.releaseAll();
+    closeNegotiationIfPending();
 
     //noinspection DuplicatedCode
     if (cause instanceof IOException) {
@@ -195,8 +281,10 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
             buffer.skipBytes(messageLength);
 
+            closeNegotiationIfPending();
+
             if (secureChannelTimeout != null) {
-              secureChannelTimeout.cancel();
+              secureChannelTimeout.cancel(false);
               secureChannelTimeout = null;
             }
 
@@ -396,7 +484,13 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         LOGGER.error("Error decoding asymmetric message", e);
 
         ctx.executor()
-            .schedule(() -> ctx.close(), new Random().nextInt(1000), TimeUnit.MILLISECONDS);
+            .schedule(
+                () -> {
+                  closeNegotiationIfPending();
+                  ctx.close();
+                },
+                new Random().nextInt(1000),
+                TimeUnit.MILLISECONDS);
 
         return;
       }
@@ -432,6 +526,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       } catch (Throwable t) {
         LOGGER.error("Error decoding OpenSecureChannelRequest", t);
 
+        closeNegotiationIfPending();
         ctx.close();
       } finally {
         message.release();
@@ -445,7 +540,8 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       long requestId,
       AsymmetricSecurityHeader header,
       OpenSecureChannelRequest request,
-      byte @Nullable [] requestSignature) {
+      byte @Nullable [] requestSignature)
+      throws Exception {
 
     ByteBuf messageBuffer = BufferUtil.pooledBuffer();
 
@@ -476,7 +572,8 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         secureChannel.setChannelThumbprint(ByteString.of(signature));
       }
 
-      if (!symmetricHandlerAdded) {
+      boolean initialSecureChannel = !symmetricHandlerAdded;
+      if (initialSecureChannel) {
         var symmetricHandler =
             new UascServerSymmetricHandler(
                 config,
@@ -485,7 +582,8 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
                 channelParameters,
                 chunkEncoder,
                 chunkDecoder,
-                secureChannel);
+                secureChannel,
+                tokenDeadlines);
 
         ctx.pipeline().addBefore(ctx.name(), null, symmetricHandler);
 
@@ -499,17 +597,41 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         chunkComposite.writerIndex(chunkComposite.writerIndex() + chunk.readableBytes());
       }
 
-      ctx.writeAndFlush(chunkComposite, ctx.voidPromise());
-
-      LOGGER.debug("Sent OpenSecureChannelResponse.");
+      long channelId = secureChannel.getChannelId();
+      ctx.writeAndFlush(chunkComposite)
+          .addListener(
+              (ChannelFutureListener)
+                  future -> {
+                    if (future.isSuccess()) {
+                      if (initialSecureChannel && negotiationState == NegotiationState.PENDING) {
+                        negotiationState = NegotiationState.OPENED;
+                        cancelOpenSecureChannelDeadline();
+                        ctx.pipeline()
+                            .fireUserEventTriggered(new SecureChannelOpenedEvent(channelId));
+                      }
+                      LOGGER.debug("Sent OpenSecureChannelResponse.");
+                    } else {
+                      if (initialSecureChannel) {
+                        closeNegotiationIfPending();
+                      }
+                      LOGGER.error(
+                          "Error writing OpenSecureChannelResponse: {}",
+                          future.cause().getMessage(),
+                          future.cause());
+                      ctx.close();
+                    }
+                  });
     } catch (MessageEncodeException e) {
+      // This handler answers a failure with an Error, such as the Bad_ResponseTooLarge of Part 6
+      // 7.1.2.3. The handlers after it in the pipeline don't answer the client at all.
       LOGGER.error("Error encoding OpenSecureChannelResponse: {}", e.getMessage(), e);
-      ctx.fireExceptionCaught(e);
+      exceptionCaught(ctx, e);
     } catch (UaSerializationException e) {
       LOGGER.error("Error serializing OpenSecureChannelResponse: {}", e.getMessage(), e);
-      ctx.fireExceptionCaught(e);
+      exceptionCaught(ctx, e);
     } catch (UaException e) {
       LOGGER.error("Error installing security token: {}", e.getStatusCode(), e);
+      closeNegotiationIfPending();
       ctx.close();
     } finally {
       messageBuffer.release();
@@ -591,13 +713,6 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     channelLifetime =
         Math.max(channelLifetime, config.getMinimumSecureChannelLifetime().longValue());
 
-    ChannelSecurityToken newToken =
-        new ChannelSecurityToken(
-            uint(secureChannel.getChannelId()),
-            uint(application.getNextSecureChannelTokenId()),
-            DateTime.now(),
-            uint(channelLifetime));
-
     SecurityKeys newKeys = null;
 
     if (secureChannel.isSymmetricSigningEnabled()) {
@@ -636,6 +751,16 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       }
     }
 
+    // Part 4 5.6.2.2: a token expires once its lifetime, added to its CreatedAt time, has passed.
+    // So the token is created only once its keys are made, and its CreatedAt, its expiry and the
+    // channel's close all start from this instant. The listener, application code, runs after.
+    ChannelSecurityToken newToken =
+        new ChannelSecurityToken(
+            uint(secureChannel.getChannelId()),
+            uint(application.getNextSecureChannelTokenId()),
+            DateTime.now(),
+            uint(channelLifetime));
+
     ChannelSecurity oldSecrets = secureChannel.getChannelSecurity();
     SecurityKeys oldKeys = oldSecrets != null ? oldSecrets.getCurrentKeys() : null;
     ChannelSecurityToken oldToken = oldSecrets != null ? oldSecrets.getCurrentToken() : null;
@@ -643,32 +768,13 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     ChannelSecurity newSecrets = new ChannelSecurity(newKeys, newToken, oldKeys, oldToken);
 
     secureChannel.setChannelSecurity(newSecrets);
+    tokenDeadlines.tokenIssued(newToken.getTokenId().longValue(), channelLifetime);
+    scheduleLifetimeClose(ctx, channelLifetime);
 
     SecurityKeysListener listener = application.getSecurityKeysListener();
 
     if (listener != null && newKeys != null) {
       listener.onSecurityKeysCreated(SecurityKeyset.from(secureChannel, newKeys, newToken));
-    }
-
-    /*
-     * Cancel the previous timeout, if it exists, and start a new one.
-     */
-    if (secureChannelTimeout == null || secureChannelTimeout.cancel()) {
-      final long lifetime = channelLifetime;
-      secureChannelTimeout =
-          Stack.sharedWheelTimer()
-              .newTimeout(
-                  timeout -> {
-                    LOGGER.debug(
-                        "SecureChannel renewal timed out after {}ms. id={}, channel={}",
-                        lifetime,
-                        secureChannel.getChannelId(),
-                        ctx.channel());
-
-                    ctx.close();
-                  },
-                  channelLifetime,
-                  TimeUnit.MILLISECONDS);
     }
 
     ResponseHeader responseHeader =
@@ -684,6 +790,41 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         responseHeader, uint(PROTOCOL_VERSION), newToken, secureChannel.getLocalNonce());
   }
 
+  /**
+   * Closes the channel once the token just issued has expired and the overlap period has elapsed,
+   * unless a Renew issues a newer token first.
+   */
+  private void scheduleLifetimeClose(ChannelHandlerContext ctx, long lifetime) {
+    // Part 4 5.6.2.1: a SecureChannel exists until its last token has expired and the overlap
+    // period has elapsed. The overlap is a quarter of the lifetime, the period for which clients
+    // accept messages secured with an expired token. It is kept in long: at the largest UInt32
+    // lifetime, the close comes after more milliseconds than a UInt32 holds.
+    //
+    // The close runs on the channel's event loop, the thread that decodes a Renew, so it can't
+    // land in the middle of one, and a Renew cancels it even past its deadline. A failed cancel
+    // means the close has already run.
+    if (secureChannelTimeout == null || secureChannelTimeout.cancel(false)) {
+      long closeAfter = lifetime + lifetime / 4;
+
+      secureChannelTimeout =
+          ctx.executor()
+              .schedule(
+                  () -> {
+                    LOGGER.debug(
+                        "SecureChannel not renewed within its lifetime of {}ms and overlap;"
+                            + " closing. id={}, channel={}",
+                        lifetime,
+                        secureChannel.getChannelId(),
+                        ctx.channel());
+
+                    closeNegotiationIfPending();
+                    ctx.close();
+                  },
+                  closeAfter,
+                  TimeUnit.MILLISECONDS);
+    }
+  }
+
   private void checkMessageSize(ByteBuf messageBuffer) throws UaSerializationException {
     int messageSize = messageBuffer.readableBytes();
     int remoteMaxMessageSize = channelParameters.getRemoteMaxMessageSize();
@@ -696,5 +837,12 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
               + " > "
               + remoteMaxMessageSize);
     }
+  }
+
+  private enum NegotiationState {
+    PENDING,
+    OPENED,
+    TIMED_OUT,
+    CLOSED
   }
 }

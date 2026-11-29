@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.stack.transport.server.tcp;
 
+import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import io.netty.bootstrap.Bootstrap;
@@ -19,11 +20,14 @@ import io.netty.channel.EventLoopGroup;
 import java.util.function.Consumer;
 import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.transport.server.uasc.UascServerConfig;
 
 public class OpcTcpServerTransportConfigBuilder {
 
   private EventLoopGroup eventLoop;
   private UInteger helloDeadline = uint(10_000);
+  private UInteger openSecureChannelDeadline =
+      UascServerConfig.DEFAULT_OPEN_SECURE_CHANNEL_DEADLINE;
   private UInteger minimumSecureChannelLifetime = uint(60_000);
   private UInteger maximumSecureChannelLifetime = uint(60_000 * 60 * 24);
   private Consumer<ServerBootstrap> bootstrapCustomizer = b -> {};
@@ -85,6 +89,26 @@ public class OpcTcpServerTransportConfigBuilder {
     return this;
   }
 
+  /**
+   * Set the deadline, in milliseconds, for the initial {@code OpenSecureChannel} handshake to
+   * complete after {@code Hello} on a server-initiated reverse-connect channel.
+   *
+   * @param openSecureChannelDeadline the negotiation deadline, in milliseconds; must be greater
+   *     than zero.
+   * @return this {@link OpcTcpServerTransportConfigBuilder}.
+   * @throws IllegalArgumentException if {@code openSecureChannelDeadline} is zero.
+   */
+  public OpcTcpServerTransportConfigBuilder setOpenSecureChannelDeadline(
+      UInteger openSecureChannelDeadline) {
+
+    requireNonNull(openSecureChannelDeadline, "openSecureChannelDeadline");
+    if (openSecureChannelDeadline.longValue() <= 0L) {
+      throw new IllegalArgumentException("openSecureChannelDeadline must be greater than 0");
+    }
+    this.openSecureChannelDeadline = openSecureChannelDeadline;
+    return this;
+  }
+
   public OpcTcpServerTransportConfigBuilder setMinimumSecureChannelLifetime(
       UInteger minimumSecureChannelLifetime) {
     this.minimumSecureChannelLifetime = minimumSecureChannelLifetime;
@@ -108,6 +132,7 @@ public class OpcTcpServerTransportConfigBuilder {
         reverseConnectBootstrapCustomizer,
         channelPipelineCustomizer,
         helloDeadline,
+        openSecureChannelDeadline,
         minimumSecureChannelLifetime,
         maximumSecureChannelLifetime);
   }
@@ -116,6 +141,7 @@ public class OpcTcpServerTransportConfigBuilder {
 
     private final EventLoopGroup eventLoop;
     private final UInteger helloDeadline;
+    private final UInteger openSecureChannelDeadline;
     private final UInteger minimumSecureChannelLifetime;
     private final UInteger maximumSecureChannelLifetime;
     private final Consumer<ServerBootstrap> bootstrapCustomizer;
@@ -128,6 +154,7 @@ public class OpcTcpServerTransportConfigBuilder {
         Consumer<Bootstrap> reverseConnectBootstrapCustomizer,
         Consumer<ChannelPipeline> channelPipelineCustomizer,
         UInteger helloDeadline,
+        UInteger openSecureChannelDeadline,
         UInteger minimumSecureChannelLifetime,
         UInteger maximumSecureChannelLifetime) {
 
@@ -136,6 +163,7 @@ public class OpcTcpServerTransportConfigBuilder {
       this.reverseConnectBootstrapCustomizer = reverseConnectBootstrapCustomizer;
       this.channelPipelineCustomizer = channelPipelineCustomizer;
       this.helloDeadline = helloDeadline;
+      this.openSecureChannelDeadline = openSecureChannelDeadline;
       this.minimumSecureChannelLifetime = minimumSecureChannelLifetime;
       this.maximumSecureChannelLifetime = maximumSecureChannelLifetime;
     }
@@ -163,6 +191,11 @@ public class OpcTcpServerTransportConfigBuilder {
     @Override
     public UInteger getHelloDeadline() {
       return helloDeadline;
+    }
+
+    @Override
+    public UInteger getOpenSecureChannelDeadline() {
+      return openSecureChannelDeadline;
     }
 
     @Override

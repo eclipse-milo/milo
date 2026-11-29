@@ -33,6 +33,17 @@
  * single-request {@code Bad_NoContinuationPoints} enforcement, and concurrent {@code BrowseNext}
  * slot reuse share one lock.
  *
+ * <h2>Symmetric References</h2>
+ *
+ * <p>OPC 10000-3 §5.3.2 makes both directions of a symmetric Reference forward, but a Node can
+ * store one as inverse: the target of an added Reference gets an inverse copy. Browse and
+ * TranslateBrowsePathsToNodeIds therefore pass a Node's References through {@link
+ * org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowseUtil} before filtering them. It
+ * makes each symmetric Reference forward, by the Reference's own ReferenceType, and lists a
+ * Reference stored as both forward and inverse once, comparing targets as resolved for Browse
+ * results. So Browse reports it with {@code isForward} TRUE and never for INVERSE, and a
+ * RelativePath element follows it only when {@code isInverse} is FALSE.
+ *
  * <h2>Remote and unreadable targets</h2>
  *
  * <p>Browse resolves and normalizes each reference target once against the server's {@link
@@ -50,5 +61,9 @@
  * Per OPC 10000-4 §5.9.2.2 Table 34, a zero {@code nodeClassMask} returns all targets, whereas a
  * non-zero mask ignores unknown {@code NodeClass} for remote targets only and excludes local
  * targets whose {@code NodeClass} is unknown.
+ *
+ * <p>TranslateBrowsePathsToNodeIds resolves the targets it follows the same way, so a target
+ * addressed by this server's own URI gets the same browse access check and BrowseName read as any
+ * local target.
  */
 package org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers;
