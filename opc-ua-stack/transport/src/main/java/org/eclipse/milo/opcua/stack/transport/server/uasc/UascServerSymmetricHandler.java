@@ -472,41 +472,15 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
       } else {
         buffer.readerIndex(ChunkEncoder.SYMMETRIC_HEADER_SIZE);
 
-        return encodeToChunks(requestId, buffer);
+        EncodedMessage encodedMessage =
+            chunkEncoder.encodeSymmetric(
+                secureChannel, requestId, buffer, MessageType.SecureMessage);
+
+        return encodedMessage.getMessageChunks();
       }
     } finally {
       if (!ownershipTransferred) {
         buffer.release();
-      }
-    }
-  }
-
-  /**
-   * Encode a response body into chunks.
-   *
-   * <p>ChunkEncoder refuses a message that won't fit in the chunks its peer accepts with
-   * Bad_EncodingLimitsExceeded, for requests and responses alike. For a response over the client's
-   * MaxChunkCount, Part 6 7.1.2.3 calls for Bad_ResponseTooLarge, the status {@link
-   * #checkMessageSize} gives a response over its MaxMessageSize.
-   */
-  private List<ByteBuf> encodeToChunks(long requestId, ByteBuf body)
-      throws MessageEncodeException, UaSerializationException {
-
-    try {
-      EncodedMessage encodedMessage =
-          chunkEncoder.encodeSymmetric(secureChannel, requestId, body, MessageType.SecureMessage);
-
-      return encodedMessage.getMessageChunks();
-    } catch (MessageEncodeException e) {
-      boolean limitExceeded =
-          UaException.extractStatusCode(e)
-              .map(status -> status.value() == StatusCodes.Bad_EncodingLimitsExceeded)
-              .orElse(false);
-
-      if (limitExceeded) {
-        throw new UaSerializationException(StatusCodes.Bad_ResponseTooLarge, e);
-      } else {
-        throw e;
       }
     }
   }

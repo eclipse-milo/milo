@@ -86,8 +86,8 @@ class ResponseTooLargeTest extends AbstractClientServerTest {
     assertBrowseIsResponseTooLarge(limits);
   }
 
-  // The server used to send Bad_EncodingLimitsExceeded, the status ChunkEncoder gives a message
-  // over the peer's MaxChunkCount, whether it is a request or a response.
+  // The server used to send Bad_EncodingLimitsExceeded, ChunkEncoder's default status for a
+  // message over the peer's MaxChunkCount, whether it is a request or a response.
   @Test
   void responseOverMaxChunkCountIsResponseTooLarge() throws Exception {
     var limits =
@@ -104,9 +104,9 @@ class ResponseTooLargeTest extends AbstractClientServerTest {
     OpcUaClient limitedClient =
         TestClient.create(server, config -> config.setEncodingLimits(clientLimits));
 
-    limitedClient.connectAsync().get(10, TimeUnit.SECONDS);
-
     try {
+      limitedClient.connectAsync().get(10, TimeUnit.SECONDS);
+
       var description =
           new BrowseDescription(
               folderId,

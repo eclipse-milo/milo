@@ -92,10 +92,15 @@ class UascChunkRecoveryTest {
   // A client MaxMessageSize too small for any response, an OpenSecureChannel response included.
   private static final ChannelParameters TINY_REMOTE_MESSAGE_PARAMETERS =
       new ChannelParameters(100_000, 8192, 8192, 20, 16, 8192, 8192, 0);
+  // A 100-byte send buffer leaves an unsecured OpenSecureChannel response 21 bytes of body per
+  // chunk, and the client accepts one chunk. A 79-byte one leaves no room for any body.
+  private static final ChannelParameters ONE_REMOTE_CHUNK_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 100, 20, 0, 8192, 8192, 1);
+  private static final ChannelParameters NO_BODY_ROOM_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 79, 20, 0, 8192, 8192, 1);
 
   // A peer may advertise unlimited message size but limit the number of chunks. The fallback
-  // ServiceFault must use the next sequence number the peer expects, including its AEAD nonce,
-  // and carry Bad_ResponseTooLarge (Part 6 §7.1.2.3).
+  // ServiceFault must use the next sequence number the peer expects, including its AEAD nonce.
   @ParameterizedTest
   @EnumSource(
       value = SecurityPolicy.class,
@@ -119,7 +124,7 @@ class UascChunkRecoveryTest {
       UaResponseMessageType fault = decodeResponse(decoder, fixture.client, outbound(channel));
       assertInstanceOf(ServiceFault.class, fault);
       assertEquals(
-          new StatusCode(StatusCodes.Bad_ResponseTooLarge),
+          new StatusCode(StatusCodes.Bad_EncodingLimitsExceeded),
           fault.getResponseHeader().getServiceResult());
       assertTrue(channel.isOpen());
 
@@ -175,21 +180,46 @@ class UascChunkRecoveryTest {
   // ExceptionHandler used to send Bad_UnexpectedError for one.
   @Test
   void openSecureChannelResponseOverMaxMessageSizeIsAnError() throws Exception {
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_ResponseTooLarge),
+        openSecureChannelError(TINY_REMOTE_MESSAGE_PARAMETERS).getError());
+  }
+
+  // Part 6 §7.1.2.3: an OpenSecureChannel response over the client's MaxChunkCount gets a
+  // Bad_ResponseTooLarge Error too. ChunkEncoder refuses it, and the server's encoder has to name
+  // the status, since the same check refuses a client's request with Bad_RequestTooLarge. A send
+  // buffer with no room for any body is the server's own limit, not the client's.
+  @Test
+  void openSecureChannelResponseOverMaxChunkCountIsAnError() throws Exception {
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_ResponseTooLarge),
+        openSecureChannelError(ONE_REMOTE_CHUNK_PARAMETERS).getError());
+
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_EncodingLimitsExceeded),
+        openSecureChannelError(NO_BODY_ROOM_PARAMETERS).getError(),
+        "a send buffer too small for any body is not the client's limit");
+  }
+
+  /** Send an OpenSecureChannel Issue request and return the Error the server answers with. */
+  private ErrorMessage openSecureChannelError(ChannelParameters parameters) throws Exception {
     var fixture = new Fixture(SecurityPolicy.None);
     var handler =
         new UascServerAsymmetricHandler(
-            CONFIG,
-            fixture.application(),
-            TransportProfile.TCP_UASC_UABINARY,
-            TINY_REMOTE_MESSAGE_PARAMETERS);
+            CONFIG, fixture.application(), TransportProfile.TCP_UASC_UABINARY, parameters);
     EmbeddedChannel channel = new EmbeddedChannel(handler);
     try {
       channel.attr(UascServerHelloHandler.ENDPOINT_URL_KEY).set(ENDPOINT_URL);
       channel.writeInbound(fixture.asymmetricChunk('F', 1, openRequestBody()));
 
-      ErrorMessage error = TcpMessageDecoder.decodeError(outbound(channel));
-      assertEquals(new StatusCode(StatusCodes.Bad_ResponseTooLarge), error.getError());
-      assertFalse(channel.isOpen());
+      ByteBuf errorBuffer = outbound(channel);
+      try {
+        ErrorMessage error = TcpMessageDecoder.decodeError(errorBuffer);
+        assertFalse(channel.isOpen(), "an Error closes the channel");
+        return error;
+      } finally {
+        errorBuffer.release();
+      }
     } finally {
       channel.finishAndReleaseAll();
     }

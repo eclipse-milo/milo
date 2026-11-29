@@ -121,7 +121,9 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     binaryEncoder = new OpcUaBinaryEncoder(application.getEncodingContext());
     binaryDecoder = new OpcUaBinaryDecoder(application.getEncodingContext());
 
-    chunkEncoder = new ChunkEncoder(channelParameters);
+    // The symmetric handler encodes with this encoder too, so every response over the client's
+    // MaxChunkCount is refused with the status Part 6 7.1.2.3 names.
+    chunkEncoder = new ChunkEncoder(channelParameters, StatusCodes.Bad_ResponseTooLarge);
     chunkDecoder =
         new ChunkDecoder(channelParameters, application.getEncodingContext().getEncodingLimits());
 
