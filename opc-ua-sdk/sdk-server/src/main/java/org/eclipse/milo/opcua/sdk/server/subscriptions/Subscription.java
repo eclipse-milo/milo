@@ -17,10 +17,13 @@ import com.google.common.collect.Iterators;
 import com.google.common.collect.PeekingIterator;
 import com.google.common.math.DoubleMath;
 import com.google.common.primitives.Ints;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -32,18 +35,27 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SubscriptionDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.UaExceptionStatus;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataChangeNotification;
@@ -57,6 +69,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SetPublishingModeRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.StatusChangeNotification;
+import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -88,6 +102,14 @@ public class Subscription {
 
   private final PublishHandler publishHandler = new PublishHandler();
   private final TimerHandler timerHandler = new TimerHandler();
+
+  /**
+   * The Publish requests the running cycle owns: the one {@link #onPublish} was given, and each the
+   * cycle took from the queue. Each is answered before the cycle ends, with a ServiceFault if the
+   * cycle failed before it responded. A cycle can run inside another when the server's executor
+   * runs a task on the calling thread, so each cycle answers only the requests it added.
+   */
+  private final List<PendingPublish> ownedRequests = new ArrayList<>();
 
   private volatile ScheduledFuture<?> publishingTimer;
   private boolean hasNextPublishTarget = false;
@@ -391,6 +413,7 @@ public class Subscription {
             new DiagnosticInfo[0]);
 
     pending.responseFuture.complete(response);
+    messageSent = true;
 
     LOGGER.debug(
         "[id={}] returned keep-alive NotificationMessage sequenceNumber={}.",
@@ -507,7 +530,7 @@ public class Subscription {
     sendNotifications(pending, notifications);
 
     if (moreNotifications) {
-      PendingPublish next = publishQueue().poll();
+      PendingPublish next = takeRequest();
 
       if (next != null) {
         gatherAndSend(iterator, next, expectedItems);
@@ -558,18 +581,13 @@ public class Subscription {
     int ni = 0;
 
     if (dataNotifications != null) {
-      DataChangeNotification dataChange =
-          new DataChangeNotification(dataNotifications, EMPTY_DIAGNOSTIC_INFOS);
-
-      notificationData[ni++] = ExtensionObject.encode(encodingContext, dataChange);
+      notificationData[ni++] = encodeDataChanges(dataNotifications);
 
       subscriptionDiagnostics.getDataChangeNotificationsCount().add(dataCount);
     }
 
     if (eventNotifications != null) {
-      EventNotificationList eventChange = new EventNotificationList(eventNotifications);
-
-      notificationData[ni] = ExtensionObject.encode(encodingContext, eventChange);
+      notificationData[ni] = encodeEvents(eventNotifications);
 
       subscriptionDiagnostics.getEventNotificationsCount().add(eventCount);
     }
@@ -607,6 +625,7 @@ public class Subscription {
             EMPTY_DIAGNOSTIC_INFOS);
 
     pending.responseFuture.complete(response);
+    messageSent = true;
 
     if (LOGGER.isDebugEnabled()) {
       LOGGER.debug(
@@ -617,6 +636,174 @@ public class Subscription {
           eventCount,
           sequenceNumber,
           moreNotifications);
+    }
+  }
+
+  /**
+   * Encode a cycle's data changes as one DataChangeNotification.
+   *
+   * <p>If the server can't encode them, the notification is written again one value at a time, and
+   * each value that fails is sent as a status in its place, with no value and its own timestamps
+   * (Part 4 §7.25.2). One such value costs only its own item.
+   */
+  private ExtensionObject encodeDataChanges(MonitoredItemNotification[] notifications) {
+    try {
+      return ExtensionObject.encode(
+          encodingContext, new DataChangeNotification(notifications, EMPTY_DIAGNOSTIC_INFOS));
+    } catch (RuntimeException | StackOverflowError e) {
+      try (var writer = new ValueByValueWriter()) {
+        // A DataChangeNotification (Part 4 §7.25.2) in the Default Binary encoding (Part 6 §5.2.5,
+        // §5.2.6): its MonitoredItems, each a ClientHandle and a Value, then its DiagnosticInfos,
+        // of
+        // which there are none.
+        writer.encoder.encodeInt32(notifications.length);
+
+        for (MonitoredItemNotification notification : notifications) {
+          DataValue value = notification.getValue();
+
+          writer.encoder.encodeUInt32(notification.getClientHandle());
+
+          Throwable failure = writer.write(encoder -> encoder.encodeDataValue(value));
+
+          if (failure != null) {
+            StatusCode status = encodingFailureStatus(failure);
+
+            LOGGER.warn(
+                "[id={}] clientHandle={}: value can't be encoded, sending {} in its place: {}",
+                subscriptionId,
+                notification.getClientHandle(),
+                status,
+                failure.toString());
+
+            writer.encoder.encodeDataValue(statusInPlaceOf(value, status));
+          }
+        }
+
+        writer.encoder.encodeInt32(0);
+
+        return writer.toExtensionObject(DataChangeNotification.BINARY_ENCODING_ID);
+      }
+    }
+  }
+
+  /**
+   * Encode a cycle's events as one EventNotificationList.
+   *
+   * <p>If the server can't encode them, the list is written again one event field at a time, and
+   * each field that fails is sent as a StatusCode in its place (Part 4 §7.22.3). One such field
+   * costs only itself. An event whose EventId, EventType or ReceiveTime can't be encoded never gets
+   * here: its item drops it when it selects its fields, since those can't hold a StatusCode.
+   */
+  private ExtensionObject encodeEvents(EventFieldList[] events) {
+    try {
+      return ExtensionObject.encode(encodingContext, new EventNotificationList(events));
+    } catch (RuntimeException | StackOverflowError e) {
+      try (var writer = new ValueByValueWriter()) {
+        // An EventNotificationList (Part 4 §7.25.3) in the Default Binary encoding (Part 6 §5.2.5,
+        // §5.2.6): its Events, each a ClientHandle and EventFields.
+        writer.encoder.encodeInt32(events.length);
+
+        for (EventFieldList event : events) {
+          Variant[] fields = event.getEventFields();
+
+          writer.encoder.encodeUInt32(event.getClientHandle());
+          writer.encoder.encodeInt32(fields != null ? fields.length : -1);
+
+          for (int i = 0; fields != null && i < fields.length; i++) {
+            Variant field = fields[i];
+
+            Throwable failure = writer.write(encoder -> encoder.encodeVariant(field));
+
+            if (failure != null) {
+              StatusCode status = encodingFailureStatus(failure);
+
+              LOGGER.warn(
+                  "[id={}] clientHandle={}: event field {} can't be encoded, sending {} in its"
+                      + " place: {}",
+                  subscriptionId,
+                  event.getClientHandle(),
+                  i,
+                  status,
+                  failure.toString());
+
+              writer.encoder.encodeVariant(new Variant(status));
+            }
+          }
+        }
+
+        return writer.toExtensionObject(EventNotificationList.BINARY_ENCODING_ID);
+      }
+    }
+  }
+
+  /**
+   * The DataValue to send in place of {@code value}: {@code status}, no value, and {@code value}'s
+   * timestamps. The Overflow bit is kept, since it reports values the item's queue discarded before
+   * this one (Part 4 §7.25.2).
+   */
+  private static DataValue statusInPlaceOf(DataValue value, StatusCode status) {
+    StatusCode replacement = value.statusCode().isOverflowSet() ? status.withOverflow() : status;
+
+    return value.copy(b -> b.setValue(Variant.NULL_VALUE).setStatus(replacement));
+  }
+
+  /**
+   * The status to send in place of a value the server can't encode: Bad_EncodingLimitsExceeded if
+   * the value is too large or too deeply nested for the encoder, Bad_EncodingError otherwise.
+   */
+  private static StatusCode encodingFailureStatus(Throwable failure) {
+    boolean limitExceeded =
+        failure instanceof StackOverflowError
+            || statusOf(failure, StatusCodes.Bad_EncodingError)
+                == StatusCodes.Bad_EncodingLimitsExceeded;
+
+    return new StatusCode(
+        limitExceeded ? StatusCodes.Bad_EncodingLimitsExceeded : StatusCodes.Bad_EncodingError);
+  }
+
+  /**
+   * A notification written one value at a time, in the Default Binary encoding. Each value is
+   * encoded on its own before it is added, so one that fails leaves nothing of itself behind, and
+   * the bytes of each value that is sent are the bytes that encoded.
+   */
+  private final class ValueByValueWriter implements AutoCloseable {
+
+    private final ByteBuf message = BufferUtil.pooledBuffer();
+    private final ByteBuf scratch = BufferUtil.pooledBuffer();
+
+    /** Writes the parts of the notification around its values. */
+    final OpcUaBinaryEncoder encoder = new OpcUaBinaryEncoder(encodingContext).setBuffer(message);
+
+    /**
+     * Encode one value with an encoder of its own, and add its bytes if it encodes.
+     *
+     * @param value writes the value with the encoder it is given.
+     * @return what the encoder threw, in which case nothing was added, or {@code null}.
+     */
+    @Nullable Throwable write(Consumer<OpcUaBinaryEncoder> value) {
+      scratch.clear();
+
+      try {
+        value.accept(new OpcUaBinaryEncoder(encodingContext).setBuffer(scratch));
+      } catch (RuntimeException | StackOverflowError e) {
+        return e;
+      }
+
+      message.writeBytes(scratch);
+
+      return null;
+    }
+
+    ExtensionObject toExtensionObject(ExpandedNodeId encodingId) {
+      NodeId id = encodingId.toNodeId(encodingContext.getNamespaceTable()).orElseThrow();
+
+      return ExtensionObject.of(ByteString.of(ByteBufUtil.getBytes(message)), id);
+    }
+
+    @Override
+    public void close() {
+      message.release();
+      scratch.release();
     }
   }
 
@@ -759,18 +946,30 @@ public class Subscription {
           lifetimeCounter);
     }
 
-    if (state == State.Normal) {
-      publishHandler.whenNormal(pending);
-    } else if (state == State.KeepAlive) {
-      publishHandler.whenKeepAlive(pending);
-    } else if (state == State.Late) {
-      publishHandler.whenLate(pending);
-    } else if (state == State.Closing) {
-      publishHandler.whenClosing(pending);
-    } else if (state == State.Closed) {
-      publishHandler.whenClosed(pending);
-    } else {
-      throw new RuntimeException("Unhandled subscription state: " + state);
+    int owned = ownedRequests.size();
+    ownedRequests.add(pending);
+
+    RuntimeException failure = null;
+
+    try {
+      if (state == State.Normal) {
+        publishHandler.whenNormal(pending);
+      } else if (state == State.KeepAlive) {
+        publishHandler.whenKeepAlive(pending);
+      } else if (state == State.Late) {
+        publishHandler.whenLate(pending);
+      } else if (state == State.Closing) {
+        publishHandler.whenClosing(pending);
+      } else if (state == State.Closed) {
+        publishHandler.whenClosed(pending);
+      } else {
+        throw new RuntimeException("Unhandled subscription state: " + state);
+      }
+    } catch (RuntimeException e) {
+      failure = e;
+      LOGGER.error("[id={}] publishing cycle failed", subscriptionId, e);
+    } finally {
+      answerOwnedRequests(owned, failure);
     }
   }
 
@@ -792,20 +991,109 @@ public class Subscription {
 
     long startNanos = System.nanoTime();
 
-    if (state == State.Normal) {
-      timerHandler.whenNormal();
-    } else if (state == State.KeepAlive) {
-      timerHandler.whenKeepAlive();
-    } else if (state == State.Late) {
-      timerHandler.whenLate();
-    } else if (state == State.Closed) {
-      LOGGER.debug("[id={}] onPublish(), state={}", subscriptionId, state); // No-op.
-    } else if (state == State.Closing) {
-      LOGGER.debug("[id={}] onPublish(), state={}", subscriptionId, state); // No-op.
-    } else {
-      throw new RuntimeException("unhandled subscription state: " + state);
+    int owned = ownedRequests.size();
+    RuntimeException failure = null;
+
+    try {
+      if (state == State.Normal) {
+        timerHandler.whenNormal();
+      } else if (state == State.KeepAlive) {
+        timerHandler.whenKeepAlive();
+      } else if (state == State.Late) {
+        timerHandler.whenLate();
+      } else if (state == State.Closed) {
+        LOGGER.debug("[id={}] onPublish(), state={}", subscriptionId, state); // No-op.
+      } else if (state == State.Closing) {
+        LOGGER.debug("[id={}] onPublish(), state={}", subscriptionId, state); // No-op.
+      } else {
+        throw new RuntimeException("unhandled subscription state: " + state);
+      }
+    } catch (RuntimeException e) {
+      failure = e;
+      LOGGER.error("[id={}] publishing cycle failed", subscriptionId, e);
+    } finally {
+      try {
+        answerOwnedRequests(owned, failure);
+      } finally {
+        // Part 4 §5.14.1.2: the timer is restarted whenever it expires, whatever this cycle did,
+        // so keep-alives, the lifetime count and the next cycle go on.
+        restartPublishingTimer(startNanos);
+      }
+    }
+  }
+
+  /**
+   * Take a Publish request from the queue for this cycle to answer.
+   *
+   * @return the request, or {@code null} if none is queued.
+   */
+  private @Nullable PendingPublish takeRequest() {
+    PendingPublish pending = publishQueue().poll();
+
+    if (pending != null) {
+      ownedRequests.add(pending);
     }
 
+    return pending;
+  }
+
+  /** Hand a Publish request this cycle owns back to the queue, which owns it from then on. */
+  private void requeue(PendingPublish pending) {
+    publishQueue().addRequest(pending);
+
+    ownedRequests.remove(pending);
+  }
+
+  /**
+   * Answer each request this cycle owns that it didn't respond to, and give them all up.
+   *
+   * @param from the index in {@link #ownedRequests} of the first request this cycle added.
+   * @param failure what the cycle threw, or {@code null} if it threw nothing it could catch.
+   */
+  private void answerOwnedRequests(int from, @Nullable Throwable failure) {
+    // Give the requests up before answering any: an answer runs the request's callbacks, and one
+    // can start a cycle of its own on this thread.
+    List<PendingPublish> owned = ownedRequests.subList(from, ownedRequests.size());
+    List<PendingPublish> requests = List.copyOf(owned);
+    owned.clear();
+
+    long status = statusOf(failure, StatusCodes.Bad_InternalError);
+
+    for (PendingPublish pending : requests) {
+      if (!pending.responseFuture.isDone()) {
+        pending.responseFuture.completeExceptionally(
+            failure != null ? new UaException(status, failure) : new UaException(status));
+      }
+    }
+  }
+
+  /**
+   * The status of the first exception in {@code failure}'s chain of causes that has one.
+   *
+   * <p>The chain is followed only until it repeats, since causes can form a cycle.
+   *
+   * @param failure the exception to look in, or {@code null}.
+   * @param otherwise the status to return if none in the chain has one.
+   * @return the status code's value.
+   */
+  private static long statusOf(@Nullable Throwable failure, long otherwise) {
+    Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    for (Throwable t = failure; t != null && seen.add(t); t = t.getCause()) {
+      if (t instanceof UaExceptionStatus exception) {
+        return exception.getStatusCode().getValue();
+      }
+    }
+
+    return otherwise;
+  }
+
+  /**
+   * Start the publishing timer for the tick after the one that started at {@code startNanos}.
+   *
+   * @param startNanos the {@link System#nanoTime()} at which the elapsed tick started.
+   */
+  private void restartPublishingTimer(long startNanos) {
     long nowNanos = System.nanoTime();
 
     long intervalNanos =
@@ -930,14 +1218,13 @@ public class Subscription {
 
       if (!publishingEnabled || (publishingEnabled && !moreNotifications)) {
         /* Subscription State Table Row 4 */
-        publishQueue().addRequest(pending);
+        requeue(pending);
       } else if (publishingEnabled && moreNotifications) {
         subscriptionDiagnostics.getPublishRequestCount().increment();
 
         /* Subscription State Table Row 5 */
         resetLifetimeCounter();
         resetKeepAliveCounter();
-        messageSent = true;
         returnNotifications(pending);
       } else {
         throw new IllegalStateException("unhandled subscription state");
@@ -955,7 +1242,6 @@ public class Subscription {
         setState(State.Normal);
         resetLifetimeCounter();
         resetKeepAliveCounter();
-        messageSent = true;
         returnNotifications(pending);
       } else if (!publishingEnabled
           || (publishingEnabled && !notificationsAvailable && !moreNotifications)) {
@@ -965,7 +1251,6 @@ public class Subscription {
         setState(State.KeepAlive);
         resetLifetimeCounter();
         resetKeepAliveCounter();
-        messageSent = true;
         returnKeepAlive(pending);
       } else {
         throw new IllegalStateException("unhandled subscription state");
@@ -974,7 +1259,7 @@ public class Subscription {
 
     private void whenKeepAlive(PendingPublish pending) {
       /* Subscription State Table Row 13 */
-      publishQueue().addRequest(pending);
+      requeue(pending);
     }
 
     private void whenClosing(PendingPublish pending) {
@@ -986,7 +1271,7 @@ public class Subscription {
     }
 
     private void whenClosed(PendingPublish pending) {
-      publishQueue().addRequest(pending);
+      requeue(pending);
     }
   }
 
@@ -998,14 +1283,13 @@ public class Subscription {
 
       if (publishRequestQueued && publishingEnabled && notificationsAvailable) {
         /* Subscription State Table Row 6 */
-        PendingPublish pending = publishQueue().poll();
+        PendingPublish pending = takeRequest();
 
         if (pending != null) {
           subscriptionDiagnostics.getPublishRequestCount().increment();
 
           resetLifetimeCounter();
           resetKeepAliveCounter();
-          messageSent = true;
           returnNotifications(pending);
         } else {
           whenNormal();
@@ -1014,14 +1298,13 @@ public class Subscription {
           && !messageSent
           && (!publishingEnabled || (publishingEnabled && !notificationsAvailable))) {
         /* Subscription State Table Row 7 */
-        PendingPublish pending = publishQueue().poll();
+        PendingPublish pending = takeRequest();
 
         if (pending != null) {
           subscriptionDiagnostics.getPublishRequestCount().increment();
 
           resetLifetimeCounter();
           resetKeepAliveCounter();
-          messageSent = true;
           returnKeepAlive(pending);
         } else {
           whenNormal();
@@ -1040,14 +1323,13 @@ public class Subscription {
         keepAliveCounter--;
 
         if (keepAliveCounter < 1) {
-          PendingPublish pending = publishRequestQueued ? publishQueue().poll() : null;
+          PendingPublish pending = publishRequestQueued ? takeRequest() : null;
 
           if (pending != null) {
             subscriptionDiagnostics.getPublishRequestCount().increment();
 
             resetLifetimeCounter();
             resetKeepAliveCounter();
-            messageSent = true;
             returnKeepAlive(pending);
           } else {
             setState(State.Late);
@@ -1076,7 +1358,7 @@ public class Subscription {
 
       if (publishingEnabled && notificationsAvailable && publishRequestQueued) {
         /* Subscription State Table Row 14 */
-        PendingPublish pending = publishQueue().poll();
+        PendingPublish pending = takeRequest();
 
         if (pending != null) {
           subscriptionDiagnostics.getPublishRequestCount().increment();
@@ -1084,7 +1366,6 @@ public class Subscription {
           setState(State.Normal);
           resetLifetimeCounter();
           resetKeepAliveCounter();
-          messageSent = true;
           returnNotifications(pending);
         } else {
           whenKeepAlive();
@@ -1094,7 +1375,7 @@ public class Subscription {
           && (!publishingEnabled || (publishingEnabled && !notificationsAvailable))) {
         /* Subscription State Table Row 15 */
 
-        PendingPublish pending = publishQueue().poll();
+        PendingPublish pending = takeRequest();
 
         if (pending != null) {
           subscriptionDiagnostics.getPublishRequestCount().increment();
