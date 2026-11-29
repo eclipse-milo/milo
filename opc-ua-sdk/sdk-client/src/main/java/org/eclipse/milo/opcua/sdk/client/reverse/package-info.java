@@ -109,22 +109,21 @@
  *
  * <p>The manager owns an accepted socket from the moment its listener accepts it, before Netty
  * registers it with a child event loop, until it closes or a claim hands it over, whether or not a
- * stop is under way. A close that fails leaves the socket the manager's. A stop asks each event
- * loop to close the listeners and accepted sockets on it, and waits for each result: a listener's
- * close and then its release by the operating system, and an accepted socket's close. Each result
- * reaches the stop on the thread that produces it, and a loop's end is a result too: the socket's
- * own state, so a socket that a loop's end left open, because it had been deregistered, fails the
- * stop. No callback runs on Netty's global executor, which every Netty component in the process
- * shares; work that reaches the manager there goes to the manager's own thread first. A stop, and a
- * startup that failed, complete once they have every result and the manager's last callback has
- * returned, so a stopped manager's events never arrive after a newer manager's. A failure to close
- * one socket does not stop the others from closing, and is reported by the stop.
+ * stop is under way. The manager closes listeners and accepted sockets the way the server transport
+ * does, with {@link
+ * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#closeOrForce}: the
+ * pipeline is asked once, and a close it refuses, that stalls past 5 seconds, or whose event loop
+ * has ended, is forced past it with one warning, so every close ends with the socket closed. A
+ * stop, and a startup that failed, complete once every listener is closed and released by the
+ * operating system, the manager owns no accepted socket, and its last callback has returned, so a
+ * stopped manager's events never arrive after a newer manager's. That holds on event loops running
+ * or terminated normally; channels moved between loops, rejection handlers that park the submitting
+ * thread, and code that blocks a close continuation on another close are outside it. A caller that
+ * wants a bound puts it on the future it got, which ends that caller's wait and no one else's.
  *
- * <p>A stop has no deadline. Each result arrives by itself on an event loop that runs, as Netty's
- * own {@code close()} does: a loop that refuses a close because it is shutting down closes its
- * sockets as it ends, and its termination stands for the result. Only an event loop blocked for
- * good, or a handler that never completes a close, keeps a stop waiting. A caller that wants a
- * bound puts it on the future it got, which ends that caller's wait and no one else's.
+ * <p>No callback runs on a thread shared beyond the manager: Netty's global executor, where a
+ * socket with {@code SO_LINGER} set closes, or the transport's close threads, where a forced close
+ * runs. Work that reaches the manager there goes to the manager's own thread first.
  *
  * <p>Only the listeners' addresses are promised free. The operating system can keep a closed
  * accepted connection for a while, and the manager does not wait for it. On Linux and macOS,

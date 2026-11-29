@@ -258,9 +258,8 @@ public final class ReverseConnectManagerBuilder {
    * that up. On Windows the option keeps its default.
    *
    * <p>The customizer must not replace the child handler, which is how the manager reads and closes
-   * each accepted channel; startup fails if it does. A stop waits for every close it requests, so a
-   * handler the customizer adds must pass each accepted channel on, and complete each close it is
-   * given.
+   * each accepted channel; startup fails if it does. A handler the customizer adds must pass each
+   * accepted channel on. A close it refuses, or holds, is forced past it after 5 seconds at most.
    *
    * @param bootstrapCustomizer the customizer.
    * @return this builder.

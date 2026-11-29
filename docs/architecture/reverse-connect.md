@@ -467,52 +467,38 @@ moment its listener accepts it. The listener channel creates each child
 itself, as a `NioSocketChannel` subclass, in its own `doReadMessages`, before
 Netty hands the child to a child event loop to register. It owns the child
 until it closes, or a claim hands it over. Nothing else ends ownership, and
-no stop is needed for it: a listener whose close failed keeps accepting after
-the stop has ended, and the sockets it accepts then are closed and let go like
-any other.
+no stop is needed for it. The child's `doClose()` reports every close, on
+whichever thread closes the socket: its loop, Netty's global executor for a
+socket with `SO_LINGER` set, the transport's close threads for a close forced
+past the pipeline, or the caller whose registration a loop refused. None of
+these rests on a notification an event loop can lose.
 
-Two facts are kept apart, and neither rests on a notification an event loop
-can lose. Netty notifies a channel future's listeners on the channel's loop,
-and a loop that has ended drops them; a socket with `SO_LINGER` set is closed
-on Netty's global executor, and can finish after its loop has gone.
+**Closing.** The manager closes listeners and accepted sockets by the server
+transport's rule, `OpcTcpServerTransport.closeOrForce()`: it asks the
+pipeline to close once, and forces the socket closed past the pipeline, with
+one warning, if the close is refused, stalls past 5 seconds, or cannot run on
+an event loop that has ended. Every close therefore ends with the socket
+closed, and nothing in the manager waits on, or retries, a close result that
+may never come. The rule holds on event loops running or terminated normally;
+channels moved between loops while a close is pending, rejection handlers
+that park the submitting thread, and code that blocks a close continuation on
+another caller's close are outside it.
 
-- **The socket closed.** The child's `doClose()` reports every close, on
-  whichever thread closes the socket: its loop, the global executor for a
-  lingering close, or the caller whose registration a loop refused. Ownership
-  ends there.
-- **A close the manager asked for has its result.** The manager asks on the
-  channel's own loop, with a promise of its own whose listeners run on the
-  thread that completes it. Netty answers a close requested while another is
-  under way through the channel's close future, whose notice goes through the
-  loop, so the loop's end is a result too: the channel's own state, however
-  many closes overlapped. A channel that a loop's end left open, because it
-  had been deregistered, fails the stop. A loop that refuses the request
-  because it is full reports its refusal. A failed request leaves the child
-  owned and open, so the stop that follows asks again, and only a stop
-  records a failure.
-
-Netty's global executor is shared by every Netty component in the process,
-and a lingering close or a loop's end reaches the manager there. No callback
-runs on it: a lane started from it goes to its own thread first, so a
-callback that blocks, however the executor runs it, holds up no one else's
-close.
+No callback runs on a thread shared beyond the manager. A lingering close
+reaches the manager on Netty's global executor, and a forced close on the
+transport's close threads; a lane started from one goes to its own thread
+first, so a callback that blocks, however the executor runs it, holds up no
+one else's close.
 
 A bootstrap customizer must not replace the child handler: without the
 manager's initializer, an accepted socket could be neither read nor closed by
 the manager. Startup refuses such a customizer.
 
-**The stop.** One `Stop` object holds what it waits for: each listener it is
-closing, and each child it owned or accepted while closing. A child it is
-waiting for registers before its close is asked for, or is closed
-unregistered by Netty. A failed close does not stop the others. The stop
-settles exactly once, when each listener is released or has failed to close
-and each child has the result of its close:
-
-- with no failure, it completes;
-- with one close failure, it fails with that failure;
-- with several, it fails with a `UaException` carrying each distinct failure
-  as a suppressed exception, and naming the listener addresses that may still
-  be bound and the accepted sockets still open.
+**The stop.** One `Stop` object holds each listener it is closing. It closes
+the accepted sockets the manager owns; one still waiting to register is closed
+once it registers, or by Netty if its registration is refused. The stop
+settles exactly once, when each listener is closed and released and the
+manager owns no accepted socket, and it always completes normally.
 
 A listener counts as released only once the operating system has released its
 socket. The JDK frees a registered NIO channel's descriptor on the event loop's
@@ -523,16 +509,14 @@ socket on that same thread, each millisecond, until it is released; a check
 there cannot fall between the two. This holds for the OpenJDK selectors;
 another provider could differ. The check reschedules itself from the loop, into
 the loop's queue of scheduled tasks, which has no bound. A loop that ends
-releases every socket registered with it, and the check then reads the
-socket's state, since one deregistered before is still open.
+releases every socket registered with it; one deregistered before was closed
+outright when its close was forced.
 
-**No deadline.** The stop waits as long as its closes take. Each result above
-arrives by itself on an event loop that runs, as Netty's own `close()` does;
-an event loop blocked for good, or a handler that never completes a close it
-was given, keeps the stop waiting. A caller that wants a bound puts it on the
-future it got, with `orTimeout` or `get(timeout)`, which ends that caller's
-wait and no one else's. Once the stop settles, no listener event is committed
-after it.
+**No deadline.** The stop needs none: every close it asks for ends with the
+socket closed, within the close rule's bound. A caller that wants a bound of
+its own puts it on the future it got, with `orTimeout` or `get(timeout)`,
+which ends that caller's wait and no one else's. Once the stop settles, no
+listener event is committed after it.
 
 **Which addresses are free.** The stop promises released ports for the
 listeners alone. The operating system can keep a closed accepted connection
@@ -1784,18 +1768,15 @@ selector. It also holds the lifecycle contract:
   thread, concurrent starters that share one outcome, and callers that cannot
   complete each other's futures;
 - managers that share an event-loop group and stop each other from its loops;
-- a stop that continues past a failed close, settles when two closes fail with
-  one exception, waits for a socket still registering on another loop,
-  retires a socket whose registration a full loop refused, reports a failed
-  close of a socket registering during the stop, completes only once the
-  listener socket is released, waits for the result of each close it asks
-  for, closes a socket whose earlier close failed, names what may still hold
-  an address, has no deadline of its own, ends on an event loop that has shut
-  down, and completes while a refused verifier still runs;
+- a stop that forces a refused listener close and goes on, waits for a socket
+  still registering on another loop, retires a socket whose registration a
+  full loop refused, forces a refused close of an accepted socket, completes
+  only once the listener socket is released, closes a socket whose earlier
+  close was refused, ends on an event loop that has shut down, and completes
+  while a refused verifier still runs;
 - a stop that observes a close finishing after its loop has ended, as with
-  `SO_LINGER`, alone or overlapping another close, and fails, rather than
-  succeeds, when a deregistered listener or accepted socket outlives its loop
-  open;
+  `SO_LINGER`, alone or overlapping another close, and closes a deregistered
+  listener or accepted socket that outlives its loop;
 - a startup that refuses a customizer replacing the child handler, and fails
   at once on a shut-down group of the wrong kind;
 - refused registration deliveries run one at a time, no callback runs on
@@ -1944,13 +1925,15 @@ had to outlive a stop that had already ended. `SO_REUSEADDR` on the listeners,
 on Linux and macOS, gives a new listener its address without that wait. On
 Windows the JDK's exclusive binding is the safer default, and is kept.
 
-The stop has no deadline. An earlier revision had one, of five seconds, and
-three reviews found faults in it and in the delivery around it: an expired
-stop reported as on time, an outcome queued behind a refused verifier, two
-outcomes racing for one stop. Every step the stop waits for finishes by itself
-on an event loop that runs, as Netty's own `close()` does, so a deadline
-guarded only a blocked loop or a handler that never completes a close. A
-caller that wants a bound puts it on the future it got.
+The client manager closes its sockets by the server transport's rule,
+`OpcTcpServerTransport.closeOrForce()`, rather than a rule of its own. Earlier
+revisions waited for the result of each close they asked for, retried a close
+that failed, and kept a deadline for a result that never came; each round of
+review found another Netty path where a close went unobserved, and faults in
+the deadline itself. Forcing a refused or stalled close past the pipeline
+makes every close end with the socket closed, so the stop waits only for what
+it can always observe: a socket's close, and a listener's release. It needs no
+deadline, and no state that retries a close.
 
 ### Capability-Based Transport SPIs
 
