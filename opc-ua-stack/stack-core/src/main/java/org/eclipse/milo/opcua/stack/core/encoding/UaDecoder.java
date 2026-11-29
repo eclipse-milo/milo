@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.core.encoding;
 
 import java.util.UUID;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
@@ -60,13 +61,33 @@ public interface UaDecoder {
    * <p>Encodings without a numeric mask derive the bits from member presence. A present member with
    * a null or default value still sets its bit. Other encodings read {@code EncodingMask}.
    *
+   * <p>A bit past the last optional field is unassigned. By default, a mask that sets one fails, as
+   * OPC 10000-6 §5.2.7 requires: "Unassigned bits are set to 0 by encoders. Decoders shall report
+   * an error if unassigned bits are not 0." Encodings that ignore unused bits, such as XML,
+   * override this.
+   *
    * @param optionalFieldNames the unique optional-field names in definition order, excluding
    *     mandatory fields; at most 32 names, with the first name corresponding to bit zero.
    * @return the optional-field presence mask.
+   * @throws UaSerializationException with {@code Bad_DecodingError} if the mask sets an unassigned
+   *     bit.
    */
   default UInteger decodeEncodingMask(String... optionalFieldNames)
       throws UaSerializationException {
-    return decodeUInt32("EncodingMask");
+
+    UInteger mask = decodeUInt32("EncodingMask");
+
+    // With 32 names every bit is assigned.
+    int assignedBits = optionalFieldNames.length;
+    if (assignedBits < 32 && (mask.longValue() >>> assignedBits) != 0) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_DecodingError,
+          String.format(
+              "EncodingMask 0x%08X sets unassigned bits: the structure has %d optional fields",
+              mask.longValue(), assignedBits));
+    }
+
+    return mask;
   }
 
   /**

@@ -307,6 +307,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
   @Override
   public UInteger decodeEncodingMask(String... optionalFieldNames) throws UaSerializationException {
     if (encoding == Encoding.COMPACT) {
+      // Part 6 §5.4.7 defines the JSON mask "(see 5.2.7)", so unassigned bits fail as in Binary.
       return UaDecoder.super.decodeEncodingMask(optionalFieldNames);
     }
     if (optionalFieldNames.length > 32) {
