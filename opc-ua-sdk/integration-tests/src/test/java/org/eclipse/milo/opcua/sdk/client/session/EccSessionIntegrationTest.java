@@ -12,10 +12,12 @@ package org.eclipse.milo.opcua.sdk.client.session;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import io.netty.channel.Channel;
 import java.security.KeyPair;
@@ -29,8 +31,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -365,9 +370,10 @@ class EccSessionIntegrationTest {
   }
 
   // Renewal is profile-sensitive because nonces, sequence numbers, and AEAD keys are all
-  // profile-specific. The 5 s lifetime leaves 1.25 s between the client's 75% renewal trigger and
-  // the server's close timer so concurrent runs under CPU load do not expire the channel, while the
-  // channel-id and active-channel assertions ensure a silent reconnect cannot satisfy the test.
+  // profile-specific. The 5 s lifetime gives a nominal 1.25 s margin between the client's 75%
+  // renewal trigger and the server's close timer so concurrent runs under CPU load do not expire
+  // the channel; waiting for a new token after connect() returns and asserting channel-id and
+  // active-channel continuity ensure a pre-activation renewal or silent reconnect cannot pass.
   @ParameterizedTest
   @MethodSource("representativeEnhancedPolicies")
   void renewsSecureChannelWithActiveSession(SecurityPolicy securityPolicy, NodeId certificateTypeId)
@@ -392,8 +398,9 @@ class EccSessionIntegrationTest {
       SecurityPolicy securityPolicy, NodeId certificateTypeId, MessageSecurityMode securityMode)
       throws Exception {
 
-    List<SecurityKeyset> observedKeysets = Collections.synchronizedList(new ArrayList<>());
-    CountDownLatch clientKeysCreated = new CountDownLatch(2);
+    List<SecurityKeyset> observedKeysets = new ArrayList<>();
+    AtomicReference<CompletableFuture<SecurityKeyset>> postActivationRenewal =
+        new AtomicReference<>();
 
     CertificateGroup clientCertificateGroup =
         certificateGroup(certificate(certificateTypeId, "client", CLIENT_URI));
@@ -407,26 +414,49 @@ class EccSessionIntegrationTest {
             b ->
                 b.setSecurityKeysListener(
                     keyset -> {
-                      observedKeysets.add(keyset);
-                      clientKeysCreated.countDown();
+                      synchronized (observedKeysets) {
+                        observedKeysets.add(keyset);
+                        CompletableFuture<SecurityKeyset> waiter = postActivationRenewal.get();
+                        if (waiter != null) {
+                          waiter.complete(keyset);
+                        }
+                      }
                     }));
 
     try {
       Channel initialChannel = activeTcpChannel(client);
 
-      assertTrue(
-          clientKeysCreated.await(10, TimeUnit.SECONDS),
-          "client did not observe SecureChannel renewal");
+      SecurityKeyset initialKeyset;
+      SecurityKeyset preRenewalKeyset;
+      CompletableFuture<SecurityKeyset> renewalAfterActivation = new CompletableFuture<>();
+      synchronized (observedKeysets) {
+        assertFalse(
+            observedKeysets.isEmpty(),
+            "client did not install initial SecureChannel keys during connect");
+        initialKeyset = observedKeysets.get(0);
+        preRenewalKeyset = observedKeysets.get(observedKeysets.size() - 1);
+        postActivationRenewal.set(renewalAfterActivation);
+      }
 
-      SecurityKeyset initialKeyset = observedKeysets.get(0);
-      SecurityKeyset renewedKeyset = observedKeysets.get(1);
+      assertEquals(
+          initialKeyset.channelId(),
+          preRenewalKeyset.channelId(),
+          "expected connect() to stay on the initial SecureChannel, not a replacement channel");
+
+      SecurityKeyset renewedKeyset;
+      try {
+        renewedKeyset = renewalAfterActivation.get(10, TimeUnit.SECONDS);
+      } catch (TimeoutException e) {
+        fail("client did not observe SecureChannel renewal with an active Session", e);
+        return;
+      }
 
       assertEquals(
           initialKeyset.channelId(),
           renewedKeyset.channelId(),
           "expected renewal on the original SecureChannel, not a replacement channel");
       assertNotEquals(
-          initialKeyset.tokenId(),
+          preRenewalKeyset.tokenId(),
           renewedKeyset.tokenId(),
           "expected SecureChannel renewal to issue a new security token");
 
