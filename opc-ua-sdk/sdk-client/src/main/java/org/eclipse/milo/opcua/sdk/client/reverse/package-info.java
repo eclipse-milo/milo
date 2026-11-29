@@ -53,8 +53,9 @@
  *
  * <p>Claimed snapshots, callbacks, and counters record ownership reserved for a selector. Delivery
  * to its registration future happens afterward. If cancellation or another exceptional completion
- * prevents delivery, the manager closes the undelivered connection and logs a debug diagnostic; the
- * recorded claim remains part of the manager's history.
+ * prevents delivery, the manager takes the undelivered connection back, closes it as it closes any
+ * accepted socket, and logs a debug diagnostic; the recorded claim remains part of the manager's
+ * history.
  *
  * <p>Listener callbacks are serialized on the manager callback executor, in the order the manager's
  * state changed. For a successfully claimed candidate the callback order is accepted, then claimed
@@ -121,9 +122,10 @@
  * thread, and code that blocks a close continuation on another close are outside it. A caller that
  * wants a bound puts it on the future it got, which ends that caller's wait and no one else's.
  *
- * <p>No callback runs on a thread shared beyond the manager: Netty's global executor, where a
- * socket with {@code SO_LINGER} set closes, or the transport's close threads, where a forced close
- * runs. Work that reaches the manager there goes to the manager's own thread first.
+ * <p>No callback, and no call into the application's scheduler, runs on a thread shared beyond the
+ * manager: Netty's global executor, where a socket with {@code SO_LINGER} set closes, or the
+ * transport's close threads, where a forced close runs. Work that reaches the manager there goes to
+ * the manager's own thread first.
  *
  * <p>Only the listeners' addresses are promised free. The operating system can keep a closed
  * accepted connection for a while, and the manager does not wait for it. On Linux and macOS,

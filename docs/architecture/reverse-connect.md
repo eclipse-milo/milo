@@ -467,7 +467,10 @@ moment its listener accepts it. The listener channel creates each child
 itself, as a `NioSocketChannel` subclass, in its own `doReadMessages`, before
 Netty hands the child to a child event loop to register. It owns the child
 until it closes, or a claim hands it over. Nothing else ends ownership, and
-no stop is needed for it. The child's `doClose()` reports every close, on
+no stop is needed for it. A claim whose registration no longer takes the
+connection, because it was cancelled before delivery, hands the child back,
+and the manager closes it as it closes any accepted socket; a stop that has
+yet to complete waits for it. The child's `doClose()` reports every close, on
 whichever thread closes the socket: its loop, Netty's global executor for a
 socket with `SO_LINGER` set, the transport's close threads for a close forced
 past the pipeline, or the caller whose registration a loop refused. None of
@@ -488,7 +491,8 @@ No callback runs on a thread shared beyond the manager. A lingering close
 reaches the manager on Netty's global executor, and a forced close on the
 transport's close threads; a lane started from one goes to its own thread
 first, so a callback that blocks, however the executor runs it, holds up no
-one else's close.
+one else's close. So does the cancellation of a retired candidate's hold
+expiry, which runs the application scheduler's code.
 
 A bootstrap customizer must not replace the child handler: without the
 manager's initializer, an accepted socket could be neither read nor closed by
@@ -496,9 +500,11 @@ the manager. Startup refuses such a customizer.
 
 **The stop.** One `Stop` object holds each listener it is closing. It closes
 the accepted sockets the manager owns; one still waiting to register is closed
-once it registers, or by Netty if its registration is refused. The stop
-settles exactly once, when each listener is closed and released and the
-manager owns no accepted socket, and it always completes normally.
+once it registers, or by Netty if its registration is refused. A rejection
+closes sockets by the same rule, and closes one deregistered after it
+registered at once, since it will never register again. The stop settles
+exactly once, when each listener is closed and released and the manager owns
+no accepted socket, and it always completes normally.
 
 A listener counts as released only once the operating system has released its
 socket. The JDK frees a registered NIO channel's descriptor on the event loop's
@@ -508,7 +514,10 @@ descriptor in one call on the event-loop thread, so the manager checks the
 socket on that same thread, each millisecond, until it is released; a check
 there cannot fall between the two. This holds for the OpenJDK selectors;
 another provider could differ. The check reschedules itself from the loop, into
-the loop's queue of scheduled tasks, which has no bound. A loop that ends
+the loop's queue of scheduled tasks, which has no bound. A loop whose task
+queue is full refuses the first check, and the listener stays unreleased: the
+manager's own thread offers the check again each millisecond, one offer at a
+time, until the loop takes it or begins to shut down. A loop that ends
 releases every socket registered with it; one deregistered before was closed
 outright when its close was forced.
 
@@ -1771,7 +1780,8 @@ selector. It also holds the lifecycle contract:
 - a stop that forces a refused listener close and goes on, waits for a socket
   still registering on another loop, retires a socket whose registration a
   full loop refused, forces a refused close of an accepted socket, completes
-  only once the listener socket is released, closes a socket whose earlier
+  only once the listener socket is released, even from a full loop, closes an
+  undelivered claim past a refusing pipeline, closes a socket whose earlier
   close was refused, ends on an event loop that has shut down, and completes
   while a refused verifier still runs;
 - a stop that observes a close finishing after its loop has ended, as with
@@ -1779,9 +1789,10 @@ selector. It also holds the lifecycle contract:
   listener or accepted socket that outlives its loop;
 - a startup that refuses a customizer replacing the child handler, and fails
   at once on a shut-down group of the wrong kind;
-- refused registration deliveries run one at a time, no callback runs on
-  Netty's global executor, and a registration closed before it is active, or
-  cancelled while its selector is matched, does not claim;
+- refused registration deliveries run one at a time, no callback and no hold
+  expiry's cancellation runs on Netty's global executor, a rejection closes a
+  socket deregistered from its loop, and a registration closed before it is
+  active, or cancelled while its selector is matched, does not claim;
 - sockets accepted after a failed stop retired, not kept, a listener's
   address bound again at once while an accepted socket lingers, outside
   Windows, and `SO_REUSEADDR` left at its default on Windows;
