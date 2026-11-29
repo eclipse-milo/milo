@@ -17,7 +17,7 @@ package org.eclipse.milo.opcua.sdk.server.reverse;
  * #CONNECTED}, {@link #REVERSE_HELLO_SENT}, and {@link #HELLO_HANDLER_INSTALLED} are non-terminal.
  * {@link #HANDOFF}, {@link #CLIENT_ERROR}, {@link #FAILED}, {@link #CANCELLED}, and {@link #CLOSED}
  * are terminal for the attempt. After handoff, the target manager tracks the reverse-opened channel
- * separately from the completed attempt.
+ * separately, and reports {@link #CLOSED} again, with the same attempt number, when it closes.
  */
 public enum ReverseConnectAttemptState {
 

@@ -137,9 +137,9 @@ public final class ReverseConnectTarget {
   }
 
   /**
-   * Get the retry policy used after failed reverse-connect attempts.
+   * Get the retry policy used after failed or client-rejected reverse-connect attempts.
    *
-   * @return the retry policy used after failed reverse-connect attempts.
+   * @return the retry policy used after failed or client-rejected reverse-connect attempts.
    */
   public ReverseConnectRetryPolicy getRetryPolicy() {
     return retryPolicy;
@@ -301,8 +301,10 @@ public final class ReverseConnectTarget {
     }
 
     /**
-     * Set the retry policy used after failed reverse-connect attempts and after a reverse-opened
-     * channel closes.
+     * Set the retry policy used after failed or client-rejected reverse-connect attempts.
+     *
+     * <p>A socket that closes after the client's {@code Hello} is replaced without consulting the
+     * policy.
      *
      * @param retryPolicy the retry policy.
      * @return this builder.

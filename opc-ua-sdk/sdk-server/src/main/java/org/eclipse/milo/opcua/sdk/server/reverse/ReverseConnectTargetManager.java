@@ -13,26 +13,32 @@ package org.eclipse.milo.opcua.sdk.server.reverse;
 import static java.util.Objects.requireNonNull;
 
 import io.netty.channel.Channel;
+import io.netty.util.concurrent.BlockingOperationException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashSet;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Predicate;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -53,64 +59,93 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Guarded registry and scheduler for server-side Reverse Connect targets.
+ * Registry and dialer for server-side Reverse Connect targets.
  *
- * <p>This manager is the SDK bridge between immutable target configuration and the low-level TCP
- * reverse connector. Application code normally reaches it through {@link
- * org.eclipse.milo.opcua.sdk.server.OpcUaServer}; the manager owns target validation, retry
- * scheduling, listener dispatch, and cleanup of in-flight attempts and reverse-opened channels.
+ * <p>Application code normally reaches the manager through {@link
+ * org.eclipse.milo.opcua.sdk.server.OpcUaServer}. For each registered target, the manager dials the
+ * client's reverse listener, hands each socket to the normal server SecureChannel path when the
+ * client sends {@code Hello}, and closes the sockets it owns when the target is paused, updated,
+ * removed, or shut down.
  *
- * <p>For each target the manager tracks whether it is enabled, paused, scheduled, in-flight, in
- * handoff, or represented by one or more active reverse-opened channels. Enabled and unpaused
- * targets schedule at most one attempt at a time. A low-level {@code HANDOFF} event clears the
- * in-flight attempt and is followed by channel registration when the transport future completes.
- * Failed attempts and later active-channel closes consult the target retry policy before a new
- * schedule is created.
+ * <p>While the manager is running and a target is enabled and not paused, the manager follows OPC
+ * 10000-6 §7.1.3, Table 78: it keeps one socket open toward the client that has no SecureChannel
+ * yet. It dials that socket as soon as there is none, so the target holds a spare while a client's
+ * Session is active, and at most one handshake is unfinished at a time. Two things delay a dial:
  *
- * <p>Updates replace only future scheduling state: scheduled work is cancelled, non-handoff
- * attempts are closed, and active channels already handed to the server path remain open. Removal
- * and shutdown are stronger lifecycle operations; both cancel scheduled work, close in-flight
- * attempts, and close active channels owned by the target.
+ * <ul>
+ *   <li>after a failed connect, a client {@code ErrorMessage}, or a close before {@code Hello}, the
+ *       target's {@link ReverseConnectRetryPolicy} sets the delay;
+ *   <li>a pacer lets a few dials through at once and then spaces them at most one per second, or
+ *       one per registration period if that is shorter, so neither a client that keeps failing its
+ *       handshakes nor a retry policy with short delays can drive a tight dial loop.
+ * </ul>
  *
- * <p>The manager supports a {@code startup → shutdown → startup} restart cycle so the surrounding
- * {@link org.eclipse.milo.opcua.sdk.server.OpcUaServer} can stop and start without rebuilding the
- * target registry. {@link #shutdown()} cancels scheduled work, closes in-flight attempts, and
- * clears handoff bookkeeping but retains target registrations. A subsequent {@link #startup()}
- * re-schedules schedulable targets against the freshly bound transports. Between {@code shutdown()}
- * and the next {@code startup()}, structure-changing operations ({@link #addTarget}, {@code
- * update}, and the channel- and attempt-side event handlers) throw {@link IllegalStateException};
- * configure or remove targets while the manager is running or before the first startup.
+ * <p>{@link #update(ReverseConnectTarget) Updating} a target closes the sockets of its previous
+ * configuration that have not received the client's {@code Hello}, keeps the rest, and dials with
+ * the new configuration. {@link ReverseConnectTargetHandle#pause() Pausing} closes the same kind of
+ * socket and dials nothing more. {@link #remove(UUID) Removal} and {@link #shutdownAsync()
+ * shutdown} close every socket the target owns, and complete once those sockets have closed. A
+ * socket whose pipeline refuses or holds its close is closed past it by the transport, so every
+ * close the manager asks for settles. The manager supports a {@code startup → shutdown → startup}
+ * cycle: shutdown keeps the registered targets; until the next {@link #startupAsync() startup},
+ * adding or updating a target fails with {@link IllegalStateException}, and a startup fails the
+ * same way while a shutdown is still closing sockets.
  *
- * <p>The manager uses two caller-owned execution resources. The scheduler only fires attempt
- * timers; its callbacks check whether the timer is still current and hand the work to the server
- * executor. The executor runs attempt startup (including client listener hostname resolution and
- * transport startup), custom {@link ReverseConnectRetryPolicy} evaluation, and, through a separate
- * serialized queue, listener callbacks. Work handed to the executor revalidates target ownership,
- * generation, and lifecycle state when it starts, so a timer that fired before a pause, update,
- * removal, or shutdown cannot start a stale attempt. If the executor rejects attempt startup or
- * retry evaluation, the manager records the rejection as a failed attempt or skipped retry
- * evaluation, emits the usual listener notifications, and reschedules the target after its
- * registration period without consulting the custom retry policy. The manager never shuts down the
- * executor or the scheduler.
+ * <p>Threading. The manager keeps its state on one serial lane on the server executor; nothing else
+ * reads or writes it, and the stack's callbacks only post to it. Every operation has an
+ * asynchronous form, which returns a future completed on the server executor. Listener callbacks,
+ * retry policies, and other code that runs on the manager's or the transport's threads must use
+ * those forms. The blocking forms, such as {@link #addTarget} and {@link #shutdown()}, are for
+ * independent callers, and wait. They refuse with {@link BlockingOperationException} where the wait
+ * could never end: on the manager's own lane, and on the event loops of the transport it is
+ * configured with and of any transport that still has one of its sockets, where those sockets
+ * close. They promise nothing about other executors: a task on a single-threaded server executor,
+ * for example, must not call them. Listener callbacks run on the server executor, one at a time, in
+ * the order the changes happened, and a snapshot read from a callback reflects at least the change
+ * the callback reports. {@link ReverseConnectTargetListener#onTargetRemoved} is a removed target's
+ * last callback. The manager never shuts down the executor or the scheduler.
  */
 public final class ReverseConnectTargetManager {
 
-  private final Logger logger = LoggerFactory.getLogger(getClass());
+  /** How many dials the pacer lets through at once before it spaces them. */
+  static final int PACER_BURST = 4;
 
-  private final Object lock = new Object();
-  private final Map<UUID, TargetRecord> records = new LinkedHashMap<>();
-  private final List<ReverseConnectTargetListener> listeners = new ArrayList<>();
+  /** The longest spacing the pacer puts between dials, in milliseconds. */
+  static final long PACER_MAX_INTERVAL_MILLIS = 1_000L;
+
+  private final Logger logger = LoggerFactory.getLogger(getClass());
 
   private final ServerApplicationContext applicationContext;
   private final Supplier<List<EndpointDescription>> endpointDescriptions;
   private final Function<TransportProfile, OpcServerTransport> transportSupplier;
   private final String serverUri;
   private final Executor executor;
-  private final ExecutionQueue listenerQueue;
   private final ScheduledExecutorService scheduler;
+  private final LongSupplier nanoTime;
 
-  private boolean running = false;
-  private boolean shutdown = false;
+  private final ExecutionQueue lane;
+  private final ExecutionQueue listenerQueue;
+  private final List<ReverseConnectTargetListener> listeners = new CopyOnWriteArrayList<>();
+
+  /** Set while this thread runs one of the lane's tasks, so blocking forms can refuse there. */
+  private final ThreadLocal<Boolean> onLane = ThreadLocal.withInitial(() -> false);
+
+  /**
+   * Each transport that has a socket of the manager's, with the number of its socket records that
+   * have not retired. Those sockets close on the transport's event loops, so blocking forms refuse
+   * there. A transport leaves when its last record retires. Connect tasks add to it and the lane
+   * takes away; blocking forms read it on any thread.
+   */
+  private final Map<OpcTcpServerTransport, Integer> socketTransports = new ConcurrentHashMap<>();
+
+  /** Published by the lane as it announces each change; read from any thread. */
+  private volatile Map<UUID, ReverseConnectTargetSnapshot> published = Map.of();
+
+  // Lane state: only tasks posted to the lane touch these fields.
+  private final Map<UUID, Target> targets = new LinkedHashMap<>();
+  private final Map<UUID, Target> removing = new LinkedHashMap<>();
+  private Lifecycle lifecycle = Lifecycle.NEW;
+  private CompletableFuture<Void> stopped = CompletableFuture.completedFuture(null);
 
   /**
    * Construct a target manager for one server instance.
@@ -122,8 +157,8 @@ public final class ReverseConnectTargetManager {
    * @param endpointDescriptions supplies current endpoint descriptions for target validation.
    * @param transportSupplier supplies the server transport for a transport profile.
    * @param serverUri the server application URI advertised in {@code ReverseHello}.
-   * @param executor runs attempt startup, retry-policy evaluation, and listener callbacks.
-   * @param scheduler fires timers for initial, retry, and reconnect attempts.
+   * @param executor runs the manager, connect attempts, retry policies, and listener callbacks.
+   * @param scheduler fires the timers that delay a target's next connect attempt.
    * @param initialTargets the targets registered when the server is constructed.
    */
   public ReverseConnectTargetManager(
@@ -135,85 +170,439 @@ public final class ReverseConnectTargetManager {
       ScheduledExecutorService scheduler,
       Collection<ReverseConnectTarget> initialTargets) {
 
+    this(
+        applicationContext,
+        endpointDescriptions,
+        transportSupplier,
+        serverUri,
+        executor,
+        scheduler,
+        initialTargets,
+        System::nanoTime);
+  }
+
+  ReverseConnectTargetManager(
+      ServerApplicationContext applicationContext,
+      Supplier<List<EndpointDescription>> endpointDescriptions,
+      Function<TransportProfile, OpcServerTransport> transportSupplier,
+      String serverUri,
+      ExecutorService executor,
+      ScheduledExecutorService scheduler,
+      Collection<ReverseConnectTarget> initialTargets,
+      LongSupplier nanoTime) {
+
     this.applicationContext = requireNonNull(applicationContext, "applicationContext");
     this.endpointDescriptions = requireNonNull(endpointDescriptions, "endpointDescriptions");
     this.transportSupplier = requireNonNull(transportSupplier, "transportSupplier");
     this.serverUri = requireNonNull(serverUri, "serverUri");
     this.executor = requireNonNull(executor, "executor");
-    this.listenerQueue = new ExecutionQueue(executor);
     this.scheduler = requireNonNull(scheduler, "scheduler");
+    this.nanoTime = requireNonNull(nanoTime, "nanoTime");
+
+    this.lane = new ExecutionQueue(executor);
+    this.listenerQueue = new ExecutionQueue(executor);
 
     requireNonNull(initialTargets, "initialTargets");
-    initialTargets.forEach(this::addInitialTarget);
+    for (ReverseConnectTarget target : initialTargets) {
+      requireNonNull(target, "target");
+      if (targets.containsKey(target.getId())) {
+        throw new IllegalArgumentException(
+            "duplicate Reverse Connect target id: " + target.getId());
+      }
+      var added = new Target(target, nanoTime.getAsLong());
+      targets.put(target.getId(), added);
+      publish(added, added.snapshot());
+    }
   }
+
+  // region Lifecycle
+
+  /**
+   * Start dialing all enabled, unpaused targets.
+   *
+   * <p>Targets are validated before any is dialed; if one is invalid, the future fails and the
+   * manager stays stopped. Starting a running manager has no effect.
+   *
+   * @return a future completed once the manager has started, or failed with {@link
+   *     IllegalArgumentException} if the server cannot use an enabled, unpaused target, or with
+   *     {@link IllegalStateException} if a shutdown is still closing sockets.
+   */
+  public CompletableFuture<Void> startupAsync() {
+    return forCaller(ask(this::start));
+  }
+
+  /**
+   * Start dialing all enabled, unpaused targets, and wait until the manager has started.
+   *
+   * <p>A blocking form of {@link #startupAsync()}, for independent callers.
+   *
+   * @throws IllegalArgumentException if the server cannot use an enabled, unpaused target.
+   * @throws IllegalStateException if a shutdown is still closing sockets.
+   * @throws BlockingOperationException if called on the manager's lane or on an event loop where
+   *     its sockets close.
+   */
+  public void startup() {
+    refuseToWaitHere("startup", "startupAsync");
+    join(ask(this::start));
+  }
+
+  /**
+   * Stop dialing and close every socket the targets own.
+   *
+   * <p>Shutdown cancels pending dials and closes each target's sockets, including those already
+   * handed to the server's SecureChannel path. Registered targets are kept for a later startup.
+   * Every call made while the closes are under way completes with the same shutdown.
+   *
+   * @return a future completed, on the server executor, once every socket the targets owned has
+   *     closed.
+   */
+  public CompletableFuture<Void> shutdownAsync() {
+    return forCaller(stop());
+  }
+
+  /**
+   * Stop dialing, close every socket the targets own, and wait for those sockets to close.
+   *
+   * <p>A blocking form of {@link #shutdownAsync()}, for independent callers.
+   *
+   * @throws BlockingOperationException if called on the manager's lane or on an event loop where
+   *     its sockets close.
+   */
+  public void shutdown() {
+    refuseToWaitHere("shutdown", "shutdownAsync");
+    join(stop());
+  }
+
+  private @Nullable Void start() {
+    if (lifecycle == Lifecycle.RUNNING) {
+      return null;
+    }
+    if (lifecycle == Lifecycle.STOPPING) {
+      throw new IllegalStateException("ReverseConnectTargetManager is still shutting down");
+    }
+
+    validateSchedulableTargets();
+    lifecycle = Lifecycle.RUNNING;
+
+    // An unbound transport refuses reverse connects until it is reopened; a bind reopens it, but a
+    // reverse-only server never binds.
+    if (transportSupplier.apply(TransportProfile.TCP_UASC_UABINARY)
+        instanceof OpcTcpServerTransport transport) {
+      transport.openReverseConnect();
+    }
+
+    for (Target target : targets.values()) {
+      if (admit(target)) {
+        announceUpdated(target);
+      }
+    }
+    return null;
+  }
+
+  /** Begin a shutdown, or join the one under way; the result completes once its closes have. */
+  private CompletableFuture<Void> stop() {
+    return ask(this::beginStop).thenCompose(Function.identity());
+  }
+
+  private CompletableFuture<Void> beginStop() {
+    if (lifecycle == Lifecycle.STOPPING || lifecycle == Lifecycle.STOPPED) {
+      return stopped;
+    }
+
+    lifecycle = Lifecycle.STOPPING;
+    var completion = new CompletableFuture<Void>();
+    stopped = completion;
+
+    List<SocketRecord> closing = new ArrayList<>();
+    targets.values().forEach(target -> closing.addAll(target.sockets));
+    removing.values().forEach(target -> closing.addAll(target.sockets));
+
+    for (Target target : List.copyOf(targets.values())) {
+      cancelTimer(target);
+      List.copyOf(target.sockets).forEach(this::retire);
+      announceUpdated(target);
+    }
+
+    allClosed(closing)
+        .thenRun(
+            () ->
+                post(
+                    () -> {
+                      lifecycle = Lifecycle.STOPPED;
+                      completion.complete(null);
+                    }));
+
+    return completion;
+  }
+
+  /**
+   * Validate all enabled, unpaused targets against the current server transports and endpoints.
+   *
+   * @return a future completed once the targets are valid, or failed with {@link
+   *     IllegalArgumentException} if the server cannot use one of them.
+   */
+  public CompletableFuture<Void> validateTargetsAsync() {
+    return forCaller(ask(this::validateSchedulableTargets));
+  }
+
+  /**
+   * Validate all enabled, unpaused targets against the current server transports and endpoints.
+   *
+   * <p>A blocking form of {@link #validateTargetsAsync()}, for independent callers.
+   *
+   * @throws IllegalArgumentException if the server cannot use one of those targets.
+   * @throws BlockingOperationException if called on the manager's lane or on an event loop where
+   *     its sockets close.
+   */
+  public void validateTargets() {
+    refuseToWaitHere("validateTargets", "validateTargetsAsync");
+    join(ask(this::validateSchedulableTargets));
+  }
+
+  // endregion
+
+  // region Targets
 
   /**
    * Register a target at runtime.
    *
-   * <p>If the server is already running and the target is schedulable, it is validated and
-   * scheduled immediately.
+   * <p>If the server is already running, the target is validated, and if it is enabled and not
+   * paused the manager starts dialing it. If a target with the same id is still closing the sockets
+   * of its removal, the new target is registered once that removal completes, so listeners hear the
+   * two in order.
+   *
+   * @param target the target to register.
+   * @return a future completed with a runtime handle for the registered target, or failed with
+   *     {@link IllegalArgumentException} if another target with the same id is registered or the
+   *     running server cannot use the target endpoint, or with {@link IllegalStateException} if the
+   *     manager has been shut down.
+   */
+  public CompletableFuture<ReverseConnectTargetHandle> addTargetAsync(ReverseConnectTarget target) {
+    return forCaller(add(target));
+  }
+
+  /**
+   * Register a target at runtime, and wait until it is registered.
+   *
+   * <p>A blocking form of {@link #addTargetAsync(ReverseConnectTarget)}, for independent callers.
    *
    * @param target the target to register.
    * @return a runtime handle for the registered target.
    * @throws IllegalArgumentException if another target with the same id is already registered or
    *     the running server cannot use the target endpoint.
    * @throws IllegalStateException if the manager has been shut down.
+   * @throws BlockingOperationException if called on the manager's lane or on an event loop where
+   *     its sockets close.
    */
   public ReverseConnectTargetHandle addTarget(ReverseConnectTarget target) {
+    refuseToWaitHere("addTarget", "addTargetAsync");
+    return join(add(target));
+  }
+
+  private CompletableFuture<ReverseConnectTargetHandle> add(ReverseConnectTarget target) {
     requireNonNull(target, "target");
 
-    ReverseConnectTargetSnapshot snapshot;
-    boolean shouldSchedule;
-    synchronized (lock) {
-      if (shutdown) {
+    var added = new CompletableFuture<ReverseConnectTargetHandle>();
+    post(() -> add(target, added));
+    return added;
+  }
+
+  private void add(
+      ReverseConnectTarget config, CompletableFuture<ReverseConnectTargetHandle> added) {
+    Target previous = removing.get(config.getId());
+    if (previous != null) {
+      // The id's previous registration is still closing its sockets. Register this one after it,
+      // so a listener that keys targets by id hears the removal before the add.
+      previous.removed.whenComplete((snapshot, failure) -> post(() -> add(config, added)));
+      return;
+    }
+
+    try {
+      if (lifecycle == Lifecycle.STOPPING || lifecycle == Lifecycle.STOPPED) {
         throw new IllegalStateException("ReverseConnectTargetManager is shut down");
       }
-      if (records.containsKey(target.getId())) {
+      if (targets.containsKey(config.getId())) {
         throw new IllegalArgumentException(
-            "duplicate Reverse Connect target id: " + target.getId());
+            "duplicate Reverse Connect target id: " + config.getId());
       }
-      if (running) {
-        validateTarget(target);
+      if (lifecycle == Lifecycle.RUNNING) {
+        validateTarget(config);
       }
-
-      TargetRecord record = new TargetRecord(target);
-      records.put(target.getId(), record);
-
-      snapshot = record.snapshot();
-      shouldSchedule = running && record.isSchedulable();
+    } catch (RuntimeException e) {
+      added.completeExceptionally(e);
+      return;
     }
 
-    // Notify "added" before scheduling so the schedule's first "updated" event cannot be observed
-    // before the "added" event. Critical when callers wire a synchronous scheduler and listener
-    // executor (e.g., in tests) — scheduleLocked could otherwise drive an immediate
-    // notifyTargetUpdated under the manager lock.
-    notifyTargetAdded(snapshot);
+    var target = new Target(config, nanoTime.getAsLong());
+    targets.put(config.getId(), target);
+    announceAdded(target);
 
-    if (shouldSchedule) {
-      synchronized (lock) {
-        TargetRecord record = records.get(target.getId());
-        if (record != null && running && record.isSchedulable()) {
-          scheduleLocked(record, 0L);
-        }
-      }
+    if (admit(target)) {
+      announceUpdated(target);
     }
 
-    return new ReverseConnectTargetHandle(this, target.getId());
+    added.complete(new ReverseConnectTargetHandle(this, config.getId()));
   }
+
+  /**
+   * Replace an existing target configuration.
+   *
+   * <p>Updating a target cancels a pending dial and closes the sockets of the previous
+   * configuration that the client has not yet sent {@code Hello} on, since they advertise the old
+   * endpoint. Sockets already handed to the server's SecureChannel path stay open. The target then
+   * dials with the new configuration, once the previous configuration's spare has closed.
+   *
+   * @param target the replacement target configuration.
+   * @return a future completed with the updated target snapshot once the manager has applied the
+   *     update, or failed if the target id is unknown, the running server cannot use the
+   *     replacement endpoint, or the manager has been shut down.
+   */
+  public CompletableFuture<ReverseConnectTargetSnapshot> update(ReverseConnectTarget target) {
+    return forCaller(
+        ask(
+            () -> {
+              requireNonNull(target, "target");
+              if (lifecycle == Lifecycle.STOPPING || lifecycle == Lifecycle.STOPPED) {
+                throw new IllegalStateException("ReverseConnectTargetManager is shut down");
+              }
+
+              Target existing = requireTarget(target.getId());
+
+              if (lifecycle == Lifecycle.RUNNING && target.isEnabled() && !target.isPaused()) {
+                validateTarget(target);
+              }
+
+              existing.config = target;
+              existing.paused = target.isPaused();
+              existing.version++;
+
+              // The interval may have changed; a new configuration starts with a full burst.
+              existing.pacerTat = nanoTime.getAsLong();
+
+              cancelTimer(existing);
+              List.copyOf(existing.sockets).forEach(this::closeIfUnwanted);
+              admit(existing);
+
+              announceUpdated(existing);
+              return existing.snapshot();
+            }));
+  }
+
+  /**
+   * Remove a target and close every socket it owns.
+   *
+   * <p>The target leaves the registry at once. Its sockets, including those already handed to the
+   * server's SecureChannel path, are closed, and {@link
+   * ReverseConnectTargetListener#onTargetRemoved} follows once they have closed. A target added
+   * with the same id meanwhile is registered after that. Removing the target again while its
+   * sockets are closing joins the removal.
+   *
+   * @param targetId the target id to remove.
+   * @return a future completed with the final snapshot for the removed target once its sockets have
+   *     closed, or failed if the target id is unknown. Listener callbacks are asynchronous, so the
+   *     future may complete before a listener has heard {@code onTargetRemoved}.
+   */
+  public CompletableFuture<ReverseConnectTargetSnapshot> remove(UUID targetId) {
+    return forCaller(ask(() -> beginRemoval(targetId)).thenCompose(Function.identity()));
+  }
+
+  private CompletableFuture<ReverseConnectTargetSnapshot> beginRemoval(UUID targetId) {
+    Target removal = removing.get(requireNonNull(targetId, "targetId"));
+    if (removal != null) {
+      // Its sockets are still closing; join the removal.
+      return removal.removed;
+    }
+
+    Target target = requireTarget(targetId);
+
+    targets.remove(targetId);
+    removing.put(targetId, target);
+    unpublish(targetId);
+
+    cancelTimer(target);
+    List<SocketRecord> closing = List.copyOf(target.sockets);
+    closing.forEach(this::retire);
+
+    allClosed(closing).thenRun(() -> post(() -> finishRemoval(target)));
+
+    return target.removed;
+  }
+
+  private void finishRemoval(Target target) {
+    removing.remove(target.config.getId());
+
+    ReverseConnectTargetSnapshot snapshot = target.snapshot();
+    notifyListeners(listener -> listener.onTargetRemoved(snapshot));
+    target.removed.complete(snapshot);
+  }
+
+  CompletableFuture<ReverseConnectTargetSnapshot> pause(UUID targetId) {
+    return forCaller(
+        ask(
+            () -> {
+              Target target = requireTarget(targetId);
+
+              target.paused = true;
+              cancelTimer(target);
+              List.copyOf(target.sockets).forEach(this::closeIfUnwanted);
+
+              announceUpdated(target);
+              return target.snapshot();
+            }));
+  }
+
+  CompletableFuture<ReverseConnectTargetSnapshot> resume(UUID targetId) {
+    return forCaller(
+        ask(
+            () -> {
+              Target target = requireTarget(targetId);
+
+              if (lifecycle == Lifecycle.RUNNING && target.config.isEnabled()) {
+                validateTarget(target.config);
+              }
+
+              target.paused = false;
+              admit(target);
+
+              announceUpdated(target);
+              return target.snapshot();
+            }));
+  }
+
+  /** Dial at once if the rule allows a dial, overriding a retry or pacing delay. */
+  CompletableFuture<ReverseConnectTargetSnapshot> trigger(UUID targetId) {
+    return forCaller(
+        ask(
+            () -> {
+              Target target = requireTarget(targetId);
+
+              if (canDial(target)) {
+                validateTarget(target.config);
+                cancelTimer(target);
+                // An explicit request is not paced and does not count against the pacer, so it
+                // cannot delay the target's later dials.
+                dial(target);
+                announceUpdated(target);
+              }
+              return target.snapshot();
+            }));
+  }
+
+  // endregion
+
+  // region Observability
 
   /**
    * Add a listener for target and attempt lifecycle events.
    *
    * <p>Callbacks are serialized on the server executor supplied to the manager. If that executor
-   * rejects work, callbacks run on the submitting thread instead.
+   * rejects work, callbacks run on the submitting thread instead. Callbacks must use the
+   * asynchronous forms of this manager's operations.
    *
    * @param listener the listener to register.
    */
   public void addListener(ReverseConnectTargetListener listener) {
-    requireNonNull(listener, "listener");
-    synchronized (lock) {
-      listeners.add(listener);
-    }
+    listeners.add(requireNonNull(listener, "listener"));
   }
 
   /**
@@ -222,9 +611,7 @@ public final class ReverseConnectTargetManager {
    * @param listener the listener to remove.
    */
   public void removeListener(ReverseConnectTargetListener listener) {
-    synchronized (lock) {
-      listeners.remove(listener);
-    }
+    listeners.remove(listener);
   }
 
   /**
@@ -233,9 +620,7 @@ public final class ReverseConnectTargetManager {
    * @return a snapshot list ordered by target registration order.
    */
   public List<ReverseConnectTargetSnapshot> snapshots() {
-    synchronized (lock) {
-      return records.values().stream().map(TargetRecord::snapshot).toList();
-    }
+    return List.copyOf(published.values());
   }
 
   /**
@@ -246,10 +631,7 @@ public final class ReverseConnectTargetManager {
    */
   public Optional<ReverseConnectTargetSnapshot> snapshot(UUID targetId) {
     requireNonNull(targetId, "targetId");
-    synchronized (lock) {
-      TargetRecord record = records.get(targetId);
-      return record != null ? Optional.of(record.snapshot()) : Optional.empty();
-    }
+    return Optional.ofNullable(published.get(targetId));
   }
 
   /**
@@ -258,894 +640,623 @@ public final class ReverseConnectTargetManager {
    * @return true if at least one target may be scheduled.
    */
   public boolean hasSchedulableTargets() {
-    synchronized (lock) {
-      return records.values().stream().anyMatch(TargetRecord::isSchedulable);
-    }
+    return published.values().stream().anyMatch(s -> s.enabled() && !s.paused());
   }
+
+  // endregion
+
+  // region The rule
 
   /**
-   * Start scheduling all enabled, unpaused targets.
+   * Admit the target's next automatic dial: the rule from Table 78, then the pacer.
    *
-   * <p>Targets are validated before any attempt is scheduled. Calling this method more than once is
-   * harmless; only the first call transitions the manager into the running state.
-   */
-  public void startup() {
-    List<ReverseConnectTargetSnapshot> snapshots = new ArrayList<>();
-
-    synchronized (lock) {
-      if (running) {
-        return;
-      }
-
-      validateTargetsLocked();
-
-      shutdown = false;
-      running = true;
-
-      records.values().stream()
-          .filter(TargetRecord::isSchedulable)
-          .forEach(
-              record -> {
-                scheduleLocked(record, 0L);
-                snapshots.add(record.snapshot());
-              });
-    }
-
-    snapshots.forEach(this::notifyTargetUpdated);
-  }
-
-  /** Validate all enabled, unpaused targets against the current server transports and endpoints. */
-  public void validateTargets() {
-    synchronized (lock) {
-      validateTargetsLocked();
-    }
-  }
-
-  /**
-   * Stop scheduling and close resources owned by all targets.
+   * <p>OPC 10000-6 §7.1.3, Table 78: a server keeps at least one open socket without an active
+   * SecureChannel toward each client it connects to. So the target dials unless one of its sockets
+   * is still short of a SecureChannel, or a timer already holds the next dial. Since a target dials
+   * only when none of its sockets is {@code DIALING}, {@code AWAITING_HELLO} or {@code
+   * NEGOTIATING}, at most one of them is unfinished. The pacer may then hold the dial back with the
+   * timer. Every automatic dial passes here; only {@code trigger()} dials around it.
    *
-   * <p>Shutdown cancels scheduled work, closes in-flight attempts, and closes active reverse-opened
-   * channels.
+   * @return true if the target dialed or armed its timer.
    */
-  public void shutdown() {
-    List<ReverseConnectTargetSnapshot> snapshots = new ArrayList<>();
-    List<OpcTcpServerReverseConnectAttempt> attempts = new ArrayList<>();
-    List<Channel> channels = new ArrayList<>();
-
-    synchronized (lock) {
-      if (shutdown) {
-        return;
-      }
-
-      shutdown = true;
-      running = false;
-
-      records
-          .values()
-          .forEach(
-              record -> {
-                cancelScheduledLocked(record);
-
-                if (record.activeAttempt != null) {
-                  attempts.add(record.activeAttempt);
-                  record.activeAttempt = null;
-                }
-                record.attemptInProgress = false;
-
-                channels.addAll(record.activeChannels.values());
-                record.activeChannels.clear();
-                record.pendingHandoffAttempts.clear();
-
-                snapshots.add(record.snapshot());
-              });
+  private boolean admit(Target target) {
+    if (target.timer != null || !canDial(target)) {
+      return false;
     }
 
-    attempts.forEach(OpcTcpServerReverseConnectAttempt::close);
-    channels.forEach(Channel::close);
-    snapshots.forEach(this::notifyTargetUpdated);
+    long now = nanoTime.getAsLong();
+    long intervalNanos = pacerIntervalNanos(target.config);
+    long delayNanos = Pacer.delayNanos(target.pacerTat, now, intervalNanos);
+
+    if (delayNanos > 0L) {
+      armTimer(target, ceilMillis(delayNanos));
+    } else {
+      target.pacerTat = Pacer.tatAfterDial(target.pacerTat, now, intervalNanos);
+      dial(target);
+    }
+    return true;
   }
 
-  CompletableFuture<ReverseConnectTargetSnapshot> pause(UUID targetId) {
+  private boolean canDial(Target target) {
+    return isActive(target) && target.sockets.stream().noneMatch(SocketRecord::isUnfinished);
+  }
+
+  /** Whether the manager is running and the target is registered, enabled, and not paused. */
+  private boolean isActive(Target target) {
+    return lifecycle == Lifecycle.RUNNING
+        && targets.get(target.config.getId()) == target
+        && target.config.isEnabled()
+        && !target.paused;
+  }
+
+  private void dial(Target target) {
+    var socket = new SocketRecord(target, ++target.attemptCount, target.version);
+    target.sockets.add(socket);
+    target.lastAttemptTime = Instant.now();
+
+    ReverseConnectTarget config = target.config;
     try {
-      TargetAction action;
-      synchronized (lock) {
-        TargetRecord record = requireRecord(targetId);
-
-        record.paused = true;
-        cancelScheduledLocked(record);
-
-        action = clearActiveAttemptLocked(record);
-      }
-
-      action.closeAttempt();
-      notifyTargetUpdated(action.snapshot());
-
-      return CompletableFuture.completedFuture(action.snapshot());
-    } catch (RuntimeException e) {
-      return CompletableFuture.failedFuture(e);
-    }
-  }
-
-  CompletableFuture<ReverseConnectTargetSnapshot> resume(UUID targetId) {
-    try {
-      ReverseConnectTargetSnapshot snapshot;
-      synchronized (lock) {
-        TargetRecord record = requireRecord(targetId);
-
-        if (running && record.target.isEnabled()) {
-          validateTarget(record.target);
-        }
-
-        record.paused = false;
-
-        if (shouldScheduleLocked(record)) {
-          scheduleLocked(record, 0L);
-        }
-
-        snapshot = record.snapshot();
-      }
-
-      notifyTargetUpdated(snapshot);
-
-      return CompletableFuture.completedFuture(snapshot);
-    } catch (RuntimeException e) {
-      return CompletableFuture.failedFuture(e);
-    }
-  }
-
-  CompletableFuture<ReverseConnectTargetSnapshot> trigger(UUID targetId) {
-    try {
-      ReverseConnectTargetSnapshot snapshot;
-      synchronized (lock) {
-        TargetRecord record = requireRecord(targetId);
-
-        if (shouldScheduleLocked(record)) {
-          validateTarget(record.target);
-          scheduleLocked(record, 0L);
-        }
-
-        snapshot = record.snapshot();
-      }
-
-      notifyTargetUpdated(snapshot);
-
-      return CompletableFuture.completedFuture(snapshot);
-    } catch (RuntimeException e) {
-      return CompletableFuture.failedFuture(e);
-    }
-  }
-
-  /**
-   * Replace an existing target configuration.
-   *
-   * <p>Updating a target cancels scheduled work and closes any in-flight attempt owned by the old
-   * configuration. Reverse-opened channels already handed to the server path remain open; the
-   * replacement applies only to future attempts.
-   *
-   * @param target the replacement target configuration.
-   * @return a completed future containing the updated target snapshot, or a failed future if the
-   *     target id is unknown, the running server cannot use the replacement endpoint, or the
-   *     manager has been shut down.
-   */
-  public CompletableFuture<ReverseConnectTargetSnapshot> update(ReverseConnectTarget target) {
-    try {
-      requireNonNull(target, "target");
-
-      TargetAction action;
-      synchronized (lock) {
-        if (shutdown) {
-          throw new IllegalStateException("ReverseConnectTargetManager is shut down");
-        }
-
-        TargetRecord record = requireRecord(target.getId());
-
-        if (running && target.isEnabled() && !target.isPaused()) {
-          validateTarget(target);
-        }
-
-        long attemptGeneration = record.generation;
-        OpcTcpServerReverseConnectAttempt attempt = record.activeAttempt;
-        boolean handoffAccepted = attempt != null && isSuccessfulHandoff(attempt);
-
-        cancelScheduledLocked(record);
-
-        record.activeAttempt = null;
-        record.attemptInProgress = false;
-        if (attempt != null) {
-          // Always record the AttemptKey so a racing HANDOFF (e.g., attempt currently in
-          // HELLO_HANDLER_INSTALLED when the client's Hello arrives during this update) still
-          // surfaces as an active channel rather than being closed by onAttemptChannel. The
-          // cleanup callback removes the key if the attempt actually fails.
-          AttemptKey rescueKey = new AttemptKey(record.attemptCounter, attemptGeneration);
-          record.pendingHandoffAttempts.add(rescueKey);
-          installHandoffRescueCleanup(record, attempt, rescueKey);
-        }
-
-        record.target = target;
-        record.paused = target.isPaused();
-
-        if (running
-            && record.isSchedulable()
-            && record.activeChannels.isEmpty()
-            && !record.hasPendingAttempt()) {
-
-          scheduleLocked(record, 0L);
-        } else if (!handoffAccepted) {
-          record.generation++;
-        }
-
-        action = new TargetAction(record.snapshot(), handoffAccepted ? null : attempt);
-      }
-
-      action.closeAttempt();
-      notifyTargetUpdated(action.snapshot());
-
-      return CompletableFuture.completedFuture(action.snapshot());
-    } catch (RuntimeException e) {
-      return CompletableFuture.failedFuture(e);
-    }
-  }
-
-  /**
-   * Remove a target and close resources it owns.
-   *
-   * @param targetId the target id to remove.
-   * @return a completed future containing the final snapshot for the removed target, or a failed
-   *     future if the target id is unknown.
-   */
-  public CompletableFuture<ReverseConnectTargetSnapshot> remove(UUID targetId) {
-    try {
-      TargetAction action;
-      List<Channel> channels;
-      synchronized (lock) {
-        TargetRecord record = requireRecord(targetId);
-        records.remove(targetId);
-
-        cancelScheduledLocked(record);
-        OpcTcpServerReverseConnectAttempt attempt = record.activeAttempt;
-        record.activeAttempt = null;
-        record.attemptInProgress = false;
-        if (attempt == null || !isSuccessfulHandoff(attempt)) {
-          record.generation++;
-        }
-        channels = List.copyOf(record.activeChannels.values());
-        record.activeChannels.clear();
-        action = new TargetAction(record.snapshot(), attempt);
-      }
-
-      action.closeAttempt();
-      channels.forEach(Channel::close);
-      notifyTargetRemoved(action.snapshot());
-
-      return CompletableFuture.completedFuture(action.snapshot());
-    } catch (RuntimeException e) {
-      return CompletableFuture.failedFuture(e);
-    }
-  }
-
-  private void addInitialTarget(ReverseConnectTarget target) {
-    requireNonNull(target, "target");
-    if (records.containsKey(target.getId())) {
-      throw new IllegalArgumentException("duplicate Reverse Connect target id: " + target.getId());
-    }
-    records.put(target.getId(), new TargetRecord(target));
-  }
-
-  private TargetRecord requireRecord(UUID targetId) {
-    TargetRecord record = records.get(requireNonNull(targetId, "targetId"));
-    if (record == null) {
-      throw new IllegalArgumentException("unknown Reverse Connect target id: " + targetId);
-    }
-    return record;
-  }
-
-  private TargetAction clearActiveAttemptLocked(TargetRecord record) {
-    long attemptGeneration = record.generation;
-    OpcTcpServerReverseConnectAttempt attempt = record.activeAttempt;
-    boolean handoffAccepted = attempt != null && isSuccessfulHandoff(attempt);
-
-    record.activeAttempt = null;
-    record.attemptInProgress = false;
-    if (attempt != null) {
-      // Always record the AttemptKey, not just when isSuccessfulHandoff returned true. The attempt
-      // may still race to HANDOFF after the lock is released (e.g., when it is in
-      // HELLO_HANDLER_INSTALLED and the client's Hello arrives during the cancel). Recording the
-      // key ensures onAttemptChannel can recognize and accept that handed-off channel rather than
-      // closing it. The companion cleanup callback below removes the key if the attempt actually
-      // fails so the target does not remain stuck with phantom pending state.
-      AttemptKey rescueKey = new AttemptKey(record.attemptCounter, attemptGeneration);
-      record.pendingHandoffAttempts.add(rescueKey);
-      installHandoffRescueCleanup(record, attempt, rescueKey);
-    }
-    if (!handoffAccepted) {
-      record.generation++;
-    }
-
-    return new TargetAction(record.snapshot(), handoffAccepted ? null : attempt);
-  }
-
-  private void installHandoffRescueCleanup(
-      TargetRecord owner, OpcTcpServerReverseConnectAttempt attempt, AttemptKey rescueKey) {
-
-    attempt
-        .channelFuture()
-        .whenComplete(
-            (channel, ex) -> {
-              if (ex == null) {
-                return;
-              }
-              ReverseConnectTargetSnapshot updatedSnapshot = null;
-              synchronized (lock) {
-                TargetRecord record = records.get(owner.target.getId());
-                if (record != owner) {
-                  return;
-                }
-                if (!record.pendingHandoffAttempts.remove(rescueKey)) {
-                  return;
-                }
-                if (running
-                    && !shutdown
-                    && record.isSchedulable()
-                    && record.activeChannels.isEmpty()
-                    && !record.hasPendingAttempt()
-                    && record.scheduledFuture == null) {
-                  scheduleLocked(record, 0L);
-                  updatedSnapshot = record.snapshot();
-                }
-              }
-              if (updatedSnapshot != null) {
-                notifyTargetUpdated(updatedSnapshot);
-              }
-            });
-  }
-
-  private void scheduleLocked(TargetRecord record, long delayMillis) {
-    cancelScheduledLocked(record);
-
-    long generation = ++record.generation;
-    long normalizedDelayMillis = Math.max(0L, delayMillis);
-    record.nextAttemptTime = Instant.now().plusMillis(normalizedDelayMillis);
-    record.scheduledFuture =
-        scheduler.schedule(
-            () -> dispatchScheduledAttempt(record, generation),
-            normalizedDelayMillis,
-            TimeUnit.MILLISECONDS);
-  }
-
-  private void cancelScheduledLocked(TargetRecord record) {
-    if (record.scheduledFuture != null) {
-      record.scheduledFuture.cancel(false);
-      record.scheduledFuture = null;
-    }
-    record.nextAttemptTime = null;
-  }
-
-  private boolean shouldScheduleLocked(TargetRecord record) {
-    return running
-        && record.isSchedulable()
-        && record.activeChannels.isEmpty()
-        && !record.hasPendingAttempt();
-  }
-
-  /**
-   * Scheduler timer callback. Only checks that the timer is still current and hands the attempt to
-   * the executor; the executor task revalidates before it mutates any state.
-   */
-  private void dispatchScheduledAttempt(TargetRecord owner, long generation) {
-    synchronized (lock) {
-      if (!isScheduledAttemptCurrentLocked(owner, generation)) {
-        return;
-      }
-    }
-
-    try {
-      executor.execute(() -> runScheduledAttempt(owner, generation));
+      executor.execute(
+          () -> {
+            if (socket.claimDial()) {
+              connect(socket, config);
+            }
+          });
     } catch (RejectedExecutionException e) {
-      onAttemptDispatchRejected(owner, generation, e);
+      onDialFailed(socket, e);
     }
-  }
-
-  private void runScheduledAttempt(TargetRecord owner, long generation) {
-    AttemptStart start;
-    synchronized (lock) {
-      if (!isScheduledAttemptCurrentLocked(owner, generation)) {
-        return;
-      }
-
-      owner.scheduledFuture = null;
-      owner.nextAttemptTime = null;
-      owner.attemptInProgress = true;
-      owner.lastAttemptTime = Instant.now();
-
-      start =
-          new AttemptStart(
-              owner, owner.target, ++owner.attemptCounter, generation, owner.snapshot());
-    }
-
-    notifyTargetUpdated(start.snapshot());
-    startTransportAttempt(start);
-  }
-
-  private boolean isScheduledAttemptCurrentLocked(TargetRecord owner, long generation) {
-    TargetRecord record = records.get(owner.target.getId());
-    return record == owner
-        && generation == record.generation
-        && running
-        && !shutdown
-        && record.isSchedulable()
-        && !record.hasPendingAttempt();
   }
 
   /**
-   * The executor refused the attempt before it started. The attempt number is consumed and reported
-   * as FAILED so listeners observe the outcome, and the target is rescheduled after its
-   * registration period; the custom retry policy is not consulted because it would need the same
-   * executor.
+   * Start the stack's attempt for a socket the lane has recorded and that its connect task has
+   * claimed.
+   *
+   * <p>Runs on the executor, not the lane: resolving the client listener's host can block.
    */
-  private void onAttemptDispatchRejected(
-      TargetRecord owner, long generation, RejectedExecutionException cause) {
-
-    ReverseConnectAttemptEvent event;
-    ReverseConnectTargetSnapshot snapshot;
-    synchronized (lock) {
-      if (!isScheduledAttemptCurrentLocked(owner, generation)) {
-        return;
-      }
-
-      Instant now = Instant.now();
-      StatusCode statusCode = new StatusCode(StatusCodes.Bad_ResourceUnavailable);
-
-      owner.scheduledFuture = null;
-      owner.nextAttemptTime = null;
-      owner.lastAttemptTime = now;
-      owner.lastStatusCode = statusCode;
-      owner.lastError = ReverseConnectTargetSnapshot.copyThrowable(cause);
-
-      event =
-          new ReverseConnectAttemptEvent(
-              owner.target.getId(),
-              ++owner.attemptCounter,
-              ReverseConnectAttemptState.FAILED,
-              now,
-              statusCode,
-              cause,
-              "reverse-connect attempt rejected by server executor");
-
-      scheduleLocked(owner, fallbackRetryDelayMillis(owner.target));
-      snapshot = owner.snapshot();
-    }
-
-    logger.warn(
-        "Server executor rejected Reverse Connect attempt for target {}; retrying after the"
-            + " registration period.",
-        owner.target.getId(),
-        cause);
-
-    notifyAttemptEvent(event);
-    notifyTargetUpdated(snapshot);
-  }
-
-  private void startTransportAttempt(AttemptStart start) {
+  private void connect(SocketRecord socket, ReverseConnectTarget config) {
     OpcTcpServerReverseConnectAttempt attempt;
     try {
-      OpcServerTransport transport = transportSupplier.apply(TransportProfile.TCP_UASC_UABINARY);
-      if (transport instanceof OpcTcpServerTransport tcpTransport) {
-        attempt =
-            tcpTransport.connectReverse(
-                OpcTcpServerReverseConnectParameters.fromUrl(
-                    applicationContext,
-                    start.target().getClientListenerUrl(),
-                    start.target().getEndpointUrl(),
-                    serverUri,
-                    start.target().getConnectTimeout().intValue(),
-                    event ->
-                        onTransportAttemptEvent(
-                            start.owner(), start.number(), start.generation(), event)));
-      } else {
-        throw new UaException(
-            StatusCodes.Bad_ConfigurationError,
-            "Reverse Connect requires OpcTcpServerTransport for opc.tcp targets");
-      }
+      OpcTcpServerTransport transport = reverseTransport();
+
+      // Counted before it opens anything, so its event loops refuse a blocking wait from the moment
+      // a socket of the manager's can close there.
+      socket.transport = transport;
+      socketTransports.merge(transport, 1, Integer::sum);
+
+      attempt =
+          transport.connectReverse(
+              OpcTcpServerReverseConnectParameters.fromUrl(
+                  applicationContext,
+                  config.getClientListenerUrl(),
+                  config.getEndpointUrl(),
+                  serverUri,
+                  config.getConnectTimeout().intValue(),
+                  event -> post(() -> onAttemptEvent(socket, event))));
     } catch (Throwable t) {
-      onAttemptStartFailure(start, t);
+      post(() -> onDialFailed(socket, t));
       return;
     }
 
+    attempt.channelFuture().thenAccept(channel -> post(() -> onChannel(socket, channel)));
+
     attempt
-        .channelFuture()
-        .whenComplete(
-            (channel, ex) -> {
-              if (ex == null) {
-                onAttemptChannel(start.owner(), start.number(), start.generation(), channel);
-              }
-            });
+        .secureChannelFuture()
+        .whenComplete((channel, failure) -> post(() -> onSecureChannel(socket, failure)));
 
-    boolean shouldClose = false;
-    synchronized (lock) {
-      TargetRecord record = records.get(start.target().getId());
-      if (record == start.owner()
-          && record.attemptCounter == start.number()
-          && record.generation == start.generation()
-          && running
-          && !shutdown
-          && record.isSchedulable()) {
-        if (record.attemptInProgress) {
-          record.activeAttempt = attempt;
-        } else if (!isSuccessfulHandoff(attempt)) {
-          shouldClose = true;
-        }
-      } else {
-        shouldClose = true;
-      }
-    }
+    attempt.closeFuture().whenComplete((ignored, failure) -> post(() -> onSocketClosed(socket)));
 
-    if (shouldClose) {
-      attempt.close();
-    }
+    post(() -> onDialStarted(socket, attempt));
   }
 
-  private void onAttemptStartFailure(AttemptStart start, Throwable cause) {
-    StatusCode statusCode =
-        cause instanceof UaException uaException
-            ? uaException.getStatusCode()
-            : new StatusCode(StatusCodes.Bad_UnexpectedError);
+  // endregion
 
-    ReverseConnectAttemptEvent event =
+  // region Socket events, each posted to the lane by the stack and routed by the socket's identity
+
+  private void onDialStarted(SocketRecord socket, OpcTcpServerReverseConnectAttempt attempt) {
+    socket.attempt = attempt;
+    closeIfUnwanted(socket);
+  }
+
+  /**
+   * The dial failed before the stack opened a socket: {@code connectReverse()} threw, or the
+   * executor refused it.
+   */
+  private void onDialFailed(SocketRecord socket, Throwable cause) {
+    StatusCode statusCode =
+        cause instanceof RejectedExecutionException
+            ? new StatusCode(StatusCodes.Bad_ResourceUnavailable)
+            : UaException.extractStatusCode(cause)
+                .orElse(new StatusCode(StatusCodes.Bad_UnexpectedError));
+
+    var event =
         new ReverseConnectAttemptEvent(
-            start.target().getId(),
-            start.number(),
+            socket.target.config.getId(),
+            socket.attemptNumber,
             ReverseConnectAttemptState.FAILED,
             Instant.now(),
             statusCode,
             cause,
             cause.getMessage());
 
-    RetryContext retryContext = null;
-    ReverseConnectTargetSnapshot snapshot = null;
-    synchronized (lock) {
-      TargetRecord record = records.get(start.target().getId());
-      if (record == start.owner()
-          && record.attemptCounter == start.number()
-          && record.generation == start.generation()) {
-        record.attemptInProgress = false;
-        record.activeAttempt = null;
-        record.lastStatusCode = statusCode;
-        record.lastError = ReverseConnectTargetSnapshot.copyThrowable(cause);
+    notifyAttemptEvent(event);
+    recordFailure(socket.target, event);
 
-        if (running && !shutdown && record.isSchedulable()) {
-          retryContext =
-              new RetryContext(
-                  record,
-                  start.target().getId(),
-                  start.number(),
-                  start.generation(),
-                  record.target,
-                  event);
-        }
-
-        snapshot = record.snapshot();
-      }
-    }
-
-    if (retryContext != null) {
-      scheduleRetryEvaluation(retryContext, snapshot);
-    } else {
-      notifyAttemptEvent(event);
-      if (snapshot != null) {
-        notifyTargetUpdated(snapshot);
-      }
-    }
+    socket.outcome = event;
+    socket.socketClosed = true;
+    finishIfClosed(socket);
   }
 
-  private void onTransportAttemptEvent(
-      TargetRecord owner,
-      long attemptNumber,
-      long attemptGeneration,
-      OpcTcpServerReverseConnectAttemptEvent transportEvent) {
-
-    UUID targetId = owner.target.getId();
-    ReverseConnectAttemptEvent event =
+  /** The lane cancelled a dial before its connect task started it, so no socket ever opened. */
+  private void onDialCancelled(SocketRecord socket) {
+    var event =
         new ReverseConnectAttemptEvent(
-            targetId,
-            attemptNumber,
+            socket.target.config.getId(),
+            socket.attemptNumber,
+            ReverseConnectAttemptState.CANCELLED,
+            Instant.now(),
+            null,
+            null,
+            "reverse-connect dial cancelled before it started");
+
+    notifyAttemptEvent(event);
+
+    socket.outcome = event;
+    socket.socketClosed = true;
+    finishIfClosed(socket);
+  }
+
+  private void onAttemptEvent(
+      SocketRecord socket, OpcTcpServerReverseConnectAttemptEvent transportEvent) {
+
+    Target target = socket.target;
+
+    var event =
+        new ReverseConnectAttemptEvent(
+            target.config.getId(),
+            socket.attemptNumber,
             mapState(transportEvent.state()),
             transportEvent.timestamp(),
             transportEvent.statusCode(),
             transportEvent.exception(),
             transportEvent.message());
 
-    RetryContext retryContext = null;
-    ReverseConnectTargetSnapshot snapshot = null;
-    synchronized (lock) {
-      TargetRecord record = records.get(targetId);
-      if (record == owner && record.attemptCounter == attemptNumber && isTerminal(event.state())) {
-        boolean handoff = event.state() == ReverseConnectAttemptState.HANDOFF;
-        if (handoff && shutdown) {
-          return;
-        }
-        if (record.generation == attemptGeneration || handoff) {
-          record.activeAttempt = null;
-          record.attemptInProgress = false;
+    notifyAttemptEvent(event);
 
-          if (handoff) {
-            record.pendingHandoffAttempts.add(new AttemptKey(attemptNumber, attemptGeneration));
-            record.lastSuccessTime = event.timestamp();
-            record.lastStatusCode = null;
-            record.lastError = null;
-          } else if (event.state() == ReverseConnectAttemptState.FAILED
-              || event.state() == ReverseConnectAttemptState.CLIENT_ERROR) {
-            record.lastStatusCode = event.statusCode();
-            record.lastError = ReverseConnectTargetSnapshot.copyThrowable(event.exception());
-          }
+    switch (transportEvent.state()) {
+      case CONNECTING, CONNECTED, HELLO_HANDLER_INSTALLED -> {}
 
-          if (shouldRetry(record, event)) {
-            retryContext =
-                new RetryContext(
-                    record, targetId, attemptNumber, attemptGeneration, record.target, event);
-          }
-
-          snapshot = record.snapshot();
+      case REVERSE_HELLO_SENT -> {
+        if (socket.state == SocketState.DIALING) {
+          socket.state = SocketState.AWAITING_HELLO;
         }
       }
-    }
 
-    if (retryContext != null) {
-      scheduleRetryEvaluation(retryContext, snapshot);
-    } else {
-      notifyAttemptEvent(event);
-      if (snapshot != null) {
-        notifyTargetUpdated(snapshot);
+      case HANDOFF -> {
+        target.lastSuccessTime = event.timestamp();
+        target.lastStatusCode = null;
+        target.lastError = null;
+        startNegotiating(socket);
+        socket.outcome = event;
+        announceUpdated(target);
+        finishIfClosed(socket);
+      }
+
+      case FAILED, CLIENT_ERROR -> {
+        recordFailure(target, event);
+        socket.outcome = event;
+        finishIfClosed(socket);
+      }
+
+      case CANCELLED, CLOSED -> {
+        socket.outcome = event;
+        finishIfClosed(socket);
       }
     }
   }
 
-  private void onAttemptChannel(
-      TargetRecord owner, long attemptNumber, long attemptGeneration, Channel channel) {
-    UUID targetId = owner.target.getId();
-    ReverseConnectTargetSnapshot snapshot = null;
-    boolean closeChannel = false;
+  private void onChannel(SocketRecord socket, Channel channel) {
+    socket.channel = channel;
 
-    synchronized (lock) {
-      TargetRecord record = records.get(targetId);
-      if (record != owner || shutdown) {
-        closeChannel = true;
-      } else {
-        var attemptKey = new AttemptKey(attemptNumber, attemptGeneration);
-        boolean currentAttempt =
-            record.attemptCounter == attemptNumber && record.generation == attemptGeneration;
-        boolean pendingHandoff = record.pendingHandoffAttempts.remove(attemptKey);
-
-        if (currentAttempt || pendingHandoff) {
-          record.activeChannels.put(channel.id().asLongText(), channel);
-          snapshot = record.snapshot();
-        } else {
-          closeChannel = true;
-        }
-      }
+    if (socket.isPreHello()) {
+      // The channel can arrive before the HANDOFF event that also reports it.
+      startNegotiating(socket);
+      announceUpdated(socket.target);
+    } else {
+      closeIfUnwanted(socket);
     }
+  }
 
-    if (closeChannel) {
-      channel.close();
+  private void onSecureChannel(SocketRecord socket, @Nullable Throwable failure) {
+    if (socket.state != SocketState.NEGOTIATING) {
       return;
     }
 
-    channel.closeFuture().addListener(f -> onActiveChannelClosed(owner, channel));
-
-    notifyTargetUpdated(snapshot);
-  }
-
-  private void onActiveChannelClosed(TargetRecord owner, Channel channel) {
-    UUID targetId = owner.target.getId();
-    PostCloseRetryContext retryContext = null;
-    ReverseConnectTargetSnapshot snapshot;
-
-    synchronized (lock) {
-      TargetRecord record = records.get(targetId);
-      if (record != owner) {
-        return;
-      }
-
-      record.activeChannels.remove(channel.id().asLongText());
-
-      if (running
-          && !shutdown
-          && record.isSchedulable()
-          && record.activeChannels.isEmpty()
-          && !record.hasPendingAttempt()) {
-        ReverseConnectAttemptEvent event =
-            new ReverseConnectAttemptEvent(
-                targetId,
-                record.attemptCounter,
-                ReverseConnectAttemptState.CLOSED,
-                Instant.now(),
-                null,
-                null,
-                "reverse-connect active channel closed");
-
-        retryContext =
-            new PostCloseRetryContext(record, targetId, record.generation, record.target, event);
-      }
-
-      snapshot = record.snapshot();
-    }
-
-    if (retryContext != null) {
-      schedulePostCloseRetryEvaluation(retryContext, snapshot);
+    if (failure != null) {
+      // The channel is closing; its close reports why.
+      socket.negotiationFailure = failure;
     } else {
-      notifyTargetUpdated(snapshot);
+      socket.state = SocketState.ESTABLISHED;
+      if (admit(socket.target)) {
+        announceUpdated(socket.target);
+      }
     }
   }
 
-  private boolean shouldRetry(TargetRecord record, ReverseConnectAttemptEvent event) {
-    return running
-        && !shutdown
-        && record.isSchedulable()
-        && (event.state() == ReverseConnectAttemptState.FAILED
-            || event.state() == ReverseConnectAttemptState.CLIENT_ERROR);
+  /** The attempt's channel has closed: the stack's one signal that the socket is gone. */
+  private void onSocketClosed(SocketRecord socket) {
+    socket.socketClosed = true;
+    finishIfClosed(socket);
   }
 
-  private void scheduleRetryEvaluation(
-      RetryContext retryContext, @Nullable ReverseConnectTargetSnapshot terminalSnapshot) {
+  private void onTimer(Target target, DialTimer timer) {
+    if (target.timer != timer) {
+      // Cancelled after it fired.
+      return;
+    }
 
-    try {
-      executor.execute(() -> evaluateRetry(retryContext));
-    } catch (RejectedExecutionException e) {
-      onRetryEvaluationRejected(
-          retryContext.targetId(),
-          retryContext.target(),
-          retryContext.event(),
-          record -> isRetryCurrent(record, retryContext),
-          terminalSnapshot,
-          e);
+    target.timer = null;
+    admit(target);
+    announceUpdated(target);
+  }
+
+  private void onRetryDelay(Target target, DialTimer timer, long delayMillis) {
+    if (target.timer != timer) {
+      // Paused, updated, triggered, or removed while the policy decided.
+      return;
+    }
+
+    schedule(target, timer, delayMillis);
+    announceUpdated(target);
+  }
+
+  // endregion
+
+  // region Socket transitions
+
+  private void startNegotiating(SocketRecord socket) {
+    if (socket.isPreHello()) {
+      socket.state = SocketState.NEGOTIATING;
+    }
+    closeIfUnwanted(socket);
+  }
+
+  /**
+   * Finish a socket once it has closed and the stack has reported how its attempt ended.
+   *
+   * <p>The two arrive separately: the stack settles an attempt before its channel finishes closing,
+   * and may report either first. How the attempt ended sets the target's next dial: a failed
+   * connect, a client {@code ErrorMessage}, or a close before {@code Hello} waits for the retry
+   * policy; any other close only for the rule and the pacer.
+   */
+  private void finishIfClosed(SocketRecord socket) {
+    ReverseConnectAttemptEvent outcome = socket.outcome;
+    if (!socket.socketClosed || outcome == null || socket.state == SocketState.CLOSED) {
+      return;
+    }
+
+    Target target = socket.target;
+    boolean handedOff = !socket.isPreHello();
+    Throwable negotiationFailure =
+        socket.state == SocketState.NEGOTIATING ? socket.negotiationFailure : null;
+
+    socket.state = SocketState.CLOSED;
+    target.sockets.remove(socket);
+    releaseTransport(socket);
+    socket.closed.complete(null);
+
+    if (handedOff) {
+      notifyAttemptEvent(
+          new ReverseConnectAttemptEvent(
+              target.config.getId(),
+              socket.attemptNumber,
+              ReverseConnectAttemptState.CLOSED,
+              Instant.now(),
+              negotiationFailure != null
+                  ? UaException.extractStatusCode(negotiationFailure).orElse(null)
+                  : null,
+              negotiationFailure,
+              negotiationFailure != null
+                  ? "reverse-connect channel closed before its SecureChannel was established"
+                  : "reverse-connect channel closed"));
+    }
+
+    boolean failed =
+        outcome.state() == ReverseConnectAttemptState.FAILED
+            || outcome.state() == ReverseConnectAttemptState.CLIENT_ERROR;
+
+    if (failed && isActive(target) && socket.version == target.version) {
+      armRetry(target, outcome);
+    } else {
+      // A clean close, or a socket of a configuration the target has since replaced.
+      admit(target);
+    }
+
+    announceUpdated(target);
+  }
+
+  /** A retired socket no longer closes on its transport's event loops. */
+  private void releaseTransport(SocketRecord socket) {
+    OpcTcpServerTransport transport = socket.transport;
+    if (transport != null) {
+      socketTransports.computeIfPresent(transport, (t, count) -> count > 1 ? count - 1 : null);
     }
   }
 
-  private void schedulePostCloseRetryEvaluation(
-      PostCloseRetryContext retryContext, ReverseConnectTargetSnapshot closedSnapshot) {
+  private void recordFailure(Target target, ReverseConnectAttemptEvent event) {
+    target.lastStatusCode = event.statusCode();
+    target.lastError = ReverseConnectTargetSnapshot.copyThrowable(event.exception());
+  }
 
+  /** Mark a socket for removal or shutdown: it closes whatever state it reaches. */
+  private void retire(SocketRecord socket) {
+    socket.mustClose = true;
+    closeIfUnwanted(socket);
+  }
+
+  /**
+   * Close a socket its target no longer wants.
+   *
+   * <p>Before {@code Hello}, a socket is wanted while its target is active and still has the
+   * configuration the socket was dialed with. A dial whose connect task has not started is
+   * cancelled, so it never opens a socket; one that has started is closed once its attempt handle
+   * arrives. After {@code Hello}, the socket belongs to a client, and only removal or shutdown
+   * closes it, through its channel. Closing an attempt that the client's {@code Hello} has just
+   * handed off does nothing; the socket then moves to {@code NEGOTIATING} and is kept.
+   *
+   * <p>Either close settles: the attempt, or {@link OpcTcpServerTransport#closeOrForce} for a
+   * channel, closes the socket past its pipeline if the pipeline refuses or holds the close. The
+   * attempt's close future reports when the socket has closed.
+   */
+  private void closeIfUnwanted(SocketRecord socket) {
+    switch (socket.state) {
+      case DIALING, AWAITING_HELLO -> {
+        Target target = socket.target;
+        boolean wanted = !socket.mustClose && isActive(target) && socket.version == target.version;
+
+        if (wanted) {
+          return;
+        }
+        if (socket.attempt != null) {
+          socket.attempt.closeAsync();
+        } else if (socket.claimDial()) {
+          onDialCancelled(socket);
+        }
+      }
+
+      case NEGOTIATING, ESTABLISHED -> {
+        if (socket.mustClose && socket.channel != null) {
+          OpcTcpServerTransport.closeOrForce(socket.channel);
+        }
+      }
+
+      case CLOSED -> {}
+    }
+  }
+
+  // endregion
+
+  // region Timer, retry, and pacer
+
+  /**
+   * Hold the target's next dial while its retry policy decides the delay.
+   *
+   * <p>The policy is application code, so it runs on the executor, not the lane. If the executor
+   * refuses it, the target waits its registration period without consulting the policy.
+   */
+  private void armRetry(Target target, ReverseConnectAttemptEvent failure) {
+    cancelTimer(target);
+
+    var timer = new DialTimer();
+    target.timer = timer;
+
+    ReverseConnectTarget config = target.config;
     try {
-      executor.execute(() -> evaluatePostCloseRetry(retryContext));
+      executor.execute(
+          () -> {
+            long delayMillis = retryDelayMillis(config, failure);
+            post(() -> onRetryDelay(target, timer, delayMillis));
+          });
     } catch (RejectedExecutionException e) {
-      onRetryEvaluationRejected(
-          retryContext.targetId(),
-          retryContext.target(),
-          retryContext.event(),
-          record -> isPostCloseRetryCurrent(record, retryContext),
-          closedSnapshot,
+      logger.warn(
+          "Server executor rejected Reverse Connect retry evaluation for target {}; retrying after"
+              + " the registration period.",
+          config.getId(),
           e);
+      schedule(target, timer, config.getRegistrationPeriod().longValue());
+    }
+  }
+
+  private void armTimer(Target target, long delayMillis) {
+    cancelTimer(target);
+
+    var timer = new DialTimer();
+    target.timer = timer;
+    schedule(target, timer, delayMillis);
+  }
+
+  private void schedule(Target target, DialTimer timer, long delayMillis) {
+    timer.due = Instant.now().plusMillis(delayMillis);
+    timer.future =
+        scheduler.schedule(
+            () -> post(() -> onTimer(target, timer)), delayMillis, TimeUnit.MILLISECONDS);
+  }
+
+  private static void cancelTimer(Target target) {
+    DialTimer timer = target.timer;
+    if (timer != null) {
+      if (timer.future != null) {
+        timer.future.cancel(false);
+      }
+      target.timer = null;
+    }
+  }
+
+  private long retryDelayMillis(ReverseConnectTarget config, ReverseConnectAttemptEvent event) {
+    try {
+      return Math.max(0L, config.getRetryPolicy().getRetryDelayMillis(config, event));
+    } catch (Throwable t) {
+      logger.warn(
+          "Reverse Connect retry policy failed for target {}; using registration period.",
+          config.getId(),
+          t);
+      return config.getRegistrationPeriod().longValue();
+    }
+  }
+
+  private static long pacerIntervalNanos(ReverseConnectTarget config) {
+    long intervalMillis =
+        Math.min(PACER_MAX_INTERVAL_MILLIS, config.getRegistrationPeriod().longValue());
+
+    return TimeUnit.MILLISECONDS.toNanos(intervalMillis);
+  }
+
+  private static long ceilMillis(long nanos) {
+    return Math.max(1L, TimeUnit.NANOSECONDS.toMillis(nanos + 999_999L));
+  }
+
+  // endregion
+
+  // region The lane
+
+  /** Run a task on the lane. */
+  private void post(Runnable task) {
+    lane.submit(
+        () -> {
+          onLane.set(true);
+          try {
+            task.run();
+          } catch (Throwable t) {
+            logger.error("Reverse Connect target manager task failed.", t);
+          } finally {
+            onLane.remove();
+          }
+        });
+  }
+
+  /**
+   * Run a command on the lane.
+   *
+   * <p>The result is the manager's own completion: it completes on the lane, and only the manager
+   * waits on it or builds on it. Callers get their own futures from {@link #forCaller}.
+   */
+  private <T> CompletableFuture<T> ask(Supplier<T> command) {
+    var result = new CompletableFuture<T>();
+
+    post(
+        () -> {
+          try {
+            result.complete(command.get());
+          } catch (Throwable t) {
+            result.completeExceptionally(t);
+          }
+        });
+
+    return result;
+  }
+
+  /**
+   * Give a caller its own future for one of the manager's completions, completed on the executor so
+   * the caller's stages never run on the lane.
+   */
+  private <T> CompletableFuture<T> forCaller(CompletableFuture<T> completion) {
+    var future = new CompletableFuture<T>();
+
+    completion.whenComplete(
+        (value, failure) -> {
+          Runnable complete =
+              failure == null
+                  ? () -> future.complete(value)
+                  : () -> future.completeExceptionally(unwrap(failure));
+          try {
+            executor.execute(complete);
+          } catch (RejectedExecutionException e) {
+            complete.run();
+          }
+        });
+
+    return future;
+  }
+
+  /**
+   * Refuse to wait where the wait could never end: on the manager's own lane, whose tasks the wait
+   * would hold up, and on an event loop where the manager's sockets close.
+   */
+  private void refuseToWaitHere(String method, String asyncMethod) {
+    if (onLane.get() || isTransportEventLoop()) {
+      throw new BlockingOperationException(
+          method
+              + "() cannot wait on the Reverse Connect manager's lane or on an event loop where"
+              + " its sockets close; use "
+              + asyncMethod
+              + "()");
     }
   }
 
   /**
-   * The executor refused to run the retry policy. The target is rescheduled after its registration
-   * period when the retry is still current, so a saturated executor cannot strand a target, and the
-   * terminal notifications are still delivered.
+   * Whether this thread is an event loop of the configured transport, which the next dial uses, or
+   * of a transport that still has a socket of the manager's.
    */
-  private void onRetryEvaluationRejected(
-      UUID targetId,
-      ReverseConnectTarget target,
-      ReverseConnectAttemptEvent event,
-      Predicate<TargetRecord> isCurrent,
-      @Nullable ReverseConnectTargetSnapshot terminalSnapshot,
-      RejectedExecutionException cause) {
-
-    logger.warn(
-        "Server executor rejected Reverse Connect retry evaluation for target {}; retrying after"
-            + " the registration period.",
-        targetId,
-        cause);
-
-    ReverseConnectTargetSnapshot snapshot = terminalSnapshot;
-    synchronized (lock) {
-      TargetRecord record = records.get(targetId);
-      if (record != null && isCurrent.test(record)) {
-        scheduleLocked(record, fallbackRetryDelayMillis(target));
-        snapshot = record.snapshot();
-      }
+  private boolean isTransportEventLoop() {
+    if (transportSupplier.apply(TransportProfile.TCP_UASC_UABINARY)
+            instanceof OpcTcpServerTransport configured
+        && configured.isInEventLoop()) {
+      return true;
     }
 
-    notifyAttemptEvent(event);
-    if (snapshot != null) {
-      notifyTargetUpdated(snapshot);
-    }
+    return socketTransports.keySet().stream().anyMatch(OpcTcpServerTransport::isInEventLoop);
   }
 
-  private void evaluateRetry(RetryContext retryContext) {
-    if (!isRetryCurrent(retryContext)) {
-      notifyAttemptEvent(retryContext.event());
-      return;
-    }
-
-    long delayMillis = retryDelayMillis(retryContext.target(), retryContext.event());
-
-    ReverseConnectTargetSnapshot snapshot = null;
-    synchronized (lock) {
-      TargetRecord record = records.get(retryContext.targetId());
-      if (record != null && isRetryCurrent(record, retryContext)) {
-        scheduleLocked(record, delayMillis);
-        snapshot = record.snapshot();
-      }
-    }
-
-    notifyAttemptEvent(retryContext.event());
-    if (snapshot != null) {
-      notifyTargetUpdated(snapshot);
-    }
-  }
-
-  private void evaluatePostCloseRetry(PostCloseRetryContext retryContext) {
-    if (!isPostCloseRetryCurrent(retryContext)) {
-      notifyAttemptEvent(retryContext.event());
-      return;
-    }
-
-    long delayMillis = retryDelayMillis(retryContext.target(), retryContext.event());
-
-    ReverseConnectTargetSnapshot snapshot = null;
-    synchronized (lock) {
-      TargetRecord record = records.get(retryContext.targetId());
-      if (record != null && isPostCloseRetryCurrent(record, retryContext)) {
-        scheduleLocked(record, delayMillis);
-        snapshot = record.snapshot();
-      }
-    }
-
-    notifyAttemptEvent(retryContext.event());
-    if (snapshot != null) {
-      notifyTargetUpdated(snapshot);
-    }
-  }
-
-  private boolean isRetryCurrent(RetryContext retryContext) {
-    synchronized (lock) {
-      TargetRecord record = records.get(retryContext.targetId());
-      return record != null && isRetryCurrent(record, retryContext);
-    }
-  }
-
-  private boolean isRetryCurrent(TargetRecord record, RetryContext retryContext) {
-    return record == retryContext.owner()
-        && record.attemptCounter == retryContext.attemptNumber()
-        && record.generation == retryContext.generation()
-        && shouldRetry(record, retryContext.event());
-  }
-
-  private boolean isPostCloseRetryCurrent(PostCloseRetryContext retryContext) {
-    synchronized (lock) {
-      TargetRecord record = records.get(retryContext.targetId());
-      return record != null && isPostCloseRetryCurrent(record, retryContext);
-    }
-  }
-
-  private boolean isPostCloseRetryCurrent(TargetRecord record, PostCloseRetryContext retryContext) {
-
-    return record == retryContext.owner()
-        && record.generation == retryContext.generation()
-        && running
-        && !shutdown
-        && record.isSchedulable()
-        && record.activeChannels.isEmpty()
-        && !record.hasPendingAttempt();
-  }
-
-  private long retryDelayMillis(ReverseConnectTarget target, ReverseConnectAttemptEvent event) {
+  private static <T> T join(CompletableFuture<T> future) {
     try {
-      return Math.max(0L, target.getRetryPolicy().getRetryDelayMillis(target, event));
-    } catch (Throwable t) {
-      logger.warn(
-          "Reverse Connect retry policy failed for target {}; using registration period.",
-          target.getId(),
-          t);
-      return fallbackRetryDelayMillis(target);
+      return future.join();
+    } catch (CompletionException e) {
+      Throwable cause = unwrap(e);
+      if (cause instanceof RuntimeException runtimeException) {
+        throw runtimeException;
+      } else if (cause instanceof Error error) {
+        throw error;
+      } else {
+        throw e;
+      }
     }
   }
 
-  private static long fallbackRetryDelayMillis(ReverseConnectTarget target) {
-    return target.getRegistrationPeriod().longValue();
+  private static Throwable unwrap(Throwable failure) {
+    return failure instanceof CompletionException && failure.getCause() != null
+        ? failure.getCause()
+        : failure;
+  }
+
+  private static CompletableFuture<Void> allClosed(Collection<SocketRecord> sockets) {
+    return CompletableFuture.allOf(
+        sockets.stream().map(socket -> socket.closed).toArray(CompletableFuture[]::new));
+  }
+
+  // endregion
+
+  // region Validation and transport
+
+  private Target requireTarget(UUID targetId) {
+    Target target = targets.get(requireNonNull(targetId, "targetId"));
+    if (target == null) {
+      throw new IllegalArgumentException("unknown Reverse Connect target id: " + targetId);
+    }
+    return target;
+  }
+
+  private @Nullable Void validateSchedulableTargets() {
+    targets.values().stream()
+        .filter(target -> target.config.isEnabled() && !target.paused)
+        .forEach(target -> validateTarget(target.config));
+    return null;
   }
 
   private void validateTarget(ReverseConnectTarget target) {
-    validateReverseTransport();
+    if (!(transportSupplier.apply(TransportProfile.TCP_UASC_UABINARY)
+        instanceof OpcTcpServerTransport)) {
+      throw new IllegalArgumentException(
+          "Reverse Connect requires OpcTcpServerTransport for opc.tcp targets");
+    }
 
     String targetPath = EndpointUtil.getPath(target.getEndpointUrl());
 
@@ -1168,39 +1279,55 @@ public final class ReverseConnectTargetManager {
     }
   }
 
-  private void validateTargetsLocked() {
-    records.values().stream()
-        .filter(TargetRecord::isSchedulable)
-        .map(record -> record.target)
-        .forEach(this::validateTarget);
-  }
-
-  private void validateReverseTransport() {
-    OpcServerTransport transport = transportSupplier.apply(TransportProfile.TCP_UASC_UABINARY);
-    if (!(transport instanceof OpcTcpServerTransport)) {
-      throw new IllegalArgumentException(
-          "Reverse Connect requires OpcTcpServerTransport for opc.tcp targets");
+  private OpcTcpServerTransport reverseTransport() throws UaException {
+    if (transportSupplier.apply(TransportProfile.TCP_UASC_UABINARY)
+        instanceof OpcTcpServerTransport transport) {
+      return transport;
     }
+
+    throw new UaException(
+        StatusCodes.Bad_ConfigurationError,
+        "Reverse Connect requires OpcTcpServerTransport for opc.tcp targets");
   }
 
-  private void notifyTargetAdded(ReverseConnectTargetSnapshot snapshot) {
+  // endregion
+
+  // region Announcements: publish the change, then tell the listeners
+
+  private void announceAdded(Target target) {
+    ReverseConnectTargetSnapshot snapshot = target.snapshot();
+    publish(target, snapshot);
     notifyListeners(listener -> listener.onTargetAdded(snapshot));
   }
 
-  private void notifyTargetUpdated(ReverseConnectTargetSnapshot snapshot) {
+  private void announceUpdated(Target target) {
+    ReverseConnectTargetSnapshot snapshot = target.snapshot();
+    publish(target, snapshot);
     notifyListeners(listener -> listener.onTargetUpdated(snapshot));
-  }
-
-  private void notifyTargetRemoved(ReverseConnectTargetSnapshot snapshot) {
-    notifyListeners(listener -> listener.onTargetRemoved(snapshot));
   }
 
   private void notifyAttemptEvent(ReverseConnectAttemptEvent event) {
     notifyListeners(listener -> listener.onAttemptEvent(event));
   }
 
+  /** Publish a registered target's snapshot; a removed target is no longer in the registry. */
+  private void publish(Target target, ReverseConnectTargetSnapshot snapshot) {
+    UUID id = target.config.getId();
+    if (targets.get(id) == target) {
+      var next = new LinkedHashMap<>(published);
+      next.put(id, snapshot);
+      published = Collections.unmodifiableMap(next);
+    }
+  }
+
+  private void unpublish(UUID targetId) {
+    var next = new LinkedHashMap<>(published);
+    next.remove(targetId);
+    published = Collections.unmodifiableMap(next);
+  }
+
   private void notifyListeners(Consumer<ReverseConnectTargetListener> consumer) {
-    List<ReverseConnectTargetListener> listenersSnapshot = listenersSnapshot();
+    List<ReverseConnectTargetListener> listenersSnapshot = List.copyOf(listeners);
 
     if (listenersSnapshot.isEmpty()) {
       return;
@@ -1208,12 +1335,6 @@ public final class ReverseConnectTargetManager {
 
     listenerQueue.submit(
         () -> listenersSnapshot.forEach(listener -> safelyNotify(() -> consumer.accept(listener))));
-  }
-
-  private List<ReverseConnectTargetListener> listenersSnapshot() {
-    synchronized (lock) {
-      return List.copyOf(listeners);
-    }
   }
 
   private void safelyNotify(Runnable notify) {
@@ -1224,24 +1345,7 @@ public final class ReverseConnectTargetManager {
     }
   }
 
-  private static boolean isTerminal(ReverseConnectAttemptState state) {
-    return switch (state) {
-      case HANDOFF, CLIENT_ERROR, FAILED, CANCELLED, CLOSED -> true;
-      case CONNECTING, CONNECTED, REVERSE_HELLO_SENT, HELLO_HANDLER_INSTALLED -> false;
-    };
-  }
-
-  private static boolean isSuccessfulHandoff(OpcTcpServerReverseConnectAttempt attempt) {
-    CompletableFuture<Channel> channelFuture = attempt.channelFuture();
-
-    return attempt.state() == OpcTcpServerReverseConnectAttemptState.HANDOFF
-        || (channelFuture.isDone()
-            && !channelFuture.isCancelled()
-            && !channelFuture.isCompletedExceptionally());
-  }
-
   private static ReverseConnectAttemptState mapState(OpcTcpServerReverseConnectAttemptState state) {
-
     return switch (state) {
       case CONNECTING -> ReverseConnectAttemptState.CONNECTING;
       case CONNECTED -> ReverseConnectAttemptState.CONNECTED;
@@ -1255,86 +1359,205 @@ public final class ReverseConnectTargetManager {
     };
   }
 
-  private static final class TargetRecord {
+  // endregion
 
-    private ReverseConnectTarget target;
-    private final Map<String, Channel> activeChannels = new LinkedHashMap<>();
-    private final Set<AttemptKey> pendingHandoffAttempts = new HashSet<>();
+  /**
+   * The manager's lifecycle. A shutdown moves it to {@code STOPPING} until every socket has closed;
+   * nothing dials, and nothing starts, until it is {@code STOPPED}.
+   */
+  private enum Lifecycle {
+    NEW,
+    RUNNING,
+    STOPPING,
+    STOPPED
+  }
 
-    private boolean paused;
-    private long generation = 0L;
-    private long attemptCounter = 0L;
-    private boolean attemptInProgress = false;
-    private @Nullable ScheduledFuture<?> scheduledFuture;
-    private @Nullable OpcTcpServerReverseConnectAttempt activeAttempt;
-    private @Nullable Instant nextAttemptTime;
-    private @Nullable Instant lastAttemptTime;
-    private @Nullable Instant lastSuccessTime;
-    private @Nullable StatusCode lastStatusCode;
-    private @Nullable Throwable lastError;
+  /**
+   * The life of one socket a target dials.
+   *
+   * <pre>
+   * DIALING ─ReverseHello sent─▶ AWAITING_HELLO ─Hello─▶ NEGOTIATING ─OpenSecureChannel─▶ ESTABLISHED
+   *    │                               │                     │                                │
+   *    └─connect failure, cancel───────┴─client Error, close─┴─close──────────────────────────┴─▶ CLOSED
+   * </pre>
+   *
+   * <p>A socket reaches {@code CLOSED} only once its channel has closed, or it never opened one.
+   */
+  private enum SocketState {
 
-    private TargetRecord(ReverseConnectTarget target) {
-      this.target = target;
-      this.paused = target.isPaused();
+    /** The TCP connect and the {@code ReverseHello} write. */
+    DIALING,
+
+    /**
+     * The spare: {@code ReverseHello} sent, and the client may park the socket until it needs it.
+     */
+    AWAITING_HELLO,
+
+    /** The client sent {@code Hello}; the handshake up to the first {@code OpenSecureChannel}. */
+    NEGOTIATING,
+
+    /** The SecureChannel is open. */
+    ESTABLISHED,
+
+    CLOSED
+  }
+
+  /** One registered target: its configuration, its timer, and the sockets it has open. */
+  private static final class Target {
+
+    ReverseConnectTarget config;
+    boolean paused;
+
+    /** The configuration version; {@code update()} starts a new one. */
+    long version = 0L;
+
+    /** A wait before the next dial, held by the retry policy or the pacer. */
+    @Nullable DialTimer timer;
+
+    /** The pacer's theoretical arrival time, on the {@link System#nanoTime()} scale. */
+    long pacerTat;
+
+    final Set<SocketRecord> sockets = new LinkedHashSet<>();
+
+    /** Completed with the final snapshot once a removal has closed the target's sockets. */
+    final CompletableFuture<ReverseConnectTargetSnapshot> removed = new CompletableFuture<>();
+
+    long attemptCount = 0L;
+    @Nullable Instant lastAttemptTime;
+    @Nullable Instant lastSuccessTime;
+    @Nullable StatusCode lastStatusCode;
+    @Nullable Throwable lastError;
+
+    Target(ReverseConnectTarget config, long nowNanos) {
+      this.config = config;
+      this.paused = config.isPaused();
+      this.pacerTat = nowNanos;
     }
 
-    private boolean isSchedulable() {
-      return target.isEnabled() && !paused;
-    }
+    ReverseConnectTargetSnapshot snapshot() {
+      int activeChannelCount =
+          (int) sockets.stream().filter(socket -> !socket.isPreHello()).count();
 
-    private boolean hasPendingAttempt() {
-      return attemptInProgress || activeAttempt != null || !pendingHandoffAttempts.isEmpty();
-    }
-
-    private ReverseConnectTargetSnapshot snapshot() {
       return new ReverseConnectTargetSnapshot(
-          target.getId(),
-          target.getClientListenerUrl(),
-          target.getEndpointUrl(),
-          target.getRegistrationPeriod(),
-          target.getConnectTimeout(),
-          target.isEnabled(),
+          config.getId(),
+          config.getClientListenerUrl(),
+          config.getEndpointUrl(),
+          config.getRegistrationPeriod(),
+          config.getConnectTimeout(),
+          config.isEnabled(),
           paused,
-          nextAttemptTime,
+          timer != null ? timer.due : null,
           lastAttemptTime,
           lastSuccessTime,
-          activeChannels.size(),
+          activeChannelCount,
           lastStatusCode,
           lastError);
     }
   }
 
-  private record AttemptStart(
-      TargetRecord owner,
-      ReverseConnectTarget target,
-      long number,
-      long generation,
-      ReverseConnectTargetSnapshot snapshot) {}
+  /** One socket a target dialed, from the moment its dial is decided until it closes. */
+  private static final class SocketRecord {
 
-  private record AttemptKey(long number, long generation) {}
+    final Target target;
+    final long attemptNumber;
+    final long version;
 
-  private record RetryContext(
-      TargetRecord owner,
-      UUID targetId,
-      long attemptNumber,
-      long generation,
-      ReverseConnectTarget target,
-      ReverseConnectAttemptEvent event) {}
+    /** Completed once the socket reaches {@code CLOSED}. */
+    final CompletableFuture<Void> closed = new CompletableFuture<>();
 
-  private record PostCloseRetryContext(
-      TargetRecord owner,
-      UUID targetId,
-      long generation,
-      ReverseConnectTarget target,
-      ReverseConnectAttemptEvent event) {}
+    /**
+     * Settled once, by whichever comes first: the connect task starting the dial, or the lane
+     * cancelling a dial not yet started.
+     */
+    private final AtomicBoolean dialClaimed = new AtomicBoolean(false);
 
-  private record TargetAction(
-      ReverseConnectTargetSnapshot snapshot, @Nullable OpcTcpServerReverseConnectAttempt attempt) {
+    SocketState state = SocketState.DIALING;
 
-    void closeAttempt() {
-      if (attempt != null) {
-        attempt.close();
-      }
+    /** Set by removal and shutdown: the socket closes whatever state it reaches. */
+    boolean mustClose = false;
+
+    /**
+     * The transport the socket's connect task dialed through, counted in {@code socketTransports}
+     * until the record retires. Written by the connect task.
+     */
+    volatile @Nullable OpcTcpServerTransport transport;
+
+    /** Set once the stack's {@code connectReverse()} returns. */
+    @Nullable OpcTcpServerReverseConnectAttempt attempt;
+
+    /** Set once the client's {@code Hello} hands the channel to the server's UASC path. */
+    @Nullable Channel channel;
+
+    /** Why the first {@code OpenSecureChannel} did not complete, if it did not. */
+    @Nullable Throwable negotiationFailure;
+
+    /** How the stack reported the attempt ended: {@code HANDOFF}, or a failure or close. */
+    @Nullable ReverseConnectAttemptEvent outcome;
+
+    /** Whether the socket's channel has closed, or the dial never opened one. */
+    boolean socketClosed = false;
+
+    SocketRecord(Target target, long attemptNumber, long version) {
+      this.target = target;
+      this.attemptNumber = attemptNumber;
+      this.version = version;
+    }
+
+    boolean claimDial() {
+      return dialClaimed.compareAndSet(false, true);
+    }
+
+    boolean isPreHello() {
+      return state == SocketState.DIALING || state == SocketState.AWAITING_HELLO;
+    }
+
+    boolean isUnfinished() {
+      return isPreHello() || state == SocketState.NEGOTIATING;
+    }
+  }
+
+  /**
+   * A wait before a target's next dial. Its identity tells a current timer from a cancelled one.
+   * While the retry policy decides, it has no due time yet.
+   */
+  private static final class DialTimer {
+
+    @Nullable Instant due;
+    @Nullable ScheduledFuture<?> future;
+  }
+
+  /**
+   * The dial pacer: a generic cell rate algorithm (GCRA) that lets {@link #PACER_BURST} dials
+   * through at once, then one per interval. Its only state is a target's theoretical arrival time
+   * (TAT), on the {@link System#nanoTime()} scale; each admitted dial moves it one interval later.
+   */
+  static final class Pacer {
+
+    private Pacer() {}
+
+    /**
+     * Get how long the next dial must wait.
+     *
+     * @param tatNanos the target's theoretical arrival time.
+     * @param nowNanos the current time.
+     * @param intervalNanos the spacing between dials once the burst is spent.
+     * @return the delay in nanoseconds, or 0 to dial now.
+     */
+    static long delayNanos(long tatNanos, long nowNanos, long intervalNanos) {
+      long delay = tatNanos - (PACER_BURST - 1) * intervalNanos - nowNanos;
+      return Math.max(0L, delay);
+    }
+
+    /**
+     * Get the theoretical arrival time after a dial.
+     *
+     * @param tatNanos the target's theoretical arrival time before the dial.
+     * @param nowNanos the time of the dial.
+     * @param intervalNanos the spacing between dials once the burst is spent.
+     * @return the theoretical arrival time after the dial.
+     */
+    static long tatAfterDial(long tatNanos, long nowNanos, long intervalNanos) {
+      return (tatNanos - nowNanos > 0 ? tatNanos : nowNanos) + intervalNanos;
     }
   }
 }

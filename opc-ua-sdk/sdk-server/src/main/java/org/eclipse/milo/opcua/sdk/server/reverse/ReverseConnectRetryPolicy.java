@@ -14,23 +14,31 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Calculates the delay before a server reverse-connect target retries after an unsuccessful attempt
- * or reconnects after a reverse-opened channel closes.
+ * Calculates the delay before a server reverse-connect target dials again after a failed or
+ * client-rejected attempt.
  *
- * <p>Policies are called after terminal attempt events or active-channel close events and return
- * the delay before the next scheduled attempt. Implementations should be deterministic from the
- * immutable target configuration and the event; scheduling and lifecycle ownership remain with
- * {@link ReverseConnectTargetManager}.
+ * <p>Policies are called after {@link ReverseConnectAttemptState#FAILED} and {@link
+ * ReverseConnectAttemptState#CLIENT_ERROR} attempt events: a failed connect, a close before the
+ * client's {@code Hello}, or a client {@code ErrorMessage}. They return the delay before the
+ * target's next dial. A socket that closes after {@code Hello} is replaced without consulting the
+ * policy, as OPC 10000-6 §7.1.3 asks.
+ *
+ * <p>Implementations should be deterministic from the immutable target configuration and the event,
+ * and should return promptly. {@link ReverseConnectTargetManager} calls them on the server executor
+ * and holds the target's next dial until they return; if the executor refuses the call, the target
+ * waits its registration period instead. A policy must not wait on the manager: it may use only the
+ * asynchronous forms of the manager's operations. Scheduling and lifecycle ownership remain with
+ * the manager, whose pacer may space dials further than a short delay asks.
  */
 @FunctionalInterface
 public interface ReverseConnectRetryPolicy {
 
   /**
-   * Get the retry or reconnect delay in milliseconds.
+   * Get the retry delay in milliseconds.
    *
    * @param target the immutable target configuration.
-   * @param event the attempt or active-channel close event that triggered the retry.
-   * @return the retry or reconnect delay in milliseconds.
+   * @param event the failed or client-error attempt event that triggered the retry.
+   * @return the retry delay in milliseconds.
    */
   long getRetryDelayMillis(ReverseConnectTarget target, ReverseConnectAttemptEvent event);
 

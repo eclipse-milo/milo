@@ -32,10 +32,12 @@ import org.jspecify.annotations.Nullable;
  * @param connectTimeout the TCP connect timeout.
  * @param enabled whether the target is enabled.
  * @param paused whether the target is currently paused.
- * @param nextAttemptTime the next scheduled attempt time, when one is scheduled.
+ * @param nextAttemptTime when a retry delay or the dial pacer next lets the target dial, when one
+ *     is holding the dial.
  * @param lastAttemptTime the last time an attempt started.
  * @param lastSuccessTime the last time an attempt handed a channel to the server path.
- * @param activeChannelCount the number of active reverse-opened channels for this target.
+ * @param activeChannelCount the number of reverse-opened channels for this target that the client
+ *     has sent {@code Hello} on and that are still open.
  * @param lastStatusCode the last failed attempt status code, when available.
  * @param lastError the last failed attempt exception to retain defensively, when available.
  */

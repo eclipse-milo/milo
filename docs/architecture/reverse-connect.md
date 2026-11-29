@@ -100,27 +100,33 @@ states it explicitly.
 
 ### 1.4 Idle-Connection Invariant
 
-The OPC UA spec requires that a server configured for reverse connect maintain
-at least one open TCP connection to each configured client at all times: when
-a connection becomes active (a `SecureChannel` is opened on it), the server
-must immediately schedule another outbound attempt so the client can always
-initiate a new session without waiting for a server retry cycle.
+OPC 10000-6 §7.1.3 requires a server configured for reverse connect to
+"maintain at least one open socket without an active Session" toward each
+client it connects to. Table 78 makes this concrete: once a SecureChannel is
+established on a socket, or a SecureChannel closes, the server creates a new
+socket unless one without an active SecureChannel already exists. The server
+may wait before it dials again only when the client reports an error, or when
+the client closes a socket before sending `Hello`.
 
-In Milo's implementation, the server enforces this through the
-`ReverseConnectTargetManager.shouldScheduleLocked` guard. A new outbound TCP
-attempt is scheduled whenever **all** of these are true:
+Milo's `ReverseConnectTargetManager` applies one rule to each target. While
+the manager is running and the target is enabled and not paused: if none of
+the target's sockets is `DIALING`, `AWAITING_HELLO` or `NEGOTIATING` (Section
+5.1), and no timer holds the next dial, the target dials now. So:
 
-- the manager is running and the target is enabled and not paused;
-- the target has no active reverse-opened channel (`activeChannels.isEmpty()`);
-- the target has no in-flight attempt and no pending-handoff bookkeeping
-  (`!hasPendingAttempt()`).
-
-When a successfully handed-off channel later closes, the manager's
-`evaluatePostCloseRetry` emits a synthetic `CLOSED` attempt event and
-schedules a fresh outbound attempt. The retry delay comes from the
-target's `ReverseConnectRetryPolicy`. Stock policies use the target's
-registration period as a constant cadence; the SPI is open for
-applications that need exponential backoff or per-failure-mode policy.
+- while a client's Session is active, the target holds a spare socket, which
+  the client may park until it needs it;
+- at most one socket per target is between its dial and its first
+  `OpenSecureChannel`, so a client that stalls after `Hello` cannot make the
+  server pile up sockets. The stack closes a reverse socket whose first
+  `OpenSecureChannel` does not arrive in time (Section 5.3), and the target
+  then dials again;
+- after a failed connect, a client `ErrorMessage`, or a close before `Hello`,
+  the target's `ReverseConnectRetryPolicy` sets the delay before the next
+  dial;
+- every automatic dial, including one after a retry delay, then passes a
+  pacer, which lets four dials through at once and then one per
+  `min(1 s, registrationPeriod)`, so neither a client that fails every
+  handshake nor a policy with short delays can drive a tight dial loop.
 
 ### 1.5 Discovery-First Pattern
 
@@ -138,18 +144,20 @@ endpoint descriptions ahead of time. The implementation supports two flows:
    persist-and-reuse workflows where endpoint info is saved and the second
    stage is established later.
 
-Both flows rely on the server's idle-connection invariant: the discovery
-channel is consumed during pass 1, the server immediately schedules another
-outbound attempt, and pass 2 waits for that second arrival.
+Both flows rely on the server's idle-connection invariant: the server dials
+a spare as soon as the discovery SecureChannel is established, so pass 2
+usually finds its socket already waiting.
 
 ### 1.6 Retry Behavior
 
 Two retry regimes coexist, independent and on different sides:
 
 - **Server target retries** (this feature) — driven by
-  `ReverseConnectTargetManager` and `ReverseConnectRetryPolicy`. Triggered on
-  attempt `FAILED` / `CLIENT_ERROR` (the client wrote an `ERR/F` instead of
-  `HEL/F`) and on post-handoff channel close. Stock policies:
+  `ReverseConnectTargetManager` and `ReverseConnectRetryPolicy`. Consulted
+  after an attempt ends `FAILED` (a failed connect, or a close before
+  `Hello`) or `CLIENT_ERROR` (the client wrote an `ERR/F` instead of
+  `HEL/F`). A socket that closes after `Hello` is redialed without consulting
+  the policy, subject only to the pacer (Section 1.4). Stock policies:
   `registrationPeriod()` (constant cadence equal to the target's configured
   registration period) and `fixedDelay(UInteger)`. There is no built-in
   exponential backoff; custom policies can branch on `event.state()` and
@@ -218,7 +226,7 @@ Section 4.6 and Section 6.
 ```mermaid
 flowchart TD
     subgraph sdk["SDK (sdk-server/reverse)"]
-        TM[ReverseConnectTargetManager<br/>scheduler + retry + handoff]
+        TM[ReverseConnectTargetManager<br/>serial lane + socket records]
         T[ReverseConnectTarget<br/>+ Handle + Snapshot + RetryPolicy]
         SC[OpcUaServer integration]
     end
@@ -263,13 +271,10 @@ on `ChannelFsm`.
 **Server side.** The application registers `ReverseConnectTarget`s with the
 `ReverseConnectTargetManager`, either through `OpcUaServerConfig.builder()` at
 construction time or through `OpcUaServer.addReverseConnectTarget(...)` at
-runtime. After `OpcUaServer.startup()`, the manager schedules each
-schedulable target via a one-shot
-`ScheduledExecutorService.schedule(runScheduledAttempt, delay)`. When the
-scheduled task fires, the manager calls
-`OpcTcpServerTransport.connectReverse(parameters)`, which delegates to a
-lazily-created `OpcTcpServerReverseConnector` (held in a `Lazy<>` holder so
-servers that never use reverse connect pay no cost beyond the holder — see
+runtime. After `OpcUaServer.startup()`, the manager dials each schedulable
+target: it records a socket for the dial and calls
+`OpcTcpServerTransport.connectReverse(parameters)` on the server executor,
+which delegates to a lazily-created `OpcTcpServerReverseConnector` (see
 Section 5.5). The connector builds a fresh Netty `Bootstrap`, dials the
 client, encodes and writes a `ReverseHello`, installs
 `OpcTcpServerReverseConnectResponseHandler` followed by the standard
@@ -279,9 +284,10 @@ client, encodes and writes a `ReverseHello`, installs
 When the client's `HEL/F` arrives, the response handler removes itself,
 forwards the retained Hello buffer into `UascServerHelloHandler`, and reports
 `HANDOFF`. From that point the channel is on the normal server UASC pipeline.
-The manager registers the channel in the target's `activeChannels` map and
-installs a `closeFuture` listener so it can re-schedule when the session
-eventually ends.
+The manager moves the socket to `NEGOTIATING`, learns from
+`attempt.secureChannelFuture()` when the first `OpenSecureChannel` completes,
+and from `attempt.closeFuture()` when the socket has closed. Each of those
+moments applies the rule from Section 1.4.
 
 * * *
 
@@ -377,7 +383,7 @@ Modified: `OpcUaClient` (adds four `createReverseConnect` overloads,
 
 | File | Purpose |
 | --- | --- |
-| `ReverseConnectTargetManager.java` | The SDK orchestrator (~1192 lines) |
+| `ReverseConnectTargetManager.java` | The SDK orchestrator: one serial lane, one record per socket |
 | `ReverseConnectTarget.java` | Immutable target configuration (UUID, URLs, timing, retry policy) |
 | `ReverseConnectTargetHandle.java` | Runtime control handle (pause/resume/trigger/remove) |
 | `ReverseConnectTargetListener.java` | Listener interface (added/updated/removed + attempt events) |
@@ -684,8 +690,8 @@ socket stays open.
 Pass 2 builds an `OpcUaClient` with `OpcUaClient.createReverseConnect(config,
 manager, productionSelector)` — a manager-bound transport that registers its
 own selector with the same manager. The server's idle-connection invariant
-guarantees a second outbound TCP attempt, and the production selector
-matches it.
+guarantees a second outbound TCP attempt, dialed once the discovery
+SecureChannel opened, and the production selector matches it.
 
 Cancellation of the public future closes the discovery registration, fails
 the discovery connection if claimed, and (if production has started)
@@ -837,13 +843,15 @@ customizer):
 ## 5. Server-Side Architecture
 
 The server side mirrors the client's two-tier split. The SDK
-`ReverseConnectTargetManager` owns target registration, scheduling, retry
-policy, listener dispatch, and handoff bookkeeping. The transport
+`ReverseConnectTargetManager` owns target registration, the sockets each
+target dials, retry policy and pacing, and listener dispatch. The transport
 `OpcTcpServerReverseConnector` owns one outbound TCP attempt's Netty
 plumbing: dial, write `ReverseHello`, install the response handler and the
 standard `UascServerHelloHandler`, observe transitions, and hand off when the
 client sends `Hello`. The two layers communicate through immutable parameter
-records, an observer callback, and a `CompletableFuture<Channel>`.
+records, an observer callback, and two futures on each attempt:
+`channelFuture()`, completed at `Hello`, and `secureChannelFuture()`,
+completed once the first `OpenSecureChannelResponse` has been written.
 
 ### 5.1 `ReverseConnectTargetManager`
 
@@ -854,105 +862,173 @@ The orchestrator. One instance per `OpcUaServer`. Constructed eagerly in the
 
 **Responsibilities:**
 
-- Hold an insertion-ordered registry (`LinkedHashMap<UUID, TargetRecord>`) of
-  targets. Each record carries the current `ReverseConnectTarget`, the active
-  channels handed off for it, pending-handoff bookkeeping, generation /
-  attempt counters, and timestamps.
+- Hold an insertion-ordered registry of targets. Each target holds its
+  configuration, whether it is paused, at most one timer that holds its next
+  dial, the pacer's state, and a record for each socket it has open.
 - Validate each target's `endpointUrl` against the server's bound endpoints
-  before scheduling. A target whose endpoint URL no longer matches any
-  configured endpoint will not be scheduled and `resume()` will fail with
+  before dialing. A target whose endpoint URL no longer matches any
+  configured endpoint is not dialed, and `resume()` fails with
   `IllegalArgumentException`.
-- Schedule outbound attempts via the server's `ScheduledExecutorService` —
-  one-shot `schedule(runScheduledAttempt, delay)` per attempt rather than a
-  recurring task. The same scheduler is also used to dispatch retry
-  evaluation work off the Netty event loop.
-- Enforce the idle-connection invariant (Section 1.4).
-- Track the per-attempt `OpcTcpServerReverseConnectAttempt` and its
-  `channelFuture`; on success, register the channel in the target's
-  `activeChannels` map and install a `closeFuture` listener to re-schedule.
+- Apply the rule from Section 1.4 whenever a socket changes state, a timer
+  fires, or a target is added, resumed, triggered, or updated.
+- Close the sockets a target no longer wants: on pause and update, those that
+  have not received the client's `Hello`; on removal and shutdown, all of
+  them.
 - Map transport-layer attempt states (`OpcTcpServerReverseConnectAttemptState`)
   to SDK-facing states (`ReverseConnectAttemptState`) and dispatch
-  `ReverseConnectAttemptEvent`s to listeners through the server's
-  `ExecutorService`.
-- Run the configured `ReverseConnectRetryPolicy` for `FAILED` /
-  `CLIENT_ERROR` events and for synthetic `CLOSED` events fired after a
-  handed-off channel ends.
+  `ReverseConnectAttemptEvent`s, in order, to listeners on the server
+  executor.
+- Run the configured `ReverseConnectRetryPolicy` after a `FAILED` or
+  `CLIENT_ERROR` attempt.
 
-**Target lifecycle (per target, conceptual):**
+**Socket records.** A record lives from the moment its dial is decided until
+the socket closes. Every stack callback for the socket (the attempt observer
+and the attempt's three futures) reaches its record by identity:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Registered : addTarget()
-    Registered --> Scheduled : startup() / unpause() / trigger()
-    Scheduled --> Attempting : schedule fires
-    Attempting --> InFlight : transport.connectReverse returns
-    InFlight --> Active : channelFuture completes (HANDOFF)
-    InFlight --> Scheduled : FAILED / CLIENT_ERROR (retry policy)
-    InFlight --> Registered : CANCELLED / pre-handoff CLOSED
-    Active --> Scheduled : channel.closeFuture (post-close retry)
-    Scheduled --> Registered : pause()
-    Active --> Registered : pause() (active channels preserved)
-    Registered --> [*] : remove()
+    [*] --> DIALING : dial
+    DIALING --> AWAITING_HELLO : REVERSE_HELLO_SENT
+    AWAITING_HELLO --> NEGOTIATING : HANDOFF (client Hello)
+    NEGOTIATING --> ESTABLISHED : secureChannelFuture completes
+    DIALING --> CLOSED : connect failure, cancel, close
+    AWAITING_HELLO --> CLOSED : client Error, close
+    NEGOTIATING --> CLOSED : channel closes
+    ESTABLISHED --> CLOSED : channel closes
+    CLOSED --> [*]
 ```
 
-This is a conceptual lifecycle rather than a literal FSM in code: there is
-no `TargetState` enum. The manager tracks the current phase implicitly
-through bookkeeping on `TargetRecord` (`scheduledFuture`, `pendingAttempt`,
-`activeChannels`, plus the generation counter), and the SDK-facing
-`ReverseConnectAttemptState` enum describes *attempts*, not targets. The
-diagram is the shape applications should keep in mind when reading
-listener callbacks and snapshots.
+| State | Meaning | Counts as unfinished |
+| --- | --- | --- |
+| `DIALING` | TCP connect and the `ReverseHello` write | yes |
+| `AWAITING_HELLO` | the spare; the client may park it until it needs it | yes |
+| `NEGOTIATING` | `Hello` received; the handshake up to the first `OpenSecureChannel` | yes |
+| `ESTABLISHED` | the SecureChannel is open | no |
+| `CLOSED` | closed; how it closed sets the next dial's delay | no |
 
-`pause()` cancels any scheduled attempt and clears the in-flight attempt
-(through a handoff-rescue path described below) but does **not** close
-already-handed-off channels. `remove()` cancels scheduled, closes in-flight,
-and closes active channels — full teardown.
+**Closure.** A socket reaches `CLOSED` once two things have arrived: the
+stack's report of how the attempt ended (`HANDOFF`, or a failure or close),
+and the attempt's `closeFuture()`, which completes once its channel has
+closed in every terminal state. The stack settles an attempt before its
+channel finishes closing and may report either first, so the manager waits
+for both. A dial that never opened a socket, because it was cancelled before
+it started or `connectReverse()` threw, closes at once. Removal and shutdown
+complete on this one transition, and an old spare closing after an update
+still counts as unfinished until it reaches it.
 
-**Generation tracking and the handoff-rescue mechanism.** Each
-`TargetRecord` has a monotonically increasing `generation` field. The
-manager bumps it on any of: cancel, update, remove (when not handoff-accepted),
-and post-handoff reschedule. Scheduled callbacks and event handlers carry the
-generation they were issued under and self-filter if the current generation
-no longer matches.
+How a socket closes decides the delay before the target's next dial:
 
-When `pause()` or `update()` cancels an in-flight attempt that may be racing
-toward `HANDOFF`, the manager adds an `AttemptKey(attemptCounter, generation)`
-to `record.pendingHandoffAttempts` and installs a callback on
-`attempt.channelFuture().whenComplete(...)`. The success path
-(`onAttemptChannel`) removes the key and accepts the handoff even though the
-current `(attemptCounter, generation)` no longer match — preserving the
-late-arriving channel rather than discarding it. The exceptional path
-removes the orphan key and may immediately re-schedule. This guards against
-losing a successful reverse connection to a pause/update race.
+| What happened | Delay before the next dial |
+| --- | --- |
+| A failed connect, a client `ErrorMessage`, a close before `Hello` | the retry policy's delay, then the pacer |
+| A socket becomes `ESTABLISHED`, or a `NEGOTIATING` or `ESTABLISHED` socket closes | the pacer |
+| The manager closed the socket (pause, update) | the pacer |
+
+While a timer is armed, the rule does not dial; a socket closing does not cut
+a retry delay short. `trigger()` does: it cancels the timer and dials, unless
+a socket is already unfinished.
+
+**Pacing.** The pacer is a generic cell rate algorithm (GCRA): each target
+keeps one theoretical arrival time, which each admitted dial moves one
+interval later. Every automatic dial, including one at the end of a retry
+delay, passes one admission step: the rule, then the pacer, which lets a dial
+through only while that time is no more than three intervals ahead. So four
+dials pass at once, later ones are spaced by `min(1 s, registrationPeriod)`,
+and a policy that asks for short delays cannot run up a debt beyond one
+interval. `trigger()` is not paced and does not count against the pacer. An
+update starts the pacer afresh.
+
+**Dials that have not started.** A dial is decided on the lane, but its
+`connectReverse()` runs in a task on the server executor. The task and the
+lane settle one flag between them: the task claims it before it connects; a
+pause, update, removal or shutdown claims it to cancel a dial whose task has
+not started, which then never opens a socket and is reported as `CANCELLED`.
+A dial whose task has started is closed as soon as its attempt handle
+arrives.
+
+**Update, pause, remove and shutdown.**
+
+- `update()` starts a new configuration version. It closes the sockets of
+  older versions that are `DIALING` or `AWAITING_HELLO`, since they advertise
+  the old endpoint, keeps the rest, and applies the rule. While an older
+  version's spare is still closing it counts as unfinished, so the new
+  configuration's first dial follows its close.
+- `pause()` closes the target's `DIALING` and `AWAITING_HELLO` sockets,
+  cancels its timer, and dials nothing more. Sockets past `Hello` stay open.
+- `remove()` takes the target out of the registry at once, closes every
+  socket it owns, including handed-off ones, and completes once they have
+  closed; `onTargetRemoved` is the target's last callback, but listener
+  callbacks are asynchronous, so the future may complete before it runs. A
+  target added again with the same id meanwhile is registered, and
+  announced, after the removal completes. Removing it again meanwhile joins
+  the removal.
+- `shutdownAsync()` does the same for every target and keeps the
+  registrations. The manager stays `STOPPING`, admitting no dial and refusing
+  a startup, until the sockets have closed; every call during that time
+  completes with the same shutdown. `shutdown()` waits for it.
+
+Every close the manager asks for settles. Before `Hello` it closes a socket
+through the attempt's `closeAsync()`, and after through
+`OpcTcpServerTransport.closeOrForce(Channel)`. Both ask the pipeline once,
+and close the socket past it if the pipeline refuses or holds the close. The
+attempt's `closeFuture()` reports when the socket has closed, before and
+after `Hello`, and that is what a removal or shutdown waits for.
+
+If the client's `Hello` races a pause or an update, closing the attempt does
+nothing: the stack has already handed the socket off. The record moves to
+`NEGOTIATING` when the handoff is reported, and the socket stays.
 
 **Threading model:**
 
-- Single coarse-grained `Object lock` guards all `TargetRecord` mutation, the
-  `records` map, and the `listeners` list.
-- `ScheduledExecutorService scheduler` runs schedules and dispatches retry
-  evaluation off the Netty event loop.
-- `ExecutorService listenerExecutor` dispatches `onTargetAdded`, `Updated`,
-  `Removed`, `onAttemptEvent`. Notifications are always issued **outside**
-  the lock; `safelyNotify` wraps every listener call in a try/catch so a
-  misbehaving listener cannot block the manager.
-- All mutating methods follow the same pattern: enter lock, compute snapshot
-  and `TargetAction` record, leave lock, then close attempts / channels and
-  notify listeners.
+- One serial lane, an `ExecutionQueue` on the server executor, owns all
+  manager state. Nothing else reads or writes it, so there is no lock.
+- Stack callbacks and timer callbacks only post a task to the lane; none of
+  them blocks a Netty thread.
+- `connectReverse()` runs on the server executor, outside the lane, because
+  resolving the client listener's host can block. The retry policy runs
+  there too, because it is application code; while it decides, the target's
+  timer holds the next dial. If the executor refuses the policy, the target
+  waits its registration period without consulting it.
+- Every operation has an asynchronous form, which posts a command to the lane
+  and returns the caller's own future, completed on the server executor once
+  the lane has applied the change. The manager's own completions stay
+  private.
+- The blocking forms (`addTarget`, `startup`, `validateTargets`, `shutdown`)
+  are for independent callers, and wait. They refuse with
+  `BlockingOperationException` where the wait could never end: on the
+  manager's lane, and on an event loop where its sockets close. Each
+  transport names its own loops with `isInEventLoop()`. The manager asks
+  the transport it is configured with, which the next dial uses, and every
+  transport that still has one of its sockets. It counts a transport by the
+  socket records that dialed through it, from the moment the connect task
+  picks it until the record retires. They promise nothing about other
+  executors, an unrelated Netty event loop included.
+  Listener callbacks, retry policies, and tasks on a single-threaded server
+  executor use the asynchronous forms.
+- Each change is published to an immutable snapshot map and then queued, at
+  once, as listener events on a second serial queue on the server executor.
+  So listeners hear events in transition order, and a snapshot read from a
+  callback reflects at least the change it reports. `snapshot()`,
+  `snapshots()` and `hasSchedulableTargets()` read that map and never wait.
 
 **Public API:**
 
 ```java
-ReverseConnectTargetHandle addTarget(ReverseConnectTarget target)
-void                       addListener(ReverseConnectTargetListener listener)
-void                       removeListener(ReverseConnectTargetListener listener)
+ReverseConnectTargetHandle                     addTarget(ReverseConnectTarget target)
+CompletableFuture<ReverseConnectTargetHandle>  addTargetAsync(ReverseConnectTarget target)
+void                                           addListener(ReverseConnectTargetListener listener)
+void                                           removeListener(ReverseConnectTargetListener listener)
 
 List<ReverseConnectTargetSnapshot>     snapshots()
 Optional<ReverseConnectTargetSnapshot> snapshot(UUID targetId)
 boolean                                hasSchedulableTargets()
 
-void startup()
-void validateTargets()
-void shutdown()
+void                    startup()
+CompletableFuture<Void> startupAsync()
+void                    validateTargets()
+CompletableFuture<Void> validateTargetsAsync()
+void                    shutdown()
+CompletableFuture<Void> shutdownAsync()
 
 CompletableFuture<ReverseConnectTargetSnapshot> update(ReverseConnectTarget target)
 CompletableFuture<ReverseConnectTargetSnapshot> remove(UUID targetId)
@@ -978,7 +1054,7 @@ their handle reference).
 | `connectTimeout` | `UInteger` (ms) | 5,000 | TCP connect timeout per attempt |
 | `enabled` | `boolean` | `true` | Disabled targets are not scheduled |
 | `paused` | `boolean` | `false` | Paused targets are not scheduled |
-| `retryPolicy` | `ReverseConnectRetryPolicy` | `registrationPeriod()` | Delay between attempts |
+| `retryPolicy` | `ReverseConnectRetryPolicy` | `registrationPeriod()` | Delay after a failed attempt or a client error |
 
 Builder validation rejects non-`opc.tcp` URLs, blank hosts, registration
 periods of zero, and connect timeouts outside `(0, Integer.MAX_VALUE]`.
@@ -995,10 +1071,10 @@ CompletableFuture<ReverseConnectTargetSnapshot> trigger()
 CompletableFuture<ReverseConnectTargetSnapshot> remove()
 ```
 
-`trigger()` requests an immediate attempt; it is a no-op if the target is
-disabled, paused, the server is stopped, or an attempt is already pending or
-active. `resume()` re-validates the target against the current bound
-endpoints before scheduling.
+`trigger()` requests an immediate dial; it is a no-op if the target is
+disabled, paused, the server is stopped, or one of the target's sockets is
+unfinished (Section 5.1). It cancels a retry or pacing timer. `resume()`
+re-validates the target against the current bound endpoints before dialing.
 
 **`ReverseConnectTargetSnapshot`** (immutable record): `targetId`, URLs,
 timing fields, `enabled`, `paused`, `nextAttemptTime`, `lastAttemptTime`,
@@ -1021,7 +1097,10 @@ delay in milliseconds given `(target, event)`. Two stock policies:
 
 Both ignore the event details; custom policies may branch on
 `event.state()` (e.g., longer back-off for `CLIENT_ERROR`) or
-`event.statusCode()`. The manager catches any `Throwable` from a policy and
+`event.statusCode()`. The manager consults a policy only after a `FAILED`
+or `CLIENT_ERROR` attempt. It runs the policy on the server executor, outside
+its lane, and holds the target's next dial until the policy returns; if the
+executor refuses, the target waits its registration period instead. The manager catches any `Throwable` from a policy and
 falls back to `target.getRegistrationPeriod()` with a logged warning, so a
 broken policy degrades gracefully rather than killing the manager.
 
@@ -1469,7 +1548,7 @@ Same defaults as `DiscoveryFirstReverseConnectClient.Builder` plus:
 | `connectTimeout` | `UInteger` (ms) | 5,000 | TCP connect timeout per attempt |
 | `enabled` | `boolean` | `true` | Disabled targets are never scheduled |
 | `paused` | `boolean` | `false` | Paused targets remain observable but unscheduled |
-| `retryPolicy` | `ReverseConnectRetryPolicy` | `registrationPeriod()` | Delay between attempts |
+| `retryPolicy` | `ReverseConnectRetryPolicy` | `registrationPeriod()` | Delay after a failed attempt or a client error |
 
 ### 7.5 `OpcTcpServerTransportConfig` (Reverse-Connect-Related)
 
@@ -1581,16 +1660,25 @@ mvn -q verify -pl opc-ua-sdk/sdk-server -am -Dtest=ReverseConnectTargetManagerTe
 mvn -q verify -pl opc-ua-sdk/sdk-server -am -Dtest=ReverseConnectTargetSnapshotTest
 ```
 
-`OpcUaServerReverseConnectTargetTest` exercises reverse-only startup,
-listener notification ordering (added-before-updated even at zero delay),
-pause / resume / trigger / remove / update, retry policy throwing,
-blocking retry policy not holding the manager lock, the pause-during-handoff
-rescue, active-channel-close reconnect, and the
-pause-during-`HELLO_HANDLER_INSTALLED` invalidation path.
+`OpcUaServerReverseConnectTargetTest` exercises reverse-only startup, the
+startup guard, and a pause that races a real client's `Hello`.
 
-`ReverseConnectTargetManagerTest` verifies generation advancement on
-update/pause, paused-target re-validation on resume, shutdown clearing
-pending-handoff bookkeeping, and post-remove handle operations failing.
+`ReverseConnectTargetManagerTest` plays the stack's side of each attempt
+with a fake transport, a manual clock, a scheduler whose timers the test
+fires, and an executor that runs each task at once, so a race becomes an
+order of events the test chooses. It covers the rule from Section 1.4 (a
+spare once a SecureChannel opens, at most one unfinished handshake, an
+immediate redial after a close without error, a retry delay that a close
+does not cut short, and pacing of rule-driven dials and of retries), what
+pause, update, removal and shutdown close and keep, a dial cancelled before
+its connect starts and one whose handle arrives after the change, removal
+and shutdown completing only once their sockets have closed (handed off or
+not), a channel that refuses its close and is closed anyway, one shared
+shutdown that a restart waits out, a re-added id announced after its old
+removal, snapshots that match each listener event, blocking forms refusing
+on the lane and on the transport's event loops but waiting on an unrelated
+one, retry-policy failures, and executor rejection, including a refused retry
+evaluation.
 
 `ReverseConnectTargetSnapshotTest` verifies the defensive `Throwable` copy
 through mutation of the original stack trace, cause chain, and suppressed
@@ -1707,26 +1795,39 @@ contract).
 `OpcTcpServerReverseConnector` is multi-attempt: every call to
 `OpcTcpServerTransport.connectReverse(...)` builds a fresh
 `OpcTcpServerReverseConnectAttempt` against the same connector. The SDK
-manager throttles attempts per-target via `shouldScheduleLocked`. The
-alternative — one long-lived connector per target — was rejected because
-the connector's bookkeeping (open channels, in-flight attempts) is most
-naturally per-transport, and the SDK already has a richer per-target model
-in `TargetRecord`. There is no notion of "siblings" (multiple FSMs per
-target) at the transport layer; the SDK's idle-connection invariant is the
-single source of truth.
+manager decides when each target dials (Section 1.4) and keeps a record for
+each of a target's sockets. The alternative — one long-lived connector per
+target — was rejected because the connector's bookkeeping (open channels,
+in-flight attempts) is most naturally per-transport, and the SDK already
+has the per-target model. The transport layer knows nothing of a target's
+other sockets; the SDK's idle-connection invariant is the single source of
+truth.
 
-### Generation Tracking and Handoff Rescue
+### One Serial Lane and a Record per Socket
 
-The target manager's `generation` field (bumped on cancel/update/remove)
-lets scheduled callbacks self-filter when state has changed under them.
-Combined with `AttemptKey(attemptCounter, generation)` in
-`pendingHandoffAttempts`, this lets pause/update preserve a
-just-completed handoff that races with the cancel. Without the rescue, an
-unlucky pause arriving microseconds before `HANDOFF` would discard a
-working channel. The trade-off is that the bookkeeping is genuinely
-non-trivial (the manager's source carries multi-line comments at the
-relevant call sites) and is one of the more thoroughly unit-tested pieces
-of the feature.
+`ReverseConnectTargetManager` keeps its state on one serial lane, an
+`ExecutionQueue` on the server executor. Stack callbacks, timers and API
+calls post tasks to it, so no lock guards the state, and no stack callback
+waits for anything on a Netty thread. A socket's record exists from the
+moment its dial starts, and each callback for that socket reaches it by
+identity, so nothing needs a generation counter to tell a stale callback
+from a current one.
+
+Each socket's state is explicit, and one admission step, reading only those
+states, the target's one timer and its pacer, decides every automatic dial.
+Races resolve through the stack's own outcome: a pause or update that closes
+a socket the client's `Hello` has just handed off does nothing in the stack,
+and the socket's record moves on to `NEGOTIATING` when the handoff is
+reported. The one race the lane cannot see, between deciding a dial and its
+connect task starting, is settled by a single flag that the task and the
+lane claim. A socket closes on one transition, once the stack has reported
+the attempt's end and its close future; removal and shutdown wait for that.
+Each change is published before listeners hear of it, so a listener's view
+of the registry is never older than its event.
+
+The lane runs on the server executor rather than the scheduler, so timers
+stay cheap, and `connectReverse()` runs outside the lane because resolving
+the client listener's host can block.
 
 ### Two Transport Modes (Manager-Bound vs Direct)
 
