@@ -20,9 +20,10 @@
  * Subscription first registered after the request was sent. Registration changes publish an
  * immutable registry snapshot; retaining it for each Publish request needs no registry lock or map
  * copy. Per-subscription processing and delivery queues preserve the order received from the
- * transport. A NotificationMessage is acknowledged as it is received, and its NotificationData is
- * decoded one element at a time as it is delivered; an element that can't be decoded is reported as
- * lost data in its place, and the rest are still delivered.
+ * transport. A NotificationMessage that carries notifications under a legal sequence number is
+ * acknowledged as it is received; a keep-alive is not, since its sequence number is that of the
+ * next message. NotificationData is decoded one element at a time as it is delivered: an element
+ * that can't be decoded is reported as lost data in its place, and the rest are still delivered.
  *
  * <p>Watchdog expiries are validated again when their queued notifications reach delivery. Reset,
  * pause, and rearm invalidate older expiries; application callbacks run outside the watchdog lock.

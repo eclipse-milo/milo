@@ -2975,9 +2975,9 @@ public class OpcUaSubscription {
 
   /**
    * Called from {@link PublishingManager} while already executing on {@link #deliveryQueue}, when
-   * an element of the NotificationMessage being delivered could not be decoded. The listener is
-   * invoked inline, so the loss is reported in order with the elements around it, and a listener
-   * that throws does not abort delivery of the rest of the message.
+   * the NotificationMessage being delivered, or an element of it, can't be delivered. The listener
+   * is invoked inline, so the loss is reported in order with the callbacks around it, and a
+   * listener that throws does not abort delivery of the rest of the message.
    */
   void notifyNotificationDataLostDuringDelivery() {
     SubscriptionListener listener = this.listener;
@@ -3364,7 +3364,8 @@ public class OpcUaSubscription {
      *
      * <ul>
      *   <li>a NotificationMessage went missing and could not be recovered with Republish;
-     *   <li>a NotificationMessage arrived after the Subscription it was sent for had been reset; or
+     *   <li>a NotificationMessage, or the rest of one, was still waiting to be delivered when the
+     *       Subscription it was received on was reset; or
      *   <li>a NotificationData element of a NotificationMessage could not be decoded, for example
      *       because a value in it exceeds the client's EncodingLimits. The element is skipped, this
      *       callback is called in its place, and the rest of the NotificationMessage is delivered

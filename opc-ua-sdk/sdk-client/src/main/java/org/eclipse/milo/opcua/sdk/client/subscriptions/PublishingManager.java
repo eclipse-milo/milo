@@ -1833,7 +1833,8 @@ public class PublishingManager {
    * a MonitoredItem of the current Subscription has a value that Subscription never reported, and,
    * for a Bad_Timeout StatusChangeNotification, would tear down a Subscription that has not timed
    * out. The entry's registration is what distinguishes the two: it is dropped the moment its
-   * Subscription is.
+   * Subscription is. It is checked before each NotificationData element, because the application
+   * callbacks for the elements before it can reset the Subscription too.
    *
    * <p>A NotificationData element that can't be decoded is skipped and reported as lost data in its
    * place; the elements after it are delivered as usual.
@@ -1844,31 +1845,33 @@ public class PublishingManager {
   private void deliverNotificationMessage(
       SubscriptionDetails details, NotificationMessage notificationMessage) {
 
-    if (!details.registered) {
-      logger.debug(
-          "Discarding NotificationMessage for a Subscription that no longer exists, "
-              + "subscriptionId={}, sequenceNumber={}",
-          details.subscriptionId,
-          notificationMessage.getSequenceNumber());
-
-      ExtensionObject[] discardedData = notificationMessage.getNotificationData();
-
-      if (discardedData != null && discardedData.length > 0) {
-        // These notifications were received — and may already have been acknowledged, letting the
-        // Server delete its only retransmission copy — but can no longer be attributed: report
-        // them as lost data rather than discarding them without a trace.
-        details.subscription.notifyNotificationDataLost();
-      }
-
-      return;
-    }
-
     ExtensionObject[] notificationData = notificationMessage.getNotificationData();
 
     if (notificationData == null || notificationData.length == 0) {
-      details.subscription.notifyKeepAliveReceived();
+      if (details.registered) {
+        details.subscription.notifyKeepAliveReceived();
+      } else {
+        logger.debug(
+            "Discarding keep-alive for a Subscription that no longer exists, subscriptionId={}",
+            details.subscriptionId);
+      }
     } else {
       for (ExtensionObject xo : notificationData) {
+        if (!details.registered) {
+          logger.debug(
+              "Discarding NotificationMessage for a Subscription that no longer exists, "
+                  + "subscriptionId={}, sequenceNumber={}",
+              details.subscriptionId,
+              notificationMessage.getSequenceNumber());
+
+          // These notifications were received — and may already have been acknowledged, letting
+          // the Server delete its only retransmission copy — but can no longer be attributed:
+          // report them as lost data rather than discarding them without a trace.
+          details.subscription.notifyNotificationDataLostDuringDelivery();
+
+          return;
+        }
+
         Object notification;
 
         try {
@@ -1915,8 +1918,8 @@ public class PublishingManager {
             // The Subscription this message was received on no longer exists on the Server, so its
             // entry goes with it. Keyed on the entry's own id: the live object's current id belongs
             // to whatever Subscription it represents now, which has not timed out. The registered
-            // check at the top of this method is stale by now — application callbacks of arbitrary
-            // duration have run since — so the teardown happens only if this entry is still the
+            // check before this element can be stale by now — another thread can reset the
+            // Subscription at any moment — so the teardown happens only if this entry is still the
             // registered one, and the reset only if the object still represents the Subscription
             // the entry was registered for.
             if (!unregister(details)) {

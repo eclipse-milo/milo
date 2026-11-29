@@ -525,6 +525,73 @@ public class SubscriptionNotificationDeliveryTest {
       }
     }
 
+    // onNotificationDataLost is called in the middle of a NotificationMessage, and an application
+    // may answer it by resetting and recreating the Subscription. The replacement keeps the
+    // MonitoredItems and their ClientHandles, so the rest of the message, sent for the Subscription
+    // that is gone, would reach the replacement's items as if the replacement had sent it.
+    @Test
+    void remainingNotificationDataIsDiscardedWhenTheLossCallbackReplacesTheSubscription()
+        throws Exception {
+
+      try (var fixture = new Fixture()) {
+        OpcUaSubscription subscription = fixture.createSubscription();
+
+        var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
+        subscription.addMonitoredItem(item);
+
+        var lossReported = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var delivered = new CopyOnWriteArrayList<DataValue>();
+
+        subscription.setSubscriptionListener(
+            new OpcUaSubscription.SubscriptionListener() {
+              @Override
+              public void onNotificationDataLost(OpcUaSubscription s) {
+                lossReported.countDown();
+                awaitRelease(release);
+              }
+
+              @Override
+              public void onDataReceived(
+                  OpcUaSubscription s, List<OpcUaMonitoredItem> items, List<DataValue> values) {
+                delivered.addAll(values);
+              }
+            });
+
+        ExtensionObject[] notificationData = {
+          fixture.scriptable.encode(
+              dataChange(clientHandle(item), new DataValue(nestedPastRecursionLimit()))),
+          fixture.scriptable.encode(dataChange(clientHandle(item), VALUE_1))
+        };
+
+        fixture.scriptable.enqueueNotification(subscriptionId(subscription), 1, notificationData);
+
+        assertTrue(
+            lossReported.await(5, TimeUnit.SECONDS),
+            "the undecodable element was never reported as lost");
+
+        // Replace the Subscription while delivery is held in the callback, as an application doing
+        // it from the callback would.
+        try {
+          subscription.reset();
+          subscription.create();
+        } finally {
+          release.countDown();
+        }
+
+        subscription
+            .getDeliveryQueue()
+            .submit(() -> {})
+            .toCompletableFuture()
+            .get(5, TimeUnit.SECONDS);
+
+        assertEquals(
+            List.of(),
+            delivered,
+            "the replacement Subscription was handed a value sent for the one it replaced");
+      }
+    }
+
     // An undecodable StatusChangeNotification may have been the Server's Bad_Timeout, but nothing
     // says so. A teardown on that guess would hand onStatusChanged a status the Server never sent,
     // and the reset would cancel the watchdog that reports a Subscription gone silent. So it is
