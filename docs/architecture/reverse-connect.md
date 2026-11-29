@@ -1003,8 +1003,9 @@ nothing: the stack has already handed the socket off. The record moves to
   socket records that dialed through it, from the moment the connect task
   picks it until the record retires. They promise nothing about other
   executors, an unrelated Netty event loop included.
-  Listener callbacks, retry policies, and tasks on a single-threaded server
-  executor use the asynchronous forms.
+  Listener callbacks, retry policies, the server's startup, and tasks on a
+  single-threaded server executor use the asynchronous forms. The server's
+  shutdown runs on a thread of its own, so it is an independent caller.
 - Each change is published to an immutable snapshot map and then queued, at
   once, as listener events on a second serial queue on the server executor.
   So listeners hear events in transition order, and a snapshot read from a
@@ -1370,31 +1371,67 @@ loaded at construction.
 `startup()` sequence:
 
 1. Bind passive transports normally.
-2. `reverseConnectTargetManager.validateTargets()` — runs after binding so
-   the supplier sees the bound transports.
-3. `reverseConnectTargetManager.startup()` — flips `running = true`,
-   schedules all schedulable targets at delay 0.
-4. **Reverse-only startup guard.** If `boundEndpoints.isEmpty() &&
+2. `reverseConnectTargetManager.startupAsync()` — runs after binding so the
+   transport lookup sees the bound transports. It validates the enabled,
+   unpaused targets, reopens the TCP transport's reverse connects
+   (`openReverseConnect()`, which a reverse-only server needs after an
+   unbind), and dials each target. The server's startup future completes,
+   or the rollback below runs, once it has; the caller does not wait on the
+   manager.
+3. **Reverse-only startup guard.** If `boundEndpoints.isEmpty() &&
    !reverseConnectTargetManager.hasSchedulableTargets()`, startup fails with
    `Bad_ConfigurationError "No endpoints bound"`. Reverse-only servers (no
    passive bind) are explicitly supported provided at least one reverse
    target can be scheduled.
-5. Any failure triggers `rollbackStartup()` which shuts down the manager
+4. Any failure triggers `rollbackStartup()` which shuts down the manager
    first, then unbinds.
 
-`shutdown()` calls `reverseConnectTargetManager.shutdown()` *before*
-unbinding transports, so the manager can tear down in-flight attempts with
-the transport still available.
+`shutdown()` runs one sequence on a thread of its own, and each step waits
+for the one before it:
+
+1. `reverseConnectTargetManager.shutdown()`, so no target dials while the
+   transports unbind, and the manager's sockets have closed.
+2. Each transport's `unbind()`, so every passive channel has closed.
+3. Session cleanup, then the lifecycle participants, the namespaces, the
+   event services, and the subscriptions.
+
+Until the last channel has closed, a client can still send requests, such as
+`GetEndpoints`, that need what step 3 stops, so step 3 waits for steps 1 and
+2 to finish. Each step runs even if an earlier one failed; the first
+failure fails the shutdown, and later ones are attached to it. A rollback of
+a failed startup runs the same steps on its own thread.
+
+Steps 1 and 2 end only once their sockets have closed: the manager and the
+transport close a socket past its pipeline if the pipeline refuses or holds
+the close. A transport that fails to unbind fails the shutdown, and the
+sequence goes on.
+
+A shutdown requested during startup waits for startup to finish or roll
+back. It waits on a private future that nothing else depends on, and
+startup completes that future before the one callers' futures copy. So the
+shutdown is released before any caller hears how startup ended, and a
+caller's callback may wait for the shutdown.
+
+Its own thread is what lets the sequence wait. The manager's closes need its
+lane on the server executor, the transports' closes need their event loops,
+and session cleanup waits for session listener callbacks on the server
+executor; a caller on any of those threads could not wait for them. So
+`shutdown()` returns at once, wherever it is called, and its future
+completes on the shutdown's thread. A session listener that calls it gets
+an already-completed future, since the sequence waits for that callback to
+return. The server's startup and shutdown completions stay private: each
+caller gets its own future.
 
 The manager supports `startup → shutdown → startup` restart cycles. Between
-shutdown and the next startup, *structure-changing* operations
-(`addTarget`, `update`, channel/attempt callbacks) throw
-`IllegalStateException`; queries and `remove` remain available.
+shutdown and the next startup, `addTarget` and `update` fail with
+`IllegalStateException`; queries, `pause`, `resume`, `trigger` and `remove`
+remain available.
 
 **Public API on `OpcUaServer`** (each delegates 1:1 to the manager):
 
 ```java
 ReverseConnectTargetHandle                       addReverseConnectTarget(ReverseConnectTarget target)
+CompletableFuture<ReverseConnectTargetHandle>    addReverseConnectTargetAsync(ReverseConnectTarget target)
 CompletableFuture<ReverseConnectTargetSnapshot>  updateReverseConnectTarget(ReverseConnectTarget target)
 CompletableFuture<ReverseConnectTargetSnapshot>  removeReverseConnectTarget(UUID targetId)
 List<ReverseConnectTargetSnapshot>               getReverseConnectTargetSnapshots()
@@ -1661,7 +1698,16 @@ mvn -q verify -pl opc-ua-sdk/sdk-server -am -Dtest=ReverseConnectTargetSnapshotT
 ```
 
 `OpcUaServerReverseConnectTargetTest` exercises reverse-only startup, the
-startup guard, and a pause that races a real client's `Hello`.
+startup guard, a pause that races a real client's `Hello`, and starting and
+stopping the server from a task on its own single-threaded executor.
+
+`OpcUaServerLifecycleParticipantTest` covers the server's shutdown sequence:
+a teardown that waits for a held TCP channel close before it stops a
+participant, a channel that refuses its close and is closed anyway, a
+session listener on the server executor's only worker that waits for the
+shutdown it requests, a startup callback that waits for the shutdown that
+abandoned the startup, a transport whose unbind throws, and callers whose
+lifecycle futures are their own.
 
 `ReverseConnectTargetManagerTest` plays the stack's side of each attempt
 with a fake transport, a manual clock, a scheduler whose timers the test

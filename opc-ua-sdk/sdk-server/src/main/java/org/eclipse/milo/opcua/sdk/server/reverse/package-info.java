@@ -72,9 +72,10 @@
  * fires the timers that hold a target's next dial; its callbacks post to the lane.
  *
  * <p>Every operation has an asynchronous form, whose future completes on the server executor;
- * listener callbacks and retry policies use those. The blocking forms are for independent callers
- * and wait. They refuse on the manager's lane and on the event loops where its sockets close, where
- * the wait could never end, and promise nothing about other executors; in particular, a task on a
+ * listener callbacks, retry policies, and the server's startup use those. The blocking forms are
+ * for independent callers and wait, such as the server's shutdown, which runs on a thread of its
+ * own. They refuse on the manager's lane and on the event loops where its sockets close, where the
+ * wait could never end, and promise nothing about other executors; in particular, a task on a
  * single-threaded server executor must not call them. Because the server executor is shared with
  * service dispatch, applications may size it or supply a virtual-thread-per-task executor without
  * any reverse-connect specific configuration.
