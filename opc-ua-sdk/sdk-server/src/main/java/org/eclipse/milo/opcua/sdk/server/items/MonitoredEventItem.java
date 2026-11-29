@@ -13,9 +13,11 @@ package org.eclipse.milo.opcua.sdk.server.items;
 import static java.util.Objects.requireNonNullElse;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 
+import io.netty.buffer.ByteBuf;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
@@ -26,9 +28,11 @@ import org.eclipse.milo.opcua.sdk.server.events.FilterContext;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ConditionTypeNode;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -49,13 +53,22 @@ import org.eclipse.milo.opcua.stack.core.types.structured.EventFilterResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoringFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
+import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements EventItem {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(MonitoredEventItem.class);
+
+  /** The fields an event can't be sent without: they can't hold a StatusCode (Part 4 §7.22.3). */
+  private static final Set<QualifiedName> REQUIRED_FIELDS =
+      Set.of(
+          new QualifiedName(0, "EventId"),
+          new QualifiedName(0, "EventType"),
+          new QualifiedName(0, "ReceiveTime"));
 
   private volatile EventFilter filter;
   private volatile EventFilterResult filterResult;
@@ -135,7 +148,11 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
         boolean matches = EventContentFilter.evaluate(filterContext, whereClause, eventNode);
 
         if (matches) {
-          enqueueEvent(selectEventFields(eventNode), eventNode instanceof ConditionTypeNode);
+          Variant[] fields = selectEventFields(eventNode);
+
+          if (fields != null) {
+            enqueueEvent(fields, eventNode instanceof ConditionTypeNode);
+          }
         }
       }
     } catch (Exception e) {
@@ -155,18 +172,80 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
    */
   public synchronized void onRefreshMarker(BaseEventTypeNode eventNode) {
     if (whereClauseGood) {
-      enqueueEvent(selectEventFields(eventNode), false);
+      Variant[] fields = selectEventFields(eventNode);
+
+      if (fields != null) {
+        enqueueEvent(fields, false);
+      }
     }
   }
 
-  @NonNull
-  private Variant[] selectEventFields(BaseEventTypeNode eventNode) {
+  /**
+   * Select an event's fields with the installed filter's select clauses.
+   *
+   * <p>EventId, EventType and ReceiveTime can't hold a StatusCode in place of a value the server
+   * can't encode, as other fields can when the event is published (Part 4 §7.22.3). So each of them
+   * that is selected is encoded here, and an event with one that can't be is not sent at all. Here
+   * the event is judged by the select clauses that selected its fields, whatever the filter is when
+   * it is published.
+   *
+   * @return the event's fields, or {@code null} if the event can't be sent.
+   */
+  private Variant @Nullable [] selectEventFields(BaseEventTypeNode eventNode) {
     SimpleAttributeOperand[] selectClauses = filter.getSelectClauses();
 
-    if (selectClauses != null) {
-      return EventContentFilter.select(filterContext, selectClauses, eventNode);
-    } else {
+    if (selectClauses == null) {
       return new Variant[0];
+    }
+
+    Variant[] fields = EventContentFilter.select(filterContext, selectClauses, eventNode);
+
+    for (int i = 0; i < selectClauses.length && i < fields.length; i++) {
+      if (isRequiredField(selectClauses[i])) {
+        Throwable failure = encodeFailure(fields[i]);
+
+        if (failure != null) {
+          LOGGER.warn(
+              "[id={}] clientHandle={}: event field {} can't be encoded, and the event can't be"
+                  + " sent without it; dropping the event: {}",
+              subscriptionId,
+              getClientHandle(),
+              i,
+              failure.toString());
+
+          return null;
+        }
+      }
+    }
+
+    return fields;
+  }
+
+  private static boolean isRequiredField(SimpleAttributeOperand selectClause) {
+    QualifiedName[] browsePath = selectClause.getBrowsePath();
+
+    return AttributeId.Value.uid().equals(selectClause.getAttributeId())
+        && browsePath != null
+        && browsePath.length == 1
+        && REQUIRED_FIELDS.contains(browsePath[0]);
+  }
+
+  /**
+   * Encode an event field only to learn whether the server can.
+   *
+   * @return what the encoder threw, or {@code null} if the field encodes.
+   */
+  private @Nullable Throwable encodeFailure(Variant field) {
+    ByteBuf buffer = BufferUtil.pooledBuffer();
+
+    try {
+      new OpcUaBinaryEncoder(server.getEncodingContext()).setBuffer(buffer).encodeVariant(field);
+
+      return null;
+    } catch (RuntimeException | StackOverflowError e) {
+      return e;
+    } finally {
+      buffer.release();
     }
   }
 
@@ -281,7 +360,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
       overflowEvent.setMessage(LocalizedText.english("Event Queue Overflow"));
       overflowEvent.setSeverity(ushort(0));
 
-      return selectEventFields(overflowEvent);
+      return requireNonNullElse(selectEventFields(overflowEvent), new Variant[0]);
     } catch (UaException e) {
       LOGGER.error("Error creating overflow event: {}", e.getMessage(), e);
 
