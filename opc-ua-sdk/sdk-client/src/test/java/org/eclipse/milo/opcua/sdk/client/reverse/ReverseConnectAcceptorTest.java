@@ -15,16 +15,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.embedded.EmbeddedChannel;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
-import java.time.Instant;
+import java.net.Socket;
+import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -33,9 +33,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfig;
 import org.eclipse.milo.opcua.stack.core.Stack;
+import org.eclipse.milo.opcua.stack.core.channel.messages.ReverseHelloMessage;
+import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
@@ -63,10 +66,15 @@ class ReverseConnectAcceptorTest {
   private static final String SERVER_URI = "urn:eclipse:milo:test:reverse-acceptor:server";
   private static final String ENDPOINT_URL = "opc.tcp://localhost:12685/milo";
 
+  private final List<Socket> sockets = new ArrayList<>();
+
   private ScheduledExecutorService scheduler;
 
   @AfterEach
-  void tearDown() {
+  void tearDown() throws Exception {
+    for (Socket socket : sockets) {
+      socket.close();
+    }
     if (scheduler != null) {
       scheduler.shutdownNow();
     }
@@ -76,8 +84,8 @@ class ReverseConnectAcceptorTest {
   void preDeliveryFailureReleasesKeyAndScansDuplicatePendingCandidates() throws Exception {
     ReverseConnectManager manager = newManager();
     List<UUID> failedCandidateIds = new ArrayList<>();
-    UUID firstCandidateId = addPendingCandidate(manager, new EmbeddedChannel());
-    UUID duplicateCandidateId = addPendingCandidate(manager, new EmbeddedChannel());
+    UUID firstCandidateId = addPendingCandidate(manager);
+    UUID duplicateCandidateId = addPendingCandidate(manager);
     ReverseConnectAcceptor acceptor =
         ReverseConnectAcceptor.builder(manager)
             .setDiscoveryTransport(
@@ -148,7 +156,7 @@ class ReverseConnectAcceptorTest {
       assertTrue(invokeObserveProductionTransportForKeyRelease(acceptor, SERVER_URI, client));
       acceptor.stop();
       assertEquals(1, activeKeyCount(acceptor), "stopping must retain the connected client's key");
-      UUID pendingId = addPendingCandidate(manager, new EmbeddedChannel());
+      UUID pendingId = addPendingCandidate(manager);
       channel.close();
       transport.listeners.forEach(listener -> listener.onStateTransition(false));
       assertTrue(discovered.isEmpty(), "a stopped acceptor must not start discovery");
@@ -162,12 +170,15 @@ class ReverseConnectAcceptorTest {
     }
   }
 
-  private ReverseConnectManager newManager() {
-    return ReverseConnectManager.builder()
-        .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
-        .setExecutor(Runnable::run)
-        .setScheduler(scheduler())
-        .build();
+  private ReverseConnectManager newManager() throws Exception {
+    ReverseConnectManager manager =
+        ReverseConnectManager.builder()
+            .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+            .setExecutor(Runnable::run)
+            .setScheduler(scheduler())
+            .build();
+    manager.startup();
+    return manager;
   }
 
   private ScheduledExecutorService scheduler() {
@@ -178,39 +189,38 @@ class ReverseConnectAcceptorTest {
     return scheduler;
   }
 
-  @SuppressWarnings("unchecked")
-  private static UUID addPendingCandidate(ReverseConnectManager manager, Channel channel)
-      throws Exception {
+  /** Dial the manager's listener with a {@code ReverseHello}, and wait until it is pending. */
+  private UUID addPendingCandidate(ReverseConnectManager manager) throws Exception {
+    Set<UUID> before = pendingCandidateIds(manager);
 
-    Field listenerStatesField = declaredField(ReverseConnectManager.class, "listenerStates");
-    List<Object> listenerStates = (List<Object>) listenerStatesField.get(manager);
-    Object listenerState = listenerStates.get(0);
+    SocketAddress listener = manager.snapshot().listeners().get(0).boundAddress();
+    ByteBuf message = TcpMessageEncoder.encode(new ReverseHelloMessage(SERVER_URI, ENDPOINT_URL));
 
-    Class<?> candidateClass =
-        Class.forName("org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager$Candidate");
-    Constructor<?> constructor =
-        candidateClass.getDeclaredConstructor(listenerState.getClass(), Channel.class);
-    constructor.setAccessible(true);
-    Object candidate = constructor.newInstance(listenerState, channel);
+    Socket socket = new Socket();
+    sockets.add(socket);
+    try {
+      socket.connect(listener);
 
-    Class<?> phaseClass =
-        Class.forName("org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager$Phase");
-    setDeclaredField(candidate, "phase", enumConstant(phaseClass, "HELD"));
-    setDeclaredField(candidate, "serverUri", SERVER_URI);
-    setDeclaredField(candidate, "endpointUrl", ENDPOINT_URL);
-    setDeclaredField(candidate, "reverseHelloReceivedAt", Instant.now());
+      byte[] bytes = new byte[message.readableBytes()];
+      message.readBytes(bytes);
+      socket.getOutputStream().write(bytes);
+      socket.getOutputStream().flush();
+    } finally {
+      message.release();
+    }
 
-    UUID candidateId = (UUID) declaredField(candidateClass, "id").get(candidate);
-    Map<UUID, Object> candidates =
-        (Map<UUID, Object>) declaredField(ReverseConnectManager.class, "candidates").get(manager);
-    Map<UUID, Object> pendingCandidates =
-        (Map<UUID, Object>)
-            declaredField(ReverseConnectManager.class, "pendingCandidates").get(manager);
+    waitUntil(() -> pendingCandidateIds(manager).size() > before.size());
 
-    candidates.put(candidateId, candidate);
-    pendingCandidates.put(candidateId, candidate);
+    return pendingCandidateIds(manager).stream()
+        .filter(id -> !before.contains(id))
+        .findFirst()
+        .orElseThrow();
+  }
 
-    return candidateId;
+  private static Set<UUID> pendingCandidateIds(ReverseConnectManager manager) {
+    return manager.snapshot().pendingCandidates().stream()
+        .map(ReverseConnectCandidateSnapshot::id)
+        .collect(Collectors.toSet());
   }
 
   @SuppressWarnings("unchecked")
@@ -266,16 +276,6 @@ class ReverseConnectAcceptorTest {
         new UserTokenPolicy[] {anonymousPolicy},
         Stack.TCP_UASC_UABINARY_TRANSPORT_URI,
         ubyte(0));
-  }
-
-  @SuppressWarnings({"rawtypes", "unchecked"})
-  private static Object enumConstant(Class<?> enumClass, String name) {
-    return Enum.valueOf((Class) enumClass, name);
-  }
-
-  private static void setDeclaredField(Object target, String name, Object value) throws Exception {
-    Field field = declaredField(target.getClass(), name);
-    field.set(target, value);
   }
 
   private static Field declaredField(Class<?> targetClass, String name) throws Exception {

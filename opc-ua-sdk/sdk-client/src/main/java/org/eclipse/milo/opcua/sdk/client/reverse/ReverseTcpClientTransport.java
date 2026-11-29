@@ -11,17 +11,31 @@
 package org.eclipse.milo.opcua.sdk.client.reverse;
 
 import static java.util.Objects.requireNonNull;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import io.netty.channel.Channel;
+import io.netty.util.Timeout;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
+import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.structured.CloseSecureChannelRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.AbstractUascClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
@@ -35,36 +49,86 @@ import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientMessageHandl
 import org.jspecify.annotations.Nullable;
 
 /**
- * UA-TCP client transport that waits for or receives claimed inbound reverse-connect channels.
+ * UA-TCP client transport over channels that Servers open to this client with Reverse Connect.
  *
- * <p>The manager owns listener binding, {@code ReverseHello} decoding, selector matching, pending
- * holds, and channel handoff. In manager/selector mode this transport registers a selector and
- * waits for a claimed channel. In direct mode it consumes one pre-claimed {@link
- * ReverseConnectConnection}. Both modes install the normal client UASC pipeline and complete
- * connection only after the SecureChannel handshake is ready for Session creation.
- *
- * <p>Once connected, the Session FSM treats this transport like any other {@link
+ * <p>A {@link ReverseConnectManager} owns the listener sockets, decodes {@code ReverseHello}, and
+ * hands over claimed channels. This transport installs the normal client UASC pipeline on a claimed
+ * channel and completes {@link #connect(ClientApplicationContext)} once the SecureChannel is open,
+ * so the Session FSM uses it like any other {@link
  * org.eclipse.milo.opcua.stack.transport.client.OpcClientTransport}. Channel-state notifications
  * are exposed through {@link ChannelStateObservable}, and keep-alive failure recovery can close the
  * active channel through {@link CurrentChannelProvider}.
  *
- * <p>Manager/selector mode is reusable for the lifetime of the client transport. If a claimed
- * candidate fails before the client SecureChannel handshake completes, or if an established
- * reverse-opened channel later closes while the client is still started, the transport registers a
- * fresh one-shot selector and waits for the next matching candidate. Direct pre-claimed connection
- * mode is deliberately one-shot: the supplied {@link ReverseConnectConnection} is consumed by the
- * first connect attempt, and any later failure leaves the transport terminal until the application
- * creates a new client from a new claimed connection.
+ * <h2>Two modes</h2>
  *
- * <p>Transition listeners observe completed transport state, not every claimed socket. A listener
- * receives {@code true} after a claimed channel completes client UASC setup, and receives {@code
- * false} when that connected channel later closes or is explicitly disconnected. Claims that fail
- * before the handshake completes do not emit a disconnected transition.
+ * <p>Made with a manager and a selector, the transport registers the selector when it is connected,
+ * and is reusable for its lifetime. If a claimed channel fails before its SecureChannel opens, or
+ * an open channel later closes while the transport is connected, it registers a fresh selector and
+ * waits for the next matching channel. It registers that selector before it reports the lost
+ * channel to its listeners, so a listener that then looks at the manager's pending candidates no
+ * longer finds one this transport claimed.
+ *
+ * <p>Made from one pre-claimed {@link ReverseConnectConnection}, the transport is one-shot: its
+ * first {@link #connect(ClientApplicationContext)} consumes the connection, and once that channel
+ * fails or closes, the transport cannot connect again. Reconnecting needs a new claimed connection
+ * and a new client.
+ *
+ * <h2>SecureChannel</h2>
+ *
+ * <p>Like the outbound {@link
+ * org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport}, this transport reports
+ * the thumbprint of its open SecureChannel, which enhanced security policies sign over in
+ * CreateSession and ActivateSession; builds a channel-bound request only once a channel is open;
+ * and on {@link #disconnect()} closes an open SecureChannel with CloseSecureChannel before closing
+ * the socket.
+ *
+ * <h2>Threads</h2>
+ *
+ * <p>No method of this transport blocks, and none waits for another thread. The futures it returns
+ * complete on its executor, not on Netty's event loops, unless the executor refuses the task. The
+ * selector runs on the thread that registers it, as well as on the manager's callback executor: the
+ * thread calling {@link #connect(ClientApplicationContext)}, or the transport's executor when it
+ * waits again after losing a channel.
+ *
+ * <p>Transition listeners receive {@code true} once a claimed channel's SecureChannel is open, and
+ * {@code false} when that channel later closes or the transport is disconnected. A claimed channel
+ * that fails before its SecureChannel opens is reported to {@link
+ * ChannelStateObservable.TransitionListener#onConnectFailure(Throwable)} instead. Listeners hear
+ * transitions one at a time, in the order the transport's state changed, even when a listener, or a
+ * continuation of a future this transport returned, calls back into the transport.
  */
 public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     implements ChannelStateObservable, CurrentChannelProvider {
 
-  private final Object lock = new Object();
+  /** How long a disconnect waits for an open channel to close after CloseSecureChannel. */
+  private static final long CLOSE_SECURE_CHANNEL_TIMEOUT_SECONDS = 5;
+
+  /*
+   * Threading model:
+   *
+   * state says what the transport is doing, and holds what that state owns: the future that
+   * callers waiting for a channel join, the registration it waits on, the channel it handshakes on
+   * or serves. Each state is immutable. lock guards every change of state, and of the other fields
+   * below it; it is never held while user code runs, a future completes, or the manager or Netty
+   * is called. state is volatile, so the getters read it without the lock.
+   *
+   * Every event (a claim, a handshake's outcome, a channel's close, connect(), disconnect()) acts
+   * only if the state is still the one the event is about, compared by identity. An event that
+   * arrives late changes nothing, and closes what it was handed. So each state is left once, by
+   * one event, and the future it owns has one outcome: the transition that leaves the state
+   * completes it, after unlocking. A future that is already done is never handed on to a later
+   * state.
+   *
+   * Each transition queues its connected or disconnected notice under the lock. One thread at a
+   * time delivers them after unlocking, in the order they were queued, so a listener that calls
+   * back into the transport cannot overtake a notice queued before its own.
+   *
+   * Netty's event loops only report events. A handshake's outcome and a channel's close are acted
+   * on from the transport's executor, so registering a selector, which runs it against pending
+   * candidates, and completing futures happen off the loop. A claim already arrives on the
+   * manager's callback executor and is acted on there.
+   */
+  private final ReentrantLock lock = new ReentrantLock();
 
   private final @Nullable ReverseConnectManager manager;
   private final @Nullable ReverseConnectSelector selector;
@@ -73,20 +137,13 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   private final List<ChannelStateObservable.TransitionListener> transitionListeners =
       new CopyOnWriteArrayList<>();
 
-  private final Deque<Boolean> pendingTransitions = new ArrayDeque<>();
-  private boolean notifyingTransitions = false;
-
-  private CompletableFuture<Channel> channelFuture = new CompletableFuture<>();
-
-  private boolean started = false;
-  private boolean disconnecting = true;
-  private boolean waitingForReverseConnection = false;
-  private boolean directConnectionConsumed = false;
-
+  // Requests sent before the first connect() wait for the channel it opens.
+  private volatile State state = new Idle(new CompletableFuture<>());
+  private volatile @Nullable ClientSecureChannel lastSecureChannel;
   private @Nullable ClientApplicationContext applicationContext;
-  private @Nullable ReverseConnectRegistration registration;
-  private @Nullable Channel currentChannel;
-  private @Nullable Throwable directTerminalFailure;
+
+  private final Deque<Boolean> notices = new ArrayDeque<>();
+  private boolean delivering = false;
 
   /**
    * Create a reverse TCP client transport that uses a shared manager for channel acquisition.
@@ -140,12 +197,17 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   }
 
   /**
-   * Register the selector and wait for a claimed reverse channel to finish client UASC setup.
+   * Wait for a claimed reverse channel, and open a SecureChannel on it.
    *
-   * <p>The returned future completes when the claimed channel has completed the same SecureChannel
-   * handshake used by outbound TCP clients. If a claimed channel fails before the handshake
-   * completes, the transport arms a fresh selector so the surrounding Session open can continue
-   * waiting for the next matching reverse connection.
+   * <p>With a manager, this registers the selector, unless the transport is already waiting for a
+   * channel, in which case it joins that wait. If a claimed channel fails before its SecureChannel
+   * opens, the returned future fails, and the transport registers a fresh selector, so a Session
+   * open that sends its requests anyway keeps waiting for the next matching channel. If the manager
+   * cannot hand over a channel, for example because it has stopped, the future fails and the
+   * transport waits for nothing until it is connected again.
+   *
+   * <p>Made from a pre-claimed connection, the first call consumes it. Once that channel has failed
+   * or closed, or the transport has been disconnected, the returned future fails.
    *
    * @param applicationContext the client application context used for endpoint and security
    *     configuration.
@@ -155,196 +217,215 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   public CompletableFuture<Unit> connect(ClientApplicationContext applicationContext) {
     requireNonNull(applicationContext, "applicationContext");
 
-    if (directConnection != null) {
-      return connectDirect(applicationContext);
-    }
+    ReverseConnectConnection connection = directConnection;
 
-    CompletableFuture<Channel> futureToReturn;
-    CompletableFuture<Channel> futureToRegister = null;
-    boolean emitSyntheticDisconnect;
-
-    synchronized (lock) {
-      this.applicationContext = applicationContext;
-      started = true;
-      disconnecting = false;
-
-      if (currentChannel != null && currentChannel.isActive()) {
-        return CompletableFuture.completedFuture(Unit.VALUE);
-      }
-
-      // If the previous channel completed its handshake (channelFuture done normally) but its
-      // close listener has not yet fired, emit the matching connected=false synthetically before
-      // we null currentChannel. After nulling, onChannelClosed will see currentChannel != closed
-      // and return silently, which would otherwise drop the pending disconnect notification.
-      emitSyntheticDisconnect =
-          currentChannel != null
-              && channelFuture.isDone()
-              && !channelFuture.isCompletedExceptionally()
-              && !channelFuture.isCancelled();
-
-      currentChannel = null;
-      if (emitSyntheticDisconnect) {
-        pendingTransitions.add(false);
-      }
-
-      if (channelFuture.isDone()) {
-        channelFuture = new CompletableFuture<>();
-      }
-
-      futureToReturn = channelFuture;
-
-      if (!waitingForReverseConnection) {
-        waitingForReverseConnection = true;
-        futureToRegister = channelFuture;
-      }
-    }
-
-    if (emitSyntheticDisconnect) {
-      drainTransitionNotifications();
-    }
-
-    if (futureToRegister != null) {
-      registerForNextChannel(futureToRegister);
-    }
-
-    return futureToReturn.thenApply(channel -> Unit.VALUE);
+    return connection != null
+        ? connectDirect(applicationContext, connection)
+        : connectThroughManager(applicationContext);
   }
 
-  private CompletableFuture<Unit> connectDirect(ClientApplicationContext applicationContext) {
-    ReverseConnectConnection directConnection =
-        requireNonNull(this.directConnection, "directConnection");
-    CompletableFuture<Channel> futureToReturn;
-    ReverseConnectConnection connectionToInitialize;
+  private CompletableFuture<Unit> connectThroughManager(ClientApplicationContext application) {
+    Waiting waiting = null;
+    CompletableFuture<Channel> ready;
 
-    synchronized (lock) {
-      this.applicationContext = applicationContext;
-      started = true;
-      disconnecting = false;
+    lock.lock();
+    try {
+      this.applicationContext = application;
 
-      if (currentChannel != null && currentChannel.isActive()) {
+      State current = state;
+
+      if (current instanceof Connected connected && connected.channel().isActive()) {
         return CompletableFuture.completedFuture(Unit.VALUE);
       }
 
-      if (directTerminalFailure != null) {
-        return CompletableFuture.failedFuture(directTerminalFailure);
+      if (current instanceof Connected) {
+        // The channel has closed, and the transport is yet to act on it; this connect() does.
+        notices.add(false);
+        waiting = new Waiting(new CompletableFuture<>(), null);
+        state = waiting;
+      } else if (current instanceof Idle idle) {
+        CompletableFuture<Channel> next =
+            idle.ready().isDone() ? new CompletableFuture<>() : idle.ready();
+        waiting = new Waiting(next, null);
+        state = waiting;
       }
 
-      if (directConnectionConsumed) {
-        UaException failure =
-            new UaException(
-                StatusCodes.Bad_ConnectionClosed,
-                "reverse-connect direct connection has already been consumed");
-
-        enterDirectTerminalStateLocked(failure);
-
-        return CompletableFuture.failedFuture(failure);
-      }
-
-      directConnectionConsumed = true;
-
-      if (channelFuture.isDone()) {
-        channelFuture = new CompletableFuture<>();
-      }
-
-      futureToReturn = channelFuture;
-      connectionToInitialize = directConnection;
+      ready = state.ready();
+    } finally {
+      lock.unlock();
     }
 
-    initializeClaimedConnection(connectionToInitialize, futureToReturn, false);
+    if (waiting != null) {
+      register(waiting);
+    }
+    deliverNotices();
 
-    return futureToReturn.thenApply(channel -> Unit.VALUE);
+    return ready.thenApply(channel -> Unit.VALUE);
+  }
+
+  private CompletableFuture<Unit> connectDirect(
+      ClientApplicationContext application, ReverseConnectConnection connection) {
+
+    Handshaking handshaking = null;
+    CompletableFuture<Channel> ready;
+
+    lock.lock();
+    try {
+      this.applicationContext = application;
+
+      State current = state;
+
+      if (current instanceof Connected connected && connected.channel().isActive()) {
+        return CompletableFuture.completedFuture(Unit.VALUE);
+      }
+
+      if (current instanceof Idle idle) {
+        // Only a direct transport that has not consumed its connection yet is idle.
+        handshaking = new Handshaking(idle.ready(), connection.channel());
+        state = handshaking;
+      } else if (current instanceof Connected) {
+        // The channel has closed, and the transport is yet to act on it; this connect() does.
+        notices.add(false);
+        state = new Closed(failedChannel(channelClosed()));
+      }
+
+      ready = state.ready();
+    } finally {
+      lock.unlock();
+    }
+
+    if (handshaking != null) {
+      startHandshake(handshaking, connection.endpointUrl());
+    }
+    deliverNotices();
+
+    return ready.thenApply(channel -> Unit.VALUE);
   }
 
   /**
-   * Unregister any outstanding selector and close the currently claimed channel.
+   * Stop waiting for a channel, and close the current one.
    *
-   * <p>Disconnecting this transport does not shut down the shared {@link ReverseConnectManager};
-   * the manager may be serving other reverse-connect clients.
+   * <p>An open SecureChannel is closed with CloseSecureChannel before its socket. A selector still
+   * registered is removed, and requests waiting for a channel fail. After this call, requests fail
+   * at once until the transport is connected again. Disconnecting does not shut down the shared
+   * {@link ReverseConnectManager}, which may serve other clients.
    *
-   * @return a future that completes when selector cleanup and channel close have finished.
+   * @return a future that completes once the current channel, if there was one, has closed.
    */
   @Override
   public CompletableFuture<Unit> disconnect() {
-    ReverseConnectRegistration registrationToClose;
-    Channel channelToClose;
-    CompletableFuture<Channel> futureToCancel;
-    boolean notifyDisconnected;
+    State previous;
 
-    synchronized (lock) {
-      started = false;
-      disconnecting = true;
-      waitingForReverseConnection = false;
+    lock.lock();
+    try {
+      previous = state;
 
-      registrationToClose = registration;
-      registration = null;
-
-      channelToClose = currentChannel;
-      futureToCancel = channelFuture;
-      notifyDisconnected =
-          channelToClose != null
-              && futureToCancel.isDone()
-              && !futureToCancel.isCompletedExceptionally()
-              && !futureToCancel.isCancelled();
-
-      if (channelToClose == null && directConnection != null && !directConnectionConsumed) {
-        channelToClose = directConnection.channel();
-        directConnectionConsumed = true;
-      }
-      currentChannel = null;
-      if (notifyDisconnected) {
-        pendingTransitions.add(false);
+      if (directConnection == null) {
+        state =
+            new Idle(
+                failedChannel(
+                    new UaException(StatusCodes.Bad_ConnectionClosed, "transport disconnected")));
+      } else if (!(previous instanceof Closed)) {
+        state =
+            new Closed(
+                failedChannel(
+                    new UaException(
+                        StatusCodes.Bad_ConnectionClosed,
+                        "reverse-connect direct connection has been disconnected")));
       }
 
-      if (directConnection != null) {
-        enterDirectTerminalStateLocked(
-            new UaException(
-                StatusCodes.Bad_ConnectionClosed,
-                "reverse-connect direct connection has been disconnected"));
-      } else {
-        // Leave getChannel() terminally failed so a request sent after disconnect fails fast
-        // instead of parking on a future nothing will ever complete; connect() replaces any
-        // done future with a fresh one.
-        channelFuture =
-            CompletableFuture.failedFuture(
-                new UaException(StatusCodes.Bad_ConnectionClosed, "transport disconnected"));
+      lastSecureChannel = null;
+
+      if (previous instanceof Connected) {
+        notices.add(false);
       }
+    } finally {
+      lock.unlock();
     }
 
-    if (registrationToClose != null) {
-      registrationToClose.close();
+    deliverNotices();
+
+    previous.ready().completeExceptionally(new UaException(StatusCodes.Bad_SessionClosed));
+
+    if (previous instanceof Waiting waiting && waiting.registration() != null) {
+      waiting.registration().close();
+    } else if (previous instanceof Handshaking handshaking) {
+      return close(handshaking.channel());
+    } else if (previous instanceof Connected connected) {
+      return closeSecureChannel(connected.channel());
+    } else if (previous instanceof Idle && directConnection != null) {
+      return close(directConnection.channel());
     }
 
-    if (!futureToCancel.isDone()) {
-      futureToCancel.completeExceptionally(new UaException(StatusCodes.Bad_SessionClosed));
+    return CompletableFuture.completedFuture(Unit.VALUE);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>This is the thumbprint of the most recently opened SecureChannel, until {@link
+   * #disconnect()}.
+   */
+  @Override
+  public ByteString getChannelThumbprint() {
+    ClientSecureChannel secureChannel = lastSecureChannel;
+
+    return secureChannel != null ? secureChannel.getChannelThumbprint() : ByteString.NULL_VALUE;
+  }
+
+  /**
+   * Get the most recently opened SecureChannel, including its immutable certificate bindings.
+   *
+   * @return the SecureChannel, or empty before the first one opens and after {@link #disconnect()}.
+   */
+  public Optional<ClientSecureChannel> getSecureChannel() {
+    return Optional.ofNullable(lastSecureChannel);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The request is built only once a claimed channel's SecureChannel is open, so a channel-bound
+   * signature covers that channel's thumbprint.
+   */
+  @Override
+  public CompletableFuture<UaResponseMessageType> sendRequestMessage(
+      Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
+
+    // A copy, so the timeout fails only this request's wait.
+    CompletableFuture<Channel> channelReady = getChannel().copy();
+    if (channelTimeoutMillis > 0) {
+      channelReady.orTimeout(channelTimeoutMillis, TimeUnit.MILLISECONDS);
     }
 
-    if (channelToClose == null) {
-      return CompletableFuture.completedFuture(Unit.VALUE);
-    }
-
-    var disconnectFuture = new CompletableFuture<Unit>();
-    channelToClose
-        .close()
-        .addListener(
-            future -> {
-              if (future.isSuccess()) {
-                if (notifyDisconnected) {
-                  drainTransitionNotifications();
-                }
-                disconnectFuture.complete(Unit.VALUE);
-              } else {
-                disconnectFuture.completeExceptionally(future.cause());
+    return channelReady
+        .exceptionallyCompose(
+            error ->
+                CompletableFuture.failedFuture(
+                    error instanceof TimeoutException
+                        ? new UaException(StatusCodes.Bad_Timeout, "timed out waiting for channel")
+                        : error))
+        .thenCompose(
+            channel -> {
+              try {
+                return sendRequestMessage(requestSupplier.call(), channel);
+              } catch (Exception e) {
+                return CompletableFuture.failedFuture(e);
               }
             });
+  }
 
-    return disconnectFuture;
+  // AbstractUascClientTransport only observes this future; nothing outside the transport sees it.
+  @Override
+  protected CompletableFuture<Channel> getChannel() {
+    return state.ready();
   }
 
   @Override
-  protected CompletableFuture<Channel> getChannel() {
-    synchronized (lock) {
-      return channelFuture;
-    }
+  protected @Nullable Channel getChannelOrNull() {
+    return state instanceof Connected connected && connected.channel().isActive()
+        ? connected.channel()
+        : null;
   }
 
   @Override
@@ -379,391 +460,358 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    */
   @Override
   public ChannelState getChannelState() {
-    synchronized (lock) {
-      if (!started) {
-        return ChannelState.DISCONNECTED;
-      } else if (!channelFuture.isDone()) {
-        return ChannelState.CONNECTING;
-      } else if (channelFuture.isCompletedExceptionally()) {
-        // A failed channel future is replaced before it fails whenever the transport waits for
-        // another channel, so one that stays failed waits for nothing until connect().
-        return ChannelState.DISCONNECTED;
-      } else {
-        return ChannelState.CONNECTED;
-      }
+    State current = state;
+
+    if (current instanceof Waiting || current instanceof Handshaking) {
+      return ChannelState.CONNECTING;
+    } else if (current instanceof Connected) {
+      return ChannelState.CONNECTED;
+    } else {
+      return ChannelState.DISCONNECTED;
     }
   }
 
   @Override
   public @Nullable Channel getCurrentChannel() {
-    synchronized (lock) {
-      return currentChannel;
+    State current = state;
+
+    if (current instanceof Handshaking handshaking) {
+      return handshaking.channel();
+    } else if (current instanceof Connected connected) {
+      return connected.channel();
+    } else {
+      return null;
     }
   }
 
-  private void registerForNextChannel(CompletableFuture<Channel> targetFuture) {
-    ReverseConnectRegistration nextRegistration;
-    ReverseConnectManager manager = this.manager;
-    ReverseConnectSelector selector = this.selector;
+  // region Waiting for a claim
 
-    if (manager == null || selector == null) {
-      failRegistration(
-          targetFuture,
-          new UaException(StatusCodes.Bad_UnexpectedError, "reverse-connect manager is null"));
-      return;
-    }
+  /**
+   * Register the selector for {@code waiting}, outside the lock: the manager matches it against the
+   * pending candidates on this thread before it returns.
+   */
+  private void register(Waiting waiting) {
+    ReverseConnectManager manager = requireNonNull(this.manager, "manager");
+    ReverseConnectSelector selector = requireNonNull(this.selector, "selector");
 
+    ReverseConnectRegistration registration;
     try {
-      nextRegistration = manager.registerSelector(selector);
+      registration = manager.registerSelector(selector);
     } catch (Throwable t) {
-      failRegistration(targetFuture, t);
+      registrationFailed(waiting, t);
       return;
     }
 
-    boolean stale;
-    synchronized (lock) {
-      stale = disconnecting || targetFuture != channelFuture;
-      if (!stale) {
-        registration = nextRegistration;
-      } else {
-        waitingForReverseConnection = false;
+    boolean current;
+
+    lock.lock();
+    try {
+      // Still the same wait: no disconnect(), and no newer wait, while the selector registered.
+      current = state == waiting;
+
+      if (current) {
+        state = new Waiting(waiting.ready(), registration);
       }
+    } finally {
+      lock.unlock();
     }
 
-    nextRegistration
+    // Attached even to a registration the transport has left, so a channel it claimed is closed.
+    registration
         .connectionFuture()
-        .whenComplete(
-            (connection, ex) -> {
-              try {
-                config
-                    .getExecutor()
-                    .execute(
-                        () ->
-                            handleClaimedConnection(
-                                nextRegistration, targetFuture, connection, ex));
-              } catch (RejectedExecutionException rejected) {
-                if (connection != null) {
-                  connection.close();
-                }
-                handleClaimedConnection(nextRegistration, targetFuture, null, rejected);
-              }
-            });
+        .whenComplete((connection, failure) -> onClaim(registration, connection, failure));
 
-    if (stale) {
-      nextRegistration.close();
+    if (!current) {
+      registration.close();
     }
   }
 
-  private void handleClaimedConnection(
-      ReverseConnectRegistration claimedRegistration,
-      CompletableFuture<Channel> targetFuture,
+  /**
+   * Act on a registration's outcome: on the manager's callback executor for a claim, or on the
+   * thread that closed the registration or failed it.
+   */
+  private void onClaim(
+      ReverseConnectRegistration registration,
       @Nullable ReverseConnectConnection connection,
-      @Nullable Throwable ex) {
+      @Nullable Throwable failure) {
 
-    boolean stale;
+    Waiting waiting = null;
+    Handshaking handshaking = null;
+    Throwable cause = unwrap(failure);
 
-    synchronized (lock) {
-      stale = disconnecting || registration != claimedRegistration || targetFuture != channelFuture;
+    lock.lock();
+    try {
+      if (state instanceof Waiting current && current.registration() == registration) {
+        waiting = current;
 
-      if (!stale) {
-        registration = null;
-        waitingForReverseConnection = false;
-      }
-    }
-
-    if (stale) {
-      if (connection != null) {
-        connection.close();
-      }
-      return;
-    }
-
-    if (ex != null) {
-      targetFuture.completeExceptionally(unwrap(ex));
-      return;
-    }
-
-    if (connection == null) {
-      targetFuture.completeExceptionally(
-          new UaException(StatusCodes.Bad_UnexpectedError, "reverse-connect claim was null"));
-      return;
-    }
-
-    initializeClaimedConnection(connection, targetFuture, true);
-  }
-
-  private void initializeClaimedConnection(
-      ReverseConnectConnection connection,
-      CompletableFuture<Channel> targetFuture,
-      boolean rearmOnFailure) {
-
-    String endpointUrl = connection.endpointUrl();
-    if (endpointUrl == null || endpointUrl.isBlank()) {
-      var failure =
-          new UaException(
-              StatusCodes.Bad_TcpEndpointUrlInvalid, "ReverseHello endpointUrl is null or blank");
-      CompletableFuture<Channel> nextFuture =
-          rearmOnFailure ? rearmAfterFailedClaim(targetFuture, null) : null;
-
-      if (!rearmOnFailure) {
-        synchronized (lock) {
-          enterDirectTerminalStateLocked(failure);
+        if (connection != null) {
+          handshaking = new Handshaking(current.ready(), connection.channel());
+          state = handshaking;
+        } else {
+          state = new Idle(failedChannel(cause));
         }
       }
-
-      connection.close();
-      targetFuture.completeExceptionally(failure);
-
-      if (nextFuture != null) {
-        registerForNextChannel(nextFuture);
-      }
-
-      return;
+    } finally {
+      lock.unlock();
     }
 
-    initializeClaimedChannel(connection.channel(), endpointUrl, targetFuture, rearmOnFailure);
+    if (handshaking != null) {
+      startHandshake(handshaking, requireNonNull(connection).endpointUrl());
+    } else if (waiting != null) {
+      waiting.ready().completeExceptionally(cause);
+    } else if (connection != null) {
+      // Claimed for a wait the transport has since left.
+      connection.close();
+    }
   }
 
-  private void initializeClaimedChannel(
-      Channel channel,
-      String endpointUrl,
-      CompletableFuture<Channel> targetFuture,
-      boolean rearmOnFailure) {
+  private void registrationFailed(Waiting waiting, Throwable failure) {
+    boolean current;
+
+    lock.lock();
+    try {
+      current = state == waiting;
+
+      if (current) {
+        state = new Idle(failedChannel(failure));
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (current) {
+      waiting.ready().completeExceptionally(failure);
+    }
+  }
+
+  // endregion
+
+  // region Handshake
+
+  private void startHandshake(Handshaking handshaking, @Nullable String endpointUrl) {
+    Channel channel = handshaking.channel();
+
+    if (endpointUrl == null || endpointUrl.isBlank()) {
+      handshakeFailed(
+          handshaking,
+          new UaException(
+              StatusCodes.Bad_TcpEndpointUrlInvalid, "ReverseHello endpointUrl is null or blank"));
+      return;
+    }
 
     ClientApplicationContext application;
-    synchronized (lock) {
-      application = applicationContext;
+
+    lock.lock();
+    try {
+      // connect() records it before any claim can arrive.
+      application = requireNonNull(applicationContext, "applicationContext");
+    } finally {
+      lock.unlock();
     }
 
-    if (application == null) {
-      var failure =
-          new UaException(StatusCodes.Bad_UnexpectedError, "client application context is null");
+    var handshake = new CompletableFuture<ClientSecureChannel>();
 
-      if (!rearmOnFailure) {
-        synchronized (lock) {
-          enterDirectTerminalStateLocked(failure);
-        }
-      }
-
-      channel.close();
-      targetFuture.completeExceptionally(failure);
-      return;
-    }
-
-    var handshakeFuture = new CompletableFuture<ClientSecureChannel>();
-
-    synchronized (lock) {
-      if (disconnecting || targetFuture != channelFuture) {
-        channel.close();
-        return;
-      }
-
-      currentChannel = channel;
-    }
-
-    // Fail handshakeFuture if the channel closes before or while the initializer dispatches its
-    // pipeline. Otherwise handshakeFuture could remain pending forever when the close listener
-    // fires before UascClientAcknowledgeHandler.handlerAdded had a chance to schedule its timer.
+    // Fail the handshake if the channel closes before or while the initializer installs the
+    // pipeline; until the acknowledge handler is added, nothing else would.
     channel
         .closeFuture()
         .addListener(
             future -> {
-              if (!handshakeFuture.isDone()) {
+              if (!handshake.isDone()) {
                 var failure =
                     new UaException(
                         StatusCodes.Bad_ConnectionClosed,
                         "reverse-connect channel closed before handshake completed");
                 // Netty completes closeFuture before firing channelInactive. If the OPN handler
                 // is installed, preserve its phase marker here before it can report the closure.
-                handshakeFuture.completeExceptionally(
+                handshake.completeExceptionally(
                     channel.pipeline().get(UascClientMessageHandler.class) != null
                         ? new SecureChannelHandshakeException(failure)
                         : failure);
               }
             });
 
-    channel
-        .eventLoop()
-        .execute(
-            () -> {
-              try {
-                OpcTcpClientChannelInitializer.initializeConnectedChannel(
-                    channel,
-                    config,
-                    application,
-                    ReverseTcpClientTransport.this,
-                    requestId::getAndIncrement,
-                    handshakeFuture,
-                    endpointUrl);
-
-                if (!channel.isActive() && !handshakeFuture.isDone()) {
-                  handshakeFuture.completeExceptionally(
-                      new UaException(
-                          StatusCodes.Bad_ConnectionClosed,
-                          "reverse-connect channel closed before initializer dispatch"));
-                }
-              } catch (Throwable t) {
-                handshakeFuture.completeExceptionally(t);
-                channel.close();
-              }
-            });
-
-    handshakeFuture.whenComplete(
-        (secureChannel, ex) -> {
-          Runnable completion =
+    try {
+      channel
+          .eventLoop()
+          .execute(
               () -> {
-                if (secureChannel != null) {
-                  completeHandshake(targetFuture, secureChannel.getChannel());
-                } else {
-                  Throwable failure = unwrap(ex);
-                  CompletableFuture<Channel> nextFuture =
-                      rearmOnFailure ? rearmAfterFailedClaim(targetFuture, channel) : null;
+                try {
+                  OpcTcpClientChannelInitializer.initializeConnectedChannel(
+                      channel,
+                      config,
+                      application,
+                      ReverseTcpClientTransport.this,
+                      requestId::getAndIncrement,
+                      handshake,
+                      endpointUrl);
 
-                  if (!rearmOnFailure) {
-                    synchronized (lock) {
-                      if (currentChannel == channel) {
-                        currentChannel = null;
-                      }
-                      if (started && !disconnecting && targetFuture == channelFuture) {
-                        enterDirectTerminalStateLocked(failure);
-                      }
-                    }
+                  if (!channel.isActive() && !handshake.isDone()) {
+                    handshake.completeExceptionally(
+                        new UaException(
+                            StatusCodes.Bad_ConnectionClosed,
+                            "reverse-connect channel closed before initializer dispatch"));
                   }
-
-                  targetFuture.completeExceptionally(failure);
+                } catch (Throwable t) {
+                  handshake.completeExceptionally(t);
                   channel.close();
-                  notifyConnectFailure(failure);
-
-                  if (nextFuture != null) {
-                    registerForNextChannel(nextFuture);
-                  }
                 }
-              };
-          try {
-            config.getExecutor().execute(completion);
-          } catch (RejectedExecutionException rejected) {
-            // The handshake is finished; no remaining handshake deadline can settle connect.
-            completion.run();
-          }
-        });
+              });
+    } catch (RejectedExecutionException e) {
+      handshake.completeExceptionally(e);
+    }
+
+    // The handshake completes on the channel's event loop; act on it from the executor.
+    handshake.whenComplete(
+        (secureChannel, failure) ->
+            execute(
+                () -> {
+                  if (secureChannel != null) {
+                    handshakeCompleted(handshaking, secureChannel);
+                  } else {
+                    handshakeFailed(handshaking, unwrap(failure));
+                  }
+                }));
   }
 
-  private @Nullable CompletableFuture<Channel> rearmAfterFailedClaim(
-      CompletableFuture<Channel> failedFuture, @Nullable Channel failedChannel) {
+  private void handshakeCompleted(Handshaking handshaking, ClientSecureChannel secureChannel) {
+    Connected connected = null;
 
-    synchronized (lock) {
-      if (disconnecting || !started || failedFuture != channelFuture) {
-        return null;
+    lock.lock();
+    try {
+      if (state == handshaking) {
+        connected = new Connected(handshaking.ready(), handshaking.channel());
+        state = connected;
+        lastSecureChannel = secureChannel;
+        notices.add(true);
       }
-
-      if (currentChannel == failedChannel) {
-        currentChannel = null;
-      }
-
-      channelFuture = new CompletableFuture<>();
-      waitingForReverseConnection = true;
-
-      return channelFuture;
-    }
-  }
-
-  private void completeHandshake(CompletableFuture<Channel> targetFuture, Channel channel) {
-    boolean stale;
-
-    synchronized (lock) {
-      stale = disconnecting || targetFuture != channelFuture;
-      if (!stale) {
-        currentChannel = channel;
-        // Reserve the notification before completion can invoke a reentrant close callback.
-        pendingTransitions.add(true);
-        targetFuture.complete(channel);
-      }
+    } finally {
+      lock.unlock();
     }
 
-    if (stale) {
-      channel.close();
-    } else {
-      drainTransitionNotifications();
-      // Attach post-handshake close handling only after the handshake settles so a close triggered
-      // by a handshake timeout or error cannot overwrite the specific failure with
-      // Bad_ConnectionClosed while handshakeFuture.whenComplete is still dispatching.
-      channel.closeFuture().addListener(future -> onChannelClosed(channel));
-    }
-  }
-
-  private void onChannelClosed(Channel closedChannel) {
-    var failure =
-        new UaException(StatusCodes.Bad_ConnectionClosed, "reverse-connect channel closed");
-    CompletableFuture<Channel> closedFuture = null;
-    CompletableFuture<Channel> nextFuture = null;
-    boolean notifyDisconnected = false;
-
-    synchronized (lock) {
-      if (currentChannel == closedChannel) {
-        currentChannel = null;
-
-        notifyDisconnected =
-            channelFuture.isDone()
-                && !channelFuture.isCompletedExceptionally()
-                && !channelFuture.isCancelled();
-
-        if (notifyDisconnected) {
-          pendingTransitions.add(false);
-        }
-
-        if (started && !disconnecting) {
-          closedFuture = channelFuture;
-          if (directConnection == null) {
-            channelFuture = new CompletableFuture<>();
-            waitingForReverseConnection = true;
-            nextFuture = channelFuture;
-          } else {
-            enterDirectTerminalStateLocked(failure);
-          }
-        }
-      }
-    }
-
-    if (closedFuture != null && !closedFuture.isDone()) {
-      closedFuture.completeExceptionally(failure);
-    }
-
-    if (nextFuture != null) {
-      registerForNextChannel(nextFuture);
-    }
-
-    if (notifyDisconnected) {
-      drainTransitionNotifications();
-    }
-  }
-
-  private void failRegistration(CompletableFuture<Channel> targetFuture, Throwable t) {
-    synchronized (lock) {
-      if (targetFuture == channelFuture) {
-        waitingForReverseConnection = false;
-      }
-    }
-
-    targetFuture.completeExceptionally(t);
-  }
-
-  private void enterDirectTerminalStateLocked(Throwable failure) {
-    // Preserve the first terminal cause; later calls (for example, disconnect() after
-    // onChannelClosed already recorded "channel closed") must not overwrite the earlier, more
-    // specific failure.
-    if (directTerminalFailure != null) {
+    if (connected == null) {
+      // disconnect() ended this handshake while it ran.
+      handshaking.channel().close();
       return;
     }
 
-    directTerminalFailure = failure;
-    waitingForReverseConnection = false;
+    connected.ready().complete(connected.channel());
+    deliverNotices();
 
-    if (!channelFuture.isDone()) {
-      channelFuture.completeExceptionally(failure);
+    // Attached only now, so a close during the handshake is reported as its failure. A channel that
+    // closed already is reported at once.
+    Connected served = connected;
+    served.channel().closeFuture().addListener(future -> execute(() -> channelClosed(served)));
+  }
+
+  private void handshakeFailed(Handshaking handshaking, Throwable failure) {
+    Waiting next = null;
+    boolean current;
+
+    lock.lock();
+    try {
+      current = state == handshaking;
+
+      if (current) {
+        if (directConnection == null) {
+          next = new Waiting(new CompletableFuture<>(), null);
+          state = next;
+        } else {
+          state = new Closed(failedChannel(failure));
+        }
+      }
+    } finally {
+      lock.unlock();
     }
 
-    channelFuture = CompletableFuture.failedFuture(failure);
+    handshaking.channel().close();
+
+    if (!current) {
+      return;
+    }
+
+    handshaking.ready().completeExceptionally(failure);
+
+    // Before the next wait, so a listener can refresh the endpoint the next handshake reads.
+    notifyConnectFailure(failure);
+
+    if (next != null) {
+      register(next);
+    }
   }
+
+  // endregion
+
+  // region Losing and closing a channel
+
+  private void channelClosed(Connected connected) {
+    Waiting next = null;
+    boolean lost;
+
+    lock.lock();
+    try {
+      lost = state == connected;
+
+      if (lost) {
+        notices.add(false);
+
+        if (directConnection == null) {
+          next = new Waiting(new CompletableFuture<>(), null);
+          state = next;
+        } else {
+          state = new Closed(failedChannel(channelClosed()));
+        }
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    // Registered before the notice is delivered: a listener that then looks at the manager's
+    // pending candidates no longer finds one this transport has claimed.
+    if (next != null) {
+      register(next);
+    }
+    deliverNotices();
+  }
+
+  /** Close an open SecureChannel with CloseSecureChannel, then its socket. */
+  private CompletableFuture<Unit> closeSecureChannel(Channel channel) {
+    CompletableFuture<Unit> closed = whenClosed(channel);
+
+    // The pipeline closes the socket once the request is written; close it here if that stalls.
+    Timeout timeout =
+        config
+            .getWheelTimer()
+            .newTimeout(
+                t -> channel.close(), CLOSE_SECURE_CHANNEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    closed.whenComplete((u, ex) -> timeout.cancel());
+
+    var requestHeader =
+        new RequestHeader(NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), null, uint(0), null);
+
+    channel.pipeline().fireUserEventTriggered(new CloseSecureChannelRequest(requestHeader));
+
+    return closed;
+  }
+
+  private CompletableFuture<Unit> close(Channel channel) {
+    channel.close();
+
+    return whenClosed(channel);
+  }
+
+  /** A future that completes on the executor once {@code channel} has closed. */
+  private CompletableFuture<Unit> whenClosed(Channel channel) {
+    var closed = new CompletableFuture<Unit>();
+
+    channel.closeFuture().addListener(future -> execute(() -> closed.complete(Unit.VALUE)));
+
+    return closed;
+  }
+
+  // endregion
+
+  // region Notices
 
   private void notifyConnectFailure(Throwable failure) {
     for (ChannelStateObservable.TransitionListener listener : transitionListeners) {
@@ -775,28 +823,34 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     }
   }
 
-  private void drainTransitionNotifications() {
-    // Future completion under lock can reenter connect/disconnect. The outer operation drains
-    // after unlocking so user listeners never run inside the transport's state critical section.
-    if (Thread.holdsLock(lock)) {
-      return;
-    }
-
-    synchronized (lock) {
-      if (notifyingTransitions) {
+  /**
+   * Deliver the queued transition notices, in the order they were queued. A call made while another
+   * thread, or an outer call on this one, is delivering leaves the work to it.
+   */
+  private void deliverNotices() {
+    lock.lock();
+    try {
+      if (delivering) {
         return;
       }
-      notifyingTransitions = true;
+      delivering = true;
+    } finally {
+      lock.unlock();
     }
 
     while (true) {
       Boolean connected;
-      synchronized (lock) {
-        connected = pendingTransitions.poll();
+
+      lock.lock();
+      try {
+        connected = notices.poll();
+
         if (connected == null) {
-          notifyingTransitions = false;
+          delivering = false;
           return;
         }
+      } finally {
+        lock.unlock();
       }
 
       for (ChannelStateObservable.TransitionListener listener : transitionListeners) {
@@ -809,6 +863,25 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     }
   }
 
+  // endregion
+
+  /** Run {@code task} on the executor, or on this thread if the executor refuses it. */
+  private void execute(Runnable task) {
+    try {
+      config.getExecutor().execute(task);
+    } catch (RejectedExecutionException e) {
+      task.run();
+    }
+  }
+
+  private static CompletableFuture<Channel> failedChannel(Throwable failure) {
+    return CompletableFuture.failedFuture(failure);
+  }
+
+  private static UaException channelClosed() {
+    return new UaException(StatusCodes.Bad_ConnectionClosed, "reverse-connect channel closed");
+  }
+
   private static Throwable unwrap(@Nullable Throwable ex) {
     if (ex instanceof CompletionException && ex.getCause() != null) {
       return ex.getCause();
@@ -818,4 +891,35 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       return new UaException(StatusCodes.Bad_UnexpectedError);
     }
   }
+
+  /**
+   * What the transport is doing. Each state owns {@code ready}, the future that requests and {@code
+   * connect()} callers waiting for a channel join; the transition that leaves the state completes
+   * it, unless the next state takes it over.
+   */
+  private sealed interface State permits Idle, Waiting, Handshaking, Connected, Closed {
+
+    CompletableFuture<Channel> ready();
+  }
+
+  /**
+   * Neither connected nor waiting: before the first {@code connect()}, after {@code disconnect()},
+   * or after the manager could not hand over a channel. Only the first idle state's future is
+   * pending; later ones have failed.
+   */
+  private record Idle(CompletableFuture<Channel> ready) implements State {}
+
+  /** Waiting for a claim. The registration is null while the selector is being registered. */
+  private record Waiting(
+      CompletableFuture<Channel> ready, @Nullable ReverseConnectRegistration registration)
+      implements State {}
+
+  /** Opening a SecureChannel on a claimed channel. */
+  private record Handshaking(CompletableFuture<Channel> ready, Channel channel) implements State {}
+
+  /** Serving an open SecureChannel. Its future has completed with the channel. */
+  private record Connected(CompletableFuture<Channel> ready, Channel channel) implements State {}
+
+  /** A transport made from one pre-claimed connection has used it, and cannot connect again. */
+  private record Closed(CompletableFuture<Channel> ready) implements State {}
 }

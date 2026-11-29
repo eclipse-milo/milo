@@ -22,15 +22,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -153,6 +158,34 @@ class OpcUaClientReverseConnectTest {
 
     assertReadWorks();
     assertClaimedReverseHello(endpoint);
+  }
+
+  // Part 6 §7.1.4: the Client closes a connection by sending CloseSecureChannel and then closing
+  // the socket, so the Server can release the channel's resources at once. A channel the Server
+  // opened is no exception.
+  @Test
+  void disconnectSendsCloseSecureChannel() throws Exception {
+    startServerAndManager();
+
+    EndpointDescription endpoint = selectEndpoint(SecurityPolicy.None, MessageSecurityMode.None);
+    List<String> written = new CopyOnWriteArrayList<>();
+
+    client =
+        newReverseClient(
+            endpoint,
+            false,
+            transport ->
+                transport.setChannelPipelineCustomizer(
+                    pipeline -> pipeline.addFirst(new MessageTypeRecorder(written))));
+
+    CompletableFuture<OpcUaClient> connectFuture = client.connectAsync();
+    startReverseConnect(endpoint);
+    connectFuture.get(10, TimeUnit.SECONDS);
+
+    client.disconnectAsync().get(5, TimeUnit.SECONDS);
+    client = null;
+
+    assertEquals("CLO", written.get(written.size() - 1), () -> "messages written: " + written);
   }
 
   @Test
@@ -978,5 +1011,26 @@ class OpcUaClientReverseConnectTest {
       cause = cause.getCause();
     }
     return cause;
+  }
+
+  /** Records the UA TCP message type, such as {@code MSG} or {@code CLO}, of each write. */
+  private static final class MessageTypeRecorder extends ChannelOutboundHandlerAdapter {
+
+    private final List<String> written;
+
+    private MessageTypeRecorder(List<String> written) {
+      this.written = written;
+    }
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+        throws Exception {
+
+      if (msg instanceof ByteBuf buffer && buffer.readableBytes() >= 3) {
+        written.add(buffer.toString(buffer.readerIndex(), 3, StandardCharsets.US_ASCII));
+      }
+
+      super.write(ctx, msg, promise);
+    }
   }
 }

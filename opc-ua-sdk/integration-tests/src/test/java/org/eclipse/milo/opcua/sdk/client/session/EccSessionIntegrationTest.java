@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.channel.Channel;
+import java.net.InetSocketAddress;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -29,12 +30,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
+import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfig;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfigBuilder;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener;
 import org.eclipse.milo.opcua.sdk.client.UaSession;
@@ -43,6 +46,8 @@ import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.UsernameProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.X509IdentityProvider;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaVariableNode;
+import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager;
+import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectSelector;
 import org.eclipse.milo.opcua.sdk.server.EndpointCertificateConfig;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -51,6 +56,8 @@ import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.UsernameIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.X509IdentityValidator;
+import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
+import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetHandle;
 import org.eclipse.milo.opcua.sdk.test.DelegatingSessionServiceSet;
 import org.eclipse.milo.opcua.sdk.test.TestNamespace;
 import org.eclipse.milo.opcua.sdk.test.TestPortAllocator;
@@ -256,6 +263,68 @@ class EccSessionIntegrationTest {
       readWriteTestNode(client, sharedStandardServer.namespaceIndex());
     } finally {
       disconnectQuietly(client);
+    }
+  }
+
+  // Enhanced policies sign CreateSession and ActivateSession over the ChannelThumbprint of the
+  // SecureChannel that carries them (Part 4 §6.1.8). A reverse-connect transport must report the
+  // thumbprint of the channel the Server opened, or the Server rejects the Session's signatures.
+  @Test
+  void activatesSessionOverReverseConnect() throws Exception {
+    SecurityPolicy securityPolicy = SecurityPolicy.ECC_nistP256_AesGcm;
+    OpcUaServer server = sharedStandardServer.server();
+
+    EndpointDescription endpoint =
+        server.getApplicationContext().getEndpointDescriptions().stream()
+            .filter(e -> securityPolicy.getUri().equals(e.getSecurityPolicyUri()))
+            .filter(e -> e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+            .findFirst()
+            .orElseThrow();
+
+    ReverseConnectManager manager =
+        ReverseConnectManager.builder()
+            .addBindAddress(new InetSocketAddress("localhost", 0))
+            .build();
+    manager.startup();
+
+    OpcUaClient client =
+        OpcUaClient.createReverseConnect(
+            OpcUaClientConfig.builder()
+                .setEndpoint(endpoint)
+                .setApplicationName(
+                    LocalizedText.english("Eclipse Milo enhanced-policy test client"))
+                .setApplicationUri(CLIENT_URI)
+                .setRequestTimeout(uint(5_000))
+                .setCertificateGroup(
+                    certificateGroup(
+                        certificate(
+                            NodeIds.EccNistP256ApplicationCertificateType, "client", CLIENT_URI)))
+                .build(),
+            manager,
+            ReverseConnectSelector.any());
+
+    ReverseConnectTargetHandle target = null;
+    try {
+      CompletableFuture<OpcUaClient> connected = client.connectAsync();
+
+      InetSocketAddress listener =
+          (InetSocketAddress) manager.snapshot().listeners().get(0).boundAddress();
+      target =
+          server.addReverseConnectTarget(
+              ReverseConnectTarget.builder()
+                  .setClientListenerUrl("opc.tcp://localhost:" + listener.getPort())
+                  .setEndpointUrl(sharedStandardServer.endpointUrl())
+                  .build());
+
+      connected.get(10, TimeUnit.SECONDS);
+
+      readWriteTestNode(client, sharedStandardServer.namespaceIndex());
+    } finally {
+      if (target != null) {
+        target.remove().get(5, TimeUnit.SECONDS);
+      }
+      disconnectQuietly(client);
+      manager.shutdown();
     }
   }
 

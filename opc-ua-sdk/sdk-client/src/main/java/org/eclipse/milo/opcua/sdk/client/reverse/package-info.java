@@ -139,7 +139,17 @@
  * <p>{@link org.eclipse.milo.opcua.sdk.client.reverse.ReverseTcpClientTransport} is the bridge back
  * to the normal client SDK path. It waits for the manager to hand off a claimed channel, or
  * consumes one pre-claimed connection directly, installs the standard client UASC pipeline, and
- * then lets the Session FSM create and maintain the Session as it would for outbound TCP.
+ * then lets the Session FSM create and maintain the Session as it would for outbound TCP. Like the
+ * outbound transport, it reports its SecureChannel's thumbprint, which enhanced security policies
+ * sign over, builds channel-bound requests only once a channel is open, and closes an open
+ * SecureChannel with CloseSecureChannel when it disconnects.
+ *
+ * <p>The transport acts on a claim where the manager delivers it, on the callback executor, and on
+ * a handshake's outcome or a channel's close from its own executor, never on the event loop that
+ * reported it. So when it waits again after losing a channel, the manager runs its selector against
+ * the pending candidates off the event loop. It registers that selector before it reports the lost
+ * channel, so a listener that then looks at the pending candidates no longer finds the one it
+ * claimed.
  *
  * <p>Failed attempts retain the shared UASC pipeline's handshake phase when reported to channel
  * observers, including when the peer closes the socket without an error response. SecureChannel
@@ -149,10 +159,10 @@
  * <p>Shutdown fences listener installation, including a startup still in application bootstrap
  * customization or one waiting for a bind. A selector owns only its pending claim: cancelling or
  * exceptionally completing the registration future removes the selector, and a claim that races
- * that completion closes its undeliverable channel. A transport dispatch failure also releases the
- * claimed channel and fails the waiting connect operation. Channel observers receive connected and
- * disconnected transitions serially in state-change order, including when a callback itself
- * disconnects the transport.
+ * that completion closes its undeliverable channel. A claim for a wait the transport has since
+ * left, because it was disconnected or connected again, is closed too. Channel observers receive
+ * connected and disconnected transitions serially in state-change order, including when a callback
+ * itself disconnects the transport.
  *
  * <p>Stopping an acceptor suppresses new discovery work while preserving ownership of delivered
  * clients. Their channel transitions continue updating the reserved keys so restart can discover
