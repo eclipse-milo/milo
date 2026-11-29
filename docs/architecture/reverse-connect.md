@@ -882,15 +882,14 @@ state it leaves, and closes it; every other way out of `Handshaking` or
 Three rules keep an attempt's effect on the shared manager, and on its
 channel, inside the attempt's lifetime:
 
-- **An attempt claims only while it lasts.** Its selector may claim only
-  while the transport is still waiting on that attempt. The transport checks
-  that before the application's selector runs and again after it returns, so
-  an attempt that a callback ends before it registers, or that `disconnect()`
-  ends while the selector decides, claims nothing. A registration that
-  completes after the attempt has ended is closed. A few instructions remain
-  between that last check and the manager's own commit of the claim, which
-  only the manager can close: it returns the registration, which the
-  transport could cancel, only once matching is done.
+- **An attempt claims only while it lasts.** The transport registers its
+  selector with `registerSelector(selector, beforeMatching)`, and records the
+  registration in its attempt before the manager matches it against any
+  candidate. From then on `disconnect()` closes it, and that close and any
+  claim contend under the manager's lock, so once `disconnect()` has returned
+  the attempt claims nothing. A registration for an attempt that has already
+  ended, such as one a connect-failure listener ended, is closed before it
+  ever becomes active.
 - **No request is built for a dead channel.** A channel-bound request is
   built only for a channel it has just found serving, at the moment it finds
   it. A channel that closes before that is skipped, and the request waits for
@@ -909,10 +908,13 @@ channel, inside the attempt's lifetime:
   manager's pending candidates no longer finds one the transport claimed, even
   if another `connect()` joins the attempt meanwhile.
 
-Netty notifies close listeners on the channel's event loop, and drops the
-notice once that loop has shut down. As in `OpcTcpServerReverseConnector`, a
-close that has completed by then is acted on where it is observed, so a
-`disconnect()` settles even when the channel's loop has terminated.
+Every close the transport makes goes through
+`OpcTcpServerTransport.closeOrForce(Channel)`, the rule Milo's own transports
+share: the pipeline is asked once, and a close it refuses, that stalls past 5
+seconds, or whose event loop has ended is forced past it. `disconnect()`
+completes from that close's own future, on the transport's executor, so it
+settles however the socket closes, even after the channel's loop has
+terminated.
 
 **Threads.** Event loops only report a handshake's outcome and a channel's
 close; the transport acts on them elsewhere.
@@ -943,9 +945,8 @@ Requests on an open channel are written to it directly.
 socket (Part 6 §7.1.4). OpenSecureChannel completes on the channel's event
 loop before the transport acts on it, so a disconnect during the handshake
 decides there: a SecureChannel that has opened gets CloseSecureChannel, and a
-handshake still running is ended at once. A socket still open 5 seconds later
-is closed regardless; only the channel's own close cancels that deadline, not
-the future `disconnect()` returned.
+handshake still running gets none. CloseSecureChannel is queued on the loop
+ahead of the close, which follows by the rule above.
 
 **Pipeline installation.** When the manager hands a claimed channel back, the
 transport calls `OpcTcpClientChannelInitializer.initializeConnectedChannel`,
@@ -1938,9 +1939,9 @@ joining `connect()`, the selector running off the event loop when the
 transport rearms, attempts that end before they register or while their
 selector decides claiming nothing, each `connect()` answering for its own
 attempt, channel-bound requests around a lost channel, CloseSecureChannel for
-a disconnect during the handshake, the forced close surviving a cancelled
-`disconnect()` future, and a disconnect settling after the channel's event loop
-has terminated.
+a disconnect during the handshake, a disconnect that lands while the manager
+commits a claim, and a disconnect settling after the channel's event loop has
+terminated.
 
 `DiscoveryFirstReverseConnectClientCancellationTest` covers cancellation
 of the public future, cancellation of the production-stage future, and

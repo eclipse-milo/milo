@@ -14,7 +14,6 @@ import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import io.netty.channel.Channel;
-import io.netty.util.Timeout;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
@@ -26,7 +25,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -47,6 +45,7 @@ import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientChannelInit
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientMessageHandler;
+import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -117,9 +116,6 @@ import org.jspecify.annotations.Nullable;
 public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     implements ChannelStateObservable, CurrentChannelProvider {
 
-  /** How long a disconnect waits for a channel to close before closing the socket itself. */
-  private static final long CLOSE_TIMEOUT_SECONDS = 5;
-
   /*
    * Threading model:
    *
@@ -142,17 +138,20 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    * disconnect() owns the channel of the state it leaves, and closes it. Every other transition
    * out of a handshaking or connected state is caused by that channel failing or closing.
    *
-   * A waiting attempt's selector may claim only while the transport is still waiting on that
-   * attempt: the right is checked before the selector runs and again after it returns, so an
-   * attempt that ends, even before it registers or while its selector decides, claims nothing.
+   * A waiting attempt's registration is recorded before the manager matches it against any
+   * candidate, so disconnect() can always close it, and that close and a claim contend under the
+   * manager's lock: an attempt that has ended, even before it registered or while its selector
+   * decides, claims nothing.
    *
    * A connected channel that has closed is lost. Its close listener records the loss from the
    * executor. A channel-bound request or a connect() that finds the channel inactive first records
    * it then and there. A channel-bound request is built only for a channel it has just found
    * serving, and fails if the channel stops serving while it is built.
    *
-   * Netty notifies close listeners on the channel's event loop, and cannot once that loop has shut
-   * down; a close that completed then is acted on where it is observed instead.
+   * Every close the transport makes goes through OpcTcpServerTransport.closeOrForce(): the
+   * pipeline is asked once, and a close it refuses, that stalls past 5 seconds, or whose event loop
+   * has ended is forced past it. disconnect() completes from that close's own future, so it settles
+   * however the socket closes.
    *
    * Each transition queues its connected or disconnected notice under the lock. One thread at a
    * time delivers them from the executor, in the order they were queued. A lost channel's notice is
@@ -299,12 +298,13 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   /**
    * Stop waiting for a channel, and close the current one.
    *
-   * <p>An open SecureChannel is closed with CloseSecureChannel before its socket, and a socket
-   * still open 5 seconds later is closed regardless. A channel whose SecureChannel is still opening
-   * is closed at once. A selector still registered is removed, and requests waiting for a channel
-   * fail. After this call, requests fail at once until the transport is connected again.
-   * Disconnecting does not shut down the shared {@link ReverseConnectManager}, which may serve
-   * other clients.
+   * <p>An open SecureChannel is closed with CloseSecureChannel before its socket, and a channel
+   * whose SecureChannel is still opening is closed without it. The socket is closed as {@link
+   * OpcTcpServerTransport#closeOrForce(Channel)} closes it: if the pipeline refuses the close,
+   * stalls past 5 seconds, or its event loop has ended, the socket is closed past it. A selector
+   * still registered is removed, and requests waiting for a channel fail. After this call, requests
+   * fail at once until the transport is connected again. Disconnecting does not shut down the
+   * shared {@link ReverseConnectManager}, which may serve other clients.
    *
    * @return a future that completes once the current channel, if there was one, has closed.
    *     Cancelling it does not stop the channel from closing.
@@ -350,12 +350,13 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     if (previous instanceof Waiting waiting && waiting.registration() != null) {
       waiting.registration().close();
     } else if (previous instanceof Handshaking handshaking) {
-      return closeChannel(handshaking.channel(), () -> closeWhileHandshaking(handshaking));
+      sendCloseSecureChannelIfOpened(handshaking);
+      return close(handshaking.channel());
     } else if (previous instanceof Connected connected) {
-      return closeChannel(connected.channel(), () -> sendCloseSecureChannel(connected.channel()));
+      sendCloseSecureChannel(connected.channel());
+      return close(connected.channel());
     } else if (previous instanceof Idle && directConnection != null) {
-      Channel unused = directConnection.channel();
-      return closeChannel(unused, unused::close);
+      return close(directConnection.channel());
     }
 
     return CompletableFuture.completedFuture(Unit.VALUE);
@@ -557,52 +558,39 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   private void register(Waiting waiting) {
     ReverseConnectManager manager = requireNonNull(this.manager, "manager");
     ReverseConnectSelector selector = requireNonNull(this.selector, "selector");
-    Attempt attempt = waiting.attempt();
 
-    // A callback, such as a connect-failure listener, may have ended the attempt already.
-    if (!isWaitingOn(attempt)) {
-      return;
-    }
-
-    ReverseConnectRegistration registration;
     try {
-      // The right to claim is the attempt's. It is checked again once the selector returns, since
-      // the attempt can end while the selector decides.
-      registration =
-          manager.registerSelector(
-              candidate ->
-                  isWaitingOn(attempt) && selector.matches(candidate) && isWaitingOn(attempt));
+      // The registration is recorded before the manager matches it against any candidate. From
+      // then on, disconnect() closes it, and that close and any claim contend under the manager's
+      // lock; one the attempt has already left is closed before it ever becomes active.
+      manager.registerSelector(selector, registration -> adopt(waiting, registration));
     } catch (Throwable t) {
       registrationFailed(waiting, t);
-      return;
     }
+  }
 
+  private void adopt(Waiting waiting, ReverseConnectRegistration registration) {
     boolean current;
 
     lock.lock();
     try {
-      // Still the same wait: no disconnect(), and no newer attempt, while the selector registered.
+      // Still the same attempt: no disconnect(), and no newer attempt, since it started.
       current = state == waiting;
 
       if (current) {
-        state = new Waiting(attempt, registration);
+        state = new Waiting(waiting.attempt(), registration);
       }
     } finally {
       lock.unlock();
     }
 
-    // Attached even to a registration the transport has left, so a channel it claimed is closed.
-    registration
-        .connectionFuture()
-        .whenComplete((connection, failure) -> onClaim(registration, connection, failure));
-
-    if (!current) {
+    if (current) {
+      registration
+          .connectionFuture()
+          .whenComplete((connection, failure) -> onClaim(registration, connection, failure));
+    } else {
       registration.close();
     }
-  }
-
-  private boolean isWaitingOn(Attempt attempt) {
-    return state instanceof Waiting waiting && waiting.attempt() == attempt;
   }
 
   /**
@@ -641,7 +629,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       waiting.attempt().ready().completeExceptionally(cause);
     } else if (connection != null) {
       // Claimed for an attempt that has since ended.
-      connection.close();
+      OpcTcpServerTransport.closeOrForce(connection.channel());
     }
   }
 
@@ -692,22 +680,23 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     // Fail the handshake if the channel closes before or while the initializer installs the
     // pipeline; until the acknowledge handler is added, nothing else would.
-    onClosed(
-        channel,
-        () -> {
-          if (!handshake.isDone()) {
-            var failure =
-                new UaException(
-                    StatusCodes.Bad_ConnectionClosed,
-                    "reverse-connect channel closed before handshake completed");
-            // Netty completes closeFuture before firing channelInactive. If the OPN handler is
-            // installed, preserve its phase marker here before it can report the closure.
-            handshake.completeExceptionally(
-                channel.pipeline().get(UascClientMessageHandler.class) != null
-                    ? new SecureChannelHandshakeException(failure)
-                    : failure);
-          }
-        });
+    channel
+        .closeFuture()
+        .addListener(
+            future -> {
+              if (!handshake.isDone()) {
+                var failure =
+                    new UaException(
+                        StatusCodes.Bad_ConnectionClosed,
+                        "reverse-connect channel closed before handshake completed");
+                // Netty completes closeFuture before firing channelInactive. If the OPN handler is
+                // installed, preserve its phase marker here before it can report the closure.
+                handshake.completeExceptionally(
+                    channel.pipeline().get(UascClientMessageHandler.class) != null
+                        ? new SecureChannelHandshakeException(failure)
+                        : failure);
+              }
+            });
 
     try {
       channel
@@ -732,7 +721,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
                   }
                 } catch (Throwable t) {
                   handshake.completeExceptionally(t);
-                  channel.close();
+                  OpcTcpServerTransport.closeOrForce(channel);
                 }
               });
     } catch (RejectedExecutionException e) {
@@ -757,7 +746,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     // Attached before the state is published, so no close can go unseen. It does nothing if this
     // handshake is stale.
-    onClosed(connected.channel(), () -> execute(() -> channelLost(connected)));
+    connected.channel().closeFuture().addListener(future -> execute(() -> channelLost(connected)));
 
     boolean current;
 
@@ -813,7 +802,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       return;
     }
 
-    handshaking.channel().close();
+    OpcTcpServerTransport.closeOrForce(handshaking.channel());
     handshaking.attempt().ready().completeExceptionally(failure);
 
     // Before the next attempt, so a listener can refresh the endpoint its handshake reads.
@@ -885,35 +874,24 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   }
 
   /**
-   * Close the channel {@code disconnect()} took from the state it left, by running {@code close},
-   * and close the socket regardless if it is still open after 5 seconds. That deadline is cancelled
-   * only by the channel's own close, never by a caller's future.
+   * Close the channel {@code disconnect()} took from the state it left, by the rule Milo's own
+   * transports share, and complete the returned future on the executor once the socket is closed.
    */
-  private CompletableFuture<Unit> closeChannel(Channel channel, Runnable close) {
-    Timeout deadline =
-        config
-            .getWheelTimer()
-            .newTimeout(t -> channel.close(), CLOSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-
+  private CompletableFuture<Unit> close(Channel channel) {
     var closed = new CompletableFuture<Unit>();
-    onClosed(
-        channel,
-        () -> {
-          deadline.cancel();
-          execute(() -> closed.complete(Unit.VALUE));
-        });
 
-    close.run();
+    OpcTcpServerTransport.closeOrForce(channel)
+        .whenComplete((ignored, failure) -> execute(() -> closed.complete(Unit.VALUE)));
 
     return closed;
   }
 
   /**
-   * Close a channel whose SecureChannel may have opened since the transport last looked. The choice
-   * is made on the channel's event loop, where OpenSecureChannel completes: an open SecureChannel
-   * gets CloseSecureChannel, and a handshake still running is ended at once.
+   * Send CloseSecureChannel on a channel whose SecureChannel may have opened since the transport
+   * last looked. The choice is made on the channel's event loop, where OpenSecureChannel completes,
+   * and is queued there ahead of the close that follows.
    */
-  private void closeWhileHandshaking(Handshaking handshaking) {
+  private static void sendCloseSecureChannelIfOpened(Handshaking handshaking) {
     Channel channel = handshaking.channel();
 
     try {
@@ -923,60 +901,25 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
               () -> {
                 if (succeeded(handshaking.handshake())) {
                   sendCloseSecureChannel(channel);
-                } else {
-                  channel.close();
                 }
               });
     } catch (RejectedExecutionException e) {
-      channel.close();
+      // The loop has ended, and the channel with it; there is nothing to send on.
     }
   }
 
-  /** Ask the pipeline to send CloseSecureChannel, which closes the socket once it is written. */
+  /**
+   * Ask the pipeline to send CloseSecureChannel. It is queued on the channel's event loop ahead of
+   * the close that follows it.
+   */
   private static void sendCloseSecureChannel(Channel channel) {
     var requestHeader =
         new RequestHeader(NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), null, uint(0), null);
 
-    channel.pipeline().fireUserEventTriggered(new CloseSecureChannelRequest(requestHeader));
-  }
-
-  /**
-   * Run {@code action} once {@code channel} has closed.
-   *
-   * <p>Netty notifies close listeners on the channel's event loop, and drops the notice once that
-   * loop has shut down. A close that has completed by then is acted on here instead, on the calling
-   * thread.
-   */
-  private static void onClosed(Channel channel, Runnable action) {
-    AtomicBoolean ran = new AtomicBoolean(false);
-    Runnable once =
-        () -> {
-          if (ran.compareAndSet(false, true)) {
-            action.run();
-          }
-        };
-
-    channel.closeFuture().addListener(future -> once.run());
-
-    if (isClosedWithoutCallback(channel)) {
-      once.run();
-    }
-  }
-
-  /**
-   * Whether {@code channel} has closed in a way Netty will not report to a close listener: it was
-   * never registered, or its event loop has shut down.
-   */
-  private static boolean isClosedWithoutCallback(Channel channel) {
-    return (!channel.isRegistered() && !channel.isOpen())
-        || (channel.closeFuture().isDone() && isEventLoopShutdown(channel));
-  }
-
-  private static boolean isEventLoopShutdown(Channel channel) {
     try {
-      return channel.eventLoop().isShutdown();
-    } catch (IllegalStateException e) {
-      return true;
+      channel.pipeline().fireUserEventTriggered(new CloseSecureChannelRequest(requestHeader));
+    } catch (RejectedExecutionException e) {
+      // The loop has ended, and the channel with it; there is nothing to send on.
     }
   }
 

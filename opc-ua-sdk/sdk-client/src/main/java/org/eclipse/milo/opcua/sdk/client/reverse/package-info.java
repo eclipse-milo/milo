@@ -170,9 +170,11 @@
  * transport acts on them from its own executor, so when it waits again after losing a channel, the
  * manager runs its selector against the pending candidates off the event loop. The transport
  * reports the lost channel only once that selector has registered, so a listener that then looks at
- * the pending candidates no longer finds the one it claimed. An attempt that has ended, even before
- * it registered or while its selector decides, claims nothing, and each {@code connect()} returns
- * the outcome of the attempt it started or joined.
+ * the pending candidates no longer finds the one it claimed. The transport holds each registration
+ * from before the manager matches it, so once {@code disconnect()} returns, its attempt claims
+ * nothing, and each {@code connect()} returns the outcome of the attempt it started or joined. The
+ * transport closes its channels as the manager does, by {@link
+ * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#closeOrForce}.
  *
  * <p>Failed attempts retain the shared UASC pipeline's handshake phase when reported to channel
  * observers, including when the peer closes the socket without an error response. SecureChannel

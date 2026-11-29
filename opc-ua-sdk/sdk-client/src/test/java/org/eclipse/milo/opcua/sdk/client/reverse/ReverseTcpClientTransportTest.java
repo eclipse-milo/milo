@@ -27,9 +27,6 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioSocketChannel;
-import io.netty.util.HashedWheelTimer;
-import io.netty.util.Timeout;
-import io.netty.util.TimerTask;
 import io.netty.util.internal.ThreadExecutorMap;
 import java.lang.reflect.Field;
 import java.net.InetAddress;
@@ -57,8 +54,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfig;
@@ -632,7 +629,7 @@ class ReverseTcpClientTransportTest {
   // Part 6 §7.1.4: a Client closes an open SecureChannel with CloseSecureChannel. OpenSecureChannel
   // completes on the channel's event loop before the transport acts on it, so a disconnect in
   // between must still send CloseSecureChannel once the channel is open, and close a channel whose
-  // handshake has not finished at once, without it.
+  // handshake has not finished without it.
   @ParameterizedTest(name = "secureChannelOpen={0}")
   @ValueSource(booleans = {true, false})
   void disconnectDuringHandshakeSendsCloseSecureChannelOnlyIfItOpened(boolean secureChannelOpen)
@@ -672,7 +669,7 @@ class ReverseTcpClientTransportTest {
       channel.runPendingTasks();
 
       assertEquals(secureChannelOpen ? 1 : 0, closeRequests.get(), "CloseSecureChannel requests");
-      assertEquals(!secureChannelOpen, !channel.isOpen(), "closed at once without a SecureChannel");
+      assertFalse(channel.isOpen(), "the socket is closed after it");
     } finally {
       channel.finishAndReleaseAll();
     }
@@ -705,6 +702,56 @@ class ReverseTcpClientTransportTest {
       transport.disconnect().get(5, TimeUnit.SECONDS);
       releaseMatching.countDown();
       connecting.get(5, TimeUnit.SECONDS);
+
+      assertEquals(1, manager.snapshot().pendingCandidates().size(), "pending candidates");
+    } finally {
+      releaseMatching.countDown();
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      manager.shutdown();
+    }
+  }
+
+  // Once disconnect() has returned, the attempt it ended must not claim, even when the manager is
+  // already committing the claim its selector just chose. The transport must hold the attempt's
+  // registration from before matching starts, so the close it makes and the claim contend under
+  // the manager's lock. The test holds that lock to stop the matching thread at the commit, the
+  // only
+  // place this window can be held open.
+  @Test
+  void disconnectBeforeTheManagerCommitsAClaimLeavesCandidatePending() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    CountDownLatch matching = new CountDownLatch(1);
+    CountDownLatch releaseMatching = new CountDownLatch(1);
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(
+            transportConfig(),
+            manager,
+            candidate -> {
+              matching.countDown();
+              awaitGate(releaseMatching);
+              return true;
+            });
+    Field lockField = ReverseConnectManager.class.getDeclaredField("lock");
+    lockField.setAccessible(true);
+    ReentrantLock managerLock = (ReentrantLock) lockField.get(manager);
+
+    try (Socket pending = sendReverseHello(manager, ENDPOINT_URL)) {
+      waitUntil(() -> manager.snapshot().pendingCandidates().size() == 1);
+
+      Thread connecting = new Thread(() -> transport.connect(applicationContext()));
+      connecting.start();
+      awaitGate(matching);
+
+      managerLock.lock();
+      try {
+        releaseMatching.countDown();
+        waitUntil(() -> managerLock.hasQueuedThread(connecting));
+
+        transport.disconnect();
+      } finally {
+        managerLock.unlock();
+      }
+      connecting.join(5_000);
 
       assertEquals(1, manager.snapshot().pendingCandidates().size(), "pending candidates");
     } finally {
@@ -851,49 +898,6 @@ class ReverseTcpClientTransportTest {
       }
     } finally {
       group.shutdownGracefully(0, 2, TimeUnit.SECONDS).sync();
-    }
-  }
-
-  // The deadline that closes a socket whose CloseSecureChannel stalls is the transport's own. A
-  // caller that cancels, or times out, the future disconnect() returned must not disarm it: the
-  // transport no longer holds the channel, so nothing else would close it.
-  @Test
-  void cancellingDisconnectFutureKeepsTheForcedClose() throws Exception {
-    AtomicReference<Timeout> deadline = new AtomicReference<>();
-    HashedWheelTimer timer =
-        new HashedWheelTimer() {
-          @Override
-          public Timeout newTimeout(TimerTask task, long delay, TimeUnit unit) {
-            Timeout timeout = super.newTimeout(task, delay, unit);
-            if (unit == TimeUnit.SECONDS && delay == 5) {
-              deadline.set(timeout);
-            }
-            return timeout;
-          }
-        };
-    EmbeddedChannel channel = new EmbeddedChannel();
-
-    try {
-      ReverseTcpClientTransport transport =
-          new ReverseTcpClientTransport(
-              OpcTcpClientTransportConfig.newBuilder()
-                  .setExecutor(new InlineExecutorService())
-                  .setScheduledExecutor(scheduledExecutor())
-                  .setWheelTimer(timer)
-                  .build(),
-              newConnection(channel));
-      transport.connect(applicationContext());
-      completeHandshake(channel);
-
-      CompletableFuture<?> disconnected = transport.disconnect();
-      channel.runPendingTasks();
-      assertTrue(channel.isOpen(), "CloseSecureChannel has stalled");
-
-      assertTrue(disconnected.cancel(false));
-      assertFalse(deadline.get().isCancelled(), "the forced close is still armed");
-    } finally {
-      channel.finishAndReleaseAll();
-      timer.stop();
     }
   }
 
