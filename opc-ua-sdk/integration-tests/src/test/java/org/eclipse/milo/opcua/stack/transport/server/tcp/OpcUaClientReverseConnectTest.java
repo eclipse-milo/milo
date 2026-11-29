@@ -190,6 +190,69 @@ class OpcUaClientReverseConnectTest {
     assertEquals("CLO", written.get(written.size() - 1), () -> "messages written: " + written);
   }
 
+  // Part 6 §7.1.4: the socket closes after CloseSecureChannel. A write that settles a moment later,
+  // as one queued behind other writes does, must not be cut off by the transport closing the
+  // socket first.
+  @Test
+  void disconnectWaitsForAnAsynchronousCloseSecureChannelWrite() throws Exception {
+    startServerAndManager();
+
+    EndpointDescription endpoint = selectEndpoint(SecurityPolicy.None, MessageSecurityMode.None);
+    CompletableFuture<Void> closeSecureChannelWritten = new CompletableFuture<>();
+
+    client =
+        newReverseClient(
+            endpoint,
+            false,
+            transport ->
+                transport.setChannelPipelineCustomizer(
+                    pipeline ->
+                        pipeline.addFirst(
+                            new ChannelOutboundHandlerAdapter() {
+                              @Override
+                              public void write(
+                                  ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+                                  throws Exception {
+
+                                if (msg instanceof ByteBuf buffer
+                                    && buffer.readableBytes() >= 3
+                                    && "CLO"
+                                        .equals(
+                                            buffer.toString(
+                                                buffer.readerIndex(),
+                                                3,
+                                                StandardCharsets.US_ASCII))) {
+
+                                  promise.addListener(
+                                      f -> {
+                                        if (f.isSuccess()) {
+                                          closeSecureChannelWritten.complete(null);
+                                        } else {
+                                          closeSecureChannelWritten.completeExceptionally(
+                                              f.cause());
+                                        }
+                                      });
+                                  ctx.executor()
+                                      .schedule(
+                                          () -> ctx.writeAndFlush(msg, promise),
+                                          50,
+                                          TimeUnit.MILLISECONDS);
+                                } else {
+                                  super.write(ctx, msg, promise);
+                                }
+                              }
+                            })));
+
+    CompletableFuture<OpcUaClient> connectFuture = client.connectAsync();
+    startReverseConnect(endpoint);
+    connectFuture.get(10, TimeUnit.SECONDS);
+
+    client.disconnectAsync().get(8, TimeUnit.SECONDS);
+    client = null;
+
+    closeSecureChannelWritten.get(5, TimeUnit.SECONDS);
+  }
+
   @Test
   void secureConnectAsyncOpensSessionOverReverseConnection() throws Exception {
     startServerAndManager();

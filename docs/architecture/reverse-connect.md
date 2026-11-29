@@ -911,10 +911,19 @@ channel, inside the attempt's lifetime:
 Every close the transport makes goes through
 `OpcTcpServerTransport.closeOrForce(Channel)`, the rule Milo's own transports
 share: the pipeline is asked once, and a close it refuses, that stalls past 5
-seconds, or whose event loop has ended is forced past it. `disconnect()`
-completes from that close's own future, on the transport's executor, so it
-settles however the socket closes, even after the channel's loop has
-terminated.
+seconds, or whose event loop has ended is forced past it.
+
+`disconnect()` records the retired attempt's teardown under the lock, as it
+retires the attempt. It then removes the registration and starts closing the
+channel before any callback runs: failing the attempt's future, or notifying
+listeners. Each caller gets a future of its own, completed on the transport's
+executor once that teardown and every earlier one is done, so a second
+`disconnect()` that overlaps the first cannot succeed while its socket is
+still open or its selector still registered.
+
+A channel-bound request waits on its attempt as a waiter that leaves at the
+request's deadline, so an attempt that waits through an outage keeps only the
+requests still waiting.
 
 **Threads.** Event loops only report a handshake's outcome and a channel's
 close; the transport acts on them elsewhere.
@@ -943,10 +952,18 @@ Requests on an open channel are written to it directly.
 
 `disconnect()` closes an open SecureChannel with CloseSecureChannel before the
 socket (Part 6 §7.1.4). OpenSecureChannel completes on the channel's event
-loop before the transport acts on it, so a disconnect during the handshake
-decides there: a SecureChannel that has opened gets CloseSecureChannel, and a
-handshake still running gets none. CloseSecureChannel is queued on the loop
-ahead of the close, which follows by the rule above.
+loop before the transport acts on it, so the transport decides there, inline
+when it is already on that loop: a SecureChannel that has opened gets
+CloseSecureChannel, and a handshake still running gets none. The pipeline
+closes the socket once the CloseSecureChannel write settles. The transport
+closes it by the rule above as soon as it sees that close, or after 5 seconds
+if it never does, because the write stalled, a handler refused the close, or
+the loop ended.
+
+The transport learns of an unsolicited close from a listener on the channel's
+close future, which Netty notifies on the channel's event loop. A socket that
+finishes closing after that loop has ended is therefore not seen as lost until
+the transport next uses it or is disconnected.
 
 **Pipeline installation.** When the manager hands a claimed channel back, the
 transport calls `OpcTcpClientChannelInitializer.initializeConnectedChannel`,
@@ -1939,9 +1956,10 @@ joining `connect()`, the selector running off the event loop when the
 transport rearms, attempts that end before they register or while their
 selector decides claiming nothing, each `connect()` answering for its own
 attempt, channel-bound requests around a lost channel, CloseSecureChannel for
-a disconnect during the handshake, a disconnect that lands while the manager
-commits a claim, and a disconnect settling after the channel's event loop has
-terminated.
+a disconnect during the handshake or on the channel's own loop, a
+disconnect that lands while the manager commits a claim, overlapping
+disconnects, timed-out requests leaving their attempt, and a disconnect
+settling after the channel's event loop has terminated.
 
 `DiscoveryFirstReverseConnectClientCancellationTest` covers cancellation
 of the public future, cancellation of the production-stage future, and

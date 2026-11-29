@@ -24,6 +24,8 @@ import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioSocketChannel;
@@ -324,8 +326,12 @@ class ReverseTcpClientTransportTest {
     transport.connect(applicationContext());
     completeHandshake(channel);
 
-    assertEquals(List.of(true, false), transitions);
-    assertNull(transport.getCurrentChannel());
+    try {
+      assertEquals(List.of(true, false), transitions);
+      assertNull(transport.getCurrentChannel());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
   }
 
   // A continuation of the connect future can disconnect the transport before the connected notice
@@ -342,8 +348,12 @@ class ReverseTcpClientTransportTest {
     transport.connect(applicationContext()).thenRun(transport::disconnect);
     completeHandshake(channel);
 
-    assertEquals(List.of(true, false), transitions);
-    assertNull(transport.getCurrentChannel());
+    try {
+      assertEquals(List.of(true, false), transitions);
+      assertNull(transport.getCurrentChannel());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
   }
 
   // A completed SecureChannel handshake must reach connect callers even if the executor rejects
@@ -663,6 +673,8 @@ class ReverseTcpClientTransportTest {
                 }
               });
 
+      channel.pipeline().addLast(new ClosesAfterCloseSecureChannel());
+
       transport.disconnect();
       channel.runPendingTasks();
       queuedExecutor.drain();
@@ -861,6 +873,170 @@ class ReverseTcpClientTransportTest {
     } finally {
       transport.disconnect();
       queuedExecutor.drain();
+      manager.shutdown();
+    }
+  }
+
+  // Every disconnect() caller must see the transport's teardown done: a second call made while the
+  // first is still closing the socket must not succeed before the socket has closed.
+  @Test
+  void overlappingDisconnectWaitsForTheSocket() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(transportConfig(), manager, ReverseConnectSelector.any());
+
+    try (Socket peer = sendReverseHello(manager, ENDPOINT_URL)) {
+      CompletableFuture<?> connected = transport.connect(applicationContext());
+      waitUntil(() -> transport.getCurrentChannel() != null);
+      Channel channel = requireCurrentChannel(transport);
+      completeHandshake(channel);
+      connected.get(5, TimeUnit.SECONDS);
+
+      CountDownLatch closing = new CountDownLatch(1);
+      List<Runnable> heldCloses = new CopyOnWriteArrayList<>();
+      channel
+          .pipeline()
+          .addFirst(
+              new ChannelOutboundHandlerAdapter() {
+                @Override
+                public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                  heldCloses.add(() -> ctx.close(promise));
+                  closing.countDown();
+                }
+              });
+      channel.pipeline().addLast(new ClosesAfterCloseSecureChannel());
+
+      CompletableFuture<?> first = transport.disconnect();
+      awaitGate(closing);
+      assertTrue(channel.isOpen());
+      assertFalse(first.isDone());
+
+      CompletableFuture<?> second = transport.disconnect();
+      assertFalse(second.isDone(), "the second disconnect() succeeded with the socket still open");
+
+      channel.eventLoop().execute(() -> heldCloses.forEach(Runnable::run));
+      first.get(5, TimeUnit.SECONDS);
+      second.get(5, TimeUnit.SECONDS);
+      assertFalse(channel.isOpen());
+    } finally {
+      transport.disconnect();
+      manager.shutdown();
+    }
+  }
+
+  // A second disconnect() that returns while the first is still running a callback must find the
+  // first one's registration already removed, so the ended attempt cannot claim a new dial-in.
+  @Test
+  void secondDisconnectCannotLeaveAnOldSelectorArmed() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    AtomicBoolean matched = new AtomicBoolean(false);
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(
+            transportConfig(),
+            manager,
+            candidate -> {
+              matched.set(true);
+              return true;
+            });
+    CountDownLatch insideCallback = new CountDownLatch(1);
+    CountDownLatch releaseCallback = new CountDownLatch(1);
+
+    try {
+      transport
+          .connect(applicationContext())
+          .whenComplete(
+              (u, ex) -> {
+                insideCallback.countDown();
+                awaitGate(releaseCallback);
+              });
+      CompletableFuture<?> first = CompletableFuture.supplyAsync(transport::disconnect);
+      awaitGate(insideCallback);
+
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+
+      try (Socket peer = sendReverseHello(manager, ENDPOINT_URL)) {
+        waitUntil(() -> matched.get() || !manager.snapshot().pendingCandidates().isEmpty());
+        assertFalse(matched.get(), "the ended attempt's selector matched a new dial-in");
+      } finally {
+        releaseCallback.countDown();
+        first.get(5, TimeUnit.SECONDS);
+      }
+    } finally {
+      releaseCallback.countDown();
+      manager.shutdown();
+    }
+  }
+
+  // Part 6 §7.1.4: CloseSecureChannel goes before the socket closes. A disconnect() on the
+  // channel's
+  // own event loop, just after OpenSecureChannel succeeded there, must not close the socket before
+  // the pipeline has written CloseSecureChannel.
+  @Test
+  void disconnectOnTheEventLoopSendsCloseSecureChannelBeforeTheSocketCloses() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    QueuingExecutorService queuedExecutor = queuingExecutor();
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(
+            transportConfig(queuedExecutor), manager, ReverseConnectSelector.any());
+
+    try (Socket peer = sendReverseHello(manager, ENDPOINT_URL)) {
+      CompletableFuture<?> connected = transport.connect(applicationContext());
+      waitUntil(() -> transport.getCurrentChannel() != null);
+      Channel channel = requireCurrentChannel(transport);
+      waitUntil(() -> channel.pipeline().get(UascClientAcknowledgeHandler.class) != null);
+
+      ClosesAfterCloseSecureChannel pipelineClose = new ClosesAfterCloseSecureChannel();
+      channel.pipeline().addLast(pipelineClose);
+
+      channel
+          .eventLoop()
+          .submit(
+              () -> {
+                completeHandshake(channel);
+                assertFalse(connected.isDone());
+                transport.disconnect();
+                return null;
+              })
+          .sync();
+      channel.eventLoop().submit(() -> {}).sync();
+      queuedExecutor.drain();
+
+      assertEquals(List.of(true), pipelineClose.activeAtCloseSecureChannel);
+      assertFalse(channel.isOpen());
+    } finally {
+      transport.disconnect();
+      queuedExecutor.drain();
+      manager.shutdown();
+    }
+  }
+
+  // A request that times out waiting for a channel must let go of the attempt it waited on, so an
+  // outage that lasts while requests keep timing out does not retain each of them.
+  @Test
+  void expiredChannelWaitersDetachDuringAnExtendedOutage() throws Exception {
+    ReverseConnectManager manager = startedManager();
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(transportConfig(), manager, ReverseConnectSelector.any());
+
+    try {
+      transport.connect(applicationContext());
+      CompletableFuture<Channel> ready = transport.getChannel();
+      int baseline = ready.getNumberOfDependents();
+
+      List<CompletableFuture<?>> requests = new ArrayList<>();
+      for (int i = 0; i < 1000; i++) {
+        requests.add(transport.sendRequestMessage(ReverseTcpClientTransportTest::readRequest, 25));
+      }
+      for (CompletableFuture<?> request : requests) {
+        ExecutionException error =
+            assertThrows(ExecutionException.class, () -> request.get(5, TimeUnit.SECONDS));
+        assertEquals(
+            StatusCodes.Bad_Timeout, UaException.extractStatusCode(error).orElseThrow().value());
+      }
+
+      assertEquals(baseline, ready.getNumberOfDependents(), "dependents left after the timeouts");
+    } finally {
+      transport.disconnect();
       manager.shutdown();
     }
   }
@@ -1188,6 +1364,26 @@ class ReverseTcpClientTransportTest {
       return unwrap(t.getCause());
     } else {
       return t;
+    }
+  }
+
+  /**
+   * Stands in for the UASC message handler, which the tests' handshake skips: on CloseSecureChannel
+   * it closes the channel, as that handler does once the request is written, and records whether
+   * the channel was still active when it arrived.
+   */
+  private static final class ClosesAfterCloseSecureChannel extends ChannelInboundHandlerAdapter {
+
+    final List<Boolean> activeAtCloseSecureChannel = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void userEventTriggered(ChannelHandlerContext ctx, Object event) throws Exception {
+      if (event instanceof CloseSecureChannelRequest) {
+        activeAtCloseSecureChannel.add(ctx.channel().isActive());
+        ctx.close();
+      } else {
+        super.userEventTriggered(ctx, event);
+      }
     }
   }
 
