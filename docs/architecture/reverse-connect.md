@@ -796,35 +796,69 @@ Each state holds what it owns: the future that `connect()` callers and
 waiting requests join, the registration it waits on, or the channel it
 handshakes on or serves. Every event (a claim, a handshake's outcome, a
 channel's close, `connect()`, `disconnect()`) acts only if the state is still
-the one the event is about, compared by identity. A late event changes
-nothing and closes what it was handed. So a registration that completes after
-`disconnect()` and a new `connect()` have overtaken it is closed, and the
-transport keeps exactly one registration. Each state's future
-is completed once, by the transition that leaves it, after the lock is
-released, and callers get dependent futures.
+the one the event is about, compared by identity, and a late event changes
+nothing. Each state's future is completed once, by the transition that leaves
+it, after the lock is released, and callers get dependent futures.
+`disconnect()` owns the channel of the state it leaves, and closes it; every
+other way out of `Handshaking` or `Connected` is that channel failing or
+closing.
 
-**Threads.** Event loops only report events to the transport.
+Three rules keep a wait's effect on the shared manager inside the wait's
+lifetime:
+
+- **A wait claims only while it lasts.** A wait is identified by its future,
+  and its selector matches only while the transport is still in that wait. So
+  a wait that a callback ends before it registers, or that `disconnect()` ends
+  while the manager is matching it against pending candidates, claims
+  nothing, and a registration that completes after the transport has moved on
+  is closed.
+- **No request is built for a dead channel.** The connected channel's close
+  listener records its loss from the transport's executor. A channel-bound
+  request or a `connect()` that finds the channel inactive first records the
+  loss itself, and waits for the next channel. A plain request in that
+  interval fails with the dead channel, as on `OpcTcpClientTransport`, so a
+  CloseSession for the lost channel's Session does not wait for a channel that
+  may never come. Registering the next wait and notifying listeners follow on
+  the executor.
+- **A loss is reported after its replacement had its chance.** Each transition
+  queues its notice under the lock, and notices are delivered one at a time,
+  in that order. A lost channel's notice is held, with every notice after it,
+  until the next wait has registered, so a listener that then scans the
+  manager's pending candidates no longer finds one the transport claimed, even
+  if another `connect()` joins the wait meanwhile.
+
+**Threads.** Event loops only report a handshake's outcome and a channel's
+close; the transport acts on them elsewhere.
 
 | Thread | Runs |
 | --- | --- |
 | caller of `connect()` | registering the selector, which the manager matches against pending candidates on that thread |
 | manager callback executor | acting on a claim; the pipeline is installed on the channel's event loop |
-| channel event loop | Hello, Acknowledge and OpenSecureChannel; it only reports the handshake's outcome and the channel's close |
-| transport executor | acting on a handshake's outcome or a channel's close: completing futures, notifying listeners, registering the selector again |
+| channel event loop | Hello, Acknowledge and OpenSecureChannel; reporting the handshake's outcome and the channel's close; deciding, for a disconnect during the handshake, whether the SecureChannel opened |
+| transport executor | acting on a handshake's outcome or a channel's close: completing futures, registering the selector again, notifying listeners |
 | caller of `disconnect()` | closing the registration; sending CloseSecureChannel |
+| JDK delay thread | failing a channel-bound request whose wait for a channel timed out |
 
-If the transport's executor refuses a task, the task runs on the thread that
-reported the event. No method of the transport blocks.
+If the transport's executor runs tasks inline, or refuses them, the work runs
+on the thread that submitted it. No method of the transport blocks.
 
 **SecureChannel parity.** Like `OpcTcpClientTransport`, the transport keeps
 the `ClientSecureChannel` its handshake produced. `getChannelThumbprint()`
-reports its thumbprint, which enhanced (ECC and RSA-DH) policies sign over in
-CreateSession and ActivateSession (Part 4 §6.1.8).
-`sendRequestMessage(Callable, long)` builds a channel-bound request only once a
-channel is open, and requests on an open channel are written to it directly.
-`disconnect()` sends CloseSecureChannel before the socket closes (Part 6
-§7.1.4), and closes the socket itself if that has not happened after 5
-seconds. `getSecureChannel()` exposes the most recent SecureChannel.
+reports its thumbprint, and `getSecureChannel()` its certificates, which
+enhanced (ECC and RSA-DH) policies sign over in CreateSession and
+ActivateSession (Part 4 §6.1.8); the Session FSM reads the Server's channel
+certificate from either transport. `sendRequestMessage(Callable, long)` builds
+a channel-bound request only once a channel is open, and fails it with
+`Bad_SecureChannelClosed` if that channel is lost while the request is built.
+Requests on an open channel are written to it directly.
+
+`disconnect()` closes an open SecureChannel with CloseSecureChannel before the
+socket (Part 6 §7.1.4). OpenSecureChannel completes on the channel's event
+loop before the transport acts on it, so a disconnect during the handshake
+decides there: a SecureChannel that has opened gets CloseSecureChannel, and a
+handshake still running is ended at once. A socket still open 5 seconds later
+is closed regardless; only the channel's own close cancels that deadline, not
+the future `disconnect()` returned.
 
 **Pipeline installation.** When the manager hands a claimed channel back, the
 transport calls `OpcTcpClientChannelInitializer.initializeConnectedChannel`,
@@ -845,14 +879,15 @@ mutates the pipeline.
 **Connection-state SPI.** The transport implements `ChannelStateObservable`
 and `CurrentChannelProvider`. Listeners receive `true` after a claimed
 channel completes UASC handshake; `false` when that channel later closes or
-the transport is explicitly disconnected. Each transition queues its notice
-under the lock, and one thread at a time delivers them in that order, so a
+the transport is explicitly disconnected. Listeners are called from the
+transport's executor, one notice at a time, in state-change order, so a
 listener or future continuation that calls back into the transport cannot
 overtake an earlier notice. Manager-bound rearming happens *before* the
 disconnect notification fires, so a listener that scans the manager's
 pending candidates sees them already consumed (one of the more subtle
 ordering guarantees, exercised by
-`channelCloseRearmsBeforeDisconnectListenersScanPendingCandidates`).
+`channelCloseRearmsBeforeDisconnectListenersScanPendingCandidates` and
+`joiningConnectDoesNotReportLossBeforeRearmFinishesMatching`).
 
 ### 4.5 Discovery-First Flow
 
@@ -1680,10 +1715,13 @@ selector. It also holds the lifecycle contract:
 `ReverseTcpClientTransportTest` drives the transport through its public API,
 over an `EmbeddedChannel` or a started manager that a plain socket dials. It
 covers direct-mode terminal stickiness, the `Bad_TcpEndpointUrlInvalid` rearm
-path, transition-listener ordering when a callback closes the channel, the
-rearm-before-disconnect-notification ordering guarantee, the selector running
-off the event loop when the transport rearms, and a late registration from an
-overtaken `connect()` leaving no second selector behind.
+path, transition-listener ordering when a callback disconnects the transport,
+the rearm-before-disconnect-notification ordering guarantee, also with a
+joining `connect()`, the selector running off the event loop when the
+transport rearms, waits that end before or while they register claiming
+nothing, channel-bound requests around a lost channel, CloseSecureChannel for
+a disconnect during the handshake, and the forced close surviving a cancelled
+`disconnect()` future.
 
 `DiscoveryFirstReverseConnectClientCancellationTest` covers cancellation
 of the public future, cancellation of the production-stage future, and
@@ -1742,7 +1780,9 @@ CloseSecureChannel on disconnect. The full acceptance criteria are best read
 as the test names — each describes one guarantee of the feature.
 `EccSessionIntegrationTest.activatesSessionOverReverseConnect` opens a Session
 over reverse connect on an ECC policy, whose signatures cover the channel
-thumbprint.
+thumbprint, and
+`ServerCertificateRotationTest.reverseConnectReactivationAfterRotationKeepsSession`
+keeps that Session across a rotation of the Server's certificate.
 
 ### 8.6 Examples
 

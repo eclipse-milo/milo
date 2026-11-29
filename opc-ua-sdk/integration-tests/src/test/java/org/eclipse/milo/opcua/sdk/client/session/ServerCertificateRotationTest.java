@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.client.session;
 
+import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig.USER_TOKEN_POLICY_USERNAME;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -67,6 +68,9 @@ import org.eclipse.milo.opcua.sdk.client.UaSession;
 import org.eclipse.milo.opcua.sdk.client.identity.AnonymousProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.UsernameProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.X509IdentityProvider;
+import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager;
+import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectSelector;
+import org.eclipse.milo.opcua.sdk.client.reverse.ReverseTcpClientTransport;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.sdk.server.EndpointCertificateConfig;
@@ -77,6 +81,8 @@ import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.UsernameIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.X509IdentityValidator;
+import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
+import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetHandle;
 import org.eclipse.milo.opcua.sdk.test.TestPortAllocator;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -282,6 +288,66 @@ class ServerCertificateRotationTest {
     UNEXPECTED_ERROR,
     SILENT_CLOSE,
     NO_RESPONSE
+  }
+
+  // Part 4 §6.1.8: enhanced policies sign ActivateSession over the certificate of the SecureChannel
+  // that carries it. A Session reactivated over a reverse connection after the Server's certificate
+  // rotated must sign over the new channel's certificate, or the Server rejects the signature and
+  // the client loses the Session it kept.
+  @Test
+  void reverseConnectReactivationAfterRotationKeepsSession() throws Exception {
+    try (var f = new Fixture(SecurityPolicy.ECC_nistP256_AesGcm);
+        var manager =
+            ReverseConnectManager.builder()
+                .addBindAddress(new InetSocketAddress("localhost", 0))
+                .build()) {
+
+      manager.startup();
+      OpcUaClient client =
+          OpcUaClient.createReverseConnect(
+              f.client.getConfig(), manager, ReverseConnectSelector.any());
+      var activeSessions = new LinkedBlockingQueue<OpcUaSession>();
+      client.addSessionActivityListener(
+          new SessionActivityListener() {
+            @Override
+            public void onSessionActive(UaSession session) {
+              activeSessions.add((OpcUaSession) session);
+            }
+
+            @Override
+            public void onSessionInactive(UaSession session) {}
+          });
+
+      CompletableFuture<OpcUaClient> connected = client.connectAsync();
+      var listener = (InetSocketAddress) manager.snapshot().listeners().get(0).boundAddress();
+      ReverseConnectTargetHandle target =
+          f.server.addReverseConnectTarget(
+              ReverseConnectTarget.builder()
+                  .setEndpointUrl(f.initial.endpoint().getEndpointUrl())
+                  .setClientListenerUrl("opc.tcp://localhost:" + listener.getPort())
+                  .setRegistrationPeriod(uint(350))
+                  .build());
+
+      try {
+        connected.get(10, TimeUnit.SECONDS);
+        OpcUaSession original = activeSessions.poll(5, TimeUnit.SECONDS);
+        assertNotNull(original, "the first Session");
+
+        var transport = (ReverseTcpClientTransport) client.getTransport();
+        X509Certificate replacement = f.rotate(false, true);
+        requireNonNull(transport.getCurrentChannel()).close().sync();
+
+        OpcUaSession recovered = activeSessions.poll(20, TimeUnit.SECONDS);
+        assertEquals(
+            replacement,
+            transport.getSecureChannel().orElseThrow().getRemoteCertificate(),
+            "the new channel uses the replacement certificate");
+        assertSame(original, recovered, "reactivation keeps the Session");
+      } finally {
+        client.disconnectAsync().get(8, TimeUnit.SECONDS);
+        target.remove().get(5, TimeUnit.SECONDS);
+      }
+    }
   }
 
   // Network loss alone does not suggest a changed server certificate.

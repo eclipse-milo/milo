@@ -65,6 +65,7 @@ import org.eclipse.milo.opcua.sdk.client.identity.ChannelSignatureInputs;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProviderContext;
 import org.eclipse.milo.opcua.sdk.client.identity.SignedIdentityToken;
+import org.eclipse.milo.opcua.sdk.client.reverse.ReverseTcpClientTransport;
 import org.eclipse.milo.opcua.sdk.client.session.SessionFsm.SessionFuture;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.stack.core.*;
@@ -114,6 +115,7 @@ import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider;
 import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -3597,12 +3599,20 @@ public class SessionFsmFactory {
    */
   private static ByteString resolveServerChannelCertificateBytes(
       OpcUaClient client, EndpointDescription endpoint) throws UaException {
+
+    Optional<ClientSecureChannel> secureChannel;
+
     if (client.getTransport() instanceof OpcTcpClientTransport tcp) {
-      return tcp.getSecureChannel()
-          .orElseThrow(() -> new UaException(StatusCodes.Bad_SecureChannelClosed))
-          .getRemoteCertificateBytes();
+      secureChannel = tcp.getSecureChannel();
+    } else if (client.getTransport() instanceof ReverseTcpClientTransport reverse) {
+      secureChannel = reverse.getSecureChannel();
+    } else {
+      return resolveServerChannelCertificateBytes(endpoint);
     }
-    return resolveServerChannelCertificateBytes(endpoint);
+
+    return secureChannel
+        .orElseThrow(() -> new UaException(StatusCodes.Bad_SecureChannelClosed))
+        .getRemoteCertificateBytes();
   }
 
   private static ByteString resolveServerChannelCertificateBytes(EndpointDescription endpoint)

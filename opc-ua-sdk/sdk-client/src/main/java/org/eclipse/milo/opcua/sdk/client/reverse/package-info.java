@@ -140,16 +140,17 @@
  * to the normal client SDK path. It waits for the manager to hand off a claimed channel, or
  * consumes one pre-claimed connection directly, installs the standard client UASC pipeline, and
  * then lets the Session FSM create and maintain the Session as it would for outbound TCP. Like the
- * outbound transport, it reports its SecureChannel's thumbprint, which enhanced security policies
- * sign over, builds channel-bound requests only once a channel is open, and closes an open
- * SecureChannel with CloseSecureChannel when it disconnects.
+ * outbound transport, it reports its SecureChannel's thumbprint and certificates, which enhanced
+ * security policies sign over, builds channel-bound requests only once a channel is open, and
+ * closes an open SecureChannel with CloseSecureChannel when it disconnects.
  *
- * <p>The transport acts on a claim where the manager delivers it, on the callback executor, and on
- * a handshake's outcome or a channel's close from its own executor, never on the event loop that
- * reported it. So when it waits again after losing a channel, the manager runs its selector against
- * the pending candidates off the event loop. It registers that selector before it reports the lost
- * channel, so a listener that then looks at the pending candidates no longer finds the one it
- * claimed.
+ * <p>The transport acts on a claim where the manager delivers it, on the callback executor. A
+ * handshake's outcome and a channel's close are reported on the channel's event loop, and the
+ * transport acts on them from its own executor, so when it waits again after losing a channel, the
+ * manager runs its selector against the pending candidates off the event loop. The transport
+ * reports the lost channel only once that selector has registered, so a listener that then looks at
+ * the pending candidates no longer finds the one it claimed. A wait that has ended, even before it
+ * registered, claims nothing.
  *
  * <p>Failed attempts retain the shared UASC pipeline's handshake phase when reported to channel
  * observers, including when the peer closes the socket without an error response. SecureChannel

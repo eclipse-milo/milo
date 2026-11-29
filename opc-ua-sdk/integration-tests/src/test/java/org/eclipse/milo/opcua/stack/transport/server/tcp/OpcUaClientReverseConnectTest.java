@@ -31,6 +31,7 @@ import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -185,6 +186,7 @@ class OpcUaClientReverseConnectTest {
     client.disconnectAsync().get(5, TimeUnit.SECONDS);
     client = null;
 
+    assertEquals(1, Collections.frequency(written, "CLO"), () -> "messages written: " + written);
     assertEquals("CLO", written.get(written.size() - 1), () -> "messages written: " + written);
   }
 
