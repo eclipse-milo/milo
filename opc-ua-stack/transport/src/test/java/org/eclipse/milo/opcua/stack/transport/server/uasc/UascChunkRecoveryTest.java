@@ -43,7 +43,9 @@ import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.ServerSecureChannel;
 import org.eclipse.milo.opcua.stack.core.channel.headers.AsymmetricSecurityHeader;
+import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
+import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
@@ -87,9 +89,13 @@ class UascChunkRecoveryTest {
       new ChannelParameters(100_000, 8192, 8192, 20, 0, 8192, 8192, 1);
   private static final ChannelParameters ABORT_PARAMETERS =
       new ChannelParameters(100_000, 8192, 8192, 1, 0, 8192, 8192, 1);
+  // A client MaxMessageSize too small for any response, an OpenSecureChannel response included.
+  private static final ChannelParameters TINY_REMOTE_MESSAGE_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 8192, 20, 16, 8192, 8192, 0);
 
   // A peer may advertise unlimited message size but limit the number of chunks. The fallback
-  // ServiceFault must use the next sequence number the peer expects, including its AEAD nonce.
+  // ServiceFault must use the next sequence number the peer expects, including its AEAD nonce,
+  // and carry Bad_ResponseTooLarge (Part 6 §7.1.2.3).
   @ParameterizedTest
   @EnumSource(
       value = SecurityPolicy.class,
@@ -113,7 +119,7 @@ class UascChunkRecoveryTest {
       UaResponseMessageType fault = decodeResponse(decoder, fixture.client, outbound(channel));
       assertInstanceOf(ServiceFault.class, fault);
       assertEquals(
-          new StatusCode(StatusCodes.Bad_EncodingLimitsExceeded),
+          new StatusCode(StatusCodes.Bad_ResponseTooLarge),
           fault.getResponseHeader().getServiceResult());
       assertTrue(channel.isOpen());
 
@@ -157,6 +163,33 @@ class UascChunkRecoveryTest {
       assertEquals(unavailable, sent.getResponseHeader().getServiceResult());
       assertNull(sent.getResponseHeader().getStringTable(), "sent again without diagnostics");
       assertTrue(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Part 6 §7.1.2.3: an OpenSecureChannel response over the client's MaxMessageSize gets a
+  // Bad_ResponseTooLarge Error. The failure used to be passed to the handlers after this one,
+  // none of which answers the client, and the client heard nothing until its request timed out.
+  // The Error also needs the status of a UaSerializationException, which isn't a UaException;
+  // ExceptionHandler used to send Bad_UnexpectedError for one.
+  @Test
+  void openSecureChannelResponseOverMaxMessageSizeIsAnError() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    var handler =
+        new UascServerAsymmetricHandler(
+            CONFIG,
+            fixture.application(),
+            TransportProfile.TCP_UASC_UABINARY,
+            TINY_REMOTE_MESSAGE_PARAMETERS);
+    EmbeddedChannel channel = new EmbeddedChannel(handler);
+    try {
+      channel.attr(UascServerHelloHandler.ENDPOINT_URL_KEY).set(ENDPOINT_URL);
+      channel.writeInbound(fixture.asymmetricChunk('F', 1, openRequestBody()));
+
+      ErrorMessage error = TcpMessageDecoder.decodeError(outbound(channel));
+      assertEquals(new StatusCode(StatusCodes.Bad_ResponseTooLarge), error.getError());
+      assertFalse(channel.isOpen());
     } finally {
       channel.finishAndReleaseAll();
     }
@@ -273,25 +306,7 @@ class UascChunkRecoveryTest {
       assertEquals(0, abort.refCnt());
       assertTrue(channel.isOpen());
 
-      ByteBuf body = Unpooled.buffer();
-      try {
-        new OpcUaBinaryEncoder(ENCODING)
-            .setBuffer(body)
-            .encodeMessage(
-                null,
-                new OpenSecureChannelRequest(
-                    requestHeader(),
-                    uint(0),
-                    SecurityTokenRequestType.Issue,
-                    MessageSecurityMode.None,
-                    ByteString.NULL_VALUE,
-                    uint(60_000)));
-        byte[] bytes = new byte[body.readableBytes()];
-        body.readBytes(bytes);
-        channel.writeInbound(fixture.asymmetricChunk('F', 3, bytes));
-      } finally {
-        body.release();
-      }
+      channel.writeInbound(fixture.asymmetricChunk('F', 3, openRequestBody()));
       ByteBuf response = outbound(channel);
       try {
         var decoded =
@@ -397,6 +412,28 @@ class UascChunkRecoveryTest {
   private static RequestHeader requestHeader() {
     return new RequestHeader(
         NodeId.NULL_VALUE, DateTime.now(), uint(1), uint(0), null, uint(1000), null);
+  }
+
+  private static byte[] openRequestBody() {
+    ByteBuf body = Unpooled.buffer();
+    try {
+      new OpcUaBinaryEncoder(ENCODING)
+          .setBuffer(body)
+          .encodeMessage(
+              null,
+              new OpenSecureChannelRequest(
+                  requestHeader(),
+                  uint(0),
+                  SecurityTokenRequestType.Issue,
+                  MessageSecurityMode.None,
+                  ByteString.NULL_VALUE,
+                  uint(60_000)));
+      byte[] bytes = new byte[body.readableBytes()];
+      body.readBytes(bytes);
+      return bytes;
+    } finally {
+      body.release();
+    }
   }
 
   private static ByteBuf encodeRequest(ChunkEncoder encoder, ClientSecureChannel channel)
