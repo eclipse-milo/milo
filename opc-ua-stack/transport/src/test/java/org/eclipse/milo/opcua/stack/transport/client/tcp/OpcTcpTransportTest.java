@@ -26,6 +26,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.nio.NioEventLoopGroup;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,6 +50,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -62,8 +64,10 @@ import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeyset;
 import org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage;
+import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
+import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
@@ -91,7 +95,9 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.SecurityTokenRequestType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.ChannelSecurityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.GetEndpointsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.OpenSecureChannelRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.OpenSecureChannelResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
@@ -114,6 +120,7 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -851,14 +858,214 @@ class OpcTcpTransportTest extends SecurityFixture {
       ChunkEncoder chunkEncoder = new ChunkEncoder(channelParameters);
 
       // First Issue establishes the channel; the response carries the server-assigned channel id.
-      writeRawIssueOpenSecureChannelRequest(socket, chunkEncoder, 0L, 1L);
+      writeRawNoneOpenSecureChannelRequest(
+          socket, chunkEncoder, 0L, 1L, SecurityTokenRequestType.Issue);
       OpenSecureChannelResponse firstResponse =
           readOpenSecureChannelResponse(socket, channelParameters);
       long establishedChannelId = firstResponse.getSecurityToken().getChannelId().longValue();
 
       // A second valid Issue on the now-established channel must be rejected rather than re-issued.
-      writeRawIssueOpenSecureChannelRequest(socket, chunkEncoder, establishedChannelId, 2L);
+      writeRawNoneOpenSecureChannelRequest(
+          socket, chunkEncoder, establishedChannelId, 2L, SecurityTokenRequestType.Issue);
       assertRawOpenSecureChannelRejected(socket);
+    } finally {
+      serverTransport.unbind();
+    }
+  }
+
+  // Part 4 5.6.2.1: "Each SecureChannel exists until it is explicitly closed or until the last
+  // token has expired and the overlap period has elapsed." The server closed the channel at 100%
+  // of the lifetime, so a Renew that arrived a little late found it closed. The overlap is a
+  // quarter of the lifetime. A 4 s lifetime leaves the 120% Renew 200 ms before the close.
+  @ParameterizedTest
+  @ValueSource(doubles = {1.10, 1.20})
+  void renewAfterLifetimeWithinOverlapRenewsSecureChannel(double renewAt) throws Exception {
+    long lifetime = 4_000L;
+
+    OpcServerTransport serverTransport = bindNoneServerTransport(lifetime);
+
+    try (Socket socket = new Socket()) {
+      ChannelParameters channelParameters = openRawTcpChannel(socket);
+      ChunkEncoder chunkEncoder = new ChunkEncoder(channelParameters);
+
+      writeRawNoneOpenSecureChannelRequest(
+          socket, chunkEncoder, 0L, 1L, SecurityTokenRequestType.Issue);
+      ChannelSecurityToken issued =
+          readOpenSecureChannelResponse(socket, channelParameters).getSecurityToken();
+      long issuedAt = System.nanoTime();
+
+      assertFalse(
+          serverClosesWithin(socket, issuedAt, (long) (lifetime * renewAt)),
+          "server closed the SecureChannel before the overlap elapsed");
+
+      long channelId = issued.getChannelId().longValue();
+      writeRawNoneOpenSecureChannelRequest(
+          socket, chunkEncoder, channelId, 2L, SecurityTokenRequestType.Renew);
+      ChannelSecurityToken renewed =
+          readOpenSecureChannelResponse(socket, channelParameters).getSecurityToken();
+
+      assertEquals(channelId, renewed.getChannelId().longValue());
+      assertNotEquals(issued.getTokenId(), renewed.getTokenId());
+    } finally {
+      serverTransport.unbind();
+    }
+  }
+
+  // The overlap ends: a SecureChannel that isn't renewed is closed once its last token has expired
+  // and a quarter of its lifetime has passed, well before 140% of it.
+  @Test
+  void secureChannelNotRenewedClosesOnceOverlapElapses() throws Exception {
+    long lifetime = 4_000L;
+
+    OpcServerTransport serverTransport = bindNoneServerTransport(lifetime);
+
+    try (Socket socket = new Socket()) {
+      ChannelParameters channelParameters = openRawTcpChannel(socket);
+      ChunkEncoder chunkEncoder = new ChunkEncoder(channelParameters);
+
+      writeRawNoneOpenSecureChannelRequest(
+          socket, chunkEncoder, 0L, 1L, SecurityTokenRequestType.Issue);
+      readOpenSecureChannelResponse(socket, channelParameters);
+      long issuedAt = System.nanoTime();
+
+      assertTrue(
+          serverClosesWithin(socket, issuedAt, lifetime * 140 / 100),
+          "server kept the SecureChannel open after the overlap elapsed");
+    } finally {
+      serverTransport.unbind();
+    }
+  }
+
+  // A Renew that reaches the server in time must not lose its channel to the lifetime close. The
+  // close ran on a shared timer thread, so it could fire while the event loop was still processing
+  // the Renew: the server answered the Renew, then closed the channel just after the client
+  // installed the new token. The server's SecurityKeysListener runs on the event loop as the Renew
+  // is processed. Sleeping there stands in for a busy event loop, and holds the Renew, sent at 75%
+  // of the lifetime, past the close at 125%.
+  @Test
+  void renewProcessedPastCloseDeadlineKeepsSecureChannelOpen() throws Exception {
+    long lifetime = 1_000L;
+
+    var serverTokens = new AtomicInteger();
+    var clientTokens = new CountDownLatch(2);
+
+    SecurityKeysListener serverKeysListener =
+        keyset -> {
+          if (serverTokens.incrementAndGet() == 2) {
+            try {
+              Thread.sleep(lifetime * 3 / 4);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          }
+        };
+
+    var client = new CertificateMaterial(clientKeyPair, clientCertificate, clientCertificateBytes);
+    var server = new CertificateMaterial(serverKeyPair, serverCertificate, serverCertificateBytes);
+
+    // An event loop of its own, so the stall holds up no other test's server.
+    var serverEventLoop = new NioEventLoopGroup(1);
+
+    OpcServerTransport serverTransport =
+        bindServerTransport(
+            SecurityPolicy.Basic256Sha256,
+            MessageSecurityMode.SignAndEncrypt,
+            server,
+            client.certificate(),
+            serverKeysListener,
+            OpcTcpServerTransportConfig.newBuilder()
+                .setEventLoop(serverEventLoop)
+                .setMinimumSecureChannelLifetime(uint(lifetime))
+                .setMaximumSecureChannelLifetime(uint(lifetime))
+                .build());
+
+    var transport =
+        new OpcTcpClientTransport(
+            OpcTcpClientTransportConfig.newBuilder().setChannelLifetime(uint(lifetime)).build());
+
+    try {
+      transport
+          .connect(
+              clientApplicationContext(
+                  SecurityPolicy.Basic256Sha256,
+                  client,
+                  server,
+                  MessageSecurityMode.SignAndEncrypt,
+                  keyset -> clientTokens.countDown()))
+          .get();
+
+      Channel channel = transport.getChannelFsm().getChannel().get(5, TimeUnit.SECONDS);
+
+      assertTrue(clientTokens.await(5, TimeUnit.SECONDS), "client did not renew its token");
+      assertFalse(
+          channel.closeFuture().await(lifetime, TimeUnit.MILLISECONDS),
+          "server closed the SecureChannel after answering its Renew");
+    } finally {
+      disconnectQuietly(transport);
+      serverTransport.unbind();
+      serverEventLoop.shutdownGracefully(0, 1, TimeUnit.SECONDS);
+    }
+  }
+
+  // Part 6 6.7.7: "a Bad_SecureChannelTokenUnknown error shall be reported if the TokenId refers to
+  // a SecurityToken that has expired". The overlap keeps a channel open for a late Renew, not for
+  // requests secured with its expired token. A token also expires its lifetime after it was
+  // issued when a Renew has replaced it: Part 6 6.7.4 has the server accept the old token "until
+  // that SecurityToken expires".
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void requestSecuredWithExpiredTokenIsRefused(boolean replacedByRenew) throws Exception {
+    long lifetime = 2_000L;
+
+    OpcServerTransport serverTransport = bindNoneServerTransport(lifetime);
+
+    try (Socket socket = new Socket()) {
+      ChannelParameters channelParameters = openRawTcpChannel(socket);
+      ChunkEncoder chunkEncoder = new ChunkEncoder(channelParameters);
+
+      writeRawNoneOpenSecureChannelRequest(
+          socket, chunkEncoder, 0L, 1L, SecurityTokenRequestType.Issue);
+      ChannelSecurityToken token =
+          readOpenSecureChannelResponse(socket, channelParameters).getSecurityToken();
+      long issuedAt = System.nanoTime();
+
+      writeRawNoneServiceRequest(socket, chunkEncoder, token, 2L);
+      ByteBuf answer = Unpooled.wrappedBuffer(readRawMessage(socket));
+
+      assertEquals(
+          MessageType.SecureMessage,
+          MessageType.fromMediumInt(answer.getMediumLE(0)),
+          "server did not answer a request secured with a valid token");
+
+      if (replacedByRenew) {
+        // Halfway through the lifetime, so the newer token is still valid when the old one expires.
+        assertFalse(
+            serverClosesWithin(socket, issuedAt, lifetime / 2),
+            "server closed the SecureChannel before its lifetime elapsed");
+
+        writeRawNoneOpenSecureChannelRequest(
+            socket,
+            chunkEncoder,
+            token.getChannelId().longValue(),
+            3L,
+            SecurityTokenRequestType.Renew);
+        readOpenSecureChannelResponse(socket, channelParameters);
+      }
+
+      // After the token has expired, and before the close at 125% of its lifetime.
+      assertFalse(
+          serverClosesWithin(socket, issuedAt, lifetime * 9 / 8),
+          "server closed the SecureChannel before the overlap elapsed");
+
+      writeRawNoneServiceRequest(socket, chunkEncoder, token, 4L);
+      ByteBuf response = Unpooled.wrappedBuffer(readRawMessage(socket));
+
+      assertEquals(
+          MessageType.Error,
+          MessageType.fromMediumInt(response.getMediumLE(0)),
+          "server answered a request secured with an expired token");
+      ErrorMessage error = TcpMessageDecoder.decodeError(response);
+      assertEquals(StatusCodes.Bad_SecureChannelTokenUnknown, error.getError().value());
     } finally {
       serverTransport.unbind();
     }
@@ -894,11 +1101,15 @@ class OpcTcpTransportTest extends SecurityFixture {
     CountDownLatch serverTokensCreated = new CountDownLatch(2);
     var clientTokenIds = ConcurrentHashMap.<Long>newKeySet();
     var serverTokenIds = ConcurrentHashMap.<Long>newKeySet();
+    var serverChannelIds = ConcurrentHashMap.<Long>newKeySet();
 
     SecurityKeysListener clientKeysListener =
         keyset -> recordToken(keyset, clientTokenIds, clientTokensCreated);
     SecurityKeysListener serverKeysListener =
-        keyset -> recordToken(keyset, serverTokenIds, serverTokensCreated);
+        keyset -> {
+          serverChannelIds.add(keyset.channelId());
+          recordToken(keyset, serverTokenIds, serverTokensCreated);
+        };
 
     OpcServerTransport serverTransport =
         bindServerTransport(
@@ -925,6 +1136,8 @@ class OpcTcpTransportTest extends SecurityFixture {
           "server did not install a renewed SecureChannel token");
       assertTrue(clientTokenIds.size() >= 2, "client token ids were not renewed");
       assertTrue(serverTokenIds.size() >= 2, "server token ids were not renewed");
+      // A refused Renew also yields a second token, from the channel the client reconnects with.
+      assertEquals(1, serverChannelIds.size(), "the client reconnected instead of renewing");
     } finally {
       disconnectQuietly(transport);
       serverTransport.unbind();
@@ -1005,6 +1218,19 @@ class OpcTcpTransportTest extends SecurityFixture {
     };
   }
 
+  private OpcServerTransport bindNoneServerTransport(long secureChannelLifetime) throws Exception {
+    return bindServerTransport(
+        SecurityPolicy.None,
+        MessageSecurityMode.None,
+        new CertificateMaterial(serverKeyPair, serverCertificate, serverCertificateBytes),
+        clientCertificate,
+        null,
+        OpcTcpServerTransportConfig.newBuilder()
+            .setMinimumSecureChannelLifetime(uint(secureChannelLifetime))
+            .setMaximumSecureChannelLifetime(uint(secureChannelLifetime))
+            .build());
+  }
+
   private OpcServerTransport bindServerTransport(
       SecurityPolicy securityPolicy, MessageSecurityMode messageSecurityMode) throws Exception {
 
@@ -1043,7 +1269,9 @@ class OpcTcpTransportTest extends SecurityFixture {
     var applicationContext =
         new ServerApplicationContext() {
 
-          private final AtomicLong secureChannelId = new AtomicLong(0L);
+          // A client opens a channel with SecureChannelId 0 and the server refuses a Renew for it,
+          // so a channel given id 0 could never renew.
+          private final AtomicLong secureChannelId = new AtomicLong(1L);
           private final AtomicLong secureChannelTokenId = new AtomicLong(0L);
 
           @Override
@@ -1210,8 +1438,12 @@ class OpcTcpTransportTest extends SecurityFixture {
     }
   }
 
-  private static void writeRawIssueOpenSecureChannelRequest(
-      Socket socket, ChunkEncoder chunkEncoder, long secureChannelId, long requestId)
+  private static void writeRawNoneOpenSecureChannelRequest(
+      Socket socket,
+      ChunkEncoder chunkEncoder,
+      long secureChannelId,
+      long requestId,
+      SecurityTokenRequestType requestType)
       throws Exception {
 
     var secureChannel = new ClientSecureChannel(SecurityPolicy.None, MessageSecurityMode.None);
@@ -1225,7 +1457,7 @@ class OpcTcpTransportTest extends SecurityFixture {
         new OpenSecureChannelRequest(
             header,
             uint(0),
-            SecurityTokenRequestType.Issue,
+            requestType,
             MessageSecurityMode.None,
             ByteString.NULL_VALUE,
             uint(60_000));
@@ -1250,6 +1482,75 @@ class OpcTcpTransportTest extends SecurityFixture {
       }
     } finally {
       messageBuffer.release();
+    }
+  }
+
+  /** Writes a request secured, over SecurityPolicy None, with {@code token}. */
+  private static void writeRawNoneServiceRequest(
+      Socket socket, ChunkEncoder chunkEncoder, ChannelSecurityToken token, long requestId)
+      throws Exception {
+
+    var secureChannel = new ClientSecureChannel(SecurityPolicy.None, MessageSecurityMode.None);
+    secureChannel.setChannelId(token.getChannelId().longValue());
+    secureChannel.setChannelSecurity(new ChannelSecurity(null, token));
+
+    var header =
+        new RequestHeader(
+            NodeId.NULL_VALUE, DateTime.now(), uint(requestId), uint(0), null, uint(5_000), null);
+
+    var request = new GetEndpointsRequest(header, null, null, null);
+
+    ByteBuf messageBuffer = Unpooled.buffer();
+    var binaryEncoder = new OpcUaBinaryEncoder(DefaultEncodingContext.INSTANCE);
+
+    try {
+      binaryEncoder.setBuffer(messageBuffer);
+      binaryEncoder.encodeMessage(null, request);
+
+      EncodedMessage encodedMessage =
+          chunkEncoder.encodeSymmetric(
+              secureChannel, requestId, messageBuffer, MessageType.SecureMessage);
+
+      try {
+        for (ByteBuf chunk : encodedMessage.getMessageChunks()) {
+          writeByteBuf(socket.getOutputStream(), chunk);
+        }
+      } finally {
+        encodedMessage.getMessageChunks().forEach(ByteBuf::release);
+      }
+    } finally {
+      messageBuffer.release();
+    }
+  }
+
+  /**
+   * Reads the raw socket until {@code millis} have passed since {@code startNanos}, and returns
+   * whether the server closed the connection before then. The server must send nothing meanwhile.
+   */
+  private static boolean serverClosesWithin(Socket socket, long startNanos, long millis)
+      throws IOException {
+
+    try {
+      while (true) {
+        long remaining = millis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+        if (remaining <= 0) {
+          return false;
+        }
+
+        socket.setSoTimeout((int) remaining);
+        try {
+          if (socket.getInputStream().read() == -1) {
+            return true;
+          }
+          fail("unexpected byte from the server");
+        } catch (SocketTimeoutException e) {
+          // Still open.
+        } catch (IOException e) {
+          return true;
+        }
+      }
+    } finally {
+      socket.setSoTimeout(3_000);
     }
   }
 

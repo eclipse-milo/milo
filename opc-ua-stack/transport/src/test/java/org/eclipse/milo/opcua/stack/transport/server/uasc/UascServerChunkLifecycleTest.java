@@ -307,7 +307,8 @@ class UascServerChunkLifecycleTest {
         channelParameters,
         chunkEncoder,
         chunkDecoder,
-        secureChannel);
+        secureChannel,
+        new SecurityTokenDeadlines());
   }
 
   private static ByteBuf newAsymmetricPartialChunk() {

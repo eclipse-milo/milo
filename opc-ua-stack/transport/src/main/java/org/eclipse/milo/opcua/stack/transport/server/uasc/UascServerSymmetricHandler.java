@@ -67,6 +67,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   private final ChunkEncoder chunkEncoder;
   private final ChunkDecoder chunkDecoder;
   private final ServerSecureChannel secureChannel;
+  private final SecurityTokenDeadlines tokenDeadlines;
 
   private boolean channelAttributesCached;
   private String cachedEndpointUrl;
@@ -79,7 +80,8 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
       ChannelParameters channelParameters,
       ChunkEncoder chunkEncoder,
       ChunkDecoder chunkDecoder,
-      ServerSecureChannel secureChannel) {
+      ServerSecureChannel secureChannel,
+      SecurityTokenDeadlines tokenDeadlines) {
 
     this.config = config;
     this.applicationContext = applicationContext;
@@ -88,6 +90,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     this.chunkEncoder = chunkEncoder;
     this.chunkDecoder = chunkDecoder;
     this.secureChannel = secureChannel;
+    this.tokenDeadlines = tokenDeadlines;
 
     binaryEncoder = new OpcUaBinaryEncoder(applicationContext.getEncodingContext());
     binaryDecoder = new OpcUaBinaryDecoder(applicationContext.getEncodingContext());
@@ -204,6 +207,8 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
           StatusCodes.Bad_SecureChannelIdInvalid, "invalid secure channel id: " + secureChannelId);
     }
 
+    checkTokenNotExpired(buffer.getUnsignedIntLE(frameStart + 12));
+
     if (messageLength > maxChunkSize) {
       throw new UaException(
           StatusCodes.Bad_TcpMessageTooLarge,
@@ -255,6 +260,11 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     if (secureChannelId != secureChannel.getChannelId()) {
       throw new UaException(
           StatusCodes.Bad_SecureChannelIdInvalid, "invalid secure channel id: " + secureChannelId);
+    }
+
+    // A chunk too short to hold a TokenId is left for the decoder to reject.
+    if (buffer.readableBytes() >= 4) {
+      checkTokenNotExpired(buffer.getUnsignedIntLE(buffer.readerIndex()));
     }
 
     int chunkSize = buffer.readerIndex(0).readableBytes();
@@ -317,6 +327,20 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
         }
         buffersToDecode.clear();
       }
+    }
+  }
+
+  /**
+   * Part 6 6.7.7: "a Bad_SecureChannelTokenUnknown error shall be reported if the TokenId refers to
+   * a SecurityToken that has expired". The channel outlives its last token by an overlap that
+   * leaves time for a late Renew, but a message secured with an expired token is refused. The
+   * decoder refuses a TokenId that names neither the current nor the previous token.
+   */
+  private void checkTokenNotExpired(long tokenId) throws UaException {
+    if (tokenDeadlines.isExpired(tokenId)) {
+      throw new UaException(
+          StatusCodes.Bad_SecureChannelTokenUnknown,
+          "secure channel token has expired: tokenId=" + tokenId);
     }
   }
 

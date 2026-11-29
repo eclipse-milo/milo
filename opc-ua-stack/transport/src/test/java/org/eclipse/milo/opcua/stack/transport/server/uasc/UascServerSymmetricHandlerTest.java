@@ -104,7 +104,8 @@ class UascServerSymmetricHandlerTest {
             channelParameters,
             new ChunkEncoder(channelParameters),
             new ChunkDecoder(channelParameters, EncodingLimits.DEFAULT),
-            secureChannel);
+            secureChannel,
+            new SecurityTokenDeadlines());
 
     EmbeddedChannel channel = new EmbeddedChannel(handler);
 
