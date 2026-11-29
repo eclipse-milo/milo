@@ -20,9 +20,12 @@ import java.util.UUID;
  * claim a decoded reverse-connect candidate.
  *
  * <p>Selectors are evaluated after {@code ReverseHello} has been decoded and accepted by the
- * manager verifier, on the manager's callback executor, one evaluation at a time. They should use
- * {@code ReverseHello} values only as routing hints; the production client still performs normal
- * endpoint, certificate, SecureChannel, and Session validation after the channel is claimed.
+ * manager verifier. A selector registered while candidates are pending is matched against them on
+ * the registering thread, while later candidates are matched on the manager's callback executor, so
+ * a selector can be evaluated on two threads at once and should be a stateless predicate. They
+ * should use {@code ReverseHello} values only as routing hints; the production client still
+ * performs normal endpoint, certificate, SecureChannel, and Session validation after the channel is
+ * claimed.
  *
  * <pre>{@code
  * ReverseConnectSelector byServer =

@@ -440,37 +440,60 @@ stateDiagram-v2
 ```
 
 Listeners bind in order. Each one binds with `AUTO_READ` off, so it accepts
-nothing until its bound event is committed; then reading is turned on. No
-lock is held while a bind completes, so a connection to an earlier listener
-can never wait on a later listener's bind (#2304).
+nothing until its bound event is committed; then reading is turned on, unless
+the bootstrap customizer asked for it off. No lock is held while a bind
+completes, so a connection to an earlier listener can never wait on a later
+listener's bind (#2304). A customizer that throws is recorded against the
+listener it was customizing.
 
-`STOPPING` closes every listener, every candidate channel the manager still
-owns, and the channels of rejected candidates whose `ErrorMessage` is still
-being written, and cancels waiting registrations. A listener counts as closed
-only once its socket is released: the JDK frees a registered
-`ServerSocketChannel` on the event loop's next selector pass, after the close
-future has completed. The selector deregisters the key and then closes the
-descriptor in one call on the event-loop thread, so the manager checks the
-socket on that same thread, each millisecond, until it is released; a check
-there cannot fall between the two. A failed close does not stop the others;
-one failure, with the rest suppressed, fails the stop. A stop that an event
-loop does not let finish within 5 seconds fails with `Bad_Timeout`, naming the
-listeners whose ports may still be bound, and no callback follows it.
+Every caller of `startupAsync()` gets the outcome of the one startup, and every
+caller of `shutdownAsync()` the outcome of the one stop.
 
-`shutdownAsync()` completes once all of that is done and the last listener
-callback has returned. A failed `startupAsync()` completes the same way, after
-the stop it caused. The blocking forms are built on them:
+**The stop.** One `Stop` object owns what is still closing: each retired
+listener, and each accepted socket no one claimed. The manager owns a child
+socket from the moment its listener accepts it, in the listener channel's own
+`doReadMessages`, before Netty hands the socket to a child event loop to
+register. A socket accepted while the listener is closing joins the stop, and
+one still waiting to register is closed as soon as it registers. A failed close
+does not stop the others. The stop settles once all of it has closed:
 
-| Call | Waits for | On an event-loop thread of the manager | From the manager's own callback |
-| --- | --- | --- | --- |
-| `startup()` | every listener bound, or a failed startup's stop | throws `IllegalStateException`, binds nothing | waits as usual |
-| `shutdown()` | the stop, including the last callback | starts the stop and returns | starts the stop and returns |
+- with no failure, it completes;
+- with one close failure, it fails with that failure;
+- with several, it fails with a `UaException` carrying each distinct failure
+  as a suppressed exception.
 
-Neither blocking form waits on a thread its own wait needs: a manager's event
-loops free its ports, and its callback executor delivers its last callbacks.
+A listener counts as closed only once its socket is released. The JDK frees a
+registered `ServerSocketChannel` on the event loop's next selector pass, after
+the close future has completed. The selector deregisters the key and then
+closes the descriptor in one call on the event-loop thread, so the manager
+checks the socket on that same thread, each millisecond, until it is released;
+a check there cannot fall between the two. This holds for the OpenJDK
+selectors; another provider could differ.
+
+If the stop has not settled within 5 seconds, it fails with `Bad_Timeout`,
+naming the bound addresses that may still be in use, with any close failures
+suppressed. The deadline runs on the JDK's own delay thread, so neither a
+refusing scheduler nor a stuck event loop can lose it. Once the stop settles,
+the release checks stop polling, and no listener event is committed after it.
+
+The guarantee covers the manager's own sockets. A connection someone claimed
+is theirs to close, and another process, or the operating system's address
+reuse rules, can still keep an address from being bound again.
+
+**Blocking calls.** `startup()` and `shutdown()` wrap the asynchronous forms
+for callers that do not depend on the manager's threads:
+
+| Call | Waits for | On any Netty event-loop thread |
+| --- | --- | --- |
+| `startup()` | the startup's outcome | requests the startup and returns |
+| `shutdown()` | the stop, including the last callback | requests the stop and returns |
+
+Code the manager runs, such as listener callbacks, the verifier, selectors and
+continuations of the manager's futures, must not block on the manager, just as
+a Netty handler must not call `close().sync()`: the work it would wait for can
+be queued behind it. It composes with `startupAsync()` and `shutdownAsync()`.
 An interrupt during `startup()` stops the manager, waits for the stop, and then
-throws `InterruptedException`. "Startup threw" always means "no port is
-bound."
+throws `InterruptedException`.
 
 **Candidate state machine.** The public state is `ReverseConnectCandidateState`.
 The manager tracks finer phases internally, and each maps to one public state:
@@ -515,44 +538,51 @@ beyond `maxPendingCandidates` is rejected with `Bad_ServerTooBusy`, as Table 78
 asks of a client that lacks the resources to keep a socket.
 
 **Threading model.** One short `ReentrantLock` guards the manager's state. It
-is never held across a wait, while user code runs, or while Netty does I/O;
-a `ReentrantLock` rather than `synchronized` keeps virtual-thread callers from
-pinning their carrier.
+is never held across a wait, while user code runs, while Netty does I/O, or
+while the application's scheduler is called; a `ReentrantLock` rather than
+`synchronized` keeps virtual-thread callers from pinning their carrier.
 
 ```text
-state change, under the lock          after unlocking
-----------------------------          ---------------
-mutate state                          drainEvents(): one thread at a time
-commit event to the outbox    ---->   moves the outbox, in commit order,
-                                      into listenerQueue (serial, executor)
+state change, under the lock          after unlocking: afterChange()
+----------------------------          ------------------------------
+mutate state                          start each idle lane that has work,
+add event to the events lane  ---->   by dispatching it to the executor;
+add work to the matching lane         cancel hold timers that no longer apply
 ```
 
-Every transition commits its listener event, or a future completion that must
-follow it, to an outbox before the lock is released. A single drainer moves
-the outbox into the serialized callback queue, so listeners hear transitions in
-the order they were made. A claim made on another thread the moment a
-candidate becomes pending is therefore heard after `pending`, never before it.
-`claim()` and `reject()` take only the lock, so listeners can call them
-synchronously from their callbacks.
+Every transition adds its listener event, or a future completion that must
+follow it, to the events lane before the lock is released. A lane runs its
+tasks one at a time, in the order they were added, on the callback executor,
+so listeners hear transitions in the order they were made. A claim made on
+another thread the moment a candidate becomes pending is therefore heard after
+`pending`, never before it. `claim()` and `reject()` take only the lock, so
+listeners can call them synchronously from their callbacks. The matching lane
+is separate, so a slow verifier cannot delay an unrelated listener.
 
 | Thread | What runs there |
 | --- | --- |
 | Netty event loop | accepting a socket, decoding `ReverseHello`, observing a close. They only record the transition. |
-| callback executor, `matchQueue` (serial) | the verifier, then the selectors waiting when a candidate is verified |
-| callback executor, `listenerQueue` (serial) | listener callbacks; lifecycle future completions; cancelling registrations on shutdown |
+| callback executor, matching lane (serial) | the verifier, then the selectors waiting when a candidate is verified |
+| callback executor, events lane (serial) | listener callbacks; lifecycle future completions; cancelling registrations on shutdown |
 | callback executor | completing a registration's future with its claimed connection |
 | the thread calling `registerSelector()` | matching the new selector against candidates already pending |
 | scheduler | the first-message and hold deadlines, which only record the transition |
+| JDK delay thread | the stop's deadline |
 
-An executor that runs tasks inline, such as `Runnable::run`, runs those tasks
-on whichever thread caused them, event loops included.
+A task the executor refuses runs on the common `ForkJoinPool` instead, never
+on the thread that submitted it, and a task runs at most once even if the
+executor runs it and then throws. An executor that runs tasks inline, such as
+`Runnable::run`, runs those tasks on whichever thread caused them, event loops
+included.
 
 **Matching.** A verified candidate becomes `MATCHING` and is offered to the
-registrations waiting at that moment. A registration made later sees the
-candidate as `MATCHING` or `HELD` and matches it itself, on the registering
-thread, before `registerSelector()` returns. Each pair is therefore evaluated
-at least once, and the claim itself is decided under the lock, so a candidate
-is claimed at most once. Matching on the registering thread also means a
+registrations waiting at that moment. A registration made later takes, with
+its insertion, the candidates that are `MATCHING` or `HELD`, and matches them
+itself, on the registering thread, before `registerSelector()` returns. Each
+pair is therefore evaluated exactly once, and the claim itself is decided under
+the lock, so a candidate is claimed at most once. A selector can run on the
+registering thread and on the matching lane at once, so it should be a
+stateless predicate. Matching on the registering thread also means a
 transport that re-registers before it notifies its disconnect listeners has
 claimed its candidate before any listener can see it pending.
 
@@ -1528,13 +1558,27 @@ late first-message timeout, the first-message-vs-decode race, verifier
 rejection, refcount safety on error close, forced-close timeout
 cancellation, bounded snapshot history, the verifier-outside-lock channel
 race, claim/reject lifecycle, and concurrent arrivals into a single
-selector. It also holds the lifecycle contract: no startup deadlock when a
-connection reaches one listener while another binds, no port left bound by
-an interrupted startup, a startup on an event loop, or a startup whose
-listener a concurrent shutdown closes, a shutdown that continues past a failed
-close and returns only once the port is free and its last callback has run,
-claimed heard after pending, `Bad_ServerTooBusy` at the pending limit, user
-code kept off the event loop, and the `KEEP_NEWEST_PER_SERVER` hold policy.
+selector. It also holds the lifecycle contract:
+
+- no startup deadlock when a connection reaches one listener while another
+  binds;
+- no listener left open by an interrupted startup, or by one whose listener a
+  concurrent shutdown closes;
+- a startup on a Netty thread that requests and returns, and concurrent
+  starters that share one outcome;
+- a shutdown on any Netty thread that requests and returns, and managers that
+  share an event-loop group and stop each other;
+- a stop that continues past a failed close, settles when two closes fail with
+  one exception, waits for a socket still registering on another loop,
+  completes only once the listener socket is released, and fails at its
+  deadline with its close failures and the bound addresses, even when the
+  scheduler refuses work;
+- no callback, and no error from a late verifier, after the stop completes;
+- claimed heard after pending, and `Bad_ServerTooBusy` at the pending limit;
+- user code kept off the event loop, even when the executor refuses a task,
+  and a claim delivered at most once;
+- the hold expiry scheduled outside the state lock;
+- the `KEEP_NEWEST_PER_SERVER` hold policy.
 
 `ReverseTcpClientTransportTest` covers direct-mode terminal stickiness,
 the `Bad_TcpEndpointUrlInvalid` rearm path, transition-listener ordering
@@ -1642,17 +1686,23 @@ the hold-time timer and pending-limit semantics are application policy
 rather than protocol concerns. Keeping the FSM in the SDK keeps the
 transport package focused on the bytes-on-wire path.
 
-### A Short Lock and an Outbox in the Client Manager
+### A Short Lock and Ordered Lanes in the Client Manager
 
-The client manager keeps a short state lock, and sends events through an
-outbox drained in commit order, rather than running on a serial lane that owns
-its state. Listeners call `claim()` and `reject()` synchronously from their
+The client manager keeps a short state lock, and sends events through a lane
+filled in commit order, rather than running on a serial lane that owns its
+state. Listeners call `claim()` and `reject()` synchronously from their
 callbacks and expect them to take effect at once; on a lane those calls would
 have to wait for the lane, and with a shared single-thread executor they would
-wait for themselves. The lock makes those calls immediate. The outbox gives
-the property a lane would: events in the order of the state changes. The rule
-that keeps the lock safe is that it is never held across a wait, user code, or
-Netty I/O.
+wait for themselves. The lock makes those calls immediate. The events lane
+gives the property a serial owner would: events in the order of the state
+changes. The rule that keeps the lock safe is that it is never held across a
+wait, user code, Netty I/O, or a call to the application's scheduler.
+
+The lifecycle is asynchronous at its core, and the blocking forms wrap it for
+independent callers. No thread-local marker decides whether a caller may wait:
+a callback that hands its work to another executor would escape any such
+marker. Netty's own threads are known, and never wait; everything else that
+the manager runs is documented as not blocking on it.
 
 ### Capability-Based Transport SPIs
 

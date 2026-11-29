@@ -61,6 +61,7 @@ public final class ReverseConnectManagerBuilder {
   private Duration firstMessageTimeout = Duration.ofSeconds(5);
   private Duration pendingConnectionHoldTime = Duration.ofSeconds(30);
   private ReverseConnectHoldPolicy holdPolicy = ReverseConnectHoldPolicy.EXPIRE;
+  private Duration stopTimeout = Duration.ofSeconds(5);
   private int maxPendingCandidates = 64;
   private int maxRetainedCandidateSnapshots = 1024;
   private ReverseHelloVerifier reverseHelloVerifier = ReverseHelloVerifier.acceptAll();
@@ -83,10 +84,14 @@ public final class ReverseConnectManagerBuilder {
    * Use the executor for the manager's callbacks.
    *
    * <p>It runs the {@link ReverseHelloVerifier}, the selectors, and the serialized listener
-   * callbacks, and completes registration and lifecycle futures, so that none of them run on a
-   * Netty event loop. An executor that runs tasks inline, such as {@code Runnable::run}, runs them
-   * on whichever thread caused them, event loops included. Callbacks that block should have an
-   * executor with more than one thread.
+   * callbacks, and completes claim and lifecycle futures, so that none of them run on a Netty event
+   * loop. If it refuses a task, the manager runs that task on the common {@link
+   * java.util.concurrent.ForkJoinPool} instead. An executor that runs tasks inline, such as {@code
+   * Runnable::run}, runs them on whichever thread caused them, event loops included.
+   *
+   * <p>Code the executor runs for the manager must not block on the manager: the blocking {@link
+   * ReverseConnectManager#startup()} and {@link ReverseConnectManager#shutdown()} wait for work
+   * this executor runs.
    *
    * @param executor the callback executor.
    * @return this builder.
@@ -258,6 +263,12 @@ public final class ReverseConnectManagerBuilder {
     return this;
   }
 
+  /** Set how long a stop may take before it fails with {@code Bad_Timeout}; for tests. */
+  ReverseConnectManagerBuilder setStopTimeout(Duration stopTimeout) {
+    this.stopTimeout = requireNonNegative(stopTimeout, "stopTimeout");
+    return this;
+  }
+
   /**
    * Build a manager.
    *
@@ -284,7 +295,8 @@ public final class ReverseConnectManagerBuilder {
         maxPendingCandidates,
         maxRetainedCandidateSnapshots,
         reverseHelloVerifier,
-        bootstrapCustomizer);
+        bootstrapCustomizer,
+        stopTimeout);
   }
 
   private static Duration requireNonNegative(Duration duration, String name) {

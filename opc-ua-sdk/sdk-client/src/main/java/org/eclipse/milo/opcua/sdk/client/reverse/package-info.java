@@ -99,29 +99,34 @@
  *
  * <h2>Manager lifecycle and threads</h2>
  *
- * <p>A manager starts once and stops once. {@link
+ * <p>A manager starts once and stops once, and its lifecycle is asynchronous at its core. {@link
  * org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager#startupAsync()} binds the
- * listeners in order and completes when every one is bound; if one cannot bind, the manager stops.
- * {@link org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager#shutdownAsync()} closes
- * the listeners and every candidate channel the manager owns, and cancels waiting registrations. A
- * stop, and a startup that failed, complete only once the listener ports are free and the manager's
- * last callback has returned. So a stopped manager's address can be bound again at once, and its
- * events never arrive after a newer manager's. A failure to close one channel does not stop the
- * others from closing, and a stop that an event loop does not let finish within 5 seconds fails
- * with {@code Bad_Timeout} rather than wait forever. The blocking {@code startup()} and {@code
- * shutdown()} wait for the same outcomes; an interrupted {@code startup()} stops the manager before
- * it throws.
+ * listeners in order; every caller gets the outcome of the one startup, and if a listener cannot
+ * bind, the manager stops. {@link
+ * org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager#shutdownAsync()} closes the
+ * listeners and every socket they accepted that no one claimed, including one Netty has yet to
+ * register with a child event loop, and cancels waiting registrations; every caller gets the
+ * outcome of the one stop. A stop, and a startup that failed, complete only once each of those
+ * sockets is closed, each listener socket is released, and the manager's last callback has
+ * returned, so a stopped manager's events never arrive after a newer manager's. A failure to close
+ * one socket does not stop the others from closing. A stop that an event loop does not let finish
+ * within 5 seconds fails with {@code Bad_Timeout}, naming the listener addresses that may still be
+ * bound; that deadline runs on the JDK's own delay thread, independent of the application's
+ * scheduler and event loops.
+ *
+ * <p>The blocking {@code startup()} and {@code shutdown()} wrap the asynchronous forms for callers
+ * that do not depend on the manager's threads. On any Netty event-loop thread they request the
+ * operation and return at once. Code the manager runs, such as listener callbacks, the verifier,
+ * selectors, and continuations of the manager's futures, must not block on the manager, just as a
+ * Netty handler must not call {@code close().sync()}; it composes with the asynchronous forms.
  *
  * <p>Netty's event loops only accept sockets, decode {@code ReverseHello}, and observe closes. The
  * verifier, and the selectors matching a newly verified candidate, run on the callback executor,
- * one candidate at a time, and so do listener callbacks and the completion of registration and
- * lifecycle futures. A newly registered selector is matched against the candidates already pending
- * on the thread that registers it, before {@code registerSelector} returns.
- *
- * <p>A blocking call never waits on a thread its own wait would need. {@code shutdown()} called on
- * one of the manager's event-loop threads, or from one of its callbacks, starts the stop and
- * returns at once. {@code startup()} called on one of the manager's event-loop threads throws
- * without binding anything, and called from one of its callbacks finds the manager already started.
+ * one candidate at a time, and so do listener callbacks and the completion of claims and lifecycle
+ * futures. A task the executor refuses runs on the common {@code ForkJoinPool} instead, never on
+ * the Netty thread that submitted it, and runs once. A newly registered selector is matched against
+ * the candidates already pending on the thread that registers it, before {@code registerSelector}
+ * returns, so a selector can be evaluated on two threads at once.
  *
  * <h2>Transport handoff</h2>
  *
