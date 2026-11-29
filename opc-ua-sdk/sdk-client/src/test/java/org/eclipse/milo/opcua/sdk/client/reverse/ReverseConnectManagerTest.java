@@ -2031,16 +2031,20 @@ class ReverseConnectManagerTest {
   }
 
   // A claim's delivery waits on the deliveries lane, behind the continuations of earlier
-  // deliveries. A cancelled claim once returned to the manager only when its delivery ran, so a
-  // cancellation that finished before the stop began still let the stop complete with its socket
-  // open.
+  // deliveries. A cancelled claim once returned to the manager only when its delivery ran, and
+  // then only when the manager's own completion action ran, which the JDK runs after an
+  // application's later one. Either way, a cancellation that finished before the stop began still
+  // let the stop complete with the claim's socket open. The future's state decides.
   @Test
-  void cancelledClaimReturnsToTheManagerBeforeItsDeliveryRuns() throws Exception {
+  void stopWaitsForACancelledClaimWhoseDeliveryIsQueued() throws Exception {
     ExecutorService callbacks = Executors.newFixedThreadPool(3);
+    ExecutorService canceller = Executors.newSingleThreadExecutor();
     RecordingListener listener = new RecordingListener();
     BlockingQueue<Channel> accepted = new LinkedBlockingQueue<>();
     CountDownLatch firstDelivered = new CountDownLatch(1);
     CountDownLatch releaseContinuation = new CountDownLatch(1);
+    CountDownLatch cancelSeen = new CountDownLatch(1);
+    CountDownLatch releaseAction = new CountDownLatch(1);
 
     manager =
         newManagerBuilder()
@@ -2079,9 +2083,27 @@ class ReverseConnectManagerTest {
         try (Socket secondPeer = sendReverseHello(boundAddress(manager), endpointUrl())) {
           waitUntil(() -> listener.claimed.size() == 2);
           Channel secondChannel = requireNonNull(accepted.poll(5, TimeUnit.SECONDS));
-          assertTrue(second.connectionFuture().cancel(false));
 
-          manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+          // The application's action runs before the manager's, and holds the cancelling thread,
+          // so the future reports cancelled before the manager hears of it.
+          CompletableFuture<ReverseConnectConnection> future = second.connectionFuture();
+          future.whenComplete(
+              (connection, failure) -> {
+                cancelSeen.countDown();
+                awaitGate(releaseAction);
+              });
+          canceller.execute(() -> future.cancel(false));
+          assertTrue(cancelSeen.await(5, TimeUnit.SECONDS));
+          assertTrue(future.isCancelled());
+
+          CompletableFuture<Void> stopped = manager.shutdownAsync();
+          assertThrows(
+              TimeoutException.class,
+              () -> stopped.get(500, TimeUnit.MILLISECONDS),
+              "the stop completed with a cancelled claim's socket open");
+
+          releaseAction.countDown();
+          stopped.get(5, TimeUnit.SECONDS);
 
           assertFalse(
               secondChannel.isOpen(), "the stop completed with a cancelled claim's socket open");
@@ -2090,7 +2112,63 @@ class ReverseConnectManagerTest {
         }
       }
     } finally {
+      releaseAction.countDown();
       releaseContinuation.countDown();
+      canceller.shutdownNow();
+      callbacks.shutdownNow();
+    }
+  }
+
+  // A registration's future can report done before the manager's own completion action runs: the
+  // JDK runs an application's later action first. A claim once committed to such a registration,
+  // closing the socket, while a second matching selector went on waiting. The future's state
+  // decides, so the candidate goes on to the next selector.
+  @Test
+  void claimPassesOverARegistrationWhoseFutureIsDone() throws Exception {
+    ExecutorService callbacks = Executors.newFixedThreadPool(3);
+    ExecutorService canceller = Executors.newSingleThreadExecutor();
+    CountDownLatch matching = new CountDownLatch(1);
+    CountDownLatch releaseMatch = new CountDownLatch(1);
+    CountDownLatch cancelSeen = new CountDownLatch(1);
+    CountDownLatch releaseAction = new CountDownLatch(1);
+
+    manager = newManagerBuilder().setExecutor(callbacks).build();
+    manager.startup();
+
+    try {
+      CompletableFuture<ReverseConnectConnection> primary =
+          manager
+              .registerSelector(
+                  candidate -> {
+                    matching.countDown();
+                    awaitGate(releaseMatch);
+                    return true;
+                  })
+              .connectionFuture();
+      CompletableFuture<ReverseConnectConnection> backup =
+          manager.registerSelector(ReverseConnectSelector.any()).connectionFuture();
+
+      try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+        assertTrue(matching.await(5, TimeUnit.SECONDS));
+
+        // The application's action runs before the manager's, and holds the cancelling thread.
+        primary.whenComplete(
+            (connection, failure) -> {
+              cancelSeen.countDown();
+              awaitGate(releaseAction);
+            });
+        canceller.execute(() -> primary.cancel(false));
+        assertTrue(cancelSeen.await(5, TimeUnit.SECONDS));
+        releaseMatch.countDown();
+
+        ReverseConnectConnection connection = backup.get(5, TimeUnit.SECONDS);
+        assertTrue(connection.channel().isOpen(), "the backup selector got a closed connection");
+        connection.close();
+      }
+    } finally {
+      releaseMatch.countDown();
+      releaseAction.countDown();
+      canceller.shutdownNow();
       callbacks.shutdownNow();
     }
   }

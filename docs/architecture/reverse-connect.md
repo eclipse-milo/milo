@@ -471,7 +471,17 @@ no stop is needed for it. A claim whose registration's future completes
 before its delivery, by cancellation or otherwise, hands the child back at
 that moment, whether or not the delivery has run: a delivery waits behind the
 continuations of earlier ones. The manager closes it as it closes any
-accepted socket, and a stop that has yet to complete waits for it. The child's `doClose()` reports every close, on
+accepted socket, and a stop that has yet to complete waits for it.
+
+The future's state is the truth, not the manager's completion action: the JDK
+runs an application's action registered later first, and while it runs the
+future is already done. Under the manager's lock, a claim does not commit to
+a registration whose future is done, so the candidate goes on to the next
+matching selector, and a stop counts a claimed connection whose future is
+done without it as the manager's until its socket closes. The completion
+action still does the closing, and is correct whether it runs before or
+after either decision. A claim whose future is still pending is not the
+stop's to wait for: its delivery stays independent of the stop. The child's `doClose()` reports every close, on
 whichever thread closes the socket: its loop, Netty's global executor for a
 socket with `SO_LINGER` set, the transport's close threads for a close forced
 past the pipeline, or the caller whose registration a loop refused. None of
@@ -1783,7 +1793,8 @@ selector. It also holds the lifecycle contract:
   full loop refused, forces a refused close of an accepted socket, completes
   only once the listener socket is released, even from a full loop, closes an
   undelivered claim past a refusing pipeline, and a cancelled claim whose
-  delivery is still queued, closes a socket whose earlier
+  delivery is still queued, even before the manager's completion action runs,
+  closes a socket whose earlier
   close was refused, ends on an event loop that has shut down, and completes
   while a refused verifier still runs;
 - a stop that observes a close finishing after its loop has ended, as with
@@ -1794,7 +1805,8 @@ selector. It also holds the lifecycle contract:
 - refused registration deliveries run one at a time, no callback and no hold
   expiry's cancellation runs on Netty's global executor, a rejection closes a
   socket deregistered from its loop, and a registration closed before it is
-  active, or cancelled while its selector is matched, does not claim;
+  active, cancelled while its selector is matched, or whose future is done
+  before the manager hears of it, does not claim;
 - sockets accepted after a failed stop retired, not kept, a listener's
   address bound again at once while an accepted socket lingers, outside
   Windows, and `SO_REUSEADDR` left at its default on Windows;

@@ -53,9 +53,11 @@
  *
  * <p>Claimed snapshots, callbacks, and counters record ownership reserved for a selector. Delivery
  * to its registration future happens afterward. If the future completes first, by cancellation or
- * otherwise, the manager takes the undelivered connection back at that moment, whether or not its
- * delivery has run, closes it as it closes any accepted socket, and logs a debug diagnostic; the
- * recorded claim remains part of the manager's history.
+ * otherwise, the undelivered connection is the manager's again from that moment, whether or not its
+ * delivery has run: a stop waits for it, and the manager closes it as it closes any accepted socket
+ * and logs a debug diagnostic. The recorded claim remains part of the manager's history. A
+ * registration whose future is done claims nothing more; a candidate it would have matched goes on
+ * to the next selector.
  *
  * <p>Listener callbacks are serialized on the manager callback executor, in the order the manager's
  * state changed. For a successfully claimed candidate the callback order is accepted, then claimed

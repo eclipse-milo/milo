@@ -39,6 +39,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -172,10 +173,10 @@ public final class ReverseConnectManager implements AutoCloseable {
    * A resource is owned from the moment it exists. A listener is reserved as BINDING before bind()
    * is called. A child channel is owned from the moment its listener accepts it, before Netty
    * registers it with a child event loop, until it closes or a claim hands it over, whether or not
-   * a stop is under way; a claim whose registration completes without it hands it back. Every
-   * close the manager asks for ends with the socket closed, forced past the pipeline if it must be.
-   * A stop settles once, when every listener it closed is released and the manager owns no
-   * accepted socket.
+   * a stop is under way; a claim whose registration's future is done without it is the manager's
+   * again from that moment. Every close the manager asks for ends with the socket closed, forced
+   * past the pipeline if it must be. A stop settles once, when every listener it closed is released
+   * and the manager owns no accepted socket.
    */
   private final ReentrantLock lock = new ReentrantLock();
 
@@ -219,6 +220,8 @@ public final class ReverseConnectManager implements AutoCloseable {
   private final Map<UUID, Candidate> pendingCandidates = new LinkedHashMap<>();
   private final Set<Channel> ownedChannels = new HashSet<>();
   private final Map<UUID, SelectorRegistration> selectorRegistrations = new LinkedHashMap<>();
+  // A connection claimed for a registration, until the registration's future completes.
+  private final Map<SelectorRegistration, ReverseConnectConnection> handoffs = new HashMap<>();
   private final List<ScheduledFuture<?>> obsoleteExpiries = new ArrayList<>();
   private final Deque<ReverseConnectCandidateSnapshot> acceptedCandidates = new ArrayDeque<>();
   private final Deque<ReverseConnectCandidateSnapshot> rejectedCandidates = new ArrayDeque<>();
@@ -626,6 +629,11 @@ public final class ReverseConnectManager implements AutoCloseable {
    * <p>A connection claimed for the registration and not delivered to it returns to the manager at
    * once, whether or not its delivery has run, and is closed as any accepted socket is closed; a
    * stop that has yet to complete waits for it.
+   *
+   * <p>The future's state, not this action, is the truth: the JDK runs an application's later
+   * action first, and while it runs the future is already done. A claim does not commit to a
+   * registration whose future is done, and a stop counts such an undelivered connection as the
+   * manager's until its socket closes. This action may therefore run before or after either.
    */
   private void onRegistrationDone(
       SelectorRegistration registration, @Nullable ReverseConnectConnection delivered) {
@@ -637,8 +645,7 @@ public final class ReverseConnectManager implements AutoCloseable {
       selectorRegistrations.remove(registration.id, registration);
       registration.ended = true;
 
-      ReverseConnectConnection claimed = registration.claimed;
-      registration.claimed = null;
+      ReverseConnectConnection claimed = handoffs.remove(registration);
 
       if (claimed != null && claimed != delivered) {
         undelivered = claimed.channel();
@@ -1024,9 +1031,10 @@ public final class ReverseConnectManager implements AutoCloseable {
               new StatusCode(StatusCodes.Bad_ConnectionClosed),
               "reverse-connect channel closed before it was claimed");
         }
-
-        settleIfDoneLocked();
       }
+
+      // A stop may also be waiting for an undelivered claim, which is not among the owned.
+      settleIfDoneLocked();
     } finally {
       lock.unlock();
     }
@@ -1047,7 +1055,8 @@ public final class ReverseConnectManager implements AutoCloseable {
     if (current == null
         || current.settled
         || !current.listeners.isEmpty()
-        || !ownedChannels.isEmpty()) {
+        || !ownedChannels.isEmpty()
+        || holdsUndeliveredClaimLocked()) {
 
       return;
     }
@@ -1064,6 +1073,28 @@ public final class ReverseConnectManager implements AutoCloseable {
           }
           shutdownFuture.complete(null);
         });
+  }
+
+  /**
+   * True while a claimed connection that its registration's future completed without is still open.
+   * Such a connection is the manager's from the moment the future is done, before
+   * onRegistrationDone() takes it back; a claim whose future is still pending is not, and its
+   * delivery stays independent of the stop.
+   */
+  private boolean holdsUndeliveredClaimLocked() {
+    for (Map.Entry<SelectorRegistration, ReverseConnectConnection> handoff : handoffs.entrySet()) {
+      CompletableFuture<ReverseConnectConnection> future = handoff.getKey().connectionFuture;
+      ReverseConnectConnection claimed = handoff.getValue();
+
+      boolean undelivered =
+          future.isDone() && (future.isCompletedExceptionally() || future.getNow(null) != claimed);
+
+      if (undelivered && claimed.channel().isOpen()) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   private static boolean isLinuxOrMacOs(String osName) {
@@ -1374,17 +1405,20 @@ public final class ReverseConnectManager implements AutoCloseable {
 
     lock.lock();
     try {
+      // A registration whose future is done has ended, whether or not onRegistrationDone() has
+      // run yet, and the candidate goes on to the next selector.
       if (!candidate.phase.isClaimable()
-          || selectorRegistrations.get(registration.id) != registration) {
+          || selectorRegistrations.get(registration.id) != registration
+          || registration.connectionFuture.isDone()) {
         return false;
       }
 
       selectorRegistrations.remove(registration.id);
       registration.ended = true;
       connection = claimLocked(candidate);
-      registration.claimed = connection;
+      handoffs.put(registration, connection);
 
-      // A registration that completed first has had the connection back already, from
+      // A future that completes before this delivery runs leaves the connection to
       // onRegistrationDone(), so a delivery it refuses has nothing left to do.
       deliveries.addLocked(() -> registration.connectionFuture.complete(connection));
     } finally {
@@ -2114,9 +2148,6 @@ public final class ReverseConnectManager implements AutoCloseable {
 
     // Guarded by the manager lock: it has claimed, failed, or been closed, and is active no more.
     boolean ended;
-
-    // Guarded by the manager lock: the connection claimed for it, until its future completes.
-    @Nullable ReverseConnectConnection claimed;
 
     SelectorRegistration(ReverseConnectSelector selector) {
       this.selector = selector;
