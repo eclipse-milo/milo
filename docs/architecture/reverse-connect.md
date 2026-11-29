@@ -322,13 +322,20 @@ Modified: `AbstractUascClientTransport`, `OpcTcpClientTransport`,
 | `transport/.../server/tcp/OpcTcpServerReverseConnectResponseHandler.java` | `HEL/F` vs `ERR/F` discriminator after RHE |
 | `transport/.../server/tcp/OpcTcpServerChannelInitializer.java` | Shared server UASC pipeline installer (passive and reverse paths) |
 | `transport/.../server/tcp/package-info.java` | Architectural framing for the package |
+| `transport/.../server/uasc/SecureChannelOpenedEvent.java` | Pipeline user event fired on initial `OpenSecureChannelResponse` write success |
 
 Modified: `OpcTcpServerTransport` (adds `connectReverse`, `openReverseConnect`,
 and nonblocking `unbindAsync()`; entry-owned lock-free lifecycle splitting
 registration from binding, event-loop-checked blocking `unbind()`, caller-owned
 dependent completion futures, and aggregate failure/cancellation propagation),
-`OpcTcpServerTransportConfig` (adds `getReverseConnectBootstrapCustomizer`),
-`UascServerHelloHandler` (idempotent Hello deadline + `helloDeadlineFuture` cancel).
+`OpcTcpServerTransportConfig` / `UascServerConfig` (adds
+`getReverseConnectBootstrapCustomizer`, `DEFAULT_OPEN_SECURE_CHANNEL_DEADLINE`, and
+`getOpenSecureChannelDeadline`),
+`UascServerHelloHandler` (exempts reverse channels from the passive Hello deadline
+via an internal channel attribute while keeping passive `uint(0)` semantics),
+`UascServerAsymmetricHandler` (tracks event-loop-owned negotiation state, enforces the
+reverse initial `OpenSecureChannel` negotiation deadline, and fires
+`SecureChannelOpenedEvent` on initial response write success).
 
 ### 3.4 New Files (Client SDK — `sdk-client/.../reverse`)
 
@@ -1053,13 +1060,18 @@ the transport config's `reverseConnectBootstrapCustomizer`, and returns a new
 5. `installServerHelloPath` adds `OpcTcpServerReverseConnectResponseHandler`
    to the pipeline, then calls
    `OpcTcpServerChannelInitializer.initializeReverseChannel(channel, config,
-   applicationContext)` — which installs the standard `UascServerHelloHandler`
-   without rate limiting. Emit `HELLO_HANDLER_INSTALLED`.
+   applicationContext)` — which marks the channel with an internal
+   reverse-connect attribute and installs the standard `UascServerHelloHandler`
+   without rate limiting or the passive `Hello` deadline. Emit
+   `HELLO_HANDLER_INSTALLED`.
 6. The response handler decides the terminal: `HEL/F` from the client →
    `onHelloReceived` → emit `HANDOFF`, complete `channelFuture` with the
    channel, forward the retained Hello buffer into `UascServerHelloHandler`.
-   `ERR/F` → `onClientError` → emit `CLIENT_ERROR`. Anything else (or
-   exception in the handler) → `onFirstMessageInvalid` → emit `FAILED`.
+   `UascServerHelloHandler` installs `UascServerAsymmetricHandler`, which
+   enforces `getOpenSecureChannelDeadline()` on reverse channels and fires
+   `SecureChannelOpenedEvent` when the initial `OpenSecureChannelResponse`
+   write succeeds. `ERR/F` → `onClientError` → emit `CLIENT_ERROR`. Anything
+   else (or exception in the handler) → `onFirstMessageInvalid` → emit `FAILED`.
 
 **Attempt state machine** (mirrored in
 `OpcTcpServerReverseConnectAttemptState` and the SDK
@@ -1392,15 +1404,18 @@ Same defaults as `DiscoveryFirstReverseConnectClient.Builder` plus:
 
 ### 7.5 `OpcTcpServerTransportConfig` (Reverse-Connect-Related)
 
-One new knob:
+Two knobs:
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
 | `reverseConnectBootstrapCustomizer` | `Consumer<Bootstrap>` | no-op | Customize the outbound Netty `Bootstrap` built inside `OpcTcpServerReverseConnector.connect(...)` |
+| `openSecureChannelDeadline` | `UInteger` (ms) | `10_000` | Maximum time from `Hello` to initial `OpenSecureChannelResponse` write completion on reverse channels |
 
 The connect timeout is per-attempt (`parameters.connectTimeoutMillis()`)
 rather than a config knob. The channel pipeline is shared with the
-passive path via `getChannelPipelineCustomizer()`.
+passive path via `getChannelPipelineCustomizer()`. Passive `helloDeadline`
+applies only to passive listener channels; reverse channels skip it and
+enforce `openSecureChannelDeadline` once `Hello` arrives.
 
 ### 7.6 `OpcUaServerConfig` (Reverse-Connect-Related)
 
@@ -1695,14 +1710,18 @@ two-pass discovery flow is opt-in. This matches the layering principle
 that the SDK provides composable primitives and helpers; it does not
 force a particular workflow.
 
-### No Rate Limiting on Reverse Server Channels
+### No Rate Limiting or Passive Hello Deadline on Reverse Server Channels
 
 `OpcTcpServerChannelInitializer.initializeReverseChannel` deliberately
-skips `RateLimitingHandler`. The handler exists to protect against
-inbound-connection floods from untrusted peers; reverse-connect channels
-are initiated by the server itself, so the threat model does not apply.
-The same `UascServerHelloHandler` (including its Hello deadline) is
-otherwise installed identically on both paths.
+skips `RateLimitingHandler` and marks the channel with an internal attribute so
+`UascServerHelloHandler` skips the passive `Hello` deadline. Both protections
+exist for inbound connections from untrusted peers; reverse-connect channels
+are initiated by the server itself, and OPC 10000-6 §7.1.3 Table 78 allows a
+client to hold an idle socket after `ReverseHello` until it needs a
+SecureChannel. Once the client sends `Hello`, `UascServerAsymmetricHandler`
+enforces `getOpenSecureChannelDeadline()` so a stalled handshake cannot wedge
+the target indefinitely. Passive listener channels keep their existing
+`helloDeadline` behavior unchanged, including `uint(0)` closing immediately.
 
 ### Production-Selector Default Is Loose
 

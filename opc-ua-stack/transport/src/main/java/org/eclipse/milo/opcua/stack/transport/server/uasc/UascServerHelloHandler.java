@@ -47,12 +47,20 @@ import org.slf4j.LoggerFactory;
  *
  * <p>The handler validates the endpoint URL carried by {@code Hello}, negotiates channel parameters
  * with {@code Acknowledge}, and then installs {@link UascServerAsymmetricHandler} for the {@code
- * OpenSecureChannel} phase. It also enforces the configured Hello deadline whether it is present
- * before channel activation or attached to a channel that is already active.
+ * OpenSecureChannel} phase. For passive listener channels, it also enforces the configured Hello
+ * deadline whether it is present before channel activation or attached to a channel that is already
+ * active. Server-initiated reverse-connect channels are exempt from the passive Hello deadline
+ * because OPC 10000-6 §7.1.3 Table 78 allows clients to park a socket after {@code ReverseHello}
+ * before sending {@code Hello}.
  */
 public class UascServerHelloHandler extends ByteToMessageDecoder implements HeaderDecoder {
 
   static final AttributeKey<String> ENDPOINT_URL_KEY = AttributeKey.valueOf("endpoint-url");
+
+  // Matches OpcTcpServerChannelInitializer.REVERSE_CONNECT_KEY across the tcp/uasc package
+  // boundary without adding a public constructor or config parameter.
+  static final AttributeKey<Boolean> REVERSE_CONNECT_KEY =
+      AttributeKey.valueOf("org.eclipse.milo.opcua.stack.transport.server.reverse-connect");
 
   /** Cumulative count of all connection rejections for the lifetime of the server. */
   @SuppressWarnings("WeakerAccess")
@@ -104,6 +112,10 @@ public class UascServerHelloHandler extends ByteToMessageDecoder implements Head
   }
 
   private void scheduleHelloDeadline(ChannelHandlerContext ctx) {
+    if (Boolean.TRUE.equals(ctx.channel().attr(REVERSE_CONNECT_KEY).get())) {
+      return;
+    }
+
     if (!helloDeadlineScheduled.compareAndSet(false, true)) {
       return;
     }
