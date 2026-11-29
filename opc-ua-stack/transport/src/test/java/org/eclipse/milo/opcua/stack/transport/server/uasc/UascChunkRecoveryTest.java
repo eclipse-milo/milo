@@ -580,7 +580,8 @@ class UascChunkRecoveryTest {
                   parameters,
                   encoder,
                   decoder,
-                  server));
+                  server,
+                  new SecurityTokenDeadlines()));
       channel.pipeline().remove(UascServiceRequestHandler.class);
       return channel;
     }

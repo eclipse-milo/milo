@@ -18,7 +18,7 @@ import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import io.netty.util.AttributeKey;
-import io.netty.util.Timeout;
+import io.netty.util.concurrent.ScheduledFuture;
 import java.io.IOException;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
@@ -29,7 +29,6 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
@@ -85,7 +84,9 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
   private static final Logger LOGGER = LoggerFactory.getLogger(UascServerAsymmetricHandler.class);
 
   private ServerSecureChannel secureChannel;
-  private Timeout secureChannelTimeout;
+  private ScheduledFuture<?> secureChannelTimeout;
+
+  private final SecurityTokenDeadlines tokenDeadlines = new SecurityTokenDeadlines();
 
   private boolean symmetricHandlerAdded = false;
 
@@ -133,7 +134,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     chunkBuffers.releaseAll();
 
     if (secureChannelTimeout != null) {
-      secureChannelTimeout.cancel();
+      secureChannelTimeout.cancel(false);
       secureChannelTimeout = null;
     }
 
@@ -196,7 +197,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
             buffer.skipBytes(messageLength);
 
             if (secureChannelTimeout != null) {
-              secureChannelTimeout.cancel();
+              secureChannelTimeout.cancel(false);
               secureChannelTimeout = null;
             }
 
@@ -485,7 +486,8 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
                 channelParameters,
                 chunkEncoder,
                 chunkDecoder,
-                secureChannel);
+                secureChannel,
+                tokenDeadlines);
 
         ctx.pipeline().addBefore(ctx.name(), null, symmetricHandler);
 
@@ -591,13 +593,6 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     channelLifetime =
         Math.max(channelLifetime, config.getMinimumSecureChannelLifetime().longValue());
 
-    ChannelSecurityToken newToken =
-        new ChannelSecurityToken(
-            uint(secureChannel.getChannelId()),
-            uint(application.getNextSecureChannelTokenId()),
-            DateTime.now(),
-            uint(channelLifetime));
-
     SecurityKeys newKeys = null;
 
     if (secureChannel.isSymmetricSigningEnabled()) {
@@ -636,6 +631,16 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       }
     }
 
+    // Part 4 5.6.2.2: a token expires once its lifetime, added to its CreatedAt time, has passed.
+    // So the token is created only once its keys are made, and its CreatedAt, its expiry and the
+    // channel's close all start from this instant. The listener, application code, runs after.
+    ChannelSecurityToken newToken =
+        new ChannelSecurityToken(
+            uint(secureChannel.getChannelId()),
+            uint(application.getNextSecureChannelTokenId()),
+            DateTime.now(),
+            uint(channelLifetime));
+
     ChannelSecurity oldSecrets = secureChannel.getChannelSecurity();
     SecurityKeys oldKeys = oldSecrets != null ? oldSecrets.getCurrentKeys() : null;
     ChannelSecurityToken oldToken = oldSecrets != null ? oldSecrets.getCurrentToken() : null;
@@ -643,32 +648,13 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     ChannelSecurity newSecrets = new ChannelSecurity(newKeys, newToken, oldKeys, oldToken);
 
     secureChannel.setChannelSecurity(newSecrets);
+    tokenDeadlines.tokenIssued(newToken.getTokenId().longValue(), channelLifetime);
+    scheduleLifetimeClose(ctx, channelLifetime);
 
     SecurityKeysListener listener = application.getSecurityKeysListener();
 
     if (listener != null && newKeys != null) {
       listener.onSecurityKeysCreated(SecurityKeyset.from(secureChannel, newKeys, newToken));
-    }
-
-    /*
-     * Cancel the previous timeout, if it exists, and start a new one.
-     */
-    if (secureChannelTimeout == null || secureChannelTimeout.cancel()) {
-      final long lifetime = channelLifetime;
-      secureChannelTimeout =
-          Stack.sharedWheelTimer()
-              .newTimeout(
-                  timeout -> {
-                    LOGGER.debug(
-                        "SecureChannel renewal timed out after {}ms. id={}, channel={}",
-                        lifetime,
-                        secureChannel.getChannelId(),
-                        ctx.channel());
-
-                    ctx.close();
-                  },
-                  channelLifetime,
-                  TimeUnit.MILLISECONDS);
     }
 
     ResponseHeader responseHeader =
@@ -682,6 +668,40 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
     return new OpenSecureChannelResponse(
         responseHeader, uint(PROTOCOL_VERSION), newToken, secureChannel.getLocalNonce());
+  }
+
+  /**
+   * Closes the channel once the token just issued has expired and the overlap period has elapsed,
+   * unless a Renew issues a newer token first.
+   */
+  private void scheduleLifetimeClose(ChannelHandlerContext ctx, long lifetime) {
+    // Part 4 5.6.2.1: a SecureChannel exists until its last token has expired and the overlap
+    // period has elapsed. The overlap is a quarter of the lifetime, the period for which clients
+    // accept messages secured with an expired token. It is kept in long: at the largest UInt32
+    // lifetime, the close comes after more milliseconds than a UInt32 holds.
+    //
+    // The close runs on the channel's event loop, the thread that decodes a Renew, so it can't
+    // land in the middle of one, and a Renew cancels it even past its deadline. A failed cancel
+    // means the close has already run.
+    if (secureChannelTimeout == null || secureChannelTimeout.cancel(false)) {
+      long closeAfter = lifetime + lifetime / 4;
+
+      secureChannelTimeout =
+          ctx.executor()
+              .schedule(
+                  () -> {
+                    LOGGER.debug(
+                        "SecureChannel not renewed within its lifetime of {}ms and overlap;"
+                            + " closing. id={}, channel={}",
+                        lifetime,
+                        secureChannel.getChannelId(),
+                        ctx.channel());
+
+                    ctx.close();
+                  },
+                  closeAfter,
+                  TimeUnit.MILLISECONDS);
+    }
   }
 
   private void checkMessageSize(ByteBuf messageBuffer) throws UaSerializationException {
