@@ -18,7 +18,6 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -29,6 +28,7 @@ import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.util.ExecutionQueue;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascRequest;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascResponseHandler;
 import org.jspecify.annotations.Nullable;
@@ -98,12 +98,13 @@ public abstract class AbstractUascClientTransport
   /**
    * {@inheritDoc}
    *
-   * <p>The request is built on {@link OpcClientTransportConfig#getExecutor()} only after {@link
-   * #getChannel()} completes, and is written directly to that channel via {@link
-   * #sendRequestMessage(UaRequestMessageType, Channel)} so a channel that closes during
-   * construction never redirects to a replacement. An executor that runs rejected work on the
-   * submitting thread (such as {@link java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy})
-   * may run the supplier on a Netty event loop; Milo does not guard against that.
+   * <p>The request is built on {@link OpcClientTransportConfig#getExecutor()}, or on one of Milo's
+   * fallback threads if that executor rejects it, only after {@link #getChannel()} completes, and
+   * is written directly to that channel via {@link #sendRequestMessage(UaRequestMessageType,
+   * Channel)} so a channel that closes during construction never redirects to a replacement. An
+   * executor that runs rejected work on the submitting thread (such as {@link
+   * java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy}) may run the supplier on a Netty
+   * event loop; Milo does not guard against that.
    */
   @Override
   public CompletableFuture<UaResponseMessageType> sendRequestMessage(
@@ -220,12 +221,7 @@ public abstract class AbstractUascClientTransport
   }
 
   private void execute(Runnable command) {
-    try {
-      config.getExecutor().execute(command);
-    } catch (RejectedExecutionException e) {
-      // Executor is shutting down; run inline so the request still terminates.
-      command.run();
-    }
+    RejectedExecutionFallback.execute(config.getExecutor(), command);
   }
 
   private void scheduleRequestTimeout(PendingRequest pending, long reqId, long timeoutHint) {

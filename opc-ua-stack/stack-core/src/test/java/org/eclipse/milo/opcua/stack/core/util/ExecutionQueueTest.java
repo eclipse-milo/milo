@@ -18,7 +18,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -27,6 +30,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -43,23 +48,104 @@ public class ExecutionQueueTest {
     executor.shutdownNow();
   }
 
-  // Delivery ownership cannot be lost when a configured bounded executor is temporarily full.
+  // A rejected worker used to run on the submitting thread, often a Netty event loop. It must
+  // move to Milo's fallback threads instead, and back to the executor once the executor accepts
+  // again, without a task running out of turn.
   @Test
-  void rejectedSubmissionCompletesInline() {
+  void rejectedDispatchKeepsOrderAndLeavesSubmittingThread() throws Exception {
+    ExecutorService accepting = Executors.newSingleThreadExecutor();
+    AtomicInteger dispatches = new AtomicInteger();
     ExecutionQueue queue =
         new ExecutionQueue(
             task -> {
-              throw new RejectedExecutionException("saturated");
+              // Reject the first dispatch, then every other one.
+              if (dispatches.getAndIncrement() % 2 == 0) {
+                throw new RejectedExecutionException("saturated");
+              }
+              accepting.execute(task);
             });
-    AtomicInteger completed = new AtomicInteger();
-    queue.submit(completed::incrementAndGet);
-    queue.submit(completed::incrementAndGet);
-    assertEquals(2, completed.get());
+
+    List<Integer> completed = new CopyOnWriteArrayList<>();
+    Set<String> threads = ConcurrentHashMap.newKeySet();
+    AtomicInteger running = new AtomicInteger();
+    AtomicBoolean overlapped = new AtomicBoolean();
+    CompletableFuture<Void> drained = new CompletableFuture<>();
+    try {
+      for (int i = 0; i < 100; i++) {
+        int n = i;
+        queue.submit(
+            () -> {
+              if (running.incrementAndGet() > 1) {
+                overlapped.set(true);
+              }
+              completed.add(n);
+              threads.add(Thread.currentThread().getName());
+              // Stay running briefly, so a second worker would be seen.
+              LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(50));
+              running.decrementAndGet();
+            });
+      }
+      queue.submit(() -> drained.complete(null));
+      drained.get(5, TimeUnit.SECONDS);
+    } finally {
+      accepting.shutdownNow();
+    }
+
+    assertFalse(overlapped.get(), "tasks must run one at a time");
+    assertEquals(IntStream.range(0, 100).boxed().toList(), completed);
+    assertFalse(threads.contains(Thread.currentThread().getName()), threads.toString());
+    assertTrue(
+        threads.stream().anyMatch(name -> name.startsWith("milo-rejected-execution-fallback-")),
+        threads.toString());
+  }
+
+  // A batch runs where the executor starts it, even when it starts before execute() returns. The
+  // worker that dispatched it used to run that batch itself, so a batch the executor accepted
+  // stayed on a fallback thread, and one it rejected stayed on the application's worker.
+  @Test
+  void batchRunsWhereTheExecutorStartsIt() throws Exception {
+    ExecutorService application =
+        Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "application"));
+    AtomicInteger dispatches = new AtomicInteger();
+    ExecutionQueue queue =
+        new ExecutionQueue(
+            task -> {
+              if (dispatches.getAndIncrement() == 0) {
+                throw new RejectedExecutionException("saturated");
+              }
+              // Run the batch on the application's thread and wait for it, so it starts and
+              // finishes before execute() returns.
+              try {
+                application.submit(task).get(5, TimeUnit.SECONDS);
+              } catch (Exception e) {
+                throw new AssertionError(e);
+              }
+            });
+
+    List<String> threads = new CopyOnWriteArrayList<>();
+    CompletableFuture<Void> drained = new CompletableFuture<>();
+    try {
+      queue.pause();
+      for (int i = 0; i < 6; i++) {
+        queue.submit(() -> threads.add(Thread.currentThread().getName()));
+      }
+      queue.submit(() -> drained.complete(null));
+      queue.resume();
+      drained.get(5, TimeUnit.SECONDS);
+    } finally {
+      application.shutdownNow();
+    }
+
+    // The first batch was rejected; every batch after it was accepted.
+    assertTrue(threads.get(0).startsWith("milo-rejected-execution-fallback-"), threads.toString());
+    assertTrue(threads.get(1).startsWith("milo-rejected-execution-fallback-"), threads.toString());
+    assertEquals(
+        List.of("application", "application", "application", "application"), threads.subList(2, 6));
   }
 
   // A worker must finish its backlog even if the executor rejects subsequent submissions.
   @Test
-  void executorRejectionWhileDrainingDoesNotLoseQueuedTasks() {
+  void executorRejectionWhileDrainingDoesNotLoseQueuedTasks() throws Exception {
     AtomicReference<Runnable> worker = new AtomicReference<>();
     ExecutionQueue queue =
         new ExecutionQueue(
@@ -68,19 +154,20 @@ public class ExecutionQueueTest {
                 throw new RejectedExecutionException("saturated");
               }
             });
-    List<Integer> completed = new ArrayList<>();
+    List<Integer> completed = new CopyOnWriteArrayList<>();
     queue.submit(() -> completed.add(1));
     queue.submit(() -> completed.add(2));
     queue.submit(() -> completed.add(3));
     worker.get().run();
     queue.submit(() -> completed.add(4));
+    drain(queue);
     assertEquals(List.of(1, 2, 3, 4), completed);
   }
 
   // A custom executor may translate rejection to another runtime exception. Its reserved worker
-  // must still finish, and later submissions must acquire a fresh worker normally.
+  // must still finish, and later submissions must still run.
   @Test
-  void executorFailureDuringInitialDispatchDoesNotStrandLaterSubmissions() {
+  void executorFailureDuringInitialDispatchDoesNotStrandLaterSubmissions() throws Exception {
     AtomicInteger dispatches = new AtomicInteger();
     ExecutionQueue queue =
         new ExecutionQueue(
@@ -90,16 +177,17 @@ public class ExecutionQueueTest {
               }
               task.run();
             });
-    List<Integer> completed = new ArrayList<>();
-    queue.submit(() -> completed.add(1));
-    queue.submit(() -> completed.add(2));
-    assertEquals(List.of(1, 2), completed);
-    assertEquals(2, dispatches.get());
+    CompletableFuture<Void> first = new CompletableFuture<>();
+    CompletableFuture<Void> second = new CompletableFuture<>();
+    queue.submit(() -> first.complete(null));
+    first.get(5, TimeUnit.SECONDS);
+    queue.submit(() -> second.complete(null));
+    second.get(5, TimeUnit.SECONDS);
   }
 
   // Failure to dispatch a continuation cannot retain the running flag or worker reservation.
   @Test
-  void executorFailureDuringContinuationDoesNotStrandLaterSubmissions() {
+  void executorFailureDuringContinuationDoesNotStrandLaterSubmissions() throws Exception {
     AtomicReference<Runnable> worker = new AtomicReference<>();
     ExecutionQueue queue =
         new ExecutionQueue(
@@ -108,12 +196,13 @@ public class ExecutionQueueTest {
                 throw new IllegalStateException("executor unavailable");
               }
             });
-    List<Integer> completed = new ArrayList<>();
+    List<Integer> completed = new CopyOnWriteArrayList<>();
     queue.submit(() -> completed.add(1));
     queue.submit(() -> completed.add(2));
     queue.submit(() -> completed.add(3));
     worker.get().run();
     queue.submit(() -> completed.add(4));
+    drain(queue);
     assertEquals(List.of(1, 2, 3, 4), completed);
   }
 
@@ -203,20 +292,18 @@ public class ExecutionQueueTest {
               throw new RejectedExecutionException("saturated");
             });
     ExecutorService submitter = Executors.newSingleThreadExecutor();
-    AtomicInteger completed = new AtomicInteger();
+    CountDownLatch completed = new CountDownLatch(2);
     try {
       queue.submit(
           () -> {
             try {
-              submitter
-                  .submit(() -> queue.submit(completed::incrementAndGet))
-                  .get(5, TimeUnit.SECONDS);
-              completed.incrementAndGet();
+              submitter.submit(() -> queue.submit(completed::countDown)).get(5, TimeUnit.SECONDS);
+              completed.countDown();
             } catch (Exception e) {
               throw new AssertionError(e);
             }
           });
-      assertEquals(2, completed.get());
+      assertTrue(completed.await(5, TimeUnit.SECONDS));
     } finally {
       submitter.shutdownNow();
     }
@@ -266,5 +353,12 @@ public class ExecutionQueueTest {
 
     assertTrue(latch.await(30, TimeUnit.SECONDS));
     assertEquals(10_000, count.get());
+  }
+
+  /** Wait until every task submitted to {@code queue} before this call has run. */
+  private static void drain(ExecutionQueue queue) throws Exception {
+    CompletableFuture<Void> drained = new CompletableFuture<>();
+    queue.submit(() -> drained.complete(null));
+    drained.get(5, TimeUnit.SECONDS);
   }
 }

@@ -50,6 +50,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.structured.CloseSecureChannelRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.util.EndpointUtil;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.CoalescingFlushHandler;
 import org.eclipse.milo.opcua.stack.transport.client.AbstractUascClientTransport;
@@ -125,6 +126,11 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
 
     this.instanceId = String.valueOf(INSTANCE_ID.incrementAndGet());
 
+    // The state machine leaves an event queued when its executor rejects the step that would
+    // process it, so a rejected step, and a completion deferred from one, goes to a fallback
+    // thread instead.
+    Executor executor = RejectedExecutionFallback.wrap(config.getExecutor());
+
     ChannelFsmConfig fsmConfig =
         ChannelFsmConfig.newBuilder()
             .setLazy(false) // reconnect immediately
@@ -132,7 +138,7 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
             .setMaxReconnectDelaySeconds(16)
             .setPersistent(true)
             .setChannelActions(new ClientChannelActions())
-            .setExecutor(newChannelFsmExecutor(config.getExecutor()))
+            .setExecutor(newChannelFsmExecutor(executor))
             .setScheduler(config.getScheduledExecutor())
             .setLoggerName(CHANNEL_FSM_LOGGER_NAME)
             .setLoggingContext(Map.of("instance-id", instanceId))
@@ -154,7 +160,7 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
           }
           snapshot = next;
           activeChannel = next.channel();
-          flushDeferredCompletions(config.getExecutor());
+          flushDeferredCompletions(executor);
 
           if (via instanceof Event.ConnectFailure connectFailure) {
             notifyConnectFailure(connectFailure.failure);

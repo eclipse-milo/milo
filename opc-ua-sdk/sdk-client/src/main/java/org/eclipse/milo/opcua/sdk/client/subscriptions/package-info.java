@@ -29,10 +29,10 @@
  * pause, and rearm invalidate older expiries; application callbacks run outside the watchdog lock.
  *
  * <p>Lifecycle operations claim a serial transition slot without holding a lock across service
- * calls. Completing a transition hands the slot to the next waiter through a serial executor, with
- * inline fallback when the caller-owned transport executor rejects dispatch. Reset and item
- * add/remove operations coordinate collection membership and ClientHandle ownership; code requiring
- * both locks takes the lifecycle lock before the item collection lock. Each {@link
+ * calls. Completing a transition hands the slot to the next waiter through a serial executor, which
+ * moves to Milo's fallback threads when the caller-owned transport executor rejects dispatch. Reset
+ * and item add/remove operations coordinate collection membership and ClientHandle ownership; code
+ * requiring both locks takes the lifecycle lock before the item collection lock. Each {@link
  * org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem} serializes its own state
  * transitions with an internal lock acquired innermost, after any Subscription lock, and never held
  * across service calls or callbacks. Parameter updates made while a CreateMonitoredItems or

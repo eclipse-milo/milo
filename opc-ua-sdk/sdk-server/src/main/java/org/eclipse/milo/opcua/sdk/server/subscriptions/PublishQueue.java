@@ -25,6 +25,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -134,7 +135,7 @@ public class PublishQueue {
 
         final WaitingSubscription ws = subscription;
 
-        executor.execute(() -> ws.subscription.onPublish(pending));
+        RejectedExecutionFallback.execute(executor, () -> ws.subscription.onPublish(pending));
       } else {
         enqueue(pending);
       }
@@ -181,7 +182,7 @@ public class PublishQueue {
       PendingPublish pending = poll();
 
       if (pending != null) {
-        executor.execute(() -> subscription.onPublish(pending));
+        RejectedExecutionFallback.execute(executor, () -> subscription.onPublish(pending));
       } else {
         waitList.putIfAbsent(subscription.getId(), new WaitingSubscription(subscription));
       }

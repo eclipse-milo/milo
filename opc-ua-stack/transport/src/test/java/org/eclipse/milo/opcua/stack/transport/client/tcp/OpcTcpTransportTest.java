@@ -50,6 +50,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -109,6 +112,7 @@ import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
+import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable.ChannelState;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.SecureChannelHandshakeException;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
@@ -134,6 +138,8 @@ import org.slf4j.LoggerFactory;
 class OpcTcpTransportTest extends SecurityFixture {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(OpcTcpTransportTest.class);
+
+  private static final String FALLBACK_THREAD = "milo-rejected-execution-fallback-";
 
   private static final Map<KeyFamily, FamilyMaterial> CACHED_MATERIALS = new ConcurrentHashMap<>();
 
@@ -481,6 +487,58 @@ class OpcTcpTransportTest extends SecurityFixture {
       disconnected.get(2, TimeUnit.SECONDS);
     } finally {
       executor.shutdownNow();
+      serverTransport.unbind();
+    }
+  }
+
+  // The channel state machine completes connect() and disconnect() from inside a transition, and
+  // the transport defers each completion until it has published the new channel state. A
+  // completion the executor rejects must still run, on a fallback thread, after that state is
+  // published, and the state machine's own steps must run there too.
+  @Test
+  void connectAndDisconnectCompleteOnFallbackWhileTheExecutorRejects() throws Exception {
+    OpcServerTransport serverTransport =
+        bindServerTransport(SecurityPolicy.None, MessageSecurityMode.None);
+
+    ExecutorService rejecting =
+        new ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, new LinkedBlockingQueue<>()) {
+          @Override
+          public void execute(Runnable command) {
+            throw new RejectedExecutionException("saturated");
+          }
+        };
+
+    try {
+      var transport =
+          new OpcTcpClientTransport(
+              OpcTcpClientTransportConfig.newBuilder().setExecutor(rejecting).build());
+
+      // The handshake takes round trips, so each continuation is attached before it completes.
+      var connected = new CompletableFuture<String>();
+      transport
+          .connect(noSecurityClientApplicationContext())
+          .whenComplete(
+              (u, ex) ->
+                  connected.complete(
+                      Thread.currentThread().getName() + " " + transport.getChannelState()));
+
+      String connectedOn = connected.get(5, TimeUnit.SECONDS);
+      assertTrue(connectedOn.startsWith(FALLBACK_THREAD), connectedOn);
+      assertTrue(connectedOn.endsWith(" " + ChannelState.CONNECTED), connectedOn);
+
+      var disconnected = new CompletableFuture<String>();
+      transport
+          .disconnect()
+          .whenComplete(
+              (u, ex) ->
+                  disconnected.complete(
+                      Thread.currentThread().getName() + " " + transport.getChannelState()));
+
+      String disconnectedOn = disconnected.get(5, TimeUnit.SECONDS);
+      assertTrue(disconnectedOn.startsWith(FALLBACK_THREAD), disconnectedOn);
+      assertTrue(disconnectedOn.endsWith(" " + ChannelState.DISCONNECTED), disconnectedOn);
+    } finally {
+      rejecting.shutdownNow();
       serverTransport.unbind();
     }
   }

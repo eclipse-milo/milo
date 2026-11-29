@@ -51,6 +51,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.RepublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.StatusChangeNotification;
 import org.eclipse.milo.opcua.stack.core.types.structured.SubscriptionAcknowledgement;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.TaskQueue;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.jspecify.annotations.Nullable;
@@ -990,30 +991,25 @@ public class PublishingManager {
                     // Nothing to process — no entry, or a queue already shut down — but the
                     // permit still has to be released, and doing it here would re-enter
                     // sendPublishRequest() on this thread.
-                    client
-                        .getTransport()
-                        .getConfig()
-                        .getExecutor()
-                        .execute(() -> releasePendingPublish(pendingCount, activation));
+                    RejectedExecutionFallback.execute(
+                        client.getTransport().getConfig().getExecutor(),
+                        () -> releasePendingPublish(pendingCount, activation));
                   }
                 } else {
                   // The failure path is dispatched asynchronously: it may run on a wheel timer
                   // thread (request timeout) or inline on the caller's thread (a request that
                   // fails before it is sent), and it re-enters maybeSendPublishRequests(), which
                   // would otherwise recurse into sendPublishRequest() on that same thread.
-                  client
-                      .getTransport()
-                      .getConfig()
-                      .getExecutor()
-                      .execute(
-                          () ->
-                              handlePublishFailure(
-                                  ex,
-                                  requestHandle,
-                                  pendingCount,
-                                  drainedAcknowledgements,
-                                  generation,
-                                  activation));
+                  RejectedExecutionFallback.execute(
+                      client.getTransport().getConfig().getExecutor(),
+                      () ->
+                          handlePublishFailure(
+                              ex,
+                              requestHandle,
+                              pendingCount,
+                              drainedAcknowledgements,
+                              generation,
+                              activation));
                 }
               });
     } catch (Exception e) {
@@ -1430,7 +1426,7 @@ public class PublishingManager {
 
             releasePendingPublish(pendingCount, activation);
           },
-          client.getTransport().getConfig().getExecutor());
+          RejectedExecutionFallback.wrap(client.getTransport().getConfig().getExecutor()));
     } else {
       // The delivery queue is shut down, so the message will never be delivered — but the permit
       // still has to be released, or the pipeline permanently shrinks by one.

@@ -51,6 +51,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UserIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserNameIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.X509IdentityToken;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -658,7 +659,9 @@ public class Session {
     return server
         .getScheduledExecutorService()
         .schedule(
-            () -> server.getConfig().getExecutor().execute(this::checkTimeout),
+            () ->
+                RejectedExecutionFallback.execute(
+                    server.getConfig().getExecutor(), this::checkTimeout),
             sessionTimeout.toNanos(),
             TimeUnit.NANOSECONDS);
   }

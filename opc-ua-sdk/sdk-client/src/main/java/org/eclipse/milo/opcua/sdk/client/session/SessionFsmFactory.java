@@ -109,6 +109,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UserIdentityToken;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.EndpointUtil;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider;
@@ -173,11 +174,13 @@ public class SessionFsmFactory {
       OpcUaClient client, Supplier<EndpointConfiguration> endpoints) {
     Long instanceId = INSTANCE_ID.incrementAndGet();
 
+    // The state machine leaves an event queued when its executor rejects the step that would
+    // process it, so a rejected step goes to a fallback thread instead.
     FsmBuilder<State, Event> builder =
         new FsmBuilder<>(
             SessionFsm.LOGGER_NAME,
             Map.of("instance-id", String.valueOf(instanceId)),
-            client.getTransport().getConfig().getExecutor(),
+            RejectedExecutionFallback.wrap(client.getTransport().getConfig().getExecutor()),
             instanceId);
 
     var activeSessionFutureRef = new AtomicReference<CompletableFuture<OpcUaSession>>();
@@ -246,14 +249,11 @@ public class SessionFsmFactory {
             ctx -> {
               Event.GetSession event = (Event.GetSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(
-                      () ->
-                          event.future.completeExceptionally(
-                              new UaException(StatusCodes.Bad_SessionClosed)));
+              completeOnExecutor(
+                  client,
+                  () ->
+                      event.future.completeExceptionally(
+                          new UaException(StatusCodes.Bad_SessionClosed)));
             });
 
     fb.onInternalTransition(State.Inactive)
@@ -262,11 +262,7 @@ public class SessionFsmFactory {
             ctx -> {
               Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.future.complete(Unit.VALUE));
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
             });
 
     fb.onInternalTransition(State.Inactive)
@@ -341,11 +337,7 @@ public class SessionFsmFactory {
 
               Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.future.complete(Unit.VALUE));
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
             });
 
     /* Internal Transition Actions */
@@ -849,11 +841,7 @@ public class SessionFsmFactory {
                 ctx.fireEvent(new Event.ConnectionLost());
               }
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> sessionFuture.future.complete(event.session));
+              completeOnExecutor(client, () -> sessionFuture.future.complete(event.session));
             });
 
     fb.onTransitionTo(State.Active)
@@ -938,11 +926,7 @@ public class SessionFsmFactory {
 
               Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.future.complete(Unit.VALUE));
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
             });
 
     /* Internal Transition Actions */
@@ -1054,11 +1038,7 @@ public class SessionFsmFactory {
               notifySessionActivityListeners(
                   ctx, listener -> listener.onSessionIdentityChanged(session));
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.attempt.event.future.complete(session));
+              completeOnExecutor(client, () -> event.attempt.event.future.complete(session));
             });
 
     fb.onTransitionFrom(State.ChangingIdentity)
@@ -1070,11 +1050,8 @@ public class SessionFsmFactory {
               event.attempt.deactivate();
               KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.attempt.event.future.completeExceptionally(event.failure));
+              completeOnExecutor(
+                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
             });
 
     fb.onTransitionFrom(State.ChangingIdentity)
@@ -1089,11 +1066,8 @@ public class SessionFsmFactory {
               KEY_SESSION.remove(ctx);
               KEY_SESSION_FUTURE.remove(ctx);
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.attempt.event.future.completeExceptionally(event.failure));
+              completeOnExecutor(
+                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
             });
 
     fb.onTransitionFrom(State.ChangingIdentity)
@@ -1114,11 +1088,8 @@ public class SessionFsmFactory {
                 abandonSession(ctx, client, session);
               }
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.attempt.event.future.completeExceptionally(event.failure));
+              completeOnExecutor(
+                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
             });
 
     fb.onTransitionFrom(State.ChangingIdentity)
@@ -1156,11 +1127,7 @@ public class SessionFsmFactory {
 
               Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.future.complete(Unit.VALUE));
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
             });
 
     fb.onTransitionFrom(State.ChangingIdentity)
@@ -1286,11 +1253,7 @@ public class SessionFsmFactory {
               SessionFsm.CloseFuture closeFuture = KEY_CLOSE_FUTURE.get(ctx);
 
               if (closeFuture != null) {
-                client
-                    .getTransport()
-                    .getConfig()
-                    .getExecutor()
-                    .execute(() -> closeFuture.future.complete(Unit.VALUE));
+                completeOnExecutor(client, () -> closeFuture.future.complete(Unit.VALUE));
               }
             });
 
@@ -1407,11 +1370,7 @@ public class SessionFsmFactory {
 
               Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.future.complete(Unit.VALUE));
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
             });
 
     /* Internal Transition Actions */
@@ -1628,11 +1587,8 @@ public class SessionFsmFactory {
       OpcUaClient client, ActionContext<State, Event> ctx, long statusCode, String message) {
     Event.ChangeIdentity event = (Event.ChangeIdentity) ctx.event();
 
-    client
-        .getTransport()
-        .getConfig()
-        .getExecutor()
-        .execute(() -> event.future.completeExceptionally(new UaException(statusCode, message)));
+    completeOnExecutor(
+        client, () -> event.future.completeExceptionally(new UaException(statusCode, message)));
   }
 
   private static void completeCloseWithoutCloseSession(
@@ -1645,11 +1601,7 @@ public class SessionFsmFactory {
 
     Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-    client
-        .getTransport()
-        .getConfig()
-        .getExecutor()
-        .execute(() -> event.future.complete(Unit.VALUE));
+    completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
   }
 
   private static void deactivateSessionAttempt(ActionContext<State, Event> ctx) {
@@ -1663,11 +1615,7 @@ public class SessionFsmFactory {
       OpcUaClient client, ActionContext<State, Event> ctx, UaException failure) {
     SessionFsm.ChangeIdentityAttempt attempt = KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
     if (attempt != null && attempt.deactivate()) {
-      client
-          .getTransport()
-          .getConfig()
-          .getExecutor()
-          .execute(() -> attempt.event.future.completeExceptionally(failure));
+      completeOnExecutor(client, () -> attempt.event.future.completeExceptionally(failure));
     }
   }
 
@@ -1860,11 +1808,7 @@ public class SessionFsmFactory {
     SessionFuture sessionFuture = KEY_SESSION_FUTURE.remove(ctx);
 
     if (sessionFuture != null) {
-      client
-          .getTransport()
-          .getConfig()
-          .getExecutor()
-          .execute(() -> sessionFuture.future.completeExceptionally(failure));
+      completeOnExecutor(client, () -> sessionFuture.future.completeExceptionally(failure));
     }
   }
 
@@ -1987,6 +1931,14 @@ public class SessionFsmFactory {
     return closeSession(ctx.getUserContext().toString(), client, sessionId, authToken, false);
   }
 
+  /**
+   * Complete a caller's future on the client's executor, or on a fallback thread if the executor
+   * rejects it, so a full executor never leaves the caller waiting.
+   */
+  private static void completeOnExecutor(OpcUaClient client, Runnable completion) {
+    RejectedExecutionFallback.execute(client.getTransport().getConfig().getExecutor(), completion);
+  }
+
   static CompletableFuture<Unit> closeSession(
       String instanceId,
       OpcUaClient client,
@@ -2018,7 +1970,7 @@ public class SessionFsmFactory {
                   closeFuture.complete(Unit.VALUE);
                 }
               },
-              client.getTransport().getConfig().getExecutor());
+              RejectedExecutionFallback.wrap(client.getTransport().getConfig().getExecutor()));
 
       return closeFuture;
     } catch (Exception ex) {
