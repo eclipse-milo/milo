@@ -98,9 +98,15 @@ public class ReferenceTypeTreeBuilder {
       return Optional.ofNullable(name);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Browse asks this about every inverse Reference of a Node it browses, so a ReferenceType
+     * Node without a Symmetric value is not symmetric, rather than failing the Browse.
+     */
     @Override
     public boolean isSymmetric() {
-      return node.getSymmetric();
+      return Boolean.TRUE.equals(node.getSymmetric());
     }
 
     @Override

@@ -14,7 +14,6 @@ import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -31,27 +30,37 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.DefaultEventLoopGroup;
+import io.netty.channel.DefaultSelectStrategyFactory;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.util.concurrent.DefaultEventExecutorChooserFactory;
 import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.GlobalEventExecutor;
+import io.netty.util.concurrent.RejectedExecutionHandlers;
 import io.netty.util.concurrent.UnorderedThreadPoolEventExecutor;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.nio.channels.spi.SelectorProvider;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -66,6 +75,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -79,7 +89,6 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
-import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ReverseHelloMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
@@ -89,6 +98,9 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
 @Timeout(60)
 class ReverseConnectManagerTest {
@@ -508,9 +520,10 @@ class ReverseConnectManagerTest {
   }
 
   // shutdown() once stopped at the first listener whose close failed. Later listeners stayed
-  // bound, waiting registrations were never cancelled, and no unbound event was reported.
+  // bound, waiting registrations were never cancelled, and no unbound event was reported. A close
+  // a listener's pipeline refuses is forced past it, and the stop frees both ports.
   @Test
-  void failedListenerCloseDoesNotStopShutdown() throws Exception {
+  void refusedListenerCloseIsForcedAndTheStopGoesOn() throws Exception {
     AtomicBoolean failClose = new AtomicBoolean(true);
     AtomicReference<Channel> failingListener = new AtomicReference<>();
     AtomicInteger bootstraps = new AtomicInteger();
@@ -530,69 +543,19 @@ class ReverseConnectManagerTest {
     manager.startup();
 
     ReverseConnectRegistration registration = manager.registerSelector(candidate -> false);
-    SocketAddress secondAddress = manager.snapshot().listeners().get(1).boundAddress();
-    int secondPort = assertInstanceOf(InetSocketAddress.class, secondAddress).getPort();
+    List<ReverseConnectListenerSnapshot> listeners = manager.snapshot().listeners();
+    int refusingPort =
+        assertInstanceOf(InetSocketAddress.class, listeners.get(0).boundAddress()).getPort();
+    int secondPort =
+        assertInstanceOf(InetSocketAddress.class, listeners.get(1).boundAddress()).getPort();
 
-    try {
-      IllegalStateException failure = assertThrows(IllegalStateException.class, manager::shutdown);
-      assertEquals("close failed", requireNonNull(failure.getCause()).getMessage());
+    manager.shutdown();
 
-      assertTrue(isPortFree(secondPort), "a failed close left a later listener bound");
-      assertTrue(registration.connectionFuture().isCompletedExceptionally());
-      assertEquals(1, listener.unboundListeners.size());
-    } finally {
-      failClose.set(false);
-      requireNonNull(failingListener.get()).close().sync();
-      manager = null;
-    }
-  }
-
-  // Two listener closes that failed with the same exception once stranded the stop: aggregating
-  // them suppressed the exception into itself, which threw, and the stop never completed.
-  @Test
-  void closesFailingWithTheSameExceptionStillSettleTheStop() throws Exception {
-    IOException shared = new IOException("shared close failure");
-    AtomicBoolean failClose = new AtomicBoolean(true);
-    List<Channel> listenerChannels = new CopyOnWriteArrayList<>();
-
-    manager =
-        newManagerBuilder()
-            .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
-            .setBootstrapCustomizer(
-                bootstrap ->
-                    bootstrap.handler(
-                        new ChannelOutboundHandlerAdapter() {
-                          @Override
-                          public void handlerAdded(ChannelHandlerContext ctx) {
-                            listenerChannels.add(ctx.channel());
-                          }
-
-                          @Override
-                          public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
-                            if (failClose.get()) {
-                              promise.setFailure(shared);
-                            } else {
-                              ctx.close(promise);
-                            }
-                          }
-                        }))
-            .build();
-    manager.startup();
-
-    try {
-      ExecutionException failure =
-          assertThrows(
-              ExecutionException.class, () -> manager.shutdownAsync().get(10, TimeUnit.SECONDS));
-
-      assertSame(shared, failure.getCause());
-      assertEquals(0, shared.getSuppressed().length);
-    } finally {
-      failClose.set(false);
-      for (Channel channel : listenerChannels) {
-        channel.close().sync();
-      }
-      manager = null;
-    }
+    assertFalse(requireNonNull(failingListener.get()).isOpen(), "a refused close left it open");
+    assertTrue(isPortFree(refusingPort), "a refused close left its listener bound");
+    assertTrue(isPortFree(secondPort), "a refused close left a later listener bound");
+    assertTrue(registration.connectionFuture().isCompletedExceptionally());
+    assertEquals(2, listener.unboundListeners.size());
   }
 
   // A claim that lands between a candidate being parked and its pending event once reached
@@ -671,64 +634,177 @@ class ReverseConnectManagerTest {
     }
   }
 
-  // Waiting for the port must not wait forever: an event loop that never makes its selector pass
-  // would leave the stop pending. It fails at its deadline, naming the address actually bound, and
-  // nothing follows it: no callback, and no check still polling the loop.
+  // A listener's release is checked on its event loop. A loop whose queue was full refused the
+  // check, and the stop completed while the closed socket still held the port, so a new listener
+  // could not bind it. The stop must wait until the loop has room for the check.
   @Test
-  void stopThatCannotFreePortFailsAtItsDeadline() throws Exception {
-    CountDownLatch inactive = new CountDownLatch(1);
-    CountDownLatch releaseLoop = new CountDownLatch(1);
-    RecordingListener listener = new RecordingListener();
+  void stopWaitsForTheReleaseOfAListenerWhoseLoopIsFull() throws Exception {
+    int port = freePort();
+    CompletableFuture<Channel> listenerChannel = new CompletableFuture<>();
 
+    eventLoop = boundedLoops(16);
+    scheduler = Executors.newSingleThreadScheduledExecutor();
     manager =
-        newManagerBuilder()
-            .setStopTimeout(Duration.ofMillis(200))
+        ReverseConnectManager.builder()
+            .addBindAddress(new InetSocketAddress("127.0.0.1", port))
+            .setExecutor(Runnable::run)
+            .setScheduler(scheduler)
+            .setEventLoop(eventLoop)
             .setBootstrapCustomizer(
-                bootstrap -> bootstrap.handler(new HeldInactive(inactive, releaseLoop)))
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelInboundHandlerAdapter() {
+                          @Override
+                          public void handlerAdded(ChannelHandlerContext ctx) {
+                            listenerChannel.complete(ctx.channel());
+                          }
+                        }))
             .build();
-    manager.addListener(listener);
     manager.startup();
-    InetSocketAddress bound = boundAddress(manager);
+
+    EventLoop loop = listenerChannel.get(5, TimeUnit.SECONDS).eventLoop();
+    CompletableFuture<CompletableFuture<Boolean>> stop = new CompletableFuture<>();
+    CountDownLatch releaseLoop = new CountDownLatch(1);
+
+    // Fill the listener's loop, stop, and hold the loop before its next selector pass.
+    loop.execute(
+        () -> {
+          try {
+            while (true) {
+              loop.execute(() -> {});
+            }
+          } catch (RejectedExecutionException full) {
+            stop.complete(manager.shutdownAsync().thenApply(v -> isPortFree(port)));
+          }
+          awaitGate(releaseLoop);
+        });
 
     try {
-      AtomicReference<Thread> completedOn = new AtomicReference<>();
-      CompletableFuture<Void> stopped =
-          manager.shutdownAsync().whenComplete((v, ex) -> completedOn.set(Thread.currentThread()));
-      assertTrue(inactive.await(5, TimeUnit.SECONDS));
+      CompletableFuture<Boolean> portFreeOnCompletion = stop.get(5, TimeUnit.SECONDS);
 
-      ExecutionException failure =
-          assertThrows(ExecutionException.class, () -> stopped.get(10, TimeUnit.SECONDS));
-
-      // The JDK's delay thread runs every timer in the JVM; application code must not hold it.
-      assertNotEquals("CompletableFutureDelayScheduler", completedOn.get().getName());
-      UaException cause = assertInstanceOf(UaException.class, failure.getCause());
-      assertEquals(StatusCodes.Bad_Timeout, cause.getStatusCode().value());
-      assertTrue(requireNonNull(cause.getMessage()).contains(bound.toString()), cause.getMessage());
+      assertThrows(
+          TimeoutException.class,
+          () -> portFreeOnCompletion.get(500, TimeUnit.MILLISECONDS),
+          "the stop completed while the full loop held the port");
 
       releaseLoop.countDown();
-      waitUntil(() -> isPortFree(bound.getPort()));
-      // A release check still polling would run within a millisecond of the loop's selector pass.
-      eventLoop.schedule(() -> {}, 20, TimeUnit.MILLISECONDS).get(5, TimeUnit.SECONDS);
-
-      assertTrue(listener.unboundListeners.isEmpty(), "a callback arrived after the stop failed");
+      assertTrue(
+          portFreeOnCompletion.get(5, TimeUnit.SECONDS),
+          "the stop completed before the listener's socket was released");
     } finally {
       releaseLoop.countDown();
-      manager = null;
     }
   }
 
-  // The stop's deadline once ran on the application's scheduler. A scheduler that refused it left
-  // the stop waiting forever on a listener that would not close.
+  // Refused tasks once shared one fallback thread. A verifier the callback executor refused ran
+  // there, and the stop's completion, refused too, waited behind it. Each refused task gets a
+  // thread of its own, so the stop completes while the verifier still runs.
   @Test
-  void stopDeadlineDoesNotDependOnTheScheduler() throws Exception {
-    BindGate gate = new BindGate(true);
-    RefusingScheduler refusing = new RefusingScheduler();
+  void stopCompletionDoesNotWaitBehindARefusedVerifier() throws Exception {
+    AtomicBoolean refuse = new AtomicBoolean(false);
+    CountDownLatch verifying = new CountDownLatch(1);
+    CountDownLatch releaseVerifier = new CountDownLatch(1);
 
     manager =
-        newManagerBuilder(refusing)
-            .setStopTimeout(Duration.ofMillis(200))
-            .setBootstrapCustomizer(bootstrap -> bootstrap.handler(gate))
+        newManagerBuilder()
+            .setExecutor(
+                task -> {
+                  if (refuse.get()) {
+                    throw new RejectedExecutionException("refused");
+                  }
+                  task.run();
+                })
+            .setReverseHelloVerifier(
+                candidate -> {
+                  verifying.countDown();
+                  awaitGate(releaseVerifier);
+                  return ReverseConnectVerificationResult.accept();
+                })
             .build();
+    manager.startup();
+    refuse.set(true);
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      assertTrue(verifying.await(5, TimeUnit.SECONDS));
+
+      manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+    } finally {
+      releaseVerifier.countDown();
+    }
+  }
+
+  // A candidate rejected before it registers is closed once it does. A failure of that close once
+  // ended the manager's ownership of a socket still open, and a later stop succeeded and left the
+  // socket open. A close the pipeline refuses is forced past it, so no stop leaves it open.
+  @Test
+  void socketWhoseCloseFailedBeforeTheStopIsClosedByIt() throws Exception {
+    AtomicBoolean failNextClose = new AtomicBoolean(true);
+    CompletableFuture<Void> closeFailed = new CompletableFuture<>();
+    CompletableFuture<Channel> accepted = new CompletableFuture<>();
+
+    manager =
+        newManagerBuilder()
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelInboundHandlerAdapter() {
+                          @Override
+                          public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                            Channel child = (Channel) msg;
+                            child
+                                .pipeline()
+                                .addLast(
+                                    new ChannelOutboundHandlerAdapter() {
+                                      @Override
+                                      public void close(
+                                          ChannelHandlerContext c, ChannelPromise promise) {
+                                        if (failNextClose.getAndSet(false)) {
+                                          promise.setFailure(new IOException("close failed"));
+                                          closeFailed.complete(null);
+                                        } else {
+                                          c.close(promise);
+                                        }
+                                      }
+                                    });
+                            ctx.fireChannelRead(msg);
+                            accepted.complete(child);
+                          }
+                        }))
+            .build();
+
+    // With an inline executor, this runs as the listener accepts, before the socket registers.
+    ReverseConnectManager rejecting = manager;
+    manager.addListener(
+        new ReverseConnectListener() {
+          @Override
+          public void onCandidateAccepted(@NonNull ReverseConnectCandidateSnapshot snapshot) {
+            rejecting.reject(
+                snapshot.id(), new StatusCode(StatusCodes.Bad_Shutdown), "rejected unregistered");
+          }
+        });
+    manager.startup();
+
+    try (Socket ignored = new Socket()) {
+      ignored.connect(boundAddress(manager));
+      Channel child = accepted.get(5, TimeUnit.SECONDS);
+      closeFailed.get(5, TimeUnit.SECONDS);
+      assertTrue(child.closeFuture().await(5, TimeUnit.SECONDS), "a refused close was not forced");
+
+      manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+      assertFalse(child.isOpen(), "the stop succeeded and left an accepted socket open");
+    }
+  }
+
+  // A stop once had a deadline of its own, and three reviews found faults in it, the last a close
+  // that ended after the deadline being reported as on time. The stop now has none: it waits as
+  // long as its closes take. A caller that wants a bound puts one on its own future, which ends
+  // that caller's wait alone.
+  @Test
+  void stopWaitsAsLongAsItsClosesTake() throws Exception {
+    BindGate gate = new BindGate(true);
+
+    manager =
+        newManagerBuilder().setBootstrapCustomizer(bootstrap -> bootstrap.handler(gate)).build();
 
     try {
       CompletableFuture<Void> started = manager.startupAsync();
@@ -736,70 +812,258 @@ class ReverseConnectManagerTest {
       gate.releaseBind();
       started.get(5, TimeUnit.SECONDS);
 
-      refusing.refuse.set(true);
+      CompletableFuture<Void> bounded =
+          manager.shutdownAsync().orTimeout(100, TimeUnit.MILLISECONDS);
+      CompletableFuture<Void> unbounded = manager.shutdownAsync();
 
-      ExecutionException failure =
-          assertThrows(
-              ExecutionException.class, () -> manager.shutdownAsync().get(10, TimeUnit.SECONDS));
-      UaException cause = assertInstanceOf(UaException.class, failure.getCause());
-      assertEquals(StatusCodes.Bad_Timeout, cause.getStatusCode().value());
+      ExecutionException timedOut =
+          assertThrows(ExecutionException.class, () -> bounded.get(5, TimeUnit.SECONDS));
+      assertInstanceOf(TimeoutException.class, timedOut.getCause());
+      assertThrows(TimeoutException.class, () -> unbounded.get(500, TimeUnit.MILLISECONDS));
+
+      gate.releaseClose();
+      unbounded.get(5, TimeUnit.SECONDS);
     } finally {
       gate.releaseClose();
-      manager = null;
     }
   }
 
-  // A stop that reached its deadline once dropped the close failures before it, and named the
-  // requested address, port 0, instead of the address actually bound.
+  // With SO_LINGER set, Netty closes an accepted socket on its global executor instead of the
+  // socket's event loop, and notifies the close's futures on that loop. A loop that ended before
+  // the close finished lost both notices: the stop waited for ever, and kept the closed socket.
   @Test
-  void stopDeadlineKeepsCloseFailuresAndBoundAddresses() throws Exception {
-    AtomicBoolean failClose = new AtomicBoolean(true);
-    AtomicReference<Channel> failingListener = new AtomicReference<>();
-    BindGate stalled = new BindGate(true);
-    AtomicInteger bootstraps = new AtomicInteger();
+  void stopObservesACloseThatOutlivesItsEventLoop() throws Exception {
+    TwoLoopFixture fixture = new TwoLoopFixture();
+    CompletableFuture<Void> closeRequested = new CompletableFuture<>();
+    CountDownLatch globalHeld = new CountDownLatch(1);
+    CountDownLatch releaseGlobal = new CountDownLatch(1);
+    fixture.onChild =
+        child ->
+            child
+                .pipeline()
+                .addLast(
+                    new ChannelOutboundHandlerAdapter() {
+                      @Override
+                      public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                        ctx.close(promise);
+                        closeRequested.complete(null);
+                      }
+                    });
 
-    manager =
-        newManagerBuilder()
-            .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
-            .setStopTimeout(Duration.ofMillis(200))
+    ReverseConnectManager twoLoops =
+        fixture
+            .builder()
             .setBootstrapCustomizer(
-                bootstrap -> {
-                  if (bootstraps.getAndIncrement() == 0) {
-                    bootstrap.handler(new FailingCloseHandler(failClose, failingListener));
-                  } else {
-                    bootstrap.handler(stalled);
-                  }
-                })
+                bootstrap ->
+                    bootstrap
+                        .childOption(ChannelOption.SO_LINGER, 1)
+                        .handler(fixture.parentHandler()))
             .build();
 
     try {
-      CompletableFuture<Void> started = manager.startupAsync();
-      stalled.awaitHeldBind();
-      stalled.releaseBind();
-      started.get(5, TimeUnit.SECONDS);
+      twoLoops.startup();
 
-      List<ReverseConnectListenerSnapshot> listeners = manager.snapshot().listeners();
-      SocketAddress failedAddress = requireNonNull(listeners.get(0).boundAddress());
-      SocketAddress stalledAddress = requireNonNull(listeners.get(1).boundAddress());
+      try (Socket ignored = new Socket()) {
+        ignored.connect(boundAddress(twoLoops));
+        Channel accepted = fixture.child.get(5, TimeUnit.SECONDS);
+        accepted.eventLoop().submit(() -> {}).get(5, TimeUnit.SECONDS);
 
-      ExecutionException failure =
-          assertThrows(
-              ExecutionException.class, () -> manager.shutdownAsync().get(10, TimeUnit.SECONDS));
-      UaException cause = assertInstanceOf(UaException.class, failure.getCause());
-      String message = requireNonNull(cause.getMessage());
+        GlobalEventExecutor.INSTANCE.execute(
+            () -> {
+              globalHeld.countDown();
+              awaitGate(releaseGlobal);
+            });
+        assertTrue(globalHeld.await(5, TimeUnit.SECONDS));
 
-      assertEquals(StatusCodes.Bad_Timeout, cause.getStatusCode().value());
-      assertEquals(1, cause.getSuppressed().length, "the close failure was dropped");
-      assertEquals("close failed", cause.getSuppressed()[0].getMessage());
-      assertTrue(message.contains(failedAddress.toString()), message);
-      assertTrue(message.contains(stalledAddress.toString()), message);
-    } finally {
-      failClose.set(false);
-      stalled.releaseClose();
-      if (failingListener.get() != null) {
-        failingListener.get().close().sync();
+        // The close is handed to the held global executor, and its loop ends before it runs.
+        CompletableFuture<Void> stopped = twoLoops.shutdownAsync();
+        closeRequested.get(5, TimeUnit.SECONDS);
+        accepted.eventLoop().shutdownGracefully(0, 0, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+        releaseGlobal.countDown();
+
+        stopped.get(5, TimeUnit.SECONDS);
+        assertFalse(accepted.isOpen());
+        assertEquals(0, ownedChannelCount(twoLoops), "the manager kept a closed socket");
       }
-      manager = null;
+    } finally {
+      releaseGlobal.countDown();
+      fixture.close(twoLoops);
+    }
+  }
+
+  // Netty answers a close requested while another is under way through the channel's close
+  // future, on the channel's loop. With SO_LINGER set, a rejection's close ran on Netty's global
+  // executor while the stop asked for its own; the loop ended first, the answer to the stop's
+  // request was lost, and the stop waited with the socket closed. The stop's close now joins the
+  // one under way, and the stop waits only for the socket's close, observed where it happens.
+  @Test
+  void stopObservesOverlappingClosesThatOutliveTheirEventLoop() throws Exception {
+    TwoLoopFixture fixture = new TwoLoopFixture();
+    RecordingListener listener = new RecordingListener();
+    AtomicInteger closes = new AtomicInteger();
+    CountDownLatch globalHeld = new CountDownLatch(1);
+    CountDownLatch releaseGlobal = new CountDownLatch(1);
+    fixture.onChild =
+        child ->
+            child
+                .pipeline()
+                .addLast(
+                    new ChannelOutboundHandlerAdapter() {
+                      @Override
+                      public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                        ctx.close(promise);
+                        closes.incrementAndGet();
+                      }
+                    });
+
+    ReverseConnectManager twoLoops =
+        fixture
+            .builder()
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap
+                        .childOption(ChannelOption.SO_LINGER, 1)
+                        .handler(fixture.parentHandler()))
+            .build();
+    twoLoops.addListener(listener);
+
+    try {
+      twoLoops.startup();
+
+      try (Socket ignored = sendReverseHello(boundAddress(twoLoops), endpointUrl())) {
+        Channel accepted = fixture.child.get(5, TimeUnit.SECONDS);
+        waitUntil(() -> listener.pending.size() == 1);
+
+        GlobalEventExecutor.INSTANCE.execute(
+            () -> {
+              globalHeld.countDown();
+              awaitGate(releaseGlobal);
+            });
+        assertTrue(globalHeld.await(5, TimeUnit.SECONDS));
+
+        // The rejection's close waits on the held global executor; the stop's close joins it.
+        UUID candidateId = listener.pending.get(0).id();
+        assertTrue(
+            twoLoops.reject(candidateId, new StatusCode(StatusCodes.Bad_Shutdown), "rejected"));
+        waitUntil(() -> closes.get() == 1);
+
+        CompletableFuture<Void> stopped = twoLoops.shutdownAsync();
+
+        accepted.eventLoop().shutdownGracefully(0, 0, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+        releaseGlobal.countDown();
+
+        stopped.get(2, TimeUnit.SECONDS);
+        assertFalse(accepted.isOpen());
+      }
+    } finally {
+      releaseGlobal.countDown();
+      fixture.close(twoLoops);
+    }
+  }
+
+  // A channel deregistered from its event loop stays open, and the loop's end does not close it.
+  // The stop once took the end of a listener's loop for its close and release, and succeeded with
+  // the port still bound. Such a close is forced outright, and the stop frees the port.
+  @Test
+  void stopClosesAListenerThatOutlivesItsEventLoop() throws Exception {
+    AtomicReference<Channel> listenerChannel = new AtomicReference<>();
+
+    manager =
+        newManagerBuilder()
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelInboundHandlerAdapter() {
+                          @Override
+                          public void handlerAdded(ChannelHandlerContext ctx) {
+                            listenerChannel.set(ctx.channel());
+                          }
+                        }))
+            .build();
+    manager.startup();
+
+    Channel listener = requireNonNull(listenerChannel.get());
+    int port = boundAddress(manager).getPort();
+    EventLoop loop = listener.eventLoop();
+    listener.deregister().sync();
+    loop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+    manager.shutdownAsync().get(10, TimeUnit.SECONDS);
+
+    assertFalse(listener.isOpen(), "the stop completed with its listener open");
+    assertTrue(isPortFree(port), "the stop completed with its port bound");
+  }
+
+  // The same for an accepted socket: the stop once succeeded with it open, and still owned.
+  @Test
+  void stopClosesAnAcceptedSocketThatOutlivesItsEventLoop() throws Exception {
+    TwoLoopFixture fixture = new TwoLoopFixture();
+
+    ReverseConnectManager twoLoops =
+        fixture
+            .builder()
+            .setBootstrapCustomizer(bootstrap -> bootstrap.handler(fixture.parentHandler()))
+            .build();
+
+    Channel accepted = null;
+    try {
+      twoLoops.startup();
+
+      try (Socket ignored = new Socket()) {
+        ignored.connect(boundAddress(twoLoops));
+        accepted = fixture.child.get(5, TimeUnit.SECONDS);
+        accepted.eventLoop().submit(() -> {}).get(5, TimeUnit.SECONDS);
+
+        EventLoop loop = accepted.eventLoop();
+        accepted.deregister().sync();
+        loop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+        twoLoops.shutdownAsync().get(10, TimeUnit.SECONDS);
+        assertFalse(accepted.isOpen(), "the stop completed with an accepted socket open");
+        assertEquals(0, ownedChannelCount(twoLoops), "the manager kept a closed socket");
+      }
+    } finally {
+      fixture.close(twoLoops);
+    }
+  }
+
+  // A rejection closes a socket that is not registered once Netty registers it. A socket
+  // deregistered after it registered never registers again, and once stayed open until the stop.
+  @Test
+  void rejectClosesACandidateDeregisteredFromItsEventLoop() throws Exception {
+    TwoLoopFixture fixture = new TwoLoopFixture();
+    RecordingListener listener = new RecordingListener();
+
+    ReverseConnectManager twoLoops =
+        fixture
+            .builder()
+            .setPendingConnectionHoldTime(Duration.ofSeconds(30))
+            .setBootstrapCustomizer(bootstrap -> bootstrap.handler(fixture.parentHandler()))
+            .build();
+    twoLoops.addListener(listener);
+
+    try {
+      twoLoops.startup();
+
+      try (Socket peer = sendReverseHello(boundAddress(twoLoops), endpointUrl())) {
+        waitUntil(() -> !listener.pending.isEmpty());
+        Channel accepted = fixture.child.get(5, TimeUnit.SECONDS);
+
+        EventLoop loop = accepted.eventLoop();
+        accepted.deregister().sync();
+        loop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+        assertTrue(
+            twoLoops.reject(
+                listener.pending.get(0).id(),
+                new StatusCode(StatusCodes.Bad_Shutdown),
+                "application rejected"));
+
+        assertPeerClosed(peer);
+        assertFalse(accepted.isOpen(), "a rejected socket stayed open");
+      }
+    } finally {
+      fixture.close(twoLoops);
     }
   }
 
@@ -877,75 +1141,110 @@ class ReverseConnectManagerTest {
     }
   }
 
-  // The stop once counted an accepted socket retired as soon as its close future completed. The
-  // JDK frees a registered socket's descriptor only on its event loop's next selector pass, and
-  // until then the socket kept the listener's address in use. The stop must wait for that release.
+  // The stop promises released ports for its listeners alone. An accepted socket it has closed can
+  // linger in the operating system; here its event loop is held before the selector pass that
+  // would release it. Accepted sockets inherit their listener's SO_REUSEADDR, so the lingering one
+  // must not keep a new listener from binding the same address. Windows binds listeners for
+  // exclusive use instead, and there such a socket does keep the address until Windows releases it.
+  @DisabledOnOs(OS.WINDOWS)
   @Test
-  void stopWaitsForAcceptedSocketsRelease() throws Exception {
+  void listenerAddressCanBeBoundAgainWhileAnAcceptedSocketLingers() throws Exception {
     TwoLoopFixture fixture = new TwoLoopFixture();
     CountDownLatch inactive = new CountDownLatch(1);
     CountDownLatch releaseChildLoop = new CountDownLatch(1);
     fixture.onChild =
         child -> child.pipeline().addLast(new HeldInactive(inactive, releaseChildLoop));
 
-    ReverseConnectManager twoLoops =
+    ReverseConnectManager first =
         fixture
             .builder()
-            .setBootstrapCustomizer(
-                bootstrap ->
-                    bootstrap
-                        .option(ChannelOption.SO_REUSEADDR, false)
-                        .childOption(ChannelOption.SO_LINGER, 0)
-                        .handler(fixture.parentHandler()))
+            .setBootstrapCustomizer(bootstrap -> bootstrap.handler(fixture.parentHandler()))
             .build();
 
     try {
-      twoLoops.startup();
-      InetSocketAddress address = boundAddress(twoLoops);
+      first.startup();
+      InetSocketAddress address = boundAddress(first);
 
-      try (Socket ignored = new Socket()) {
-        ignored.connect(address);
+      try (Socket peer = new Socket()) {
+        peer.connect(address);
         Channel accepted = fixture.child.get(5, TimeUnit.SECONDS);
         accepted.eventLoop().submit(() -> {}).get(5, TimeUnit.SECONDS);
         assertNotSame(
             fixture.parentLoop(), accepted.eventLoop(), "the socket has a loop of its own");
 
-        CompletableFuture<Void> stopped = twoLoops.shutdownAsync();
-
-        // The socket has closed, and its loop is held before the selector pass that releases it.
+        first.shutdownAsync().get(5, TimeUnit.SECONDS);
         assertTrue(inactive.await(5, TimeUnit.SECONDS));
-        fixture.parentLoop().schedule(() -> {}, 50, TimeUnit.MILLISECONDS).get(5, TimeUnit.SECONDS);
-        assertFalse(stopped.isDone(), "the stop finished before the accepted socket was released");
 
-        releaseChildLoop.countDown();
-        stopped.get(5, TimeUnit.SECONDS);
-        assertTrue(isPortFreeWithoutReuse(address.getPort()), "the address was still in use");
+        eventLoop = new NioEventLoopGroup(1);
+        manager =
+            ReverseConnectManager.builder()
+                .addBindAddress(address)
+                .setExecutor(Runnable::run)
+                .setScheduler(scheduler)
+                .setEventLoop(eventLoop)
+                .build();
+        manager.startup();
+
+        assertEquals(address, boundAddress(manager));
       }
     } finally {
       releaseChildLoop.countDown();
-      fixture.close(twoLoops);
+      fixture.close(first);
     }
   }
 
+  // The manager once set SO_REUSEADDR on every platform. On Windows the JDK keeps the option only
+  // as a flag while it binds for exclusive use, and with exclusive binding turned off the option
+  // reaches Winsock, where it lets another socket bind a port already in use. Windows keeps its
+  // default.
+  @EnabledOnOs(OS.WINDOWS)
+  @Test
+  void windowsListenersKeepTheirSocketDefault() throws Exception {
+    AtomicReference<@Nullable Object> reuseAddress = new AtomicReference<>();
+
+    manager =
+        newManagerBuilder()
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    reuseAddress.set(bootstrap.config().options().get(ChannelOption.SO_REUSEADDR)))
+            .build();
+    manager.startup();
+
+    assertNull(reuseAddress.get());
+  }
+
   // A child event loop that refuses a socket's registration leaves Netty to close it. The manager
-  // once never noticed: it kept the socket as owned and open, and a stop waited for it until its
-  // deadline.
+  // once never noticed, and later waited for the closed socket's release with a check that the same
+  // loop refused: either way it kept the socket as owned, and a stop waited for it until its
+  // deadline. A loop refuses when its task queue is full, as here, or when it is shutting down.
   @Test
   void acceptedSocketWhoseRegistrationIsRefusedIsRetired() throws Exception {
-    TwoLoopFixture fixture = new TwoLoopFixture();
+    int queueCapacity = 16;
+    TwoLoopFixture fixture = new TwoLoopFixture(boundedLoops(queueCapacity));
     RecordingListener listener = new RecordingListener();
+    CountDownLatch childLoopHeld = new CountDownLatch(1);
+    CountDownLatch releaseChildLoop = new CountDownLatch(1);
 
     ReverseConnectManager twoLoops =
         fixture
             .builder()
-            .setStopTimeout(Duration.ofSeconds(2))
             .setBootstrapCustomizer(bootstrap -> bootstrap.handler(fixture.parentHandler()))
             .build();
     twoLoops.addListener(listener);
 
     try {
       twoLoops.startup();
-      fixture.childLoop().shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+      EventExecutor childLoop = fixture.childLoop();
+      childLoop.execute(
+          () -> {
+            childLoopHeld.countDown();
+            awaitGate(releaseChildLoop);
+          });
+      assertTrue(childLoopHeld.await(5, TimeUnit.SECONDS));
+      for (int i = 0; i < queueCapacity; i++) {
+        childLoop.execute(() -> {});
+      }
 
       try (Socket ignored = new Socket()) {
         ignored.connect(boundAddress(twoLoops));
@@ -956,22 +1255,23 @@ class ReverseConnectManagerTest {
             ReverseConnectRejectionReason.CHANNEL_CLOSED,
             listener.rejected.get(0).rejectionReason());
 
+        releaseChildLoop.countDown();
         twoLoops.shutdownAsync().get(5, TimeUnit.SECONDS);
       }
     } finally {
+      releaseChildLoop.countDown();
       fixture.close(twoLoops);
     }
   }
 
-  // A socket still waiting to register when the stop began is closed once it registers. A failure
-  // of that close was once dropped, and the stop reported only its timeout.
+  // A close the stop asks of an accepted socket that its pipeline refuses once left the stop
+  // waiting for a result, or reporting a failure with the socket still open. It is forced past the
+  // pipeline, and the stop completes with the socket closed.
   @Test
-  void failedCloseOfSocketRegisteringDuringStopIsReported() throws Exception {
+  void refusedCloseOfAnAcceptedSocketIsForcedAndTheStopCompletes() throws Exception {
     TwoLoopFixture fixture = new TwoLoopFixture();
-    IOException closeFailure = new IOException("close of a registering socket failed");
+    IOException closeFailure = new IOException("close refused");
     AtomicBoolean failClose = new AtomicBoolean(true);
-    CountDownLatch childLoopHeld = new CountDownLatch(1);
-    CountDownLatch releaseChildLoop = new CountDownLatch(1);
     fixture.onChild =
         child ->
             child
@@ -991,39 +1291,22 @@ class ReverseConnectManagerTest {
     ReverseConnectManager twoLoops =
         fixture
             .builder()
-            .setStopTimeout(Duration.ofSeconds(2))
             .setBootstrapCustomizer(bootstrap -> bootstrap.handler(fixture.parentHandler()))
             .build();
 
-    Channel accepted = null;
     try {
       twoLoops.startup();
-      fixture
-          .childLoop()
-          .execute(
-              () -> {
-                childLoopHeld.countDown();
-                awaitGate(releaseChildLoop);
-              });
-      assertTrue(childLoopHeld.await(5, TimeUnit.SECONDS));
 
       try (Socket ignored = new Socket()) {
         ignored.connect(boundAddress(twoLoops));
-        accepted = fixture.child.get(5, TimeUnit.SECONDS);
+        Channel accepted = fixture.child.get(5, TimeUnit.SECONDS);
+        accepted.eventLoop().submit(() -> {}).get(5, TimeUnit.SECONDS);
 
-        CompletableFuture<Void> stopped = twoLoops.shutdownAsync();
-        releaseChildLoop.countDown();
-
-        ExecutionException failure =
-            assertThrows(ExecutionException.class, () -> stopped.get(10, TimeUnit.SECONDS));
-        assertSame(closeFailure, failure.getCause());
+        twoLoops.shutdownAsync().get(10, TimeUnit.SECONDS);
+        assertFalse(accepted.isOpen(), "the stop completed with a refused socket open");
       }
     } finally {
-      releaseChildLoop.countDown();
       failClose.set(false);
-      if (accepted != null) {
-        accepted.close().sync();
-      }
       fixture.close(twoLoops);
     }
   }
@@ -1292,6 +1575,159 @@ class ReverseConnectManagerTest {
     }
   }
 
+  // With an inline callback executor, a callback once ran on Netty's global executor, which every
+  // Netty component in the process shares. A lingering close reports there; a shutdown
+  // continuation that blocked on it held up every other close in the process. A lane started from
+  // that executor goes to its own thread first.
+  @Test
+  void noCallbackRunsOnNettysGlobalExecutor() throws Exception {
+    RecordingListener listener = new RecordingListener();
+    CompletableFuture<Channel> accepted = new CompletableFuture<>();
+    CompletableFuture<Runnable> heldClose = new CompletableFuture<>();
+    AtomicReference<Thread> continuedOn = new AtomicReference<>();
+    CountDownLatch continued = new CountDownLatch(1);
+    CountDownLatch releaseContinuation = new CountDownLatch(1);
+
+    manager =
+        newManagerBuilder()
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap
+                        .childOption(ChannelOption.SO_LINGER, 1)
+                        .handler(
+                            new ChannelInboundHandlerAdapter() {
+                              @Override
+                              public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                                Channel child = (Channel) msg;
+                                child
+                                    .pipeline()
+                                    .addLast(
+                                        new ChannelOutboundHandlerAdapter() {
+                                          @Override
+                                          public void close(
+                                              ChannelHandlerContext c, ChannelPromise promise) {
+                                            heldClose.complete(
+                                                () -> c.executor().execute(() -> c.close(promise)));
+                                          }
+                                        });
+                                ctx.fireChannelRead(msg);
+                                accepted.complete(child);
+                              }
+                            }))
+            .build();
+    manager.addListener(listener);
+    manager.startup();
+
+    try (Socket ignored = new Socket()) {
+      ignored.connect(boundAddress(manager));
+      accepted.get(5, TimeUnit.SECONDS).eventLoop().submit(() -> {}).get(5, TimeUnit.SECONDS);
+
+      manager
+          .shutdownAsync()
+          .thenRun(
+              () -> {
+                continuedOn.set(Thread.currentThread());
+                continued.countDown();
+                awaitGate(releaseContinuation);
+              });
+
+      // The listener is released first, so the lingering close, on the global executor, is last.
+      waitUntil(() -> listener.unboundListeners.size() == 1);
+      heldClose.get(5, TimeUnit.SECONDS).run();
+      assertTrue(continued.await(5, TimeUnit.SECONDS));
+
+      assertFalse(
+          GlobalEventExecutor.INSTANCE.inEventLoop(continuedOn.get()),
+          "a callback ran on Netty's global executor");
+      GlobalEventExecutor.INSTANCE.submit(() -> {}).get(5, TimeUnit.SECONDS);
+    } finally {
+      releaseContinuation.countDown();
+    }
+  }
+
+  // A lingering close reports on Netty's global executor. Retiring the candidate it ended once
+  // cancelled the candidate's hold expiry there, running the application scheduler's code on a
+  // thread that every Netty component in the process shares.
+  @Test
+  void lingeringCloseCancelsTheHoldExpiryOffNettysGlobalExecutor() throws Exception {
+    ManualScheduledExecutor manualScheduler = new ManualScheduledExecutor();
+    RecordingListener listener = new RecordingListener();
+    Duration holdTime = Duration.ofSeconds(77);
+
+    manager =
+        newManagerBuilder(manualScheduler)
+            .setPendingConnectionHoldTime(holdTime)
+            .setBootstrapCustomizer(bootstrap -> bootstrap.childOption(ChannelOption.SO_LINGER, 1))
+            .build();
+    manager.addListener(listener);
+    manager.startup();
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      waitUntil(() -> manualScheduler.taskWithDelay(holdTime).isPresent());
+    }
+
+    ManualScheduledFuture<?> expiry = manualScheduler.taskWithDelay(holdTime).orElseThrow();
+    waitUntil(() -> listener.rejected.size() == 1);
+    waitUntil(expiry::isCancelled);
+
+    assertFalse(
+        GlobalEventExecutor.INSTANCE.inEventLoop(expiry.cancelledOn),
+        "the scheduler's cancellation ran on Netty's global executor");
+  }
+
+  // Each delivery of a registration's outcome that the executor refused once got a thread of its
+  // own, so continuations that blocked could grow the manager's threads without bound. Deliveries
+  // run one at a time on a lane of their own, and the events lane still finishes a stop.
+  @Test
+  void refusedDeliveriesRunOneAtATime() throws Exception {
+    AtomicInteger running = new AtomicInteger();
+    AtomicInteger mostAtOnce = new AtomicInteger();
+    CountDownLatch firstEntered = new CountDownLatch(1);
+    CountDownLatch allDelivered = new CountDownLatch(3);
+    CountDownLatch release = new CountDownLatch(1);
+
+    manager =
+        newManagerBuilder()
+            .setExecutor(
+                task -> {
+                  throw new RejectedExecutionException("refused");
+                })
+            .build();
+    manager.startup();
+
+    for (int i = 0; i < 3; i++) {
+      manager
+          .registerSelector(
+              candidate -> {
+                throw new IllegalStateException("selector failed");
+              })
+          .connectionFuture()
+          .handle(
+              (connection, failure) -> {
+                mostAtOnce.accumulateAndGet(running.incrementAndGet(), Math::max);
+                firstEntered.countDown();
+                awaitGate(release);
+                running.decrementAndGet();
+                allDelivered.countDown();
+                return null;
+              });
+    }
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      assertTrue(firstEntered.await(5, TimeUnit.SECONDS));
+
+      // Give a second delivery the time it would need to start beside the first.
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(200));
+      manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+
+      release.countDown();
+      assertTrue(allDelivered.await(5, TimeUnit.SECONDS));
+      assertEquals(1, mostAtOnce.get(), "refused deliveries ran at the same time");
+    } finally {
+      release.countDown();
+    }
+  }
+
   // An executor that ran a task and then threw once made the manager run it again. The second run
   // found the registration complete, and closed the connection its caller now owned.
   @Test
@@ -1367,6 +1803,64 @@ class ReverseConnectManagerTest {
     }
   }
 
+  // A startup on an event loop group of the wrong kind fails at once. With that group already shut
+  // down, Netty reported the failure through the group, which lost it, and the startup waited for
+  // ever. An outcome already in hand is used at once.
+  @Test
+  void startupOnAShutDownGroupOfTheWrongKindFails() throws Exception {
+    EventLoopGroup wrongKind = new DefaultEventLoopGroup(1);
+    wrongKind.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    scheduler = Executors.newSingleThreadScheduledExecutor();
+
+    manager =
+        ReverseConnectManager.builder()
+            .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+            .setExecutor(Runnable::run)
+            .setScheduler(scheduler)
+            .setEventLoop(wrongKind)
+            .build();
+
+    ExecutionException failure =
+        assertThrows(
+            ExecutionException.class, () -> manager.startupAsync().get(5, TimeUnit.SECONDS));
+    assertInstanceOf(IllegalStateException.class, failure.getCause());
+
+    manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+  }
+
+  // A stop asks each listener's event loop to close it, and once waited for Netty to report the
+  // result. A loop that has shut down refuses the close, and Netty loses its report of the refusal
+  // too, so only the stop's deadline ended that wait. A loop that is shutting down closes all its
+  // sockets as it ends, and the stop takes that end as the result.
+  @Test
+  void startupOnAShutDownEventLoopFailsWithoutWaiting() throws Exception {
+    manager = newManagerBuilder().build();
+    eventLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+    ExecutionException failure =
+        assertThrows(
+            ExecutionException.class, () -> manager.startupAsync().get(2, TimeUnit.SECONDS));
+    assertInstanceOf(RejectedExecutionException.class, failure.getCause());
+
+    manager.shutdownAsync().get(2, TimeUnit.SECONDS);
+  }
+
+  // A bootstrap customizer that replaced the manager's child handler left accepted sockets the
+  // manager could neither read nor close, and a stop waited for them for ever. Startup refuses it.
+  @Test
+  void customizerCannotReplaceTheChildHandler() {
+    manager =
+        newManagerBuilder()
+            .setBootstrapCustomizer(
+                bootstrap -> bootstrap.childHandler(new ChannelInboundHandlerAdapter()))
+            .build();
+
+    ExecutionException failure =
+        assertThrows(
+            ExecutionException.class, () -> manager.startupAsync().get(5, TimeUnit.SECONDS));
+    assertInstanceOf(IllegalStateException.class, failure.getCause());
+  }
+
   // A bootstrap customizer that throws must be reported against the listener it was customizing.
   @Test
   void customizerFailureIsRecordedOnItsListener() throws Exception {
@@ -1390,6 +1884,76 @@ class ReverseConnectManagerTest {
     assertEquals("customizer failed", listeners.get(1).lastError());
   }
 
+  // A transport that disconnects while its selector is matched cancels the registration. It once
+  // had nothing to cancel until registerSelector returned, after matching, so a claim could commit
+  // after the transport had decided to cancel. The registration is handed over before matching,
+  // and from then on a cancel and a claim contend under the manager's lock.
+  @Test
+  void registrationCancelledWhileMatchedDoesNotClaim() throws Exception {
+    RecordingListener listener = new RecordingListener();
+
+    manager = newManagerBuilder().setPendingConnectionHoldTime(Duration.ofSeconds(30)).build();
+    manager.addListener(listener);
+    manager.startup();
+
+    try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+      waitUntil(() -> listener.pending.size() == 1);
+
+      // The selector stands for a transport that decides to cancel while it is matched.
+      AtomicReference<ReverseConnectRegistration> published = new AtomicReference<>();
+      ReverseConnectRegistration registration =
+          manager.registerSelector(
+              candidate -> {
+                requireNonNull(published.get()).close();
+                return true;
+              },
+              published::set);
+
+      assertSame(published.get(), registration);
+      assertTrue(registration.connectionFuture().isCompletedExceptionally());
+      assertEquals(
+          1, manager.snapshot().pendingCandidates().size(), "a cancelled selector claimed");
+    }
+  }
+
+  // A registration once became active before its callback handed it over, so a candidate arriving
+  // meanwhile could be claimed by a registration its caller did not hold yet, and so could not
+  // cancel. It becomes active only once the callback returns, and one closed there never does.
+  @Test
+  void registrationClosedBeforeItIsActiveNeverClaims() throws Exception {
+    RecordingListener listener = new RecordingListener();
+    AtomicReference<Socket> arriving = new AtomicReference<>();
+
+    manager = newManagerBuilder().setPendingConnectionHoldTime(Duration.ofSeconds(30)).build();
+    manager.addListener(listener);
+    manager.startup();
+    InetSocketAddress address = boundAddress(manager);
+
+    try {
+      ReverseConnectRegistration registration =
+          manager.registerSelector(
+              candidate -> true,
+              published -> {
+                // A candidate arrives, and is verified, before the caller holds the registration.
+                try {
+                  arriving.set(sendReverseHello(address, endpointUrl()));
+                } catch (Exception e) {
+                  throw new AssertionError(e);
+                }
+                waitUntil(() -> listener.pending.size() + listener.claimed.size() == 1);
+                published.close();
+              });
+
+      assertTrue(registration.connectionFuture().isCompletedExceptionally());
+      assertEquals(0, listener.claimed.size(), "a registration claimed before it was handed over");
+      assertEquals(1, manager.snapshot().pendingCandidates().size());
+    } finally {
+      if (arriving.get() != null) {
+        arriving.get().close();
+      }
+    }
+  }
+
   // A cancelled raw registration must leave later candidates available to another caller.
   @Test
   void cancelledRegistrationDoesNotClaimLaterCandidate() throws Exception {
@@ -1406,11 +1970,39 @@ class ReverseConnectManagerTest {
     }
   }
 
-  // Completing a claim future can race cancellation after the manager relinquishes ownership.
+  // Completing a claim future can race cancellation after the manager relinquishes ownership. The
+  // undelivered socket was once closed through its pipeline alone, so a handler that refused left
+  // it open, and owned by no one, after the stop.
   @Test
   void cancellationAfterClaimClosesUndeliverableConnection() throws Exception {
     ManualExecutor callbacks = new ManualExecutor();
-    manager = newManagerBuilder().setExecutor(callbacks).build();
+    CompletableFuture<Channel> accepted = new CompletableFuture<>();
+
+    manager =
+        newManagerBuilder()
+            .setExecutor(callbacks)
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelInboundHandlerAdapter() {
+                          @Override
+                          public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                            Channel child = (Channel) msg;
+                            child
+                                .pipeline()
+                                .addLast(
+                                    new ChannelOutboundHandlerAdapter() {
+                                      @Override
+                                      public void close(
+                                          ChannelHandlerContext c, ChannelPromise promise) {
+                                        promise.setFailure(new IOException("close refused"));
+                                      }
+                                    });
+                            ctx.fireChannelRead(msg);
+                            accepted.complete(child);
+                          }
+                        }))
+            .build();
 
     try {
       CompletableFuture<Void> started = manager.startupAsync();
@@ -1425,10 +2017,159 @@ class ReverseConnectManagerTest {
         registration.connectionFuture().cancel(false);
         callbacks.runAll();
 
+        CompletableFuture<Void> stopped = manager.shutdownAsync();
+        callbacks.runUntil(stopped::isDone);
+
+        assertFalse(
+            accepted.get(5, TimeUnit.SECONDS).isOpen(),
+            "the stop completed with an undelivered socket open");
         assertPeerClosed(socket);
       }
     } finally {
       callbacks.runInline();
+    }
+  }
+
+  // A claim's delivery waits on the deliveries lane, behind the continuations of earlier
+  // deliveries. A cancelled claim once returned to the manager only when its delivery ran, and
+  // then only when the manager's own completion action ran, which the JDK runs after an
+  // application's later one. Either way, a cancellation that finished before the stop began still
+  // let the stop complete with the claim's socket open. The future's state decides.
+  @Test
+  void stopWaitsForACancelledClaimWhoseDeliveryIsQueued() throws Exception {
+    ExecutorService callbacks = Executors.newFixedThreadPool(3);
+    ExecutorService canceller = Executors.newSingleThreadExecutor();
+    RecordingListener listener = new RecordingListener();
+    BlockingQueue<Channel> accepted = new LinkedBlockingQueue<>();
+    CountDownLatch firstDelivered = new CountDownLatch(1);
+    CountDownLatch releaseContinuation = new CountDownLatch(1);
+    CountDownLatch cancelSeen = new CountDownLatch(1);
+    CountDownLatch releaseAction = new CountDownLatch(1);
+
+    manager =
+        newManagerBuilder()
+            .setExecutor(callbacks)
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelInboundHandlerAdapter() {
+                          @Override
+                          public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                            accepted.add((Channel) msg);
+                            ctx.fireChannelRead(msg);
+                          }
+                        }))
+            .build();
+    manager.addListener(listener);
+    manager.startup();
+
+    try {
+      ReverseConnectRegistration first = manager.registerSelector(ReverseConnectSelector.any());
+      first
+          .connectionFuture()
+          .thenRun(
+              () -> {
+                firstDelivered.countDown();
+                awaitGate(releaseContinuation);
+              });
+
+      try (Socket firstPeer = sendReverseHello(boundAddress(manager), endpointUrl())) {
+        assertTrue(firstDelivered.await(5, TimeUnit.SECONDS));
+        Channel firstChannel = requireNonNull(accepted.poll(5, TimeUnit.SECONDS));
+
+        // The second claim's delivery waits behind the first delivery's continuation.
+        ReverseConnectRegistration second = manager.registerSelector(ReverseConnectSelector.any());
+
+        try (Socket secondPeer = sendReverseHello(boundAddress(manager), endpointUrl())) {
+          waitUntil(() -> listener.claimed.size() == 2);
+          Channel secondChannel = requireNonNull(accepted.poll(5, TimeUnit.SECONDS));
+
+          // The application's action runs before the manager's, and holds the cancelling thread,
+          // so the future reports cancelled before the manager hears of it.
+          CompletableFuture<ReverseConnectConnection> future = second.connectionFuture();
+          future.whenComplete(
+              (connection, failure) -> {
+                cancelSeen.countDown();
+                awaitGate(releaseAction);
+              });
+          canceller.execute(() -> future.cancel(false));
+          assertTrue(cancelSeen.await(5, TimeUnit.SECONDS));
+          assertTrue(future.isCancelled());
+
+          CompletableFuture<Void> stopped = manager.shutdownAsync();
+          assertThrows(
+              TimeoutException.class,
+              () -> stopped.get(500, TimeUnit.MILLISECONDS),
+              "the stop completed with a cancelled claim's socket open");
+
+          releaseAction.countDown();
+          stopped.get(5, TimeUnit.SECONDS);
+
+          assertFalse(
+              secondChannel.isOpen(), "the stop completed with a cancelled claim's socket open");
+          assertPeerClosed(secondPeer);
+          assertTrue(firstChannel.isOpen(), "the stop closed a delivered claim");
+        }
+      }
+    } finally {
+      releaseAction.countDown();
+      releaseContinuation.countDown();
+      canceller.shutdownNow();
+      callbacks.shutdownNow();
+    }
+  }
+
+  // A registration's future can report done before the manager's own completion action runs: the
+  // JDK runs an application's later action first. A claim once committed to such a registration,
+  // closing the socket, while a second matching selector went on waiting. The future's state
+  // decides, so the candidate goes on to the next selector.
+  @Test
+  void claimPassesOverARegistrationWhoseFutureIsDone() throws Exception {
+    ExecutorService callbacks = Executors.newFixedThreadPool(3);
+    ExecutorService canceller = Executors.newSingleThreadExecutor();
+    CountDownLatch matching = new CountDownLatch(1);
+    CountDownLatch releaseMatch = new CountDownLatch(1);
+    CountDownLatch cancelSeen = new CountDownLatch(1);
+    CountDownLatch releaseAction = new CountDownLatch(1);
+
+    manager = newManagerBuilder().setExecutor(callbacks).build();
+    manager.startup();
+
+    try {
+      CompletableFuture<ReverseConnectConnection> primary =
+          manager
+              .registerSelector(
+                  candidate -> {
+                    matching.countDown();
+                    awaitGate(releaseMatch);
+                    return true;
+                  })
+              .connectionFuture();
+      CompletableFuture<ReverseConnectConnection> backup =
+          manager.registerSelector(ReverseConnectSelector.any()).connectionFuture();
+
+      try (Socket ignored = sendReverseHello(boundAddress(manager), endpointUrl())) {
+        assertTrue(matching.await(5, TimeUnit.SECONDS));
+
+        // The application's action runs before the manager's, and holds the cancelling thread.
+        primary.whenComplete(
+            (connection, failure) -> {
+              cancelSeen.countDown();
+              awaitGate(releaseAction);
+            });
+        canceller.execute(() -> primary.cancel(false));
+        assertTrue(cancelSeen.await(5, TimeUnit.SECONDS));
+        releaseMatch.countDown();
+
+        ReverseConnectConnection connection = backup.get(5, TimeUnit.SECONDS);
+        assertTrue(connection.channel().isOpen(), "the backup selector got a closed connection");
+        connection.close();
+      }
+    } finally {
+      releaseMatch.countDown();
+      releaseAction.countDown();
+      canceller.shutdownNow();
+      callbacks.shutdownNow();
     }
   }
 
@@ -2020,9 +2761,8 @@ class ReverseConnectManagerTest {
     }
   }
 
-  private static boolean isPortFreeWithoutReuse(int port) {
+  private static boolean isPortFree(int port) {
     try (ServerSocket probe = new ServerSocket()) {
-      probe.setReuseAddress(false);
       probe.bind(new InetSocketAddress("127.0.0.1", port));
       return true;
     } catch (Exception e) {
@@ -2030,12 +2770,25 @@ class ReverseConnectManagerTest {
     }
   }
 
-  private static boolean isPortFree(int port) {
-    try (ServerSocket probe = new ServerSocket()) {
-      probe.bind(new InetSocketAddress("127.0.0.1", port));
-      return true;
-    } catch (Exception e) {
-      return false;
+  /** Two loops, each of which queues at most {@code capacity} tasks and refuses any more. */
+  private static EventLoopGroup boundedLoops(int capacity) {
+    return new NioEventLoopGroup(
+        2,
+        (Executor) null,
+        DefaultEventExecutorChooserFactory.INSTANCE,
+        SelectorProvider.provider(),
+        DefaultSelectStrategyFactory.INSTANCE,
+        RejectedExecutionHandlers.reject(),
+        maxCapacity -> new ArrayBlockingQueue<>(capacity));
+  }
+
+  private static int ownedChannelCount(ReverseConnectManager manager) {
+    try {
+      Field field = ReverseConnectManager.class.getDeclaredField("ownedChannels");
+      field.setAccessible(true);
+      return ((Set<?>) field.get(manager)).size();
+    } catch (ReflectiveOperationException e) {
+      throw new AssertionError(e);
     }
   }
 
@@ -2253,6 +3006,8 @@ class ReverseConnectManagerTest {
     private @Nullable V value;
     private @Nullable Throwable failure;
 
+    volatile @Nullable Thread cancelledOn;
+
     ManualScheduledFuture(Callable<V> callable, long delay, TimeUnit unit) {
       this.callable = callable;
       this.delayNanos = unit.toNanos(delay);
@@ -2294,6 +3049,7 @@ class ReverseConnectManagerTest {
         return false;
       }
 
+      cancelledOn = Thread.currentThread();
       cancelled.set(true);
 
       return true;
@@ -2440,10 +3196,18 @@ class ReverseConnectManagerTest {
    */
   private final class TwoLoopFixture {
 
-    final EventLoopGroup loops = new NioEventLoopGroup(2);
+    final EventLoopGroup loops;
     final CompletableFuture<Channel> parent = new CompletableFuture<>();
     final CompletableFuture<Channel> child = new CompletableFuture<>();
     Consumer<Channel> onChild = channel -> {};
+
+    TwoLoopFixture() {
+      this(new NioEventLoopGroup(2));
+    }
+
+    TwoLoopFixture(EventLoopGroup loops) {
+      this.loops = loops;
+    }
 
     ReverseConnectManagerBuilder builder() {
       scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -2508,38 +3272,6 @@ class ReverseConnectManagerTest {
       inactive.countDown();
       awaitGate(release);
       super.channelInactive(ctx);
-    }
-  }
-
-  /** A scheduler that refuses every task once {@code refuse} is set. */
-  private static final class RefusingScheduler extends ScheduledThreadPoolExecutor {
-
-    final AtomicBoolean refuse = new AtomicBoolean(false);
-
-    RefusingScheduler() {
-      super(1);
-    }
-
-    @Override
-    public @NonNull ScheduledFuture<?> schedule(
-        @NonNull Runnable command, long delay, @NonNull TimeUnit unit) {
-
-      if (refuse.get()) {
-        throw new RejectedExecutionException("refused");
-      }
-
-      return super.schedule(command, delay, unit);
-    }
-
-    @Override
-    public <V> @NonNull ScheduledFuture<V> schedule(
-        @NonNull Callable<V> callable, long delay, @NonNull TimeUnit unit) {
-
-      if (refuse.get()) {
-        throw new RejectedExecutionException("refused");
-      }
-
-      return super.schedule(callable, delay, unit);
     }
   }
 

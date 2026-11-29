@@ -10,9 +10,14 @@
 
 package org.eclipse.milo.opcua.stack.transport.server.uasc;
 
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 
 public interface UascServerConfig {
+
+  /** Default initial {@code OpenSecureChannel} negotiation deadline, in milliseconds. */
+  UInteger DEFAULT_OPEN_SECURE_CHANNEL_DEADLINE = uint(10_000);
 
   /**
    * Get the deadline, in milliseconds, that a "Hello" message must arrive by after the underlying
@@ -21,6 +26,16 @@ public interface UascServerConfig {
    * @return the "Hello" message deadline, in milliseconds.
    */
   UInteger getHelloDeadline();
+
+  /**
+   * Get the deadline, in milliseconds, for the initial {@code OpenSecureChannel} handshake to
+   * complete after {@code Hello} on a server-initiated reverse-connect channel.
+   *
+   * @return the initial {@code OpenSecureChannel} negotiation deadline, in milliseconds.
+   */
+  default UInteger getOpenSecureChannelDeadline() {
+    return DEFAULT_OPEN_SECURE_CHANNEL_DEADLINE;
+  }
 
   /**
    * Get the minimum allowed secure channel lifetime, in milliseconds. Requested lifetimes smaller

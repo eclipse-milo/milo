@@ -52,9 +52,12 @@
  * stopped, the peer closed the channel, or a selector threw.
  *
  * <p>Claimed snapshots, callbacks, and counters record ownership reserved for a selector. Delivery
- * to its registration future happens afterward. If cancellation or another exceptional completion
- * prevents delivery, the manager closes the undelivered connection and logs a debug diagnostic; the
- * recorded claim remains part of the manager's history.
+ * to its registration future happens afterward. If the future completes first, by cancellation or
+ * otherwise, the undelivered connection is the manager's again from that moment, whether or not its
+ * delivery has run: a stop waits for it, and the manager closes it as it closes any accepted socket
+ * and logs a debug diagnostic. The recorded claim remains part of the manager's history. A
+ * registration whose future is done claims nothing more; a candidate it would have matched goes on
+ * to the next selector.
  *
  * <p>Listener callbacks are serialized on the manager callback executor, in the order the manager's
  * state changed. For a successfully claimed candidate the callback order is accepted, then claimed
@@ -108,31 +111,49 @@
  * every caller gets the outcome of the one stop.
  *
  * <p>The manager owns an accepted socket from the moment its listener accepts it, before Netty
- * registers it with a child event loop, and retires it one way: once it has closed, by whatever
- * path, and the operating system has released it. A socket whose registration a child loop refused
- * is closed by Netty and retired the same way. A stop, and a startup that failed, complete only
- * once every listener socket and every accepted socket the manager owns is closed and released, and
- * the manager's last callback has returned, so a stopped manager's events never arrive after a
- * newer manager's. A failure to close one socket does not stop the others from closing, and is
- * reported by the stop. A stop that an event loop does not let finish within 5 seconds fails with
- * {@code Bad_Timeout}, naming the listener addresses that may still be bound; that deadline is kept
- * by the JDK's own delay thread, independent of the application's scheduler and event loops.
+ * registers it with a child event loop, until it closes or a claim hands it over, whether or not a
+ * stop is under way. The manager closes listeners and accepted sockets the way the server transport
+ * does, with {@link
+ * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport#closeOrForce}: the
+ * pipeline is asked once, and a close it refuses, that stalls past 5 seconds, or whose event loop
+ * has ended, is forced past it with one warning, so every close ends with the socket closed. A
+ * stop, and a startup that failed, complete once every listener is closed and released by the
+ * operating system, the manager owns no accepted socket, and its last callback has returned, so a
+ * stopped manager's events never arrive after a newer manager's. That holds on event loops running
+ * or terminated normally; channels moved between loops, rejection handlers that park the submitting
+ * thread, and code that blocks a close continuation on another close are outside it. A caller that
+ * wants a bound puts it on the future it got, which ends that caller's wait and no one else's.
+ *
+ * <p>No callback, and no call into the application's scheduler, runs on a thread shared beyond the
+ * manager: Netty's global executor, where a socket with {@code SO_LINGER} set closes, or the
+ * transport's close threads, where a forced close runs. Work that reaches the manager there goes to
+ * the manager's own thread first.
+ *
+ * <p>Only the listeners' addresses are promised free. The operating system can keep a closed
+ * accepted connection for a while, and the manager does not wait for it. On Linux and macOS,
+ * listeners set {@code SO_REUSEADDR}, which their accepted sockets inherit, so such a connection
+ * does not keep a new listener from binding the same address. On Windows the option has another
+ * meaning, which lets any socket bind a port already in use, and the manager leaves it at its
+ * default. There the JDK binds listeners with {@code SO_EXCLUSIVEADDRUSE} unless {@code
+ * sun.net.useExclusiveBind} is false; that keeps another socket from taking over a bound port, and
+ * lets a lingering connection keep the address until Windows releases it.
  *
  * <p>The blocking {@code startup()} and {@code shutdown()} wrap the asynchronous forms for
  * independent callers, and wait. Code the manager runs, such as listener callbacks, the verifier,
  * selectors, and continuations of the manager's futures, composes with the asynchronous forms
  * instead, just as a Netty handler does not call {@code close().sync()}; so does code on any
  * executor the operation could need. The blocking forms refuse only on the manager's own event
- * loops and its own thread, where the wait could never end: they request the operation and then
+ * loops and its own threads, where the wait could never end: they request the operation and then
  * throw. They promise nothing on other executors' threads.
  *
  * <p>Netty's event loops only accept sockets, decode {@code ReverseHello}, and observe closes. The
  * verifier, and the selectors matching a newly verified candidate, run on the callback executor,
  * one candidate at a time, and so do listener callbacks and the completion of claims and lifecycle
- * futures. A task the executor refuses runs, once, on a daemon thread of the manager's own, never
- * on the Netty thread that submitted it. A newly registered selector is matched against the
- * candidates already pending on the thread that registers it, before {@code registerSelector}
- * returns, so a selector can be evaluated on two threads at once.
+ * futures. They run on three serial lanes, for events, matching, and the delivery of registrations'
+ * outcomes, so no lane waits behind another. A lane the executor refuses runs, once, on a daemon
+ * thread of its own, never on the Netty thread that submitted it. A newly registered selector is
+ * matched against the candidates already pending on the thread that registers it, before {@code
+ * registerSelector} returns, so a selector can be evaluated on two threads at once.
  *
  * <h2>Transport handoff</h2>
  *

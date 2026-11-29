@@ -20,9 +20,11 @@
  * <p>Codecs use {@code encodeEncodingMask}/{@code decodeEncodingMask} for optional structures and
  * {@code encodeSwitchField}/{@code decodeSwitchField} for unions. Decoders receive optional-field
  * or union-member names in definition order. Binary and XML use numeric headers; other encodings
- * may derive presence and selection from member names. Codecs own which members are present and
- * must encode present null/default values. Ordinary UInt32 fields always use the primitive methods,
- * even when named {@code EncodingMask} or {@code SwitchField}.
+ * may derive presence and selection from member names. The names also bound the mask: a bit past
+ * the last optional field fails the decode in Binary and compact JSON, and XML ignores it. Codecs
+ * reject union selectors outside their definition. Codecs own which members are present and must
+ * encode present null/default values. Ordinary UInt32 fields always use the primitive methods, even
+ * when named {@code EncodingMask} or {@code SwitchField}.
  *
  * <p>XML element namespaces are separate from NodeId namespaces. Applications and model libraries
  * supply authoritative model-to-schema mappings using {@code EncodingContext.withXmlNamespaceUris}.

@@ -160,7 +160,10 @@ public class AttributeWriter {
       updateVariant = Variant.NULL_VALUE;
     }
 
-    if (indexRange != null && !indexRange.isEmpty()) {
+    Object suppliedContent = updateVariant.value();
+    boolean hasIndexRange = indexRange != null && !indexRange.isEmpty();
+
+    if (hasIndexRange) {
       try {
         NumericRange range = NumericRange.parse(indexRange);
 
@@ -206,38 +209,59 @@ public class AttributeWriter {
     if (attributeId == AttributeId.Value) {
       try {
         NodeId dataTypeId;
-        if (node instanceof VariableNode variableNode) {
-          dataTypeId = variableNode.getDataType();
-        } else if (node instanceof VariableTypeNode variableTypeNode) {
-          dataTypeId = variableTypeNode.getDataType();
-        } else {
-          dataTypeId = null;
-        }
-
-        if (dataTypeId != null) {
-          boolean allowNulls = false;
-          if (value.value().value() == null && node instanceof UaVariableNode variableNode) {
-            Boolean b = variableNode.getAllowNulls();
-            allowNulls = b != null && b;
-          }
-          value =
-              validateDataType(node.getNodeContext().getServer(), dataTypeId, value, allowNulls);
-        }
-
         Integer valueRank;
         UInteger[] arrayDimensions;
         if (node instanceof VariableNode variableNode) {
+          dataTypeId = variableNode.getDataType();
           valueRank = variableNode.getValueRank();
           arrayDimensions = variableNode.getArrayDimensions();
         } else if (node instanceof VariableTypeNode variableTypeNode) {
+          dataTypeId = variableTypeNode.getDataType();
           valueRank = variableTypeNode.getValueRank();
           arrayDimensions = variableTypeNode.getArrayDimensions();
         } else {
+          dataTypeId = null;
           valueRank = ValueRanks.Any;
           arrayDimensions = null;
         }
 
+        Object raw = value.value().value();
+        OpcUaDataType builtin = dataTypeId != null ? OpcUaDataType.fromNodeId(dataTypeId) : null;
+        // Fast path for non-Structure, non-Variant built-in types: skip DataTypeTree and content
+        // checks when the backing class matches directly.
+        boolean directBuiltin =
+            raw != null
+                && builtin != null
+                && builtin != OpcUaDataType.ExtensionObject
+                && builtin != OpcUaDataType.Variant
+                && elementClassOf(raw) == builtin.getBackingClass();
+
+        OpcUaServer server = null;
+        boolean allowNulls = false;
+        if (dataTypeId != null && !directBuiltin) {
+          if (!hasIndexRange
+              && node instanceof UaVariableNode variableNode
+              && (raw == null || (raw instanceof ExtensionObject xo && xo.isNull()))) {
+            Boolean b = variableNode.getAllowNulls();
+            allowNulls = b != null && b;
+          }
+
+          server = node.getNodeContext().getServer();
+          value = validateDataType(server, dataTypeId, value, allowNulls);
+        }
+
         value = validateArrayType(valueRank, arrayDimensions, value);
+
+        if (dataTypeId != null && !directBuiltin) {
+          if (!hasIndexRange && raw instanceof ExtensionObject xo && xo.isNull() && !allowNulls) {
+            throw new UaException(StatusCodes.Bad_TypeMismatch);
+          }
+
+          // For indexed writes, validate only the elements supplied by the write (Part 4
+          // §5.11.4.2).
+          ValueContentValidator.validate(
+              server, dataTypeId, hasIndexRange ? suppliedContent : value.value().value());
+        }
       } catch (UaException e) {
         e.getDiagnostic().ifPresent(diagnostics);
         return e.getStatusCode();
@@ -348,6 +372,8 @@ public class AttributeWriter {
       if (nodeClass != null) {
         return nodeClass;
       }
+      // OPC 10000-4 Table 55: an Int32 not in the NodeClass enumeration is Bad_OutOfRange.
+      throw new UaException(StatusCodes.Bad_OutOfRange);
     }
 
     throw new UaException(StatusCodes.Bad_TypeMismatch);
@@ -428,6 +454,20 @@ public class AttributeWriter {
     }
   }
 
+  private static Class<?> elementClassOf(Object o) {
+    Object elements = (o instanceof Matrix matrix) ? matrix.getElements() : o;
+    Class<?> rawClass = elements.getClass();
+    if (rawClass.isArray()) {
+      Class<?> component = rawClass.getComponentType();
+      // A primitive array such as int[] holds the same builtin type as its boxed form, and the
+      // DataTypeTree only knows the boxed backing classes.
+      return (!component.isArray() && !component.isPrimitive())
+          ? component
+          : ArrayUtil.getBoxedType(elements);
+    }
+    return rawClass;
+  }
+
   private static DataValue validateDataType(
       OpcUaServer server, NodeId dataType, DataValue value, boolean allowNulls) throws UaException {
 
@@ -442,23 +482,7 @@ public class AttributeWriter {
       }
     }
 
-    if (o instanceof Matrix matrix) {
-      o = matrix.nestedArrayValue();
-    }
-
-    // A primitive array such as int[] holds the same builtin type as its boxed form, and the
-    // DataTypeTree only knows the boxed backing classes.
-    Class<?> rawClass = o.getClass();
-    Class<?> valueClass;
-    if (rawClass.isArray()) {
-      Class<?> component = rawClass.getComponentType();
-      valueClass =
-          (!component.isArray() && !component.isPrimitive())
-              ? component
-              : ArrayUtil.getBoxedType(o);
-    } else {
-      valueClass = rawClass;
-    }
+    Class<?> valueClass = elementClassOf(o);
 
     DataTypeTree dataTypeTree = server.getDataTypeTree();
 

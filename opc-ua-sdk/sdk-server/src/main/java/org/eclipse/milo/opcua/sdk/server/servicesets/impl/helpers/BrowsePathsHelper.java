@@ -272,6 +272,10 @@ public class BrowsePathsHelper {
    * Browse {@code key}'s Node and return the targets of the references that pass its ReferenceType
    * and direction filters, in reference order, without the targets the Session may not browse.
    *
+   * <p>Each target is resolved against the ServerTable and NamespaceTable as Browse resolves its
+   * targets, so a target written with this Server's URI is a Node here, checked and named like any
+   * other. A target that can't be resolved is kept as written, and matches no target name.
+   *
    * <p>A Node the Session may not browse fails the same way as a Node that doesn't exist, and a
    * target the Session may not browse is left out the same way as a reference that isn't there, so
    * the result doesn't reveal either.
@@ -305,7 +309,9 @@ public class BrowsePathsHelper {
 
     var targetNodeIds = new ArrayList<ExpandedNodeId>();
 
-    for (Reference reference : rl.references()) {
+    // A symmetric Reference is forward from both of its ends, whichever way it is stored, so only
+    // an element that isn't inverse follows it.
+    for (Reference reference : BrowseUtil.symmetricAsForward(server, rl.references())) {
       NodeId typeId = reference.getReferenceTypeId();
 
       boolean typeMatches =
@@ -314,7 +320,11 @@ public class BrowsePathsHelper {
               || (key.includeSubtypes() && referenceTypeTree.isSubtypeOf(typeId, referenceTypeId));
 
       if (typeMatches && reference.isInverse() == key.isInverse()) {
-        targetNodeIds.add(reference.getTargetNodeId());
+        ExpandedNodeId targetNodeId = reference.getTargetNodeId();
+
+        targetNodeIds.add(
+            BrowseUtil.normalize(targetNodeId, server.getServerTable(), server.getNamespaceTable())
+                .orElse(targetNodeId));
       }
     }
 

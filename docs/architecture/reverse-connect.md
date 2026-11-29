@@ -314,7 +314,7 @@ Modified: `AbstractUascClientTransport`, `OpcTcpClientTransport`,
 | File | Purpose |
 | --- | --- |
 | `transport/.../server/tcp/OpcTcpServerReverseConnector.java` | Reusable outbound dialer (lazy in `OpcTcpServerTransport`) |
-| `transport/.../server/tcp/OpcTcpServerReverseConnectAttempt.java` | Per-attempt state holder + `channelFuture` |
+| `transport/.../server/tcp/OpcTcpServerReverseConnectAttempt.java` | Per-attempt state holder + `channelFuture` + `secureChannelFuture` + `closeFuture` |
 | `transport/.../server/tcp/OpcTcpServerReverseConnectAttemptEvent.java` | Immutable transition event |
 | `transport/.../server/tcp/OpcTcpServerReverseConnectAttemptObserver.java` | Functional observer for attempt transitions |
 | `transport/.../server/tcp/OpcTcpServerReverseConnectAttemptState.java` | Attempt state enum (9 values, 5 terminal) |
@@ -322,10 +322,20 @@ Modified: `AbstractUascClientTransport`, `OpcTcpClientTransport`,
 | `transport/.../server/tcp/OpcTcpServerReverseConnectResponseHandler.java` | `HEL/F` vs `ERR/F` discriminator after RHE |
 | `transport/.../server/tcp/OpcTcpServerChannelInitializer.java` | Shared server UASC pipeline installer (passive and reverse paths) |
 | `transport/.../server/tcp/package-info.java` | Architectural framing for the package |
+| `transport/.../server/uasc/SecureChannelOpenedEvent.java` | Pipeline user event fired on initial `OpenSecureChannelResponse` write success |
 
-Modified: `OpcTcpServerTransport` (adds `connectReverse`),
-`OpcTcpServerTransportConfig` (adds `getReverseConnectBootstrapCustomizer`),
-`UascServerHelloHandler` (idempotent Hello deadline + `helloDeadlineFuture` cancel).
+Modified: `OpcTcpServerTransport` (adds `connectReverse`, `openReverseConnect`,
+and nonblocking `unbindAsync()`; entry-owned lock-free lifecycle splitting
+registration from binding, event-loop-checked blocking `unbind()`, caller-owned
+dependent completion futures, and aggregate failure/cancellation propagation),
+`OpcTcpServerTransportConfig` / `UascServerConfig` (adds
+`getReverseConnectBootstrapCustomizer`, `DEFAULT_OPEN_SECURE_CHANNEL_DEADLINE`, and
+`getOpenSecureChannelDeadline`),
+`UascServerHelloHandler` (exempts reverse channels from the passive Hello deadline
+via an internal channel attribute while keeping passive `uint(0)` semantics),
+`UascServerAsymmetricHandler` (tracks event-loop-owned negotiation state, enforces the
+reverse initial `OpenSecureChannel` negotiation deadline, and fires
+`SecureChannelOpenedEvent` on initial response write success).
 
 ### 3.4 New Files (Client SDK — `sdk-client/.../reverse`)
 
@@ -413,7 +423,8 @@ selector registrations, and feed many `ReverseTcpClientTransport`s.
 **Responsibilities:**
 
 - Bind and unbind one or more Netty `ServerBootstrap` listeners, and report a
-  stop complete only once their ports are free.
+  stop complete only once their ports are free and each accepted socket it
+  owned has the result of its close.
 - Decode the first inbound message as a `ReverseHello` (or reject with
   `MALFORMED_REVERSE_HELLO` / `FIRST_MESSAGE_TIMEOUT`).
 - Run the configured `ReverseHelloVerifier` to admit or reject the candidate.
@@ -435,7 +446,7 @@ stateDiagram-v2
     STARTING --> STOPPING : a bind fails / shutdownAsync()
     RUNNING --> STOPPING : shutdownAsync()
     NEW --> STOPPING : shutdownAsync()
-    STOPPING --> STOPPED : every port free, every owned channel closed
+    STOPPING --> STOPPED : every listener port free, every owned channel closed
     STOPPED --> [*]
 ```
 
@@ -451,69 +462,118 @@ caller of `shutdownAsync()` the outcome of the one stop. A startup that failed
 reports its own failure to every caller, while its stop is still closing what
 it opened and after.
 
-**Retiring an accepted socket.** The manager owns a child socket from the
+**Owning an accepted socket.** The manager owns a child socket from the
 moment its listener accepts it. The listener channel creates each child
 itself, as a `NioSocketChannel` subclass, in its own `doReadMessages`, before
-Netty hands the child to a child event loop to register. A child leaves the
-manager's ownership one way, unless it is claimed:
+Netty hands the child to a child event loop to register. It owns the child
+until it closes, or a claim hands it over. Nothing else ends ownership, and
+no stop is needed for it. A claim whose registration's future completes
+before its delivery, by cancellation or otherwise, hands the child back at
+that moment, whether or not the delivery has run: a delivery waits behind the
+continuations of earlier ones. The manager closes it as it closes any
+accepted socket, and a stop that has yet to complete waits for it.
 
-1. It closes, by whatever path: the peer's close, the manager's own, or Netty's
-   forced close of a child whose registration a child loop refused. The
-   child's `doClose()` reports every one of them.
-2. The operating system releases its socket. This is checked on the child's
-   event loop, as for a listener, below; a child that never registered was
-   released by its close.
-3. It leaves the manager's ownership, and any stop that was waiting for it.
+The future's state is the truth, not the manager's completion action: the JDK
+runs an application's action registered later first, and while it runs the
+future is already done. Under the manager's lock, a claim does not commit to
+a registration whose future is done, so the candidate goes on to the next
+matching selector, and a stop counts a claimed connection whose future is
+done without it as the manager's until its socket closes. The completion
+action still does the closing, and is correct whether it runs before or
+after either decision. A claim whose future is still pending is not the
+stop's to wait for: its delivery stays independent of the stop. The child's `doClose()` reports every close, on
+whichever thread closes the socket: its loop, Netty's global executor for a
+socket with `SO_LINGER` set, the transport's close threads for a close forced
+past the pipeline, or the caller whose registration a loop refused. None of
+these rests on a notification an event loop can lose.
 
-A close the manager requests, by a stop or for a child that registers after it
-was rejected, goes through one close operation, and a failure of it counts
-against the stop.
+**Closing.** The manager closes listeners and accepted sockets by the server
+transport's rule, `OpcTcpServerTransport.closeOrForce()`: it asks the
+pipeline to close once, and forces the socket closed past the pipeline, with
+one warning, if the close is refused, stalls past 5 seconds, or cannot run on
+an event loop that has ended. Every close therefore ends with the socket
+closed, and nothing in the manager waits on, or retries, a close result that
+may never come. The rule holds on event loops running or terminated normally;
+channels moved between loops while a close is pending, rejection handlers
+that park the submitting thread, and code that blocks a close continuation on
+another caller's close are outside it.
 
-**The stop.** One `Stop` object owns what is still closing: each retired
-listener, and each accepted socket no one claimed, including one still waiting
-to register. A socket accepted while the listener is closing joins the stop.
-A failed close does not stop the others. The stop settles once each of them
-is released, or has failed to close:
+No callback runs on a thread shared beyond the manager. A lingering close
+reaches the manager on Netty's global executor, and a forced close on the
+transport's close threads; a lane started from one goes to its own thread
+first, so a callback that blocks, however the executor runs it, holds up no
+one else's close. So does the cancellation of a retired candidate's hold
+expiry, which runs the application scheduler's code.
 
-- with no failure, it completes;
-- with one close failure, it fails with that failure;
-- with several, it fails with a `UaException` carrying each distinct failure
-  as a suppressed exception.
+A bootstrap customizer must not replace the child handler: without the
+manager's initializer, an accepted socket could be neither read nor closed by
+the manager. Startup refuses such a customizer.
 
-A socket counts as released only once the operating system has released it.
-The JDK frees a registered NIO channel's descriptor on the event loop's next
-selector pass, after the close future has completed. Until then a listener
-keeps its port, and an accepted socket keeps the listener's address in use for
-a rebind without `SO_REUSEADDR`. The selector deregisters the key and then
-closes the descriptor in one call on the event-loop thread, so the manager
-checks the socket on that same thread, each millisecond, until it is released;
-a check there cannot fall between the two. This holds for the OpenJDK
-selectors; another provider could differ.
+**The stop.** One `Stop` object holds each listener it is closing. It closes
+the accepted sockets the manager owns; one still waiting to register is closed
+once it registers, or by Netty if its registration is refused. A rejection
+closes sockets by the same rule, and closes one deregistered after it
+registered at once, since it will never register again. The stop settles
+exactly once, when each listener is closed and released and the manager owns
+no accepted socket, and it always completes normally.
 
-If the stop has not settled within 5 seconds, it fails with `Bad_Timeout`,
-naming the bound addresses that may still be in use, with any close failures
-suppressed. The JDK's own delay thread keeps the deadline, so neither a
-refusing scheduler nor a stuck event loop can lose it, and the manager's own
-thread acts on it, so no application code runs on the JVM-wide delay thread.
-Once the stop settles, the release checks stop polling, and no listener event
-is committed after it.
+A listener counts as released only once the operating system has released its
+socket. The JDK frees a registered NIO channel's descriptor on the event loop's
+next selector pass, after the close future has completed, and until then the
+listener keeps its port. The selector deregisters the key and then closes the
+descriptor in one call on the event-loop thread, so the manager checks the
+socket on that same thread, each millisecond, until it is released; a check
+there cannot fall between the two. This holds for the OpenJDK selectors;
+another provider could differ. The check reschedules itself from the loop, into
+the loop's queue of scheduled tasks, which has no bound. A loop whose task
+queue is full refuses the first check, and the listener stays unreleased: the
+manager's own thread offers the check again each millisecond, one offer at a
+time, until the loop takes it or begins to shut down. A loop that ends
+releases every socket registered with it; one deregistered before was closed
+outright when its close was forced.
 
-The guarantee covers the manager's own sockets, listeners and accepted ones
-alike. A connection someone claimed is theirs to close, and another process,
-or the operating system's address reuse rules, can still keep an address from
-being bound again.
+**No deadline.** The stop needs none: every close it asks for ends with the
+socket closed, within the close rule's bound. A caller that wants a bound of
+its own puts it on the future it got, with `orTimeout` or `get(timeout)`,
+which ends that caller's wait and no one else's. Once the stop settles, no
+listener event is committed after it.
+
+**Which addresses are free.** The stop promises released ports for the
+listeners alone. The operating system can keep a closed accepted connection
+for a while, in `TIME_WAIT` or while the peer has yet to close its end, and
+the manager does not wait for it. On Linux and macOS the listeners set
+`SO_REUSEADDR`, which their accepted sockets inherit, so such a connection does
+not keep a new listener from binding the same address:
+
+| Platform | What the manager sets | A lingering accepted connection |
+| --- | --- | --- |
+| Linux | `SO_REUSEADDR`, inherited by each accepted socket | does not block a new listener with `SO_REUSEADDR` |
+| macOS | `SO_REUSEADDR`, as on Linux | does not block a new listener with `SO_REUSEADDR` |
+| Windows | nothing; the option keeps its default | can keep the address until Windows releases it |
+
+On Windows `SO_REUSEADDR` means something else: it lets a socket bind a port
+another socket is actively using. The JDK binds every server socket there for
+exclusive use (`SO_EXCLUSIVEADDRUSE`) unless `sun.net.useExclusiveBind` is
+false, and keeps `SO_REUSEADDR` only as a flag while it does. With exclusive
+binding turned off, an option the manager set would reach Winsock, so the
+manager sets none. Exclusive binding is the safe default, and its cost is that
+a port is free again only once Windows has let go of the connections accepted
+on it.
+
+A connection someone claimed is theirs to close, and another process can still
+hold an address.
 
 **Blocking calls.** `startup()` and `shutdown()` wrap the asynchronous forms
 for independent callers, and wait, as Netty's `sync()` does:
 
-| Call | Waits for | On the manager's own event loops or its own thread |
+| Call | Waits for | On the manager's own event loops or its own threads |
 | --- | --- | --- |
 | `startup()` | the startup's outcome | requests the startup, then throws `IllegalStateException` |
 | `shutdown()` | the stop, including the last callback | requests the stop, then throws `IllegalStateException` |
 
 They refuse only where the wait could never end: the manager's own event loops,
-which run its binds and closes, and its own thread, which runs what the callback
-executor refuses and the stop's deadline. They promise nothing on other
+which run its binds and closes, and its own threads, which run what the
+callback executor refuses. They promise nothing on other
 executors' threads, since no test sees every Netty executor. Code the manager
 runs, such as listener callbacks, the verifier, selectors and continuations of
 the manager's futures, composes with `startupAsync()` and `shutdownAsync()`,
@@ -595,15 +655,17 @@ is separate, so a slow verifier cannot delay an unrelated listener.
 | Netty event loop | accepting a socket, decoding `ReverseHello`, observing a close. They only record the transition. |
 | callback executor, matching lane (serial) | the verifier, then the selectors waiting when a candidate is verified |
 | callback executor, events lane (serial) | listener callbacks; lifecycle future completions; cancelling registrations on shutdown |
-| callback executor | completing a registration's future with its claimed connection |
+| callback executor, deliveries lane (serial) | completing a registration's future with its claimed connection or its failure |
 | the thread calling `registerSelector()` | matching the new selector against candidates already pending |
 | scheduler | the first-message and hold deadlines, which only record the transition |
-| JDK delay thread, then the manager's own thread | the stop's deadline |
-| the manager's own daemon thread | any task the callback executor refuses |
+| Netty's global executor | a lingering close's result, or a loop's end, which only records it and hands any lane to its own thread |
+| a lane's own daemon thread | the lane, when the callback executor refuses it |
 
-A task the executor refuses runs on a daemon thread of the manager's own
-instead, never on the thread that submitted it; the JVM's common pool is not
-used, since it may have no worker at all. A task runs at most once, even if the
+Each lane has one daemon thread of its own for when the executor refuses it,
+so the manager never has more than three, and no lane waits behind another:
+the stop's completion on the events lane does not wait behind a verifier on
+the matching lane, or behind a slow continuation on the deliveries lane. The JVM's common pool is not used, since it may have no worker
+at all. A task runs at most once, even if the
 executor runs it and then throws. An executor that runs tasks inline, such as
 `Runnable::run`, runs those tasks on whichever thread caused them, event loops
 included.
@@ -618,6 +680,15 @@ registering thread and on the matching lane at once, so it should be a
 stateless predicate. Matching on the registering thread also means a
 transport that re-registers before it notifies its disconnect listeners has
 claimed its candidate before any listener can see it pending.
+
+A package-private `registerSelector(selector, beforeMatching)` hands the
+registration to a callback on the registering thread before it becomes
+active, and so before any candidate, pending or arriving, can match it. A
+transport that may disconnect while its selector is matched takes the
+registration there. A close before activation means it never becomes active,
+and after it a close and a claim contend under the lock, so exactly one wins.
+If the callback throws, the registration is closed. The public
+`registerSelector(selector)` passes a callback that does nothing.
 
 **Public API:**
 
@@ -1289,20 +1360,51 @@ the transport config's `reverseConnectBootstrapCustomizer`, and returns a new
 
 **Per-attempt sequence:**
 
-1. Inside the connector's lock: re-check the closed flag, call
-   `bootstrap.connect()`, store the connect future on the attempt, then add
-   the attempt to the bookkeeping set. (The order matters: if
-   `bootstrap.connect()` throws synchronously, the attempt does not leak into
-   the in-flight set. See commit `Harden reverse TCP attempt handling`.)
-2. Emit `CONNECTING` to the observer.
+1. Inside the connector's lock: re-check the closed flag, mark the attempt as
+   bootstrap-pending, add it to the bookkeeping set, and release the lock
+   before calling `bootstrap.connect()` so shutdown started during
+   `EventLoopGroup.register(Channel)` owns the in-progress admission rather
+   than treating the connector as drained. If `bootstrap.connect()` throws
+   synchronously, `completeBootstrapFailed()` marks the attempt closed and
+   removes it from the bookkeeping set before rethrowing (per Netty's
+   `Bootstrap` contract, `register(Channel)` must return a failed
+   `ChannelFuture` rather than registering a channel and throwing). Once
+   `bootstrap.connect()` returns, `completeBootstrap(connectFuture)` stores
+   the connect future and checks whether a close was requested during
+   registration; if so, `connect()` immediately closes the channel through
+   `OpcTcpServerTransport.closeOrForce(Channel)`.
+2. Emit `CONNECTING` to the observer. If `connectFuture` has already failed
+   (for example, registration rejected on a terminated or incompatible
+   `EventLoopGroup`, or `Bootstrap.init(Channel)` failure where Netty calls
+   `unsafe().closeForcibly()` without setting `channel.closeFuture()`),
+   fail the attempt and close/settle through `closeOrForce(Channel)`, which
+   treats `!isRegistered() && !isOpen()` as already closed while keeping
+   Netty's `closeFuture` barrier for registered channels. Otherwise attach the
+   `connectFuture.channel().closeFuture()` observer before the connect
+   listener so `attempt.closeFuture()` settles as soon as the Netty channel
+   closes—even if an outer connect promise is uncancellable and held when the
+   attempt is cancelled or closed, or if asynchronous registration fails
+   without registering the channel.
 3. The connect listener fires (on a Netty I/O thread). On failure, classify
    via `connectFailureStatusCode(cause)` (`Bad_Timeout` for
    `ConnectTimeoutException`, `Bad_ConnectionRejected` for
    `ConnectException` / `UnknownHostException` / `NoRouteToHostException`,
    `Bad_ConnectionClosed` otherwise) and fail the attempt. On success,
-   re-check connector and attempt state (race with concurrent `close()` /
-   `cancel()`), set the channel, attach the pre-handoff `closeFuture`
-   listener, and emit `CONNECTED`.
+   atomically check `!closed && !channelClosed && attempt.attachChannel(channel)`
+   under the connector lock (so concurrent `close()`, `cancel()`, or early
+   channel closure cannot leak an open socket; each attempt remains tracked
+   until its socket closes), and emit `CONNECTED`. Each accessor on
+   `OpcTcpServerReverseConnectAttempt` (`channelFuture()`,
+   `secureChannelFuture()`, `closeFuture()`, `closeAsync()`, `cancelAsync()`)
+   returns a caller-owned dependent future backed by the attempt's private
+   completion so one caller's timeout or completion cannot affect other
+   consumers. Before handoff, `closeAsync()` and `cancelAsync()` close the
+   socket through `OpcTcpServerTransport.closeOrForce(Channel)` (which asks
+   the pipeline once and forces closure past the pipeline with one warning if
+   refused, stalled past the 5 s bound, or sitting unregistered on a shut-down
+   event loop) and return a copy of `closeFuture()`; after `HANDOFF`, they
+   return an already-completed future without closing the handed-off channel
+   while connector/transport shutdown still closes it.
 4. `channel.eventLoop().execute(() -> writeReverseHello(...))`. Encode
    `new ReverseHelloMessage(serverUri, endpointUrl)` via
    `TcpMessageEncoder.encode(...)` and `writeAndFlush`. On failure → `FAILED`
@@ -1310,16 +1412,29 @@ the transport config's `reverseConnectBootstrapCustomizer`, and returns a new
    `installServerHelloPath`. Handler installation is intentionally delayed
    until the write completes so an early client `Hello` cannot be processed
    before the server's `ReverseHello` has been flushed.
-5. `installServerHelloPath` adds `OpcTcpServerReverseConnectResponseHandler`
-   to the pipeline, then calls
+5. `installServerHelloPath` adds a pipeline listener for
+   `SecureChannelOpenedEvent` and `OpcTcpServerReverseConnectResponseHandler`,
+   then calls
    `OpcTcpServerChannelInitializer.initializeReverseChannel(channel, config,
-   applicationContext)` — which installs the standard `UascServerHelloHandler`
-   without rate limiting. Emit `HELLO_HANDLER_INSTALLED`.
+   applicationContext)` — which marks the channel with an internal
+   reverse-connect attribute and installs the standard `UascServerHelloHandler`
+   without rate limiting or the passive `Hello` deadline. Emit
+   `HELLO_HANDLER_INSTALLED`.
 6. The response handler decides the terminal: `HEL/F` from the client →
-   `onHelloReceived` → emit `HANDOFF`, complete `channelFuture` with the
-   channel, forward the retained Hello buffer into `UascServerHelloHandler`.
-   `ERR/F` → `onClientError` → emit `CLIENT_ERROR`. Anything else (or
-   exception in the handler) → `onFirstMessageInvalid` → emit `FAILED`.
+   `onHelloReceived` → emit `HANDOFF` and complete `channelFuture` with the
+   channel; only when `onHelloReceived` wins the terminal transition does the
+   handler remove itself and forward the retained Hello buffer into
+   `UascServerHelloHandler` (dropping inbound bytes once the attempt is
+   already terminal). `UascServerHelloHandler` installs
+   `UascServerAsymmetricHandler`, which enforces
+   `getOpenSecureChannelDeadline()` on reverse channels and fires
+   `SecureChannelOpenedEvent` when the initial `OpenSecureChannelResponse`
+   write succeeds — completing `attempt.secureChannelFuture()`. If the channel
+   closes or times out before `OpenSecureChannel` completes,
+   `secureChannelFuture()` fails with `Bad_ConnectionClosed` or `Bad_Timeout`.
+   `ERR/F` → `onClientError` → emit `CLIENT_ERROR` and close through
+   `closeOrForce`. Anything else (or exception in the handler) →
+   `onFirstMessageInvalid` → emit `FAILED` and close through `closeOrForce`.
 
 **Attempt state machine** (mirrored in
 `OpcTcpServerReverseConnectAttemptState` and the SDK
@@ -1402,24 +1517,92 @@ on the error path.
 
 ### 5.5 `OpcTcpServerTransport` Integration
 
-The reverse-connect entry point on the transport is one new public method:
+The reverse-connect and lifecycle entry points on the transport are:
 
 ```java
 public OpcTcpServerReverseConnectAttempt connectReverse(
     OpcTcpServerReverseConnectParameters parameters);
+
+public void openReverseConnect();
+
+public boolean isInEventLoop();
+
+public CompletableFuture<Void> unbindAsync();
+
+public static CompletableFuture<Void> closeOrForce(Channel channel);
 ```
 
-The transport synchronizes this method with `bind()` / `unbind()` on the
-same monitor. If unbinding has set `reverseConnectsClosed = true`, the
-method throws `IllegalStateException("transport is unbound")` before
-touching the connector, avoiding the misleading `OpcTcpServerReverseConnector
-is closed` that would otherwise come from a race between unbind and
-connect-reverse.
+`OpcTcpServerTransport` uses a short internal lock only to admit, retire, or
+snapshot entries and never holds it across `bind()`, `unbindAsync()`,
+`unbind()`, bootstrap customizers, channel closes, or
+`connector.connect(parameters)` callbacks. If shutdown has set
+`reverseConnectsClosed = true`, `connectReverse(...)` throws
+`IllegalStateException("transport is unbound")` before opening a socket.
+If a concurrent shutdown closes the connector right after
+`connectReverse(...)` releases the transport lock, `ConnectorClosedException`
+is translated into the same `IllegalStateException("transport is unbound")`.
 
-The connector itself is held in a `Lazy<OpcTcpServerReverseConnector>` so
-servers that never use reverse connect pay no cost beyond a tiny holder.
-`bind()` resets the closed flag and re-arms the lazy holder; `unbind()`
-closes the connector if any exists and clears the holder.
+The connector itself is created lazily on the first `connectReverse(...)` call
+so servers that never use reverse connect pay no cost beyond a null reference.
+`bind()` splits Netty channel registration (`bootstrap.register()`) from
+binding (`channel.bind(...)`) so retirement requested before or during
+registration revokes permission to bind before a registered channel acquires
+its address, and resets `reverseConnectsClosed = false` once bound;
+reverse-only callers that restart after shutdown without calling `bind()` call
+`openReverseConnect()` to re-enable reverse connects.
+
+All channel closes—passive listeners, accepted children, and reverse-connect
+sockets—go through `OpcTcpServerTransport.closeOrForce(Channel)`. It asks the
+pipeline to close once; if the close is refused, stalls past the 5 s bound, or
+cannot run on a terminated event loop, it logs one warning and forces closure
+past the pipeline (`channel.unsafe().close(voidPromise())` on the owning live
+event loop, or `channel.unsafe().closeForcibly()` on a daemon worker for a
+deregistered channel whose loop has ended). Each call receives its own
+caller-owned future, published independently once the socket is physically
+closed (`!channel.isOpen()`), and never fails. While a live loop owns the
+channel, forced closure drains outbound buffers and completes Netty's
+`closeFuture()`; once a channel has been deregistered and its loop has
+terminated, Netty only permits off-loop `closeForcibly()`, which closes the OS
+socket without draining queued outbound writes or completing Netty's
+`closeFuture()`.
+
+This forced-close contract is promised for Milo's own transports on Netty event
+loops in their normal states—either running or terminated normally. It is not
+promised for channels deregistered and moved between event loops while a close
+is pending, custom `RejectedExecutionHandler` implementations that park the
+submitting thread, or application code that blocks a synchronous close
+continuation while waiting on another caller's close.
+
+`unbindAsync()` is the nonblocking shutdown core: it increments the transport
+generation, retires active and admitted listeners, closes every listener,
+accepted child, and open reverse-connect channel through `closeOrForce`, and
+returns a caller-owned dependent `CompletableFuture<Void>` backed by the
+retiring generation's private completion. That completion waits for every
+participant in the retiring generation—including already-admitted binds and
+open reverse-connect sockets—to close, and completes normally once all sockets
+have closed (no retry-after-failure state or suppressed close failures).
+Overlapping `unbindAsync()` calls with nothing new to retire observe the same
+retiring generation, while keeping each caller's future isolated so timing out,
+completing, or cancelling one caller's future never releases another caller or
+an independent `unbind()` / `bind()`.
+
+`unbind()`—and on `OpcTcpServerReverseConnectAttempt`, the blocking `close()`
+and `cancel()` methods—are for independent callers and wait until their
+underlying async close future settles. They refuse immediately with
+`BlockingOperationException` (without waiting or starting shutdown/close)
+**only** when called on one of the transport's own event loops
+(`config.getEventLoop()`, exposed via `isInEventLoop()`), just as Netty's
+`await()` refuses on its event loop. They promise nothing about other
+executors (such as a separate pipeline `EventExecutor` or
+`UnorderedThreadPoolEventExecutor`): a handler or callback on another executor
+that blocks in `unbind()`, `attempt.close()`, or `attempt.cancel()` on a close
+it must forward will deadlock, as it would in Netty. Callbacks and
+handlers—including a `bootstrapCustomizer`, an
+`EventLoopGroup.register(Channel)` hook, a pipeline handler on any executor, or
+a reverse-connect attempt observer—must call `unbindAsync()`,
+`attempt.closeAsync()`, or `attempt.cancelAsync()`. Shutdown waits for Netty
+channel-close completion and does not promise OS-level port release beyond
+Netty's close contract.
 
 ### 5.6 `OpcUaServer` Integration
 
@@ -1615,15 +1798,18 @@ Same defaults as `DiscoveryFirstReverseConnectClient.Builder` plus:
 
 ### 7.5 `OpcTcpServerTransportConfig` (Reverse-Connect-Related)
 
-One new knob:
+Two knobs:
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
 | `reverseConnectBootstrapCustomizer` | `Consumer<Bootstrap>` | no-op | Customize the outbound Netty `Bootstrap` built inside `OpcTcpServerReverseConnector.connect(...)` |
+| `openSecureChannelDeadline` | `UInteger` (ms) | `10_000` | Maximum time from `Hello` to initial `OpenSecureChannelResponse` write completion on reverse channels |
 
 The connect timeout is per-attempt (`parameters.connectTimeoutMillis()`)
 rather than a config knob. The channel pipeline is shared with the
-passive path via `getChannelPipelineCustomizer()`.
+passive path via `getChannelPipelineCustomizer()`. Passive `helloDeadline`
+applies only to passive listener channels; reverse channels skip it and
+enforce `openSecureChannelDeadline` once `Hello` arrives.
 
 ### 7.6 `OpcUaServerConfig` (Reverse-Connect-Related)
 
@@ -1712,13 +1898,28 @@ selector. It also holds the lifecycle contract:
   thread, concurrent starters that share one outcome, and callers that cannot
   complete each other's futures;
 - managers that share an event-loop group and stop each other from its loops;
-- a stop that continues past a failed close, settles when two closes fail with
-  one exception, waits for a socket still registering on another loop and for
-  an accepted socket's release, retires a socket whose registration is
-  refused, reports a failed close of a socket registering during the stop,
-  completes only once the listener socket is released, and fails at its
-  deadline with its close failures and the bound addresses, even when the
-  scheduler refuses work;
+- a stop that forces a refused listener close and goes on, waits for a socket
+  still registering on another loop, retires a socket whose registration a
+  full loop refused, forces a refused close of an accepted socket, completes
+  only once the listener socket is released, even from a full loop, closes an
+  undelivered claim past a refusing pipeline, and a cancelled claim whose
+  delivery is still queued, even before the manager's completion action runs,
+  closes a socket whose earlier
+  close was refused, ends on an event loop that has shut down, and completes
+  while a refused verifier still runs;
+- a stop that observes a close finishing after its loop has ended, as with
+  `SO_LINGER`, alone or overlapping another close, and closes a deregistered
+  listener or accepted socket that outlives its loop;
+- a startup that refuses a customizer replacing the child handler, and fails
+  at once on a shut-down group of the wrong kind;
+- refused registration deliveries run one at a time, no callback and no hold
+  expiry's cancellation runs on Netty's global executor, a rejection closes a
+  socket deregistered from its loop, and a registration closed before it is
+  active, cancelled while its selector is matched, or whose future is done
+  before the manager hears of it, does not claim;
+- sockets accepted after a failed stop retired, not kept, a listener's
+  address bound again at once while an accepted socket lingers, outside
+  Windows, and `SO_REUSEADDR` left at its default on Windows;
 - every caller of a failed startup told its failure, during its rollback and
   after;
 - no callback, and no error from a late verifier, after the stop completes;
@@ -1865,6 +2066,23 @@ a callback that hands its work to another executor would escape any such
 marker. Netty's own threads are known, and never wait; everything else that
 the manager runs is documented as not blocking on it.
 
+The stop promises free ports for the listeners alone. Waiting for every
+accepted socket's release as well took a check on each child's event loop,
+which a loop that is full or shutting down can refuse, and a cleanup path that
+had to outlive a stop that had already ended. `SO_REUSEADDR` on the listeners,
+on Linux and macOS, gives a new listener its address without that wait. On
+Windows the JDK's exclusive binding is the safer default, and is kept.
+
+The client manager closes its sockets by the server transport's rule,
+`OpcTcpServerTransport.closeOrForce()`, rather than a rule of its own. Earlier
+revisions waited for the result of each close they asked for, retried a close
+that failed, and kept a deadline for a result that never came; each round of
+review found another Netty path where a close went unobserved, and faults in
+the deadline itself. Forcing a refused or stalled close past the pipeline
+makes every close end with the socket closed, so the stop waits only for what
+it can always observe: a socket's close, and a listener's release. It needs no
+deadline, and no state that retries a close.
+
 ### Capability-Based Transport SPIs
 
 `ChannelStateObservable` and `CurrentChannelProvider` replace the previous
@@ -1974,14 +2192,18 @@ two-pass discovery flow is opt-in. This matches the layering principle
 that the SDK provides composable primitives and helpers; it does not
 force a particular workflow.
 
-### No Rate Limiting on Reverse Server Channels
+### No Rate Limiting or Passive Hello Deadline on Reverse Server Channels
 
 `OpcTcpServerChannelInitializer.initializeReverseChannel` deliberately
-skips `RateLimitingHandler`. The handler exists to protect against
-inbound-connection floods from untrusted peers; reverse-connect channels
-are initiated by the server itself, so the threat model does not apply.
-The same `UascServerHelloHandler` (including its Hello deadline) is
-otherwise installed identically on both paths.
+skips `RateLimitingHandler` and marks the channel with an internal attribute so
+`UascServerHelloHandler` skips the passive `Hello` deadline. Both protections
+exist for inbound connections from untrusted peers; reverse-connect channels
+are initiated by the server itself, and OPC 10000-6 §7.1.3 Table 78 allows a
+client to hold an idle socket after `ReverseHello` until it needs a
+SecureChannel. Once the client sends `Hello`, `UascServerAsymmetricHandler`
+enforces `getOpenSecureChannelDeadline()` so a stalled handshake cannot wedge
+the target indefinitely. Passive listener channels keep their existing
+`helloDeadline` behavior unchanged, including `uint(0)` closing immediately.
 
 ### Production-Selector Default Is Loose
 

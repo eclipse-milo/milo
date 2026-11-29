@@ -14,10 +14,14 @@ import static java.util.Objects.requireNonNull;
 
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
+import io.netty.util.concurrent.BlockingOperationException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
@@ -36,24 +40,40 @@ public final class OpcTcpServerReverseConnectAttempt {
 
   private final UUID id = UUID.randomUUID();
   private final Object stateLock = new Object();
+  private final Object closeLock = new Object();
   private final Deque<PendingTransition> pendingTransitions = new ArrayDeque<>();
   private final CompletableFuture<Channel> channelFuture = new CompletableFuture<>();
+  private final CompletableFuture<Channel> secureChannelFuture = new CompletableFuture<>();
+  private final CompletableFuture<Void> closeFuture = new CompletableFuture<>();
   private final AtomicBoolean completed = new AtomicBoolean(false);
   private final AtomicReference<OpcTcpServerReverseConnectAttemptState> state =
       new AtomicReference<>(OpcTcpServerReverseConnectAttemptState.CONNECTING);
 
   private final OpcTcpServerReverseConnector connector;
   private final OpcTcpServerReverseConnectParameters parameters;
+  private final @Nullable Runnable onClosed;
 
   private boolean emittingTransitions = false;
+  private boolean bootstrapPending = false;
+  private boolean closeRequested = false;
+  private boolean channelClosed = false;
   private volatile @Nullable Channel channel;
   private volatile @Nullable ChannelFuture connectFuture;
 
   OpcTcpServerReverseConnectAttempt(
       OpcTcpServerReverseConnector connector, OpcTcpServerReverseConnectParameters parameters) {
 
+    this(connector, parameters, null);
+  }
+
+  OpcTcpServerReverseConnectAttempt(
+      OpcTcpServerReverseConnector connector,
+      OpcTcpServerReverseConnectParameters parameters,
+      @Nullable Runnable onClosed) {
+
     this.connector = connector;
     this.parameters = parameters;
+    this.onClosed = onClosed;
   }
 
   /**
@@ -75,16 +95,57 @@ public final class OpcTcpServerReverseConnectAttempt {
   }
 
   /**
-   * Get the future completed when this attempt enters the normal server UASC path.
+   * Get a caller-owned future completed when this attempt enters the normal server UASC path.
    *
    * <p>The future completes with the handed-off channel after the client sends {@code Hello}. It is
    * completed exceptionally or cancelled when the attempt fails before handoff, is cancelled, or is
-   * closed.
+   * closed. Each call returns an independent dependent future so completing, cancelling, or timing
+   * out one caller's future does not affect other callers.
    *
-   * @return the channel future.
+   * @return a caller-owned channel future.
    */
   public CompletableFuture<Channel> channelFuture() {
-    return channelFuture;
+    return dependentCopy(channelFuture);
+  }
+
+  /**
+   * Get a caller-owned future completed once the initial {@code OpenSecureChannelResponse} has been
+   * written successfully on the handed-off channel.
+   *
+   * <p>The future completes with the channel when {@link
+   * org.eclipse.milo.opcua.stack.transport.server.uasc.SecureChannelOpenedEvent} is observed on the
+   * channel pipeline. It completes exceptionally or is cancelled if the attempt fails, is
+   * cancelled, times out waiting for {@code OpenSecureChannel}, or its channel closes before a
+   * SecureChannel is established. Each call returns an independent dependent future so completing,
+   * cancelling, or timing out one caller's future does not affect other callers.
+   *
+   * @return a caller-owned SecureChannel establishment future.
+   */
+  public CompletableFuture<Channel> secureChannelFuture() {
+    return dependentCopy(secureChannelFuture);
+  }
+
+  /**
+   * Get a caller-owned future completed once this attempt's underlying Netty channel has closed,
+   * regardless of the terminal state the attempt reached.
+   *
+   * <p>The future completes normally once the underlying socket is physically closed (after Netty's
+   * {@code closeFuture()} finishes while a live event loop owns the channel, or after off-loop
+   * forced closure if the channel was deregistered after its loop terminated) and attempt teardown
+   * callbacks have run, whether the attempt failed during TCP connect, was cancelled or closed
+   * before {@code Hello}, rejected with {@code ErrorMessage}, or closed after {@link
+   * OpcTcpServerReverseConnectAttemptState#HANDOFF}. Each call returns an independent dependent
+   * future so completing, cancelling, or timing out one caller's future does not affect other
+   * callers.
+   *
+   * @return a caller-owned channel-close completion future.
+   */
+  public CompletableFuture<Void> closeFuture() {
+    return dependentCopy(closeFuture);
+  }
+
+  boolean isSecureChannelDone() {
+    return secureChannelFuture.isDone();
   }
 
   OpcTcpServerReverseConnectParameters parameters() {
@@ -95,16 +156,53 @@ public final class OpcTcpServerReverseConnectAttempt {
     return channel;
   }
 
-  void setChannel(Channel channel) {
-    this.channel = requireNonNull(channel, "channel");
+  boolean attachChannel(Channel channel) {
+    requireNonNull(channel, "channel");
+    synchronized (stateLock) {
+      if (isTerminalState(state.get())) {
+        return false;
+      }
+      this.channel = channel;
+      return true;
+    }
   }
 
   @Nullable ChannelFuture connectFuture() {
     return connectFuture;
   }
 
-  void setConnectFuture(ChannelFuture connectFuture) {
+  void beginBootstrap() {
+    synchronized (closeLock) {
+      bootstrapPending = true;
+    }
+  }
+
+  boolean completeBootstrap(ChannelFuture connectFuture) {
     this.connectFuture = requireNonNull(connectFuture, "connectFuture");
+    synchronized (closeLock) {
+      bootstrapPending = false;
+      return closeRequested;
+    }
+  }
+
+  void completeBootstrapFailed() {
+    synchronized (closeLock) {
+      bootstrapPending = false;
+    }
+    markClosed();
+  }
+
+  boolean markCloseRequested() {
+    synchronized (closeLock) {
+      closeRequested = true;
+      return bootstrapPending;
+    }
+  }
+
+  private boolean isBootstrapPending() {
+    synchronized (closeLock) {
+      return bootstrapPending;
+    }
   }
 
   boolean isComplete() {
@@ -114,6 +212,7 @@ public final class OpcTcpServerReverseConnectAttempt {
   boolean handoff(Channel channel) {
     if (completeTerminal(
         OpcTcpServerReverseConnectAttemptState.HANDOFF,
+        true,
         null,
         null,
         "client Hello received; channel handed off to server UASC path")) {
@@ -125,15 +224,70 @@ public final class OpcTcpServerReverseConnectAttempt {
     }
   }
 
+  void markSecureChannelEstablished(Channel channel) {
+    if (state.get() == OpcTcpServerReverseConnectAttemptState.HANDOFF) {
+      secureChannelFuture.complete(channel);
+    }
+  }
+
+  void failSecureChannel(Throwable cause) {
+    secureChannelFuture.completeExceptionally(cause);
+  }
+
+  void markClosed() {
+    boolean notify;
+    synchronized (closeLock) {
+      if (channelClosed) {
+        return;
+      }
+      channelClosed = true;
+      bootstrapPending = false;
+      notify = true;
+    }
+
+    closeFuture.complete(null);
+    if (notify && onClosed != null) {
+      onClosed.run();
+    }
+  }
+
+  boolean startTerminal(OpcTcpServerReverseConnectAttemptState terminalState) {
+    return completeTerminal(terminalState, false, null, null, null);
+  }
+
+  void publishTerminal(
+      OpcTcpServerReverseConnectAttemptState terminalState,
+      @Nullable StatusCode statusCode,
+      Throwable cause,
+      @Nullable String message) {
+
+    if (terminalState == OpcTcpServerReverseConnectAttemptState.CANCELLED) {
+      secureChannelFuture.cancel(false);
+      channelFuture.cancel(false);
+    } else {
+      secureChannelFuture.completeExceptionally(cause);
+      channelFuture.completeExceptionally(cause);
+    }
+
+    synchronized (stateLock) {
+      pendingTransitions.addLast(new PendingTransition(terminalState, statusCode, cause, message));
+    }
+
+    emitPendingTransitions();
+
+    if (!isBootstrapPending() && connectFuture == null && channel == null) {
+      markClosed();
+    }
+  }
+
   boolean fail(
       OpcTcpServerReverseConnectAttemptState state,
       Throwable cause,
       @Nullable StatusCode statusCode,
       @Nullable String message) {
 
-    if (completeTerminal(state, statusCode, cause, message)) {
-      channelFuture.completeExceptionally(cause);
-      emitPendingTransitions();
+    if (startTerminal(state)) {
+      publishTerminal(state, statusCode, cause, message);
       return true;
     } else {
       return false;
@@ -141,10 +295,8 @@ public final class OpcTcpServerReverseConnectAttempt {
   }
 
   boolean cancelFuture(StatusCode statusCode, Throwable cause, String message) {
-    if (completeTerminal(
-        OpcTcpServerReverseConnectAttemptState.CANCELLED, statusCode, cause, message)) {
-      channelFuture.cancel(false);
-      emitPendingTransitions();
+    if (startTerminal(OpcTcpServerReverseConnectAttemptState.CANCELLED)) {
+      publishTerminal(OpcTcpServerReverseConnectAttemptState.CANCELLED, statusCode, cause, message);
       return true;
     } else {
       return false;
@@ -177,6 +329,7 @@ public final class OpcTcpServerReverseConnectAttempt {
 
   private boolean completeTerminal(
       OpcTcpServerReverseConnectAttemptState terminalState,
+      boolean enqueueTransition,
       @Nullable StatusCode statusCode,
       @Nullable Throwable cause,
       @Nullable String message) {
@@ -193,8 +346,10 @@ public final class OpcTcpServerReverseConnectAttempt {
         }
         if (state.compareAndSet(currentState, terminalState)) {
           completed.set(true);
-          pendingTransitions.addLast(
-              new PendingTransition(terminalState, statusCode, cause, message));
+          if (enqueueTransition) {
+            pendingTransitions.addLast(
+                new PendingTransition(terminalState, statusCode, cause, message));
+          }
           return true;
         }
       }
@@ -241,25 +396,121 @@ public final class OpcTcpServerReverseConnectAttempt {
   }
 
   /**
-   * Cancel this attempt and close any channel it opened before handoff.
+   * Cancel this attempt before handoff and wait until any opened socket has closed.
    *
-   * <p>Cancellation is a lifecycle decision by the caller, for example because a scheduler paused
-   * or removed the owning target. It emits a cancelled transition and completes the channel future
-   * as cancelled if the attempt has not already completed.
+   * <p>Blocking form for independent callers. Cancellation is a lifecycle decision by the caller,
+   * for example because a scheduler paused or removed the owning target. It emits a cancelled
+   * transition, completes the channel future as cancelled if the attempt has not already completed,
+   * and waits for {@link #cancelAsync()} to settle.
+   *
+   * <p>Refuses immediately with {@link BlockingOperationException} (without cancelling or closing)
+   * when invoked on one of the transport's own event loops ({@link
+   * OpcTcpServerTransportConfig#getEventLoop()}). Callbacks and handlers must call {@link
+   * #cancelAsync()} instead.
+   *
+   * @throws BlockingOperationException if called on one of the transport's own event loops.
    */
   public void cancel() {
-    connector.cancel(this);
+    if (connector.isInEventLoop()) {
+      throw new BlockingOperationException(
+          "OpcTcpServerReverseConnectAttempt.cancel() cannot be called on its transport event"
+              + " loop; use cancelAsync()");
+    }
+    awaitUninterruptibly(cancelAsync());
   }
 
   /**
-   * Close this attempt and close any channel it opened.
+   * Cancel this attempt before handoff and return a caller-owned future for the socket close.
    *
-   * <p>Do not use this method as try-with-resources cleanup after a successful handoff; once the
-   * attempt reaches {@link OpcTcpServerReverseConnectAttemptState#HANDOFF}, the opened channel is
-   * owned by the normal server SecureChannel and Session path.
+   * <p>Before {@link OpcTcpServerReverseConnectAttemptState#HANDOFF}, this returns a caller-owned
+   * copy of {@link #closeFuture()} and closes any opened channel (forcing closure past the pipeline
+   * if refused or stalled). After {@code HANDOFF}, this returns an already-completed future without
+   * closing the handed-off channel.
+   *
+   * @return a caller-owned future that completes normally once the pre-handoff socket is closed (or
+   *     immediately if already handed off).
+   */
+  public CompletableFuture<Void> cancelAsync() {
+    return connector.cancelAsync(this);
+  }
+
+  /**
+   * Close this attempt before handoff and wait until any opened socket has closed.
+   *
+   * <p>Blocking form for independent callers. Do not use this method as try-with-resources cleanup
+   * after a successful handoff; once the attempt reaches {@link
+   * OpcTcpServerReverseConnectAttemptState#HANDOFF}, the opened channel is owned by the normal
+   * server SecureChannel and Session path.
+   *
+   * <p>Refuses immediately with {@link BlockingOperationException} (without closing) when invoked
+   * on one of the transport's own event loops ({@link OpcTcpServerTransportConfig#getEventLoop()}).
+   * Callbacks and handlers must call {@link #closeAsync()} instead.
+   *
+   * @throws BlockingOperationException if called on one of the transport's own event loops.
    */
   public void close() {
-    connector.close(this);
+    if (connector.isInEventLoop()) {
+      throw new BlockingOperationException(
+          "OpcTcpServerReverseConnectAttempt.close() cannot be called on its transport event loop;"
+              + " use closeAsync()");
+    }
+    awaitUninterruptibly(closeAsync());
+  }
+
+  /**
+   * Close this attempt before handoff and return a caller-owned future for the socket close.
+   *
+   * <p>Before {@link OpcTcpServerReverseConnectAttemptState#HANDOFF}, this returns a caller-owned
+   * copy of {@link #closeFuture()} and closes any opened channel (forcing closure past the pipeline
+   * if refused or stalled). After {@code HANDOFF}, this returns an already-completed future without
+   * closing the handed-off channel.
+   *
+   * @return a caller-owned future that completes normally once the pre-handoff socket is closed (or
+   *     immediately if already handed off).
+   */
+  public CompletableFuture<Void> closeAsync() {
+    return connector.closeAsync(this);
+  }
+
+  private static void awaitUninterruptibly(CompletableFuture<Void> future) {
+    boolean interrupted = false;
+    try {
+      while (true) {
+        try {
+          future.get();
+          return;
+        } catch (InterruptedException e) {
+          interrupted = true;
+        } catch (CancellationException | ExecutionException e) {
+          return;
+        }
+      }
+    } finally {
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  private static <T> CompletableFuture<T> dependentCopy(CompletableFuture<T> source) {
+    var copy = new CompletableFuture<T>();
+    source.whenComplete(
+        (value, error) -> {
+          if (error == null) {
+            copy.complete(value);
+          } else {
+            copy.completeExceptionally(unwrapCompletionException(error));
+          }
+        });
+    return copy;
+  }
+
+  private static Throwable unwrapCompletionException(Throwable throwable) {
+    Throwable current = throwable;
+    while (current instanceof CompletionException && current.getCause() != null) {
+      current = current.getCause();
+    }
+    return current;
   }
 
   private record PendingTransition(

@@ -17,19 +17,19 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.netty.channel.Channel;
+import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage;
+import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder;
+import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.security.CertificateGroup;
@@ -54,22 +54,15 @@ import org.junit.jupiter.api.Test;
 class OpcTcpServerChannelInitializerTest {
 
   @Test
-  void passiveInitializerAddsRateLimitingHelloHandlerCustomizerAndTracking() {
-    Set<Channel> childChannelReferences = Collections.synchronizedSet(new HashSet<>());
+  void passiveInitializerAddsRateLimitingHelloHandlerAndCustomizer() {
     EmbeddedChannel channel = new EmbeddedChannel();
 
     try {
       OpcTcpServerChannelInitializer.initializePassiveChannel(
-          channel, newServerConfig(), newServerApplicationContext(), childChannelReferences);
+          channel, newServerConfig(), newServerApplicationContext());
 
       assertNotNull(channel.pipeline().get(RateLimitingHandler.class));
       assertServerPipelineInitialized(channel);
-      assertTrue(childChannelReferences.contains(channel));
-
-      channel.close().syncUninterruptibly();
-      channel.runPendingTasks();
-
-      assertFalse(childChannelReferences.contains(channel));
     } finally {
       channel.finishAndReleaseAll();
     }
@@ -90,18 +83,135 @@ class OpcTcpServerChannelInitializerTest {
     }
   }
 
+  // OPC 10000-6 §7.1.3 Table 78 (#2299): after ReverseHello, the client may save the spare socket
+  // for future use ("the sequence may pause here"). The passive Hello deadline applies to
+  // applications accepting incoming connections, not to a server holding an outbound spare socket.
   @Test
-  void reverseInitializerSchedulesHelloDeadlineOnActiveChannel() {
+  void reverseInitializerDoesNotScheduleHelloDeadlineOnActiveChannel() {
     EmbeddedChannel channel = new EmbeddedChannel();
 
     try {
       OpcTcpServerChannelInitializer.initializeReverseChannel(
           channel, newServerConfig(1), newServerApplicationContext());
 
+      channel.advanceTimeBy(10, TimeUnit.MILLISECONDS);
+      channel.runScheduledPendingTasks();
+
+      assertTrue(
+          channel.isOpen(), "reverse spare socket must not be closed by passive Hello deadline");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Passive listeners must enforce the configured Hello deadline so silent peers cannot occupy
+  // server sockets indefinitely.
+  @Test
+  void passiveInitializerSchedulesHelloDeadlineOnActiveChannel() {
+    EmbeddedChannel channel = new EmbeddedChannel();
+
+    try {
+      OpcTcpServerChannelInitializer.initializePassiveChannel(
+          channel, newServerConfig(1), newServerApplicationContext());
+
       channel.advanceTimeBy(1, TimeUnit.MILLISECONDS);
       channel.runScheduledPendingTasks();
 
       assertFalse(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Passive listeners must retain the existing uint(0) Hello deadline semantics (immediate close)
+  // rather than treating zero as disabled; only reverse channels omit the passive Hello deadline.
+  @Test
+  void passiveInitializerWithZeroHelloDeadlineClosesImmediately() {
+    EmbeddedChannel channel = new EmbeddedChannel();
+
+    try {
+      OpcTcpServerChannelInitializer.initializePassiveChannel(
+          channel, newServerConfig(0), newServerApplicationContext());
+
+      channel.runScheduledPendingTasks();
+
+      assertFalse(
+          channel.isOpen(),
+          "passive listener with 0 ms Hello deadline must close immediately without Hello");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // The reverse-connect OpenSecureChannel negotiation deadline must only apply to reverse
+  // channels; passive listener channels must remain open after Hello/Acknowledge even once the
+  // configured OpenSecureChannel deadline elapses.
+  @Test
+  void passiveChannelDoesNotScheduleReverseOpenSecureChannelDeadlineAfterHello() throws Exception {
+    EmbeddedChannel channel = new EmbeddedChannel();
+
+    try {
+      OpcTcpServerChannelInitializer.initializePassiveChannel(
+          channel, newServerConfig(10_000), newServerApplicationContext());
+
+      ByteBuf hello =
+          TcpMessageEncoder.encode(
+              new HelloMessage(0L, 8192L, 8192L, 8192L, 8L, "opc.tcp://localhost:12685/milo"));
+      channel.writeInbound(hello);
+      channel.runPendingTasks();
+
+      ByteBuf ackBuf = channel.readOutbound();
+      assertNotNull(ackBuf, "expected Acknowledge after Hello");
+      try {
+        TcpMessageDecoder.decodeAcknowledge(ackBuf);
+      } finally {
+        ackBuf.release();
+      }
+
+      channel.advanceTimeBy(15_000, TimeUnit.MILLISECONDS);
+      channel.runScheduledPendingTasks();
+
+      assertTrue(
+          channel.isOpen(),
+          "passive channel must not be closed by the reverse OpenSecureChannel deadline");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Once a client sends Hello on a reverse channel, the channel must close if the initial
+  // OpenSecureChannel does not complete within the negotiation deadline, otherwise a stalled
+  // handshake can wedge the target's negotiating slot indefinitely.
+  @Test
+  void reverseChannelClosesWhenOpenSecureChannelDeadlineExpires() throws Exception {
+    EmbeddedChannel channel = new EmbeddedChannel();
+
+    try {
+      OpcTcpServerChannelInitializer.initializeReverseChannel(
+          channel, newServerConfig(1), newServerApplicationContext());
+
+      ByteBuf hello =
+          TcpMessageEncoder.encode(
+              new HelloMessage(0L, 8192L, 8192L, 8192L, 8L, "opc.tcp://localhost:12685/milo"));
+      channel.writeInbound(hello);
+      channel.runPendingTasks();
+
+      ByteBuf ackBuf = channel.readOutbound();
+      assertNotNull(ackBuf, "expected Acknowledge after Hello");
+      try {
+        TcpMessageDecoder.decodeAcknowledge(ackBuf);
+      } finally {
+        ackBuf.release();
+      }
+
+      assertTrue(channel.isOpen());
+
+      channel.advanceTimeBy(10_000, TimeUnit.MILLISECONDS);
+      channel.runScheduledPendingTasks();
+
+      assertFalse(
+          channel.isOpen(),
+          "reverse channel must close when initial OpenSecureChannel deadline expires");
     } finally {
       channel.finishAndReleaseAll();
     }
