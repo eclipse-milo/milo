@@ -221,16 +221,23 @@ public class OpcUaServer extends AbstractServiceHandler {
   // lifecycleState and the lifecycle futures are guarded by lifecycleLock.
   // lifecycleParticipants is mutated under the lock and only while state is NEW, so the startup
   // thread may iterate it unlocked once the state leaves NEW and registration is closed.
-  // startedParticipants is confined to the thread executing startup; teardown reads it only after
-  // the private startupCompletion completes, which orders the accesses.
+  // startedParticipants is written by the thread executing startup. A rollback reads it on a thread
+  // started after those writes, and a shutdown only after startupFinished completes, which orders
+  // the accesses.
   private final Object lifecycleLock = new Object();
   private final List<Lifecycle> lifecycleParticipants = new ArrayList<>();
   private final List<Lifecycle> startedParticipants = new ArrayList<>();
 
   private ServerLifecycleState lifecycleState = ServerLifecycleState.NEW;
-  private @Nullable CompletableFuture<OpcUaServer> startupFuture;
+
+  // A shutdown waits for startup on startupFinished, which nothing else depends on. Startup
+  // completes it before startupCompletion, so the shutdown is released before any caller's callback
+  // can run; a callback may itself wait for the shutdown. It carries the failures a startup
+  // rollback
+  // could not clean up, which are part of the shutdown's result.
+  private @Nullable CompletableFuture<List<Throwable>> startupFinished;
   private @Nullable CompletableFuture<OpcUaServer> startupCompletion;
-  private @Nullable CompletableFuture<OpcUaServer> shutdownFuture;
+  private @Nullable CompletableFuture<OpcUaServer> shutdownCompletion;
 
   private final EventBus eventBus = new EventBus("server");
   private final EventFactory eventFactory = new EventFactory(this);
@@ -400,65 +407,116 @@ public class OpcUaServer extends AbstractServiceHandler {
    * Lifecycle#startup()} call completed normally is shut down in reverse order before this future
    * fails.
    *
-   * <p>Startup is single-flight. Concurrent or subsequent calls return the same future. Once
-   * startup begins, the server is terminal: a failed or shut-down server cannot be started again.
-   * Cancelling or completing the returned future does not stop startup or release shutdown's wait
-   * for the startup work to finish.
+   * <p>Startup is single-flight. Concurrent and later calls join the first, and each caller
+   * receives its own future, so cancelling or completing one affects neither startup, other
+   * callers, nor a shutdown's wait for startup to finish. Once startup begins, the server is
+   * terminal: a failed or shut-down server cannot be started again.
    *
    * <p>A {@link #shutdown()} requested before endpoints are bound abandons startup and fails this
    * future; a later request lets startup complete and then tears the server down.
    *
+   * <p>Binding happens on the calling thread. Reverse-connect targets start after it, without
+   * blocking the caller, so the returned future may complete on the server executor. A failed
+   * startup rolls back on a thread of its own, as {@link #shutdown()} does, and the future fails
+   * there.
+   *
    * @return a future completed with this server when startup succeeds.
    */
   public CompletableFuture<OpcUaServer> startup() {
-    CompletableFuture<OpcUaServer> future;
-    CompletableFuture<OpcUaServer> result;
+    CompletableFuture<List<Throwable>> finished;
+    CompletableFuture<OpcUaServer> completion;
 
     synchronized (lifecycleLock) {
-      if (startupFuture != null) {
-        return startupFuture;
+      if (startupCompletion != null) {
+        return forCaller(startupCompletion);
       }
       if (lifecycleState != ServerLifecycleState.NEW) {
-        startupFuture =
-            CompletableFuture.failedFuture(
-                new IllegalStateException("cannot start server when state=" + lifecycleState));
-        return startupFuture;
+        return CompletableFuture.failedFuture(
+            new IllegalStateException("cannot start server when state=" + lifecycleState));
       }
 
       lifecycleState = ServerLifecycleState.STARTING;
-      startupCompletion = future = new CompletableFuture<>();
-      // The public result may be cancelled or completed by a caller. Only the private future
-      // establishes when shutdown can safely inspect participants and release core facilities.
-      startupFuture = result = new CompletableFuture<>();
+      startupFinished = finished = new CompletableFuture<>();
+      startupCompletion = completion = new CompletableFuture<>();
     }
 
     try {
       startupInternal();
-
-      synchronized (lifecycleLock) {
-        // A shutdown requested late in startup leaves state at SHUTTING_DOWN; startup still
-        // succeeded, and the shutdown chained on this future performs the teardown.
-        if (lifecycleState == ServerLifecycleState.STARTING) {
-          lifecycleState = ServerLifecycleState.RUNNING;
-        }
-      }
-
-      future.complete(this);
-      result.complete(this);
     } catch (Throwable t) {
-      rollbackStartup(t);
-
-      synchronized (lifecycleLock) {
-        if (lifecycleState == ServerLifecycleState.STARTING) {
-          lifecycleState = ServerLifecycleState.STARTUP_FAILED;
-        }
-      }
-
-      future.completeExceptionally(t);
-      result.completeExceptionally(t);
+      failStartup(t, finished, completion);
+      return forCaller(completion);
     }
 
-    return result;
+    // Startup validates targets internally; it runs after binding so the reverse-connect transport
+    // lookup finds the bound transport without having to create one as a side effect.
+    reverseConnectTargetManager
+        .startupAsync()
+        .whenComplete(
+            (ignored, reverseConnectFailure) -> {
+              Throwable failure = reverseConnectFailure;
+              if (failure == null
+                  && boundEndpoints.isEmpty()
+                  && !reverseConnectTargetManager.hasSchedulableTargets()) {
+                failure = new UaException(StatusCodes.Bad_ConfigurationError, "No endpoints bound");
+              }
+
+              if (failure != null) {
+                failStartup(failure, finished, completion);
+                return;
+              }
+
+              synchronized (lifecycleLock) {
+                // A shutdown requested late in startup leaves state at SHUTTING_DOWN; startup
+                // still succeeded, and that shutdown tears the server down once it has.
+                if (lifecycleState == ServerLifecycleState.STARTING) {
+                  lifecycleState = ServerLifecycleState.RUNNING;
+                }
+              }
+
+              finishStartup(finished, completion, null, List.of());
+            });
+
+    return forCaller(completion);
+  }
+
+  private void failStartup(
+      Throwable failure,
+      CompletableFuture<List<Throwable>> finished,
+      CompletableFuture<OpcUaServer> completion) {
+
+    runTeardown(
+        "milo-server-startup-rollback",
+        () -> {
+          List<Throwable> cleanupFailures = rollbackStartup(failure);
+
+          synchronized (lifecycleLock) {
+            if (lifecycleState == ServerLifecycleState.STARTING) {
+              lifecycleState = ServerLifecycleState.STARTUP_FAILED;
+            }
+          }
+
+          finishStartup(finished, completion, failure, cleanupFailures);
+        });
+  }
+
+  /**
+   * Release a shutdown's wait for startup, handing it what a rollback could not clean up, then tell
+   * callers how startup ended. Callers' callbacks run as the completion completes, and one may wait
+   * for that shutdown.
+   */
+  private void finishStartup(
+      CompletableFuture<List<Throwable>> finished,
+      CompletableFuture<OpcUaServer> completion,
+      @Nullable Throwable failure,
+      List<Throwable> cleanupFailures) {
+
+    finished.complete(cleanupFailures);
+
+    if (failure == null) {
+      completion.complete(this);
+    } else {
+      completion.completeExceptionally(failure);
+    }
   }
 
   private void startupInternal() throws UaException {
@@ -480,14 +538,6 @@ public class OpcUaServer extends AbstractServiceHandler {
     abortStartupIfShutdownRequested();
 
     bindEndpoints();
-
-    // Startup validates targets internally; it runs after binding so the reverse-connect transport
-    // lookup finds the bound transport without having to create one as a side effect.
-    reverseConnectTargetManager.startup();
-
-    if (boundEndpoints.isEmpty() && !reverseConnectTargetManager.hasSchedulableTargets()) {
-      throw new UaException(StatusCodes.Bad_ConfigurationError, "No endpoints bound");
-    }
   }
 
   private void bindEndpoints() {
@@ -603,82 +653,85 @@ public class OpcUaServer extends AbstractServiceHandler {
   /**
    * Stop accepting new sessions and tear down the server runtime.
    *
-   * <p>This method is the synchronization point for server shutdown. The first caller performs the
-   * shutdown sequence: reject new sessions, stop reverse-connect activity, unbind passive
-   * transports, drain session listener work, close sessions, stop successfully started lifecycle
-   * participants in reverse registration order, then tear down the remaining namespaces,
-   * diagnostics, events, and subscriptions. Concurrent callers receive the same {@link
-   * CompletableFuture} so terminal lifecycle code is only run once.
+   * <p>The first call starts the shutdown sequence on a thread of its own, and every call returns
+   * at once. The sequence rejects new sessions, stops reverse-connect activity and waits for its
+   * sockets to close, unbinds the transports and waits for their channels to close, then drains
+   * session listener work, closes sessions, stops successfully started lifecycle participants in
+   * reverse registration order, and tears down the remaining namespaces, diagnostics, events, and
+   * subscriptions. Nothing a client can reach is stopped while a channel is still open: a socket
+   * whose pipeline refuses or holds its close is closed past it, and the sequence waits for that. A
+   * shutdown requested during startup runs once startup has finished or rolled back.
    *
-   * <p>Every started participant is given one shutdown attempt even if another participant fails.
-   * The first shutdown failure completes the returned future exceptionally; later cleanup failures
-   * are attached to it as suppressed exceptions. Calling shutdown before startup does not start or
-   * stop registered participants.
+   * <p>Shutdown is single-flight, so terminal lifecycle code runs once. Each caller receives its
+   * own future for that one shutdown; cancelling or completing it affects neither the shutdown nor
+   * other callers.
    *
-   * <p>If shutdown is requested from a session listener callback, this method never returns a
-   * future whose completion requires that callback to return first. When the teardown runs on
-   * another thread — chained behind an in-flight startup, or already driven by an earlier caller —
-   * the callback receives an already-completed future; when the callback itself is the first caller
-   * after startup has completed, the teardown runs inline without waiting for listener quiescence.
+   * <p>Every step runs even if an earlier one fails. The first failure completes the returned
+   * future exceptionally, and later failures are attached to it as suppressed exceptions; a
+   * transport that fails to unbind is one such failure. After a failed startup, the failures its
+   * rollback could not clean up come first, in the order they happened. Calling shutdown before
+   * startup does not start or stop registered participants.
    *
-   * @return a future completed when the server shutdown sequence has finished.
+   * <p>The sequence drains session listener callbacks, so a session listener that requests shutdown
+   * receives an already-completed future unless the shutdown has finished; a callback that waited
+   * for the real result would wait for itself. Other code on the server executor or a Netty event
+   * loop must not wait for the returned future either: the shutdown needs those threads.
+   *
+   * @return a future completed, on the shutdown's own thread, once the shutdown sequence has
+   *     finished.
    */
   public CompletableFuture<OpcUaServer> shutdown() {
     sessionManager.beginShutdown();
 
-    CompletableFuture<OpcUaServer> newShutdownFuture;
-    CompletableFuture<OpcUaServer> startupToAwait;
+    CompletableFuture<OpcUaServer> completion;
+    Runnable teardown = null;
 
     synchronized (lifecycleLock) {
-      if (shutdownFuture != null) {
-        if (sessionManager.isSessionListenerCallback() && !shutdownFuture.isDone()) {
-          // The active shutdown is waiting for this callback to return; joining it here would
-          // deadlock the listener queue.
-          return CompletableFuture.completedFuture(this);
-        }
-        return shutdownFuture;
+      if (shutdownCompletion == null) {
+        CompletableFuture<List<Throwable>> startup = startupFinished;
+        CompletableFuture<OpcUaServer> shutdown = shutdownCompletion = new CompletableFuture<>();
+        lifecycleState = ServerLifecycleState.SHUTTING_DOWN;
+
+        teardown = () -> performShutdown(startup, shutdown);
       }
 
-      shutdownFuture = newShutdownFuture = new CompletableFuture<>();
-      startupToAwait = startupCompletion;
-      lifecycleState = ServerLifecycleState.SHUTTING_DOWN;
+      completion = shutdownCompletion;
     }
 
-    if (startupToAwait != null && !startupToAwait.isDone()) {
-      startupToAwait.whenComplete((server, failure) -> performShutdown(newShutdownFuture));
-
-      if (sessionManager.isSessionListenerCallback()) {
-        // The deferred teardown runs on the startup thread and waits for listener quiescence;
-        // handing this callback the real future would let it block the very drain it must return
-        // from.
-        return CompletableFuture.completedFuture(this);
-      }
-    } else {
-      performShutdown(newShutdownFuture);
+    if (teardown != null) {
+      runTeardown("milo-server-shutdown", teardown);
     }
 
-    return newShutdownFuture;
+    if (sessionManager.isSessionListenerCallback() && !completion.isDone()) {
+      // The shutdown drains listener callbacks, this one included.
+      return CompletableFuture.completedFuture(this);
+    }
+
+    return forCaller(completion);
   }
 
-  private void performShutdown(CompletableFuture<OpcUaServer> future) {
-    Throwable failure = shutdownInternal();
+  /**
+   * The server's shutdown sequence. It runs on a thread of its own, and each step waits for the one
+   * before it to finish.
+   */
+  private void performShutdown(
+      @Nullable CompletableFuture<List<Throwable>> startup,
+      CompletableFuture<OpcUaServer> completion) {
 
-    synchronized (lifecycleLock) {
-      lifecycleState = ServerLifecycleState.SHUTDOWN;
-    }
-
-    if (failure == null) {
-      future.complete(this);
-    } else {
-      future.completeExceptionally(failure);
-    }
-  }
-
-  private @Nullable Throwable shutdownInternal() {
     var failures = new FailureAccumulator();
 
+    if (startup != null) {
+      // Startup finishes, or rolls back, before the teardown looks at what it started. What a
+      // rollback could not clean up, such as a transport still bound, is this teardown's failure
+      // too.
+      startup.join().forEach(failures::record);
+    }
+
+    // Close everything a client can reach first. Until the last channel has closed, a client can
+    // still send requests that need the sessions, participants, and namespaces stopped below.
     failures.run(reverseConnectTargetManager::shutdown);
     unbindTransports(failures);
+
     failures.run(sessionManager::shutdown);
 
     // Participants may depend on the standard namespaces and event facilities, so stop them after
@@ -694,15 +747,27 @@ public class OpcUaServer extends AbstractServiceHandler {
       failures.run(subscription::deleteSubscription);
     }
 
-    return failures.failure();
+    synchronized (lifecycleLock) {
+      lifecycleState = ServerLifecycleState.SHUTDOWN;
+    }
+
+    Throwable failure = failures.failure();
+    if (failure == null) {
+      completion.complete(this);
+    } else {
+      completion.completeExceptionally(failure);
+    }
   }
 
   /**
-   * Undo the externally visible effects of a failed startup.
+   * Undo the externally visible effects of a failed startup, in the same order as {@link
+   * #performShutdown}, on the rollback's own thread.
    *
    * <p>Cleanup failures are attached to {@code startupFailure} as suppressed exceptions.
+   *
+   * @return the cleanup failures, in the order they happened.
    */
-  private void rollbackStartup(Throwable startupFailure) {
+  private List<Throwable> rollbackStartup(Throwable startupFailure) {
     sessionManager.beginShutdown();
 
     var failures = new FailureAccumulator(startupFailure);
@@ -711,6 +776,40 @@ public class OpcUaServer extends AbstractServiceHandler {
     failures.run(sessionManager::shutdown);
     stopStartedParticipants(failures);
     stopEventServices(failures);
+
+    return failures.recorded();
+  }
+
+  /**
+   * Run a teardown on a thread of its own.
+   *
+   * <p>A teardown waits, step by step, for the reverse-connect manager, the transports, and the
+   * session listener callbacks, which need the server executor and Netty's event loops. On its own
+   * thread it never waits on the thread it runs on, whichever thread asked for it.
+   */
+  private static void runTeardown(String name, Runnable teardown) {
+    var thread = new Thread(teardown, name);
+    thread.setDaemon(true);
+    thread.start();
+  }
+
+  /**
+   * Give a caller its own future for one of the server's lifecycle completions, so that completing
+   * or cancelling it affects no one else.
+   */
+  private static <T> CompletableFuture<T> forCaller(CompletableFuture<T> completion) {
+    var future = new CompletableFuture<T>();
+
+    completion.whenComplete(
+        (value, failure) -> {
+          if (failure == null) {
+            future.complete(value);
+          } else {
+            future.completeExceptionally(failure);
+          }
+        });
+
+    return future;
   }
 
   private void stopStartedParticipants(FailureAccumulator failures) {
@@ -732,15 +831,17 @@ public class OpcUaServer extends AbstractServiceHandler {
     }
   }
 
+  /**
+   * Unbind every transport and wait for each to finish, whatever happens to the others. A transport
+   * that fails to unbind fails the shutdown, and its failure is logged.
+   */
   private void unbindTransports(FailureAccumulator failures) {
     for (OpcServerTransport transport : transports.values()) {
       try {
         transport.unbind();
       } catch (Throwable t) {
-        // Unbind failures never fail a normal shutdown; log them, and when an earlier failure is
-        // primary keep them attached as suppressed diagnostic context.
         logger.warn("Error unbinding transport", t);
-        failures.suppress(t);
+        failures.record(t);
       }
     }
 
@@ -755,6 +856,7 @@ public class OpcUaServer extends AbstractServiceHandler {
   private static final class FailureAccumulator {
 
     private @Nullable Throwable failure;
+    private final List<Throwable> recorded = new ArrayList<>();
 
     FailureAccumulator() {}
 
@@ -767,23 +869,28 @@ public class OpcUaServer extends AbstractServiceHandler {
       try {
         step.run();
       } catch (Throwable t) {
-        if (failure == null) {
-          failure = t;
-        } else {
-          suppress(t);
-        }
+        record(t);
       }
     }
 
-    /** Attach {@code t} to the primary failure, if one exists, without promoting it. */
-    void suppress(Throwable t) {
-      if (failure != null && failure != t) {
+    /** Record {@code t} as the primary failure, or attach it to the primary one. */
+    void record(Throwable t) {
+      recorded.add(t);
+
+      if (failure == null) {
+        failure = t;
+      } else if (failure != t) {
         failure.addSuppressed(t);
       }
     }
 
     @Nullable Throwable failure() {
       return failure;
+    }
+
+    /** The failures recorded, in order, without one given at construction. */
+    List<Throwable> recorded() {
+      return List.copyOf(recorded);
     }
   }
 
@@ -1157,22 +1264,46 @@ public class OpcUaServer extends AbstractServiceHandler {
    * }
    * }</pre>
    *
+   * <p>This method waits for the registration, so it is for independent callers; listener callbacks
+   * and code on the server's own threads use {@link
+   * #addReverseConnectTargetAsync(ReverseConnectTarget)}.
+   *
    * @param target the immutable target configuration to register.
    * @return a runtime handle for the registered target.
    * @throws IllegalArgumentException if another target with the same id is already registered or
    *     the running server cannot use the target endpoint.
-   * @throws IllegalStateException if the server's reverse target manager has already shut down.
+   * @throws IllegalStateException if the server's reverse target manager has already shut down, or
+   *     with its subclass {@link io.netty.util.concurrent.BlockingOperationException} if called on
+   *     the manager's lane or on an event loop where its sockets close.
    */
   public ReverseConnectTargetHandle addReverseConnectTarget(ReverseConnectTarget target) {
     return reverseConnectTargetManager.addTarget(target);
   }
 
   /**
+   * Register a server-managed Reverse Connect target at runtime, without waiting.
+   *
+   * <p>This is the asynchronous form of {@link #addReverseConnectTarget(ReverseConnectTarget)}.
+   *
+   * @param target the immutable target configuration to register.
+   * @return a future completed with a runtime handle for the registered target, or failed with
+   *     {@link IllegalArgumentException} if another target with the same id is already registered
+   *     or the running server cannot use the target endpoint, or with {@link IllegalStateException}
+   *     if the server's reverse target manager has already shut down.
+   */
+  public CompletableFuture<ReverseConnectTargetHandle> addReverseConnectTargetAsync(
+      ReverseConnectTarget target) {
+
+    return reverseConnectTargetManager.addTargetAsync(target);
+  }
+
+  /**
    * Replace an existing server-managed Reverse Connect target.
    *
-   * <p>The replacement keeps the same target id, cancels scheduled work and any in-flight attempt
-   * owned by the previous target configuration, and applies the new enabled/paused state for future
-   * scheduling. Active reverse-opened channels already handed to the server path remain open.
+   * <p>The replacement keeps the same target id and applies the new enabled/paused state. It
+   * cancels a pending dial and closes the previous configuration's sockets that the client has not
+   * yet sent {@code Hello} on; reverse-opened channels already handed to the server path remain
+   * open.
    *
    * @param target the replacement target configuration.
    * @return a completed future containing the updated target snapshot, or a failed future if the
@@ -1188,12 +1319,12 @@ public class OpcUaServer extends AbstractServiceHandler {
   /**
    * Remove a server-managed Reverse Connect target and close resources it owns.
    *
-   * <p>Removal cancels any scheduled attempt, closes any in-flight attempt, and closes any active
-   * reverse-opened channels associated with the target.
+   * <p>Removal cancels a pending dial and closes every socket the target owns, including
+   * reverse-opened channels already handed to the server path.
    *
    * @param targetId the target id to remove.
-   * @return a completed future containing the final snapshot for the removed target, or a failed
-   *     future if the target id is not registered.
+   * @return a future completed with the final snapshot for the removed target once its sockets have
+   *     closed, or failed if the target id is not registered.
    */
   public CompletableFuture<ReverseConnectTargetSnapshot> removeReverseConnectTarget(UUID targetId) {
     return reverseConnectTargetManager.remove(targetId);

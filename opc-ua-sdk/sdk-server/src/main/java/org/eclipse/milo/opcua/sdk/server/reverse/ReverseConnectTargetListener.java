@@ -13,8 +13,12 @@ package org.eclipse.milo.opcua.sdk.server.reverse;
 /**
  * Listener for server-side Reverse Connect target and attempt lifecycle changes.
  *
- * <p>Callbacks are invoked asynchronously on the server executor configured for the owning server.
- * Implementations should return promptly and hand off expensive work to their own executor.
+ * <p>Callbacks are invoked asynchronously on the server executor configured for the owning server,
+ * one at a time and in the order the changes happened. When a callback runs, the manager's
+ * snapshots already reflect the change it reports. {@link #onTargetRemoved} is a removed target's
+ * last callback, and a target added again with the same id is announced after it. Implementations
+ * should return promptly, hand off expensive work to their own executor, and call only the
+ * asynchronous forms of the manager's and server's reverse-connect operations.
  */
 public interface ReverseConnectTargetListener {
 
@@ -26,14 +30,17 @@ public interface ReverseConnectTargetListener {
   default void onTargetAdded(ReverseConnectTargetSnapshot snapshot) {}
 
   /**
-   * Called after target scheduling, pause, resume, attempt, or channel state changes.
+   * Called after a target's dialing, pause, resume, configuration, or sockets change.
    *
    * @param snapshot the updated runtime snapshot for the target.
    */
   default void onTargetUpdated(ReverseConnectTargetSnapshot snapshot) {}
 
   /**
-   * Called after a target is removed.
+   * Called after a target is removed and its sockets have closed.
+   *
+   * <p>Callbacks are asynchronous, so the future returned by the removal may complete before this
+   * callback runs.
    *
    * @param snapshot the final runtime snapshot for the removed target.
    */

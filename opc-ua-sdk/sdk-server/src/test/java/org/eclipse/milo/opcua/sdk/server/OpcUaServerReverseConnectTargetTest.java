@@ -27,6 +27,7 @@ import java.net.Socket;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -101,6 +102,22 @@ class OpcUaServerReverseConnectTargetTest {
 
     UaException cause = assertInstanceOf(UaException.class, ex.getCause());
     assertEquals(StatusCodes.Bad_ConfigurationError, cause.getStatusCode().value());
+  }
+
+  // Starting or stopping the server must not wait on the reverse-connect manager on the calling
+  // thread. The manager's lane runs on the server executor, so a task on a single-threaded
+  // executor would wait for work queued behind itself.
+  @Test
+  void startupAndShutdownFromTheServerExecutorDoNotWaitOnIt() throws Exception {
+    server = newServer(endpoint(), Set.of(), false);
+
+    CompletableFuture<OpcUaServer> started =
+        listenerExecutor.submit(server::startup).get(5, TimeUnit.SECONDS);
+    assertEquals(server, started.get(5, TimeUnit.SECONDS));
+
+    CompletableFuture<OpcUaServer> stopped =
+        listenerExecutor.submit(server::shutdown).get(5, TimeUnit.SECONDS);
+    assertEquals(server, stopped.get(5, TimeUnit.SECONDS));
   }
 
   @Test

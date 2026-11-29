@@ -16,24 +16,30 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -57,15 +63,22 @@ import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectConnection;
 import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectListener;
 import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager;
 import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectSelector;
+import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectVerificationResult;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
+import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectAttemptEvent;
+import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectAttemptState;
 import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
 import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetHandle;
+import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetSnapshot;
 import org.eclipse.milo.opcua.sdk.test.TestNamespace;
 import org.eclipse.milo.opcua.sdk.test.TestServer;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage;
+import org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ReverseHelloMessage;
+import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
 import org.eclipse.milo.opcua.stack.core.security.CertificateValidator;
 import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateGroup;
@@ -125,14 +138,14 @@ class OpcUaClientReverseConnectTest {
 
   @AfterEach
   void tearDown() throws Exception {
-    for (ReverseConnectTargetHandle handle : targetHandles) {
-      handle.remove().get(5, TimeUnit.SECONDS);
-    }
-    targetHandles.clear();
     if (client != null) {
       client.disconnectAsync().get(5, TimeUnit.SECONDS);
       client = null;
     }
+    for (ReverseConnectTargetHandle handle : targetHandles) {
+      handle.remove().get(5, TimeUnit.SECONDS);
+    }
+    targetHandles.clear();
     if (connector != null) {
       connector.close();
       connector = null;
@@ -394,11 +407,15 @@ class OpcUaClientReverseConnectTest {
 
     EndpointDescription endpoint = selectEndpoint(SecurityPolicy.None, MessageSecurityMode.None);
     CompletableFuture<OpcUaClient> connectedClient = new CompletableFuture<>();
+    AtomicBoolean claimed = new AtomicBoolean(false);
 
     manager.addListener(
         new ReverseConnectListener() {
           @Override
           public void onCandidatePending(@NonNull ReverseConnectCandidateSnapshot snapshot) {
+            if (!claimed.compareAndSet(false, true)) {
+              return;
+            }
             try {
               ReverseConnectConnection connection = manager.claim(snapshot.id()).orElseThrow();
               OpcUaClient dynamicClient =
@@ -695,6 +712,7 @@ class OpcUaClientReverseConnectTest {
         selectEndpoint(SecurityPolicy.None, MessageSecurityMode.None);
     CompletableFuture<CompletableFuture<OpcUaClient>> pendingConnect = new CompletableFuture<>();
     CompletableFuture<ReverseConnectTargetHandle> targetHandle = new CompletableFuture<>();
+    CompletableFuture<UUID> spareArrived = new CompletableFuture<>();
     AtomicBoolean discoveryStarted = new AtomicBoolean(false);
 
     manager.addListener(
@@ -702,6 +720,7 @@ class OpcUaClientReverseConnectTest {
           @Override
           public void onCandidatePending(@NonNull ReverseConnectCandidateSnapshot snapshot) {
             if (!discoveryStarted.compareAndSet(false, true)) {
+              spareArrived.complete(snapshot.id());
               return;
             }
 
@@ -712,9 +731,25 @@ class OpcUaClientReverseConnectTest {
                   .thenApply(OpcUaClientReverseConnectTest::selectNoSecurityEndpoint)
                   .thenCompose(
                       endpoint ->
-                          targetHandle
-                              .thenCompose(ReverseConnectTargetHandle::pause)
-                              .thenApply(ignored -> endpoint))
+                          spareArrived.thenCompose(
+                              spareId ->
+                                  targetHandle
+                                      .thenCompose(ReverseConnectTargetHandle::pause)
+                                      .thenApply(
+                                          ignored -> {
+                                            // Wait for the identified spare socket opened
+                                            // after discovery's OpenSecureChannel to close on
+                                            // the client side after pause().
+                                            waitUntil(
+                                                () -> {
+                                                  var pending =
+                                                      manager.snapshot().pendingCandidates();
+                                                  return pending.isEmpty()
+                                                      && pending.stream()
+                                                          .noneMatch(c -> c.id().equals(spareId));
+                                                });
+                                            return endpoint;
+                                          })))
                   .whenComplete(
                       (endpoint, ex) -> {
                         if (ex != null) {
@@ -825,6 +860,242 @@ class OpcUaClientReverseConnectTest {
 
     assertReadWorks();
     assertClaimedReverseHello(endpoint);
+  }
+
+  // OPC 10000-6 §7.1.3 Table 78 (#2299): once a SecureChannel is established, the server must
+  // open a spare socket without waiting for the active Session to close or for registrationPeriod.
+  @Test
+  void serverMaintainsSpareSocketWhileSessionIsActive() throws Exception {
+    startServerAndManager();
+
+    EndpointDescription endpoint = selectEndpoint(SecurityPolicy.None, MessageSecurityMode.None);
+    CompletableFuture<ReverseConnectCandidateSnapshot> sparePending = new CompletableFuture<>();
+
+    manager.addListener(
+        new ReverseConnectListener() {
+          @Override
+          public void onCandidatePending(@NonNull ReverseConnectCandidateSnapshot snapshot) {
+            sparePending.complete(snapshot);
+          }
+        });
+
+    client = newReverseClient(endpoint, false);
+    CompletableFuture<OpcUaClient> connectFuture = client.connectAsync();
+
+    ReverseConnectTargetHandle handle =
+        addReverseConnectTarget(
+            ReverseConnectTarget.builder()
+                .setClientListenerUrl(listenerUrl())
+                .setEndpointUrl(endpointUrl(endpoint))
+                .setRegistrationPeriod(uint(30_000))
+                .setConnectTimeout(uint(5_000))
+                .build());
+
+    assertSame(client, connectFuture.get(5, TimeUnit.SECONDS));
+
+    ReverseConnectCandidateSnapshot spare = sparePending.get(5, TimeUnit.SECONDS);
+    assertEquals(1, handle.snapshot().orElseThrow().activeChannelCount());
+    assertEquals(1, manager.snapshot().pendingCandidates().size());
+    assertEquals(spare.id(), manager.snapshot().pendingCandidates().get(0).id());
+    assertReadWorks();
+
+    // The spare socket must be usable immediately while the first Session remains active.
+    ReverseConnectConnection spareConnection = manager.claim(spare.id()).orElseThrow();
+    List<EndpointDescription> endpoints =
+        DiscoveryClient.getEndpoints(spareConnection).get(5, TimeUnit.SECONDS);
+    assertFalse(endpoints.isEmpty());
+    assertReadWorks();
+  }
+
+  // OPC 10000-6 §7.1.3 Table 78 (#2299): the server dials a spare socket as soon as the discovery
+  // SecureChannel is established, so discovery-first finds its Session socket waiting rather than
+  // waiting registrationPeriod for the server's next dial.
+  @Test
+  void discoveryFirstConnectsWithoutWaitingRegistrationPeriod() throws Exception {
+    startServerAndManager();
+
+    EndpointDescription endpoint = selectEndpoint(SecurityPolicy.None, MessageSecurityMode.None);
+
+    CompletableFuture<OpcUaClient> connectedClient =
+        DiscoveryFirstReverseConnectClient.builder(manager).connectAsync();
+
+    addReverseConnectTarget(
+        ReverseConnectTarget.builder()
+            .setClientListenerUrl(listenerUrl())
+            .setEndpointUrl(endpointUrl(endpoint))
+            .setRegistrationPeriod(uint(30_000))
+            .setConnectTimeout(uint(5_000))
+            .build());
+
+    // With a 30 s registrationPeriod, discovery-first must complete well inside 5 s.
+    client = connectedClient.get(5, TimeUnit.SECONDS);
+    assertReadWorks();
+  }
+
+  // OPC 10000-6 §7.1.3 Table 78 (#2299): client errors (ERR/F) and sockets closed before Hello
+  // must still wait the retry policy delay rather than redialling in a tight loop.
+  @Test
+  void clientErrorAndPreHelloCloseStillWaitRetryPolicy() throws Exception {
+    EndpointDescription endpoint = selectEndpoint(SecurityPolicy.None, MessageSecurityMode.None);
+
+    // 1. Client rejects ReverseHello with ERR/F -> CLIENT_ERROR waits retry policy.
+    CompletableFuture<ReverseConnectAttemptEvent> clientErrorPolicyEvent =
+        new CompletableFuture<>();
+    manager =
+        ReverseConnectManager.builder()
+            .addBindAddress(new InetSocketAddress("localhost", 0))
+            .setFirstMessageTimeout(Duration.ofSeconds(5))
+            .setPendingConnectionHoldTime(Duration.ofSeconds(5))
+            .setReverseHelloVerifier(
+                candidate -> ReverseConnectVerificationResult.reject("rejected for retry test"))
+            .build();
+    manager.startup();
+
+    ReverseConnectTargetHandle errorHandle =
+        addReverseConnectTarget(
+            ReverseConnectTarget.builder()
+                .setClientListenerUrl(listenerUrl())
+                .setEndpointUrl(endpointUrl(endpoint))
+                .setRegistrationPeriod(uint(30_000))
+                .setConnectTimeout(uint(5_000))
+                .setRetryPolicy(
+                    (target, event) -> {
+                      clientErrorPolicyEvent.complete(event);
+                      return 30_000L;
+                    })
+                .build());
+
+    ReverseConnectAttemptEvent errorEvent = clientErrorPolicyEvent.get(5, TimeUnit.SECONDS);
+    assertEquals(ReverseConnectAttemptState.CLIENT_ERROR, errorEvent.state());
+    waitUntil(
+        () -> {
+          ReverseConnectTargetSnapshot snapshot = errorHandle.snapshot().orElseThrow();
+          return snapshot.nextAttemptTime() != null
+              && Duration.between(Instant.now(), snapshot.nextAttemptTime()).toSeconds() > 20;
+        });
+    assertEquals(1, manager.snapshot().acceptedCount(), "must not redial during retry delay");
+
+    // 2. Client accepts TCP and closes immediately before Hello -> FAILED waits retry policy.
+    CompletableFuture<ReverseConnectAttemptEvent> preHelloClosePolicyEvent =
+        new CompletableFuture<>();
+    try (ServerSocket rawListener = new ServerSocket(0)) {
+      rawListener.setSoTimeout(5_000);
+      ReverseConnectTargetHandle rawHandle =
+          addReverseConnectTarget(
+              ReverseConnectTarget.builder()
+                  .setClientListenerUrl("opc.tcp://127.0.0.1:" + rawListener.getLocalPort())
+                  .setEndpointUrl(endpointUrl(endpoint))
+                  .setRegistrationPeriod(uint(30_000))
+                  .setConnectTimeout(uint(5_000))
+                  .setRetryPolicy(
+                      (target, event) -> {
+                        preHelloClosePolicyEvent.complete(event);
+                        return 30_000L;
+                      })
+                  .build());
+
+      try (Socket accepted = rawListener.accept()) {
+        // Close immediately without sending Hello or ErrorMessage.
+        accepted.close();
+      }
+
+      ReverseConnectAttemptEvent failedEvent = preHelloClosePolicyEvent.get(5, TimeUnit.SECONDS);
+      assertEquals(ReverseConnectAttemptState.FAILED, failedEvent.state());
+      waitUntil(
+          () -> {
+            ReverseConnectTargetSnapshot snapshot = rawHandle.snapshot().orElseThrow();
+            return snapshot.nextAttemptTime() != null
+                && Duration.between(Instant.now(), snapshot.nextAttemptTime()).toSeconds() > 20;
+          });
+    }
+  }
+
+  // OPC 10000-6 §7.1.3 Table 78 (#2299): sending Hello without completing OpenSecureChannel must
+  // not cause the server to open additional sockets; once the unfinished socket closes, the server
+  // immediately opens a replacement.
+  @Test
+  void stalledNegotiationAfterHelloDoesNotAccumulateSockets() throws Exception {
+    EndpointDescription endpoint = selectEndpoint(SecurityPolicy.None, MessageSecurityMode.None);
+    String advertisedEndpointUrl = endpointUrl(endpoint);
+
+    try (ServerSocket rawListener = new ServerSocket(0)) {
+      rawListener.setSoTimeout(5_000);
+
+      ReverseConnectTargetHandle handle =
+          addReverseConnectTarget(
+              ReverseConnectTarget.builder()
+                  .setClientListenerUrl("opc.tcp://127.0.0.1:" + rawListener.getLocalPort())
+                  .setEndpointUrl(advertisedEndpointUrl)
+                  .setRegistrationPeriod(uint(30_000))
+                  .setConnectTimeout(uint(5_000))
+                  .build());
+
+      try (Socket stalled = rawListener.accept()) {
+        stalled.setSoTimeout(5_000);
+
+        ByteBuf reverseHelloBuf = readTcpMessage(stalled);
+        try {
+          ReverseHelloMessage reverseHello = TcpMessageDecoder.decodeReverseHello(reverseHelloBuf);
+          assertEquals(advertisedEndpointUrl, reverseHello.getEndpointUrl());
+        } finally {
+          reverseHelloBuf.release();
+        }
+
+        // Send Hello and read Acknowledge, then stall without sending OpenSecureChannel.
+        ByteBuf helloBuf =
+            TcpMessageEncoder.encode(
+                new HelloMessage(0L, 8192L, 8192L, 8192L, 8L, advertisedEndpointUrl));
+        try {
+          byte[] bytes = new byte[helloBuf.readableBytes()];
+          helloBuf.readBytes(bytes);
+          stalled.getOutputStream().write(bytes);
+          stalled.getOutputStream().flush();
+        } finally {
+          helloBuf.release();
+        }
+
+        ByteBuf ackBuf = readTcpMessage(stalled);
+        try {
+          AcknowledgeMessage ack = TcpMessageDecoder.decodeAcknowledge(ackBuf);
+          assertEquals(0L, ack.getProtocolVersion());
+        } finally {
+          ackBuf.release();
+        }
+
+        waitUntil(() -> handle.snapshot().orElseThrow().activeChannelCount() == 1);
+        assertNull(handle.snapshot().orElseThrow().nextAttemptTime());
+
+        // No second socket may be opened while OpenSecureChannel is unfinished.
+        rawListener.setSoTimeout(250);
+        assertThrows(SocketTimeoutException.class, rawListener::accept);
+      }
+
+      // Closing the unfinished socket must immediately dial a replacement (not wait 30 s).
+      rawListener.setSoTimeout(5_000);
+      try (Socket replacement = rawListener.accept()) {
+        replacement.setSoTimeout(5_000);
+        ByteBuf reverseHelloBuf = readTcpMessage(replacement);
+        try {
+          ReverseHelloMessage reverseHello = TcpMessageDecoder.decodeReverseHello(reverseHelloBuf);
+          assertEquals(advertisedEndpointUrl, reverseHello.getEndpointUrl());
+        } finally {
+          reverseHelloBuf.release();
+        }
+      }
+    }
+  }
+
+  private static ByteBuf readTcpMessage(Socket socket) throws Exception {
+    byte[] header = socket.getInputStream().readNBytes(8);
+    assertEquals(8, header.length);
+    int length =
+        (header[4] & 0xFF)
+            | ((header[5] & 0xFF) << 8)
+            | ((header[6] & 0xFF) << 16)
+            | ((header[7] & 0xFF) << 24);
+    byte[] body = socket.getInputStream().readNBytes(length - 8);
+    assertEquals(length - 8, body.length);
+    return Unpooled.wrappedBuffer(header, body);
   }
 
   private ReverseConnectTargetHandle addReverseConnectTarget(ReverseConnectTarget target) {

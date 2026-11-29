@@ -30,6 +30,7 @@ import java.net.Socket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -417,6 +418,7 @@ class OpcUaClientDisconnectReconnectTest {
                     .setConnectTimeout(uint(5_000))
                     .build());
 
+        UUID spareId = null;
         try {
           disconnectTask.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
           connectFuture.handle((c, ex) -> Unit.VALUE).get(5, TimeUnit.SECONDS);
@@ -432,11 +434,18 @@ class OpcUaClientDisconnectReconnectTest {
               State.Inactive,
               "iteration " + i + " must settle in State.Inactive without deadlocking");
           assertFailedWithStatus(client.getSessionAsync(), StatusCodes.Bad_SessionClosed);
+
+          // Wait for this target's spare socket (opened once OpenSecureChannel succeeded) to park
+          // in manager before removing the target, so no in-transit socket can arrive later.
+          spareId = awaitPendingCandidate(manager);
         } finally {
           disconnectReachedTransport.countDown();
           onHandshake.set(null);
           onDisconnect.set(null);
           handle.remove().get(5, TimeUnit.SECONDS);
+          if (spareId != null) {
+            awaitPendingCandidateRemoved(manager, spareId);
+          }
         }
       }
 
@@ -722,6 +731,34 @@ class OpcUaClientDisconnectReconnectTest {
       LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
     }
     assertEquals(expectedState, client.getSessionFsm().getState(), message);
+  }
+
+  private static UUID awaitPendingCandidate(ReverseConnectManager manager) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (System.nanoTime() < deadline) {
+      var pending = manager.snapshot().pendingCandidates();
+      if (!pending.isEmpty()) {
+        return pending.get(0).id();
+      }
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+    }
+    throw new AssertionError("expected spare reverse connection to arrive before target removal");
+  }
+
+  private static void awaitPendingCandidateRemoved(
+      ReverseConnectManager manager, UUID candidateId) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (System.nanoTime() < deadline) {
+      var pending = manager.snapshot().pendingCandidates();
+      if (pending.stream().noneMatch(c -> c.id().equals(candidateId))) {
+        return;
+      }
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+    }
+    throw new AssertionError(
+        "removed target's spare reverse connection "
+            + candidateId
+            + " should close before next iteration");
   }
 
   private static EndpointDescription selectNoSecurityEndpoint(OpcUaServer server) {

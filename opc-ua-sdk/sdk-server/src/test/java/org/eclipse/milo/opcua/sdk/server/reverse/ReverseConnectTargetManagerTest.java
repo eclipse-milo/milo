@@ -23,27 +23,34 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
+import io.netty.channel.DefaultEventLoop;
+import io.netty.channel.DefaultEventLoopGroup;
+import io.netty.channel.EventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.concurrent.BlockingOperationException;
 import java.io.IOException;
-import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -54,14 +61,18 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
@@ -82,6 +93,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 class ReverseConnectTargetManagerTest {
 
+  private static final String ENDPOINT_URL = "opc.tcp://localhost:12686/reverse-target-test";
+  private static final String LISTENER_URL = "opc.tcp://localhost:12687";
+
   private ExecutorService listenerExecutor;
   private ScheduledExecutorService scheduler;
 
@@ -95,839 +109,1207 @@ class ReverseConnectTargetManagerTest {
     }
   }
 
-  @Test
-  void resumeValidatesPausedTargetBeforeScheduling() {
-    String configuredEndpointUrl = "opc.tcp://localhost:12686/reverse-target-test";
-    String invalidEndpointUrl = "opc.tcp://localhost:12686/not-configured";
+  /**
+   * OPC 10000-6 §7.1.3, Table 78: a server keeps at least one open socket without an active
+   * SecureChannel toward each client, and waits before redialing only after a client Error.
+   */
+  @Nested
+  class SpareSocket {
 
-    ReverseConnectTarget target =
-        ReverseConnectTarget.builder()
-            .setClientListenerUrl("opc.tcp://localhost:12687")
-            .setEndpointUrl(invalidEndpointUrl)
-            .setRegistrationPeriod(uint(1_000))
-            .setConnectTimeout(uint(100))
-            .setPaused(true)
-            .build();
+    // #2299: once a SecureChannel is established, the server must open a new socket if none
+    // without a SecureChannel exists, so a client has a spare while its Session is active. The
+    // spare follows establishment, not Hello, so a client that stalls after Hello gets no more.
+    @Test
+    void dialsSpareSocketOnceSecureChannelIsEstablished() {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
 
-    EndpointDescription endpointDescription = mock(EndpointDescription.class);
-    when(endpointDescription.getEndpointUrl()).thenReturn(configuredEndpointUrl);
-    when(endpointDescription.getTransportProfileUri())
-        .thenReturn(TransportProfile.TCP_UASC_UABINARY.getUri());
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(new EmbeddedChannel());
+        assertEquals(1, fixture.transport.attempts.size(), "no spare during the first handshake");
 
-    listenerExecutor = Executors.newSingleThreadExecutor();
-    scheduler = mock(ScheduledExecutorService.class);
+        first.establish();
+        assertEquals(2, fixture.transport.attempts.size(), "a spare follows the SecureChannel");
+        assertTrue(fixture.scheduledTasks.isEmpty(), "the spare is dialed at once");
 
-    ReverseConnectTargetManager manager =
-        new ReverseConnectTargetManager(
-            mock(ServerApplicationContext.class),
-            () -> List.of(endpointDescription),
-            transportProfile ->
-                new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build()),
-            "urn:eclipse:milo:test:server:reverse-targets",
-            listenerExecutor,
-            scheduler,
-            Set.of(target));
+        fixture.transport.attempt(1).reverseHelloSent();
+        assertEquals(2, fixture.transport.attempts.size(), "one parked spare is enough");
+        assertEquals(1, fixture.snapshot().activeChannelCount());
+      }
+    }
 
-    manager.startup();
+    // #2299: a socket that closes after Hello without a client Error gives the server no
+    // allowance to wait, so it redials at once instead of after registrationPeriod. A client
+    // Error does wait for the retry policy.
+    @Test
+    void redialsAtOnceWhenHandshakeClosesWithoutError() {
+      var policy = new RecordingRetryPolicy(30_000L);
+      try (Fixture fixture = new Fixture(target(policy))) {
+        fixture.manager.startup();
 
-    ReverseConnectTargetHandle handle = new ReverseConnectTargetHandle(manager, target.getId());
+        var channel = new EmbeddedChannel();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(channel);
 
-    ExecutionException exception = assertFailedFuture(handle::resume);
-    assertInstanceOf(IllegalArgumentException.class, exception.getCause());
-    assertTrue(exception.getCause().getMessage().contains(invalidEndpointUrl));
+        channel.close();
 
-    ReverseConnectTargetSnapshot snapshot = handle.snapshot().orElseThrow();
-    assertTrue(snapshot.paused());
-    assertNull(snapshot.nextAttemptTime());
+        assertEquals(2, fixture.transport.attempts.size(), "redialed at once");
+        assertTrue(policy.states.isEmpty(), "a clean close does not consult the retry policy");
 
-    verify(scheduler, never()).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
+        fixture.transport.attempt(1).clientError();
+
+        assertEquals(List.of(ReverseConnectAttemptState.CLIENT_ERROR), policy.states);
+        assertEquals(List.of(30_000L), fixture.scheduledDelays);
+        assertEquals(2, fixture.transport.attempts.size(), "a client Error waits for the policy");
+      }
+    }
+
+    // Dialing while a handshake is unfinished would let a client that stalls after Hello pile up
+    // sockets. Neither trigger(), resume(), nor a SecureChannel closing may dial past one.
+    @Test
+    void neverHasMoreThanOneUnfinishedHandshake() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var firstChannel = new EmbeddedChannel();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(firstChannel);
+
+        fixture.handle().trigger().get(5, TimeUnit.SECONDS);
+        fixture.handle().resume().get(5, TimeUnit.SECONDS);
+        assertEquals(1, fixture.transport.attempts.size(), "trigger() and resume() wait");
+
+        first.establish();
+        FakeAttempt second = fixture.transport.attempt(1);
+        second.reverseHelloSent();
+        second.handoff(new EmbeddedChannel());
+
+        firstChannel.close();
+        assertEquals(2, fixture.transport.attempts.size(), "the second handshake is unfinished");
+
+        second.establish();
+        assertEquals(3, fixture.transport.attempts.size());
+        assertEquals(1, fixture.transport.unfinishedCount());
+      }
+    }
+
+    // Table 78 lets the server delay reconnecting after a client Error. A Session closing during
+    // that delay must not cut it short, or a client that keeps refusing spares is redialed in a
+    // loop.
+    @Test
+    void secureChannelCloseDuringBackoffWaitsForTheBackoff() {
+      try (Fixture fixture = new Fixture(target(new RecordingRetryPolicy(30_000L)))) {
+        fixture.manager.startup();
+
+        var channel = new EmbeddedChannel();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(channel);
+        first.establish();
+        fixture.transport.attempt(1).clientError();
+
+        channel.close();
+        assertEquals(2, fixture.transport.attempts.size(), "the backoff holds the next dial");
+
+        fixture.fireTimer();
+        assertEquals(3, fixture.transport.attempts.size());
+      }
+    }
+
+    // A client that fails each handshake at once, as one that rejects the server's certificate
+    // does, would otherwise drive a tight loop through the immediate redial. Redials are paced
+    // after a burst, a close cannot skip the pacer, and a quiet interval restores the burst.
+    @Test
+    void pacesRapidRedials() {
+      ReverseConnectTarget target =
+          ReverseConnectTarget.builder()
+              .setClientListenerUrl(LISTENER_URL)
+              .setEndpointUrl(ENDPOINT_URL)
+              .setRegistrationPeriod(uint(30_000))
+              .setConnectTimeout(uint(100))
+              .build();
+
+      try (Fixture fixture = new Fixture(target)) {
+        fixture.manager.startup();
+
+        for (int i = 0; i < ReverseConnectTargetManager.PACER_BURST; i++) {
+          fixture.transport.attempt(i).failHandshake();
+        }
+        assertEquals(ReverseConnectTargetManager.PACER_BURST, fixture.transport.attempts.size());
+        assertEquals(
+            List.of(ReverseConnectTargetManager.PACER_MAX_INTERVAL_MILLIS),
+            fixture.scheduledDelays,
+            "the burst is spent, so the next redial waits");
+
+        fixture.advanceMillis(ReverseConnectTargetManager.PACER_MAX_INTERVAL_MILLIS);
+        fixture.fireTimer();
+        int paced = fixture.transport.attempts.size();
+        fixture.transport.attempt(paced - 1).failHandshake();
+        assertEquals(paced, fixture.transport.attempts.size(), "still paced");
+
+        fixture.advanceMillis(
+            ReverseConnectTargetManager.PACER_MAX_INTERVAL_MILLIS
+                * (ReverseConnectTargetManager.PACER_BURST + 1));
+        fixture.fireTimer();
+        fixture.transport.attempt(paced).failHandshake();
+        assertEquals(paced + 2, fixture.transport.attempts.size(), "redials at once again");
+      }
+    }
+
+    // A retry policy may ask for no delay at all, but every automatic dial passes the pacer: a
+    // client that keeps refusing cannot drive a tight dial loop, and the pacer's debt stays within
+    // one interval, so the spare after a SecureChannel still follows promptly.
+    @Test
+    void retriesArePacedWithoutDelayingTheNextSpare() {
+      try (Fixture fixture = new Fixture(target((target, event) -> 0L))) {
+        fixture.manager.startup();
+
+        for (int i = 0; i < 20; i++) {
+          FakeAttempt last = fixture.transport.attempt(fixture.transport.attempts.size() - 1);
+          if (!last.settled) {
+            last.connectFailed();
+          }
+          fixture.fireTimer();
+        }
+        assertEquals(
+            ReverseConnectTargetManager.PACER_BURST,
+            fixture.transport.attempts.size(),
+            "a burst at one instant, then paced");
+
+        fixture.advanceMillis(ReverseConnectTargetManager.PACER_MAX_INTERVAL_MILLIS);
+        fixture.fireTimer();
+
+        FakeAttempt accepted = fixture.transport.attempt(ReverseConnectTargetManager.PACER_BURST);
+        accepted.reverseHelloSent();
+        accepted.handoff(new EmbeddedChannel());
+        accepted.establish();
+
+        long spareDelay = fixture.scheduledDelays.get(fixture.scheduledDelays.size() - 1);
+        assertTrue(
+            spareDelay <= ReverseConnectTargetManager.PACER_MAX_INTERVAL_MILLIS,
+            "the spare waits at most one interval, not " + spareDelay + " ms");
+      }
+    }
+
+    // An operator's trigger() dials at once and does not count against the pacer, so repeated
+    // triggers cannot push back the spare that follows a SecureChannel.
+    @Test
+    void triggersDoNotDelayTheNextSpare() throws Exception {
+      try (Fixture fixture = new Fixture(target(new RecordingRetryPolicy(30_000L)))) {
+        fixture.manager.startup();
+
+        for (int i = 0; i < 10; i++) {
+          fixture.transport.attempt(i).connectFailed();
+          fixture.handle().trigger().get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(11, fixture.transport.attempts.size(), "each trigger dials at once");
+
+        FakeAttempt accepted = fixture.transport.attempt(10);
+        accepted.reverseHelloSent();
+        accepted.handoff(new EmbeddedChannel());
+        accepted.establish();
+
+        assertEquals(12, fixture.transport.attempts.size(), "the spare dials at once");
+      }
+    }
   }
 
-  @Test
-  void resumeValidatesPausedTargetEvenWithActiveChannel() throws Exception {
-    String configuredEndpointUrl = "opc.tcp://localhost:12686/reverse-target-test";
-    String invalidEndpointUrl = "opc.tcp://localhost:12686/not-configured";
+  @Nested
+  class ClosingSockets {
 
-    ReverseConnectTarget target = target(configuredEndpointUrl, "opc.tcp://localhost:12687");
-    ReverseConnectTarget replacement =
-        ReverseConnectTarget.builder()
-            .setId(target.getId())
-            .setClientListenerUrl(target.getClientListenerUrl())
-            .setEndpointUrl(invalidEndpointUrl)
-            .setRegistrationPeriod(target.getRegistrationPeriod())
-            .setConnectTimeout(target.getConnectTimeout())
-            .setPaused(true)
-            .build();
+    // A new configuration may advertise a different endpoint, so update() closes the old
+    // configuration's spare. Sockets past Hello belong to a client and stay, and the target
+    // keeps its one unfinished handshake while it switches.
+    @Test
+    void updateClosesOnlyThePreviousConfigurationsSpare() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
 
-    listenerExecutor = Executors.newSingleThreadExecutor();
-    scheduler = mock(ScheduledExecutorService.class);
-    ScheduledFuture<?> scheduledFuture = mock(ScheduledFuture.class);
-    when(scheduler.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
-        .thenAnswer(invocation -> scheduledFuture);
+        var established = new EmbeddedChannel();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(established);
+        first.establish();
+        FakeAttempt spare = fixture.transport.attempt(1);
+        spare.reverseHelloSent();
+        spare.holdClose = true;
 
-    ReverseConnectTargetManager manager =
-        new ReverseConnectTargetManager(
-            mock(ServerApplicationContext.class),
-            () -> List.of(endpointDescription(configuredEndpointUrl)),
-            transportProfile ->
-                new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build()),
-            "urn:eclipse:milo:test:server:reverse-targets",
-            listenerExecutor,
-            scheduler,
-            Set.of(target));
-    EmbeddedChannel activeChannel = new EmbeddedChannel();
+        ReverseConnectTarget replacement = replacement(fixture.target, "opc.tcp://localhost:12698");
+        fixture.manager.update(replacement).get(5, TimeUnit.SECONDS);
 
-    try {
+        assertEquals(1, spare.closeCalls.get(), "the old spare closes");
+        assertTrue(established.isOpen(), "the established socket stays");
+        assertEquals(
+            2, fixture.transport.attempts.size(), "no dial until the old spare has closed");
+
+        spare.releaseClose();
+        assertEquals(
+            replacement.getClientListenerUrl(), fixture.transport.attempt(2).listenerUrl());
+
+        var negotiating = new EmbeddedChannel();
+        fixture.transport.attempt(2).reverseHelloSent();
+        fixture.transport.attempt(2).handoff(negotiating);
+
+        ReverseConnectTarget next = replacement(fixture.target, "opc.tcp://localhost:12699");
+        fixture.manager.update(next).get(5, TimeUnit.SECONDS);
+
+        assertTrue(negotiating.isOpen(), "a socket past Hello stays");
+        assertEquals(3, fixture.transport.attempts.size(), "no dial beside the handshake");
+
+        fixture.transport.attempt(2).establish();
+        assertEquals(next.getClientListenerUrl(), fixture.transport.attempt(3).listenerUrl());
+      }
+    }
+
+    // A pause or removal can reach the manager after the client's Hello has handed the socket
+    // to the server, but before the manager hears of it; the stack then ignores the close. A
+    // pause must keep that client's connection, and removal must still close it.
+    @Test
+    void socketWhoseHelloRacesTheCloseIsKeptByPauseAndClosedByRemoval() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var kept = new EmbeddedChannel();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(kept, () -> fixture.handle().pause());
+
+        assertEquals(1, first.closeCalls.get(), "the pause tried to close it");
+        assertTrue(kept.isOpen(), "the pause keeps the handed-off socket");
+        assertEquals(1, fixture.snapshot().activeChannelCount());
+
+        fixture.handle().resume().get(5, TimeUnit.SECONDS);
+        first.establish();
+
+        var closed = new EmbeddedChannel();
+        CompletableFuture<ReverseConnectTargetSnapshot> removed = new CompletableFuture<>();
+        FakeAttempt spare = fixture.transport.attempt(1);
+        spare.reverseHelloSent();
+        spare.handoff(
+            closed,
+            () -> fixture.manager.remove(fixture.target.getId()).thenAccept(removed::complete));
+
+        assertFalse(closed.isOpen(), "removal closes the handed-off socket");
+        assertFalse(kept.isOpen());
+        assertEquals(0, removed.get(5, TimeUnit.SECONDS).activeChannelCount());
+      }
+    }
+
+    // The stack's attempt handle reaches the manager only after connectReverse() returns, so a
+    // pause, update, removal, or shutdown can land while a dial is still in flight. That attempt
+    // must close when its handle arrives, and the target must not be left without a socket.
+    @ParameterizedTest(name = "{0}")
+    @MethodSource(
+        "org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetManagerTest#lifecycleChanges")
+    void dialInFlightDuringLifecycleChangeClosesAndTargetRecovers(
+        String name, Consumer<Fixture> change, Consumer<Fixture> recover) {
+
+      try (Fixture fixture = new Fixture()) {
+        fixture.transport.beforeConnect =
+            () -> {
+              fixture.transport.beforeConnect = () -> {};
+              change.accept(fixture);
+            };
+
+        fixture.manager.startup();
+
+        assertEquals(1, fixture.transport.attempt(0).closeCalls.get(), "the late attempt closes");
+
+        recover.accept(fixture);
+
+        assertEquals(2, fixture.transport.attempts.size(), "the target dials again");
+        assertEquals(0, fixture.transport.attempt(1).closeCalls.get());
+      }
+    }
+
+    // remove() promises the target's sockets are closed when it completes, and
+    // onTargetRemoved is the target's last callback; a socket's close can take time.
+    @Test
+    void removeCompletesOnlyWhenItsSocketsHaveClosed() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var heldClose = new HeldClose();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(new EmbeddedChannel(heldClose));
+        first.establish();
+        fixture.transport.attempt(1).reverseHelloSent();
+        fixture.listener.drain();
+
+        CompletableFuture<ReverseConnectTargetSnapshot> removed =
+            fixture.manager.remove(fixture.target.getId());
+
+        assertTrue(heldClose.requested());
+        assertEquals(1, fixture.transport.attempt(1).closeCalls.get());
+        assertTrue(fixture.manager.snapshot(fixture.target.getId()).isEmpty());
+        assertFalse(removed.isDone(), "the established socket has not closed yet");
+        assertFalse(fixture.listener.drain().contains("removed"));
+
+        heldClose.release();
+
+        assertEquals(0, removed.get(5, TimeUnit.SECONDS).activeChannelCount());
+        List<String> notifications = fixture.listener.drain();
+        assertEquals("removed", notifications.get(notifications.size() - 1));
+      }
+    }
+
+    // shutdown() returns once the sockets it closes have closed, so the server's teardown after
+    // it no longer races reverse sockets still closing.
+    @Test
+    void shutdownReturnsOnlyWhenSocketsHaveClosed() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var heldClose = new HeldClose();
+        var channel = new EmbeddedChannel(heldClose);
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(channel);
+        first.establish();
+        fixture.transport.attempt(1).reverseHelloSent();
+
+        CompletableFuture<Void> shutdown = CompletableFuture.runAsync(fixture.manager::shutdown);
+
+        waitUntil(
+            () -> heldClose.requested() && fixture.transport.attempt(1).closeCalls.get() == 1);
+        assertThrows(TimeoutException.class, () -> shutdown.get(100, TimeUnit.MILLISECONDS));
+
+        heldClose.release();
+
+        shutdown.get(5, TimeUnit.SECONDS);
+        assertFalse(channel.isOpen());
+      }
+    }
+
+    // The stack settles a pre-Hello attempt before its socket finishes closing. Removal and
+    // shutdown promise closed sockets, so they wait for the attempt's close future, not for the
+    // event that reports how the attempt ended.
+    @ParameterizedTest(name = "{0}")
+    @MethodSource(
+        "org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetManagerTest#closingOperations")
+    void closingOperationsWaitForAPreHelloSocketToClose(
+        String name, Function<Fixture, CompletableFuture<?>> operation) throws Exception {
+
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        FakeAttempt spare = fixture.transport.attempt(0);
+        spare.reverseHelloSent();
+        spare.holdClose = true;
+
+        CompletableFuture<?> closing = operation.apply(fixture);
+
+        assertEquals(1, spare.closeCalls.get());
+        assertEquals(
+            ReverseConnectAttemptState.CLOSED,
+            fixture.listener.last().state(),
+            "the stack has settled the attempt");
+        assertFalse(closing.isDone(), "but its socket has not closed yet");
+
+        spare.releaseClose();
+        closing.get(5, TimeUnit.SECONDS);
+      }
+    }
+
+    // A pipeline handler can refuse a channel's close, and Netty then leaves the channel open. A
+    // removal or shutdown promises the socket has closed, so the manager closes a handed-off
+    // channel
+    // through the transport, which closes it past the pipeline, and the removal or shutdown
+    // completes
+    // after that one request.
+    @ParameterizedTest(name = "{0}")
+    @MethodSource(
+        "org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetManagerTest#closingOperations")
+    void closingOperationsCloseAChannelThatRefusesItsClose(
+        String name, Function<Fixture, CompletableFuture<?>> operation) throws Exception {
+
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var refusesFirstClose = new RefusesFirstClose();
+        var channel = new EmbeddedChannel(refusesFirstClose);
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(channel);
+        first.establish();
+
+        operation.apply(fixture).get(5, TimeUnit.SECONDS);
+
+        assertFalse(channel.isOpen());
+        assertEquals(1, refusesFirstClose.closeRequests.get());
+      }
+    }
+
+    // A dial is decided on the lane but started by a task on the executor. A pause landing in
+    // between must cancel it before it opens a socket: a dial started after pause() completed
+    // contacts the client anyway, and after update() it would contact the old endpoint.
+    @Test
+    void dialCancelledBeforeItsConnectStartsNeverOpensASocket() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.executor.queueTasks();
+
+        CompletableFuture<Void> started = fixture.manager.startupAsync();
+        fixture.executor.runNext(); // the lane: startup decides a dial and queues its connect
+
+        CompletableFuture<ReverseConnectTargetSnapshot> paused = fixture.handle().pause();
+        fixture.executor.runLast(); // the lane again: the pause lands before the connect starts
+        fixture.executor.runAll(); // the connect task, then the callers' completions
+
+        started.get(5, TimeUnit.SECONDS);
+        assertTrue(paused.get(5, TimeUnit.SECONDS).paused());
+        assertTrue(fixture.transport.attempts.isEmpty(), "the dial never reached the transport");
+        assertEquals(ReverseConnectAttemptState.CANCELLED, fixture.listener.last().state());
+      }
+    }
+
+    // A shutdown is one operation until its sockets have closed. Every caller waits for the same
+    // closes, and nothing dials or starts until they finish, so a restart cannot begin a run that
+    // the old shutdown then reports as stopped.
+    @Test
+    void shutdownIsOneOperationUntilItsSocketsHaveClosed() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var heldClose = new HeldClose();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(new EmbeddedChannel(heldClose));
+        first.establish();
+
+        CompletableFuture<Void> stopping = fixture.manager.shutdownAsync();
+        CompletableFuture<Void> alsoStopping = fixture.manager.shutdownAsync();
+
+        ExecutionException refused =
+            assertThrows(
+                ExecutionException.class,
+                () -> fixture.manager.startupAsync().get(5, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, refused.getCause());
+        assertFalse(stopping.isDone());
+        assertFalse(alsoStopping.isDone());
+        assertEquals(2, fixture.transport.attempts.size(), "nothing dials while it drains");
+
+        heldClose.release();
+        stopping.get(5, TimeUnit.SECONDS);
+        alsoStopping.get(5, TimeUnit.SECONDS);
+
+        fixture.manager.startup();
+        assertEquals(3, fixture.transport.attempts.size());
+      }
+    }
+
+    // A target removed and added again under the same id is two registrations of one public id.
+    // A listener that keys targets by id must hear the old registration's removal before the new
+    // one's add, or it drops the live target.
+    @Test
+    void targetAddedAgainIsAnnouncedAfterTheOldRemoval() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var heldClose = new HeldClose();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(new EmbeddedChannel(heldClose));
+        first.establish();
+        fixture.listener.drain();
+
+        CompletableFuture<ReverseConnectTargetSnapshot> removed =
+            fixture.manager.remove(fixture.target.getId());
+        CompletableFuture<ReverseConnectTargetHandle> added =
+            fixture.manager.addTargetAsync(fixture.target);
+        assertFalse(added.isDone(), "the new registration waits for the old one's sockets");
+
+        heldClose.release();
+        removed.get(5, TimeUnit.SECONDS);
+        added.get(5, TimeUnit.SECONDS);
+
+        List<String> lifecycle =
+            fixture.listener.drain().stream()
+                .filter(
+                    notification -> notification.equals("added") || notification.equals("removed"))
+                .toList();
+        assertEquals(List.of("removed", "added"), lifecycle);
+        assertTrue(fixture.manager.snapshot(fixture.target.getId()).isPresent());
+      }
+    }
+  }
+
+  /** Blocking forms are for independent callers. They refuse where the wait could never end. */
+  @Nested
+  class BlockingForms {
+
+    // A blocking form on one of the transport's event loops could wait for a socket's close that
+    // needs that very loop, so it refuses at once, pointing to the asynchronous form. An unrelated
+    // Netty event loop is an independent caller, and may wait. Both hold before the client's Hello,
+    // while the stack's attempt still owns the socket.
+    @Test
+    void blockingFormsRefuseOnlyOnTheTransportsEventLoops() throws Exception {
+      var transportLoop = new DefaultEventLoopGroup(1);
+      var unrelatedLoop = new DefaultEventLoop();
+      try (Fixture fixture = new Fixture(new FakeTransport(transportLoop))) {
+        fixture.manager.startup();
+
+        FakeAttempt spare = fixture.transport.attempt(0);
+        spare.reverseHelloSent();
+
+        ReverseConnectTarget added = defaultTarget();
+        List<Runnable> blockingForms =
+            List.of(
+                fixture.manager::startup,
+                fixture.manager::validateTargets,
+                () -> fixture.manager.addTarget(added),
+                fixture.manager::shutdown);
+
+        for (Runnable blockingForm : blockingForms) {
+          assertRefused(transportLoop, blockingForm);
+        }
+        assertEquals(0, spare.closeCalls.get(), "a refused shutdown starts nothing");
+
+        for (Runnable blockingForm : blockingForms) {
+          unrelatedLoop.submit(blockingForm).get(5, TimeUnit.SECONDS);
+        }
+        assertEquals(1, spare.closeCalls.get());
+        assertTrue(fixture.manager.snapshot(added.getId()).isPresent());
+      } finally {
+        transportLoop.shutdownGracefully(0, 5, TimeUnit.SECONDS).await(5, TimeUnit.SECONDS);
+        unrelatedLoop.shutdownGracefully(0, 5, TimeUnit.SECONDS).await(5, TimeUnit.SECONDS);
+      }
+    }
+
+    // The manager's sockets close on the transports they dialed through, which need not be the one
+    // it is configured with now. So a transport's event loops refuse while it has a socket of the
+    // manager's, even after the server has let it go, and wait like any other loop once its last
+    // socket has retired.
+    @Test
+    void blockingFormsRefuseOnATransportWhileItHasASocket() throws Exception {
+      var loopA = new DefaultEventLoopGroup(1);
+      var loopB = new DefaultEventLoopGroup(1);
+      var transportA = new FakeTransport(loopA);
+      var transportB = new FakeTransport(loopB);
+      try (Fixture fixture = new Fixture(transportA)) {
+        fixture.manager.startup();
+        FakeAttempt onA = transportA.attempt(0);
+        onA.reverseHelloSent();
+
+        // The manager now dials through B, and A keeps its socket.
+        fixture.supplied = transportB;
+        fixture.manager.addTargetAsync(defaultTarget()).get(5, TimeUnit.SECONDS);
+        FakeAttempt onB = transportB.attempt(0);
+        onB.reverseHelloSent();
+
+        assertRefused(loopA, fixture.manager::shutdown);
+        assertRefused(loopB, fixture.manager::shutdown);
+        assertEquals(
+            0, onA.closeCalls.get() + onB.closeCalls.get(), "a refused shutdown closes nothing");
+
+        // A's last socket retires.
+        fixture.handle().pause().get(5, TimeUnit.SECONDS);
+        assertEquals(1, onA.closeCalls.get());
+        loopA.submit(fixture.manager::validateTargets).get(5, TimeUnit.SECONDS);
+
+        // The server lets B go, but B's socket still closes there.
+        fixture.supplied = null;
+        assertRefused(loopB, fixture.manager::shutdown);
+      } finally {
+        loopA.shutdownGracefully(0, 5, TimeUnit.SECONDS).await(5, TimeUnit.SECONDS);
+        loopB.shutdownGracefully(0, 5, TimeUnit.SECONDS).await(5, TimeUnit.SECONDS);
+      }
+    }
+
+    // A listener that calls a blocking form on the lane's own thread, as a direct or rejecting
+    // executor runs it, would wait for the very lane it occupies. The form refuses instead.
+    @Test
+    void blockingFormRefusesOnTheLane() {
+      try (Fixture fixture = new Fixture()) {
+        var outcome = new CompletableFuture<Throwable>();
+        fixture.manager.addListener(
+            new ReverseConnectTargetListener() {
+              @Override
+              public void onTargetUpdated(ReverseConnectTargetSnapshot snapshot) {
+                if (!outcome.isDone()) {
+                  try {
+                    fixture.manager.validateTargets();
+                    outcome.complete(null);
+                  } catch (Throwable t) {
+                    outcome.complete(t);
+                  }
+                }
+              }
+            });
+
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> fixture.manager.startup());
+
+        assertInstanceOf(IllegalStateException.class, join(outcome));
+      }
+    }
+
+    // A listener told of a change must find it in the manager's snapshots, or a listener that
+    // reads the registry on each callback acts on a stale view.
+    @Test
+    void listenerFindsTheChangeItIsToldAbout() {
+      try (Fixture fixture = Fixture.empty()) {
+        var seen = new CompletableFuture<Optional<ReverseConnectTargetSnapshot>>();
+        fixture.manager.addListener(
+            new ReverseConnectTargetListener() {
+              @Override
+              public void onTargetAdded(ReverseConnectTargetSnapshot snapshot) {
+                seen.complete(fixture.manager.snapshot(snapshot.targetId()));
+              }
+            });
+
+        fixture.manager.startup();
+        fixture.manager.addTarget(defaultTarget());
+
+        assertTrue(join(seen).isPresent());
+      }
+    }
+  }
+
+  @Nested
+  class TargetControl {
+
+    // A paused target skips validation until it is resumed, so resume() must validate it, and an
+    // invalid target must stay paused rather than dial an endpoint the server does not offer.
+    @Test
+    void resumeValidatesPausedTargetBeforeScheduling() {
+      String invalidEndpointUrl = "opc.tcp://localhost:12686/not-configured";
+
+      ReverseConnectTarget target =
+          ReverseConnectTarget.builder()
+              .setClientListenerUrl(LISTENER_URL)
+              .setEndpointUrl(invalidEndpointUrl)
+              .setRegistrationPeriod(uint(1_000))
+              .setConnectTimeout(uint(100))
+              .setPaused(true)
+              .build();
+
+      listenerExecutor = Executors.newSingleThreadExecutor();
+      scheduler = mock(ScheduledExecutorService.class);
+
+      ReverseConnectTargetManager manager =
+          new ReverseConnectTargetManager(
+              mock(ServerApplicationContext.class),
+              () -> List.of(endpointDescription(ENDPOINT_URL)),
+              transportProfile ->
+                  new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build()),
+              "urn:eclipse:milo:test:server:reverse-targets",
+              listenerExecutor,
+              scheduler,
+              Set.of(target));
+
       manager.startup();
-      addActiveChannel(manager, target.getId(), activeChannel);
-
-      manager.update(replacement).get(5, TimeUnit.SECONDS);
 
       ReverseConnectTargetHandle handle = new ReverseConnectTargetHandle(manager, target.getId());
-      ExecutionException exception = assertFailedFuture(handle::resume);
 
+      ExecutionException exception = assertFailedFuture(handle::resume);
       assertInstanceOf(IllegalArgumentException.class, exception.getCause());
       assertTrue(exception.getCause().getMessage().contains(invalidEndpointUrl));
 
       ReverseConnectTargetSnapshot snapshot = handle.snapshot().orElseThrow();
       assertTrue(snapshot.paused());
-      assertEquals(1, snapshot.activeChannelCount());
-    } finally {
-      activeChannel.close();
+      assertNull(snapshot.nextAttemptTime());
+
+      verify(scheduler, never()).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
     }
-  }
 
-  @Test
-  void shutdownClearsPendingHandoffAttempts() throws Exception {
-    String endpointUrl = "opc.tcp://localhost:12686/reverse-target-test";
+    // An open channel must not let resume() skip validating a configuration it has not checked.
+    @Test
+    void resumeValidatesPausedTargetEvenWithActiveChannel() throws Exception {
+      String invalidEndpointUrl = "opc.tcp://localhost:12686/not-configured";
 
-    ReverseConnectTarget target = target(endpointUrl, "opc.tcp://localhost:12687");
-    EndpointDescription endpointDescription = endpointDescription(endpointUrl);
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
 
-    listenerExecutor = Executors.newSingleThreadExecutor();
-    scheduler = mock(ScheduledExecutorService.class);
-    ScheduledFuture<?> scheduledFuture = mock(ScheduledFuture.class);
-    when(scheduler.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
-        .thenAnswer(invocation -> scheduledFuture);
+        var channel = new EmbeddedChannel();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(channel);
+        first.establish();
 
-    ReverseConnectTargetManager manager =
-        new ReverseConnectTargetManager(
-            mock(ServerApplicationContext.class),
-            () -> List.of(endpointDescription),
-            transportProfile ->
-                new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build()),
-            "urn:eclipse:milo:test:server:reverse-targets",
-            listenerExecutor,
-            scheduler,
-            Set.of(target));
+        ReverseConnectTarget replacement =
+            ReverseConnectTarget.builder()
+                .setId(fixture.target.getId())
+                .setClientListenerUrl(LISTENER_URL)
+                .setEndpointUrl(invalidEndpointUrl)
+                .setRegistrationPeriod(fixture.target.getRegistrationPeriod())
+                .setConnectTimeout(fixture.target.getConnectTimeout())
+                .setPaused(true)
+                .build();
+        fixture.manager.update(replacement).get(5, TimeUnit.SECONDS);
 
-    manager.startup();
+        ExecutionException exception = assertFailedFuture(fixture.handle()::resume);
 
-    addPendingHandoffAttempt(manager, target.getId(), 1L, 0L);
-    assertEquals(1, pendingHandoffAttemptCount(manager, target.getId()));
+        assertInstanceOf(IllegalArgumentException.class, exception.getCause());
+        assertTrue(exception.getCause().getMessage().contains(invalidEndpointUrl));
+        assertTrue(fixture.snapshot().paused());
+        assertEquals(1, fixture.snapshot().activeChannelCount());
+      }
+    }
 
-    manager.shutdown();
+    // Listeners hear a target's events in order even on a multi-threaded executor: the first
+    // update cannot overtake the add while the add's callback is still running.
+    @Test
+    void targetAddedCannotBeOvertakenByFirstUpdateOnConcurrentExecutor() throws Exception {
+      ReverseConnectTarget target = target(ReverseConnectRetryPolicy.registrationPeriod());
+      CountDownLatch addedEntered = new CountDownLatch(1);
+      CountDownLatch releaseAdded = new CountDownLatch(1);
+      CountDownLatch updatedEntered = new CountDownLatch(1);
+      List<String> events = new CopyOnWriteArrayList<>();
 
-    assertEquals(
-        0,
-        pendingHandoffAttemptCount(manager, target.getId()),
-        "shutdown must clear pendingHandoffAttempts so a subsequent startup can schedule the"
-            + " target again");
-  }
+      listenerExecutor = Executors.newFixedThreadPool(2);
+      scheduler = mock(ScheduledExecutorService.class);
+      ScheduledFuture<?> scheduledFuture = mock(ScheduledFuture.class);
+      when(scheduler.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
+          .thenAnswer(invocation -> scheduledFuture);
 
-  @Test
-  void targetAddedCannotBeOvertakenByFirstUpdateOnConcurrentExecutor() throws Exception {
-    String endpointUrl = "opc.tcp://localhost:12686/reverse-target-test";
-    ReverseConnectTarget target = target(endpointUrl, "opc.tcp://localhost:12687");
-    AtomicReference<Runnable> scheduledAttempt = new AtomicReference<>();
-    CountDownLatch addedEntered = new CountDownLatch(1);
-    CountDownLatch releaseAdded = new CountDownLatch(1);
-    CountDownLatch updatedEntered = new CountDownLatch(1);
-    List<String> events = new CopyOnWriteArrayList<>();
+      ReverseConnectTargetManager manager =
+          new ReverseConnectTargetManager(
+              mock(ServerApplicationContext.class),
+              () -> List.of(endpointDescription(ENDPOINT_URL)),
+              transportProfile -> new FailingReverseTransport(),
+              "urn:eclipse:milo:test:server:reverse-targets",
+              listenerExecutor,
+              scheduler,
+              Set.of());
 
-    listenerExecutor = Executors.newFixedThreadPool(2);
-    scheduler = mock(ScheduledExecutorService.class);
-    ScheduledFuture<?> scheduledFuture = mock(ScheduledFuture.class);
-    when(scheduler.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
-        .thenAnswer(
-            invocation -> {
-              scheduledAttempt.set(invocation.getArgument(0));
-              return scheduledFuture;
-            });
+      manager.addListener(
+          new ReverseConnectTargetListener() {
+            @Override
+            public void onTargetAdded(ReverseConnectTargetSnapshot snapshot) {
+              addedEntered.countDown();
+              awaitRelease(releaseAdded);
+              events.add("added");
+            }
 
-    ReverseConnectTargetManager manager =
-        new ReverseConnectTargetManager(
-            mock(ServerApplicationContext.class),
-            () -> List.of(endpointDescription(endpointUrl)),
-            transportProfile -> new FailingReverseTransport(),
-            "urn:eclipse:milo:test:server:reverse-targets",
-            listenerExecutor,
-            scheduler,
-            Set.of());
+            @Override
+            public void onTargetUpdated(ReverseConnectTargetSnapshot snapshot) {
+              events.add("updated");
+              updatedEntered.countDown();
+            }
+          });
 
-    manager.addListener(
-        new ReverseConnectTargetListener() {
-          @Override
-          public void onTargetAdded(ReverseConnectTargetSnapshot snapshot) {
-            addedEntered.countDown();
-            await(releaseAdded);
-            events.add("added");
-          }
-
-          @Override
-          public void onTargetUpdated(ReverseConnectTargetSnapshot snapshot) {
-            events.add("updated");
-            updatedEntered.countDown();
-          }
-        });
-
-    manager.startup();
-    manager.addTarget(target);
-
-    assertTrue(addedEntered.await(3, TimeUnit.SECONDS));
-    assertNotNull(scheduledAttempt.get());
-
-    scheduledAttempt.get().run();
-
-    assertFalse(updatedEntered.await(30, TimeUnit.MILLISECONDS));
-
-    releaseAdded.countDown();
-
-    assertTrue(updatedEntered.await(3, TimeUnit.SECONDS));
-    // The failed attempt's retry evaluation may append a further "updated" on the executor.
-    assertEquals(List.of("added", "updated"), List.copyOf(events).subList(0, 2));
-  }
-
-  @Test
-  void removedHandleMethodsReturnFailedFutures() throws Exception {
-    ReverseConnectTarget target =
-        ReverseConnectTarget.builder()
-            .setClientListenerUrl("opc.tcp://localhost:12687")
-            .setEndpointUrl("opc.tcp://localhost:12686/reverse-target-test")
-            .setRegistrationPeriod(uint(1_000))
-            .setConnectTimeout(uint(100))
-            .build();
-
-    listenerExecutor = Executors.newSingleThreadExecutor();
-    scheduler = Executors.newSingleThreadScheduledExecutor();
-
-    ReverseConnectTargetManager manager =
-        new ReverseConnectTargetManager(
-            mock(ServerApplicationContext.class),
-            List::of,
-            transportProfile ->
-                new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build()),
-            "urn:eclipse:milo:test:server:reverse-targets",
-            listenerExecutor,
-            scheduler,
-            Set.of(target));
-
-    ReverseConnectTargetHandle handle = new ReverseConnectTargetHandle(manager, target.getId());
-
-    handle.remove().get(5, TimeUnit.SECONDS);
-
-    assertUnknownTargetFailure(handle::pause, target.getId());
-    assertUnknownTargetFailure(handle::resume, target.getId());
-    assertUnknownTargetFailure(handle::trigger, target.getId());
-    assertUnknownTargetFailure(handle::remove, target.getId());
-  }
-
-  // UUIDs identify public targets, but a removed registration must never own a replacement's
-  // channel.
-  @Test
-  void oldHandoffCannotAttachChannelToReplacementWithSameTargetId() throws Exception {
-    try (ControlledExecution fixture = new ControlledExecution()) {
-      fixture.manager.startup();
-      fixture.runScheduledAttempt();
-      fixture.transport.handoff(0);
-      fixture.manager.remove(fixture.target.getId()).get(5, TimeUnit.SECONDS);
-      fixture.manager.addTarget(fixture.target);
-      fixture.runScheduledAttempt();
-      EmbeddedChannel oldChannel = new EmbeddedChannel();
-      EmbeddedChannel newChannel = new EmbeddedChannel();
       try {
-        fixture.transport.channels.get(0).complete(oldChannel);
+        manager.startup();
+        manager.addTarget(target);
+
+        assertTrue(addedEntered.await(5, TimeUnit.SECONDS));
+        assertFalse(updatedEntered.await(50, TimeUnit.MILLISECONDS));
+        assertTrue(events.isEmpty(), "nothing is delivered while the add's callback holds");
+      } finally {
+        releaseAdded.countDown();
+      }
+
+      assertTrue(updatedEntered.await(5, TimeUnit.SECONDS));
+      assertEquals(List.of("added", "updated"), List.copyOf(events).subList(0, 2));
+    }
+
+    // A handle outlives its target; its methods must fail rather than act on a removed id.
+    @Test
+    void removedHandleMethodsReturnFailedFutures() throws Exception {
+      ReverseConnectTarget target = target(ReverseConnectRetryPolicy.registrationPeriod());
+
+      listenerExecutor = Executors.newSingleThreadExecutor();
+      scheduler = Executors.newSingleThreadScheduledExecutor();
+
+      ReverseConnectTargetManager manager =
+          new ReverseConnectTargetManager(
+              mock(ServerApplicationContext.class),
+              List::of,
+              transportProfile ->
+                  new OpcTcpServerTransport(OpcTcpServerTransportConfig.newBuilder().build()),
+              "urn:eclipse:milo:test:server:reverse-targets",
+              listenerExecutor,
+              scheduler,
+              Set.of(target));
+
+      ReverseConnectTargetHandle handle = new ReverseConnectTargetHandle(manager, target.getId());
+
+      handle.remove().get(5, TimeUnit.SECONDS);
+
+      assertUnknownTargetFailure(handle::pause, target.getId());
+      assertUnknownTargetFailure(handle::resume, target.getId());
+      assertUnknownTargetFailure(handle::trigger, target.getId());
+      assertUnknownTargetFailure(handle::remove, target.getId());
+    }
+
+    // UUIDs identify public targets, but a removed registration must never own a replacement's
+    // channel.
+    @Test
+    void oldHandoffCannotAttachChannelToReplacementWithSameTargetId() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        FakeAttempt old = fixture.transport.attempt(0);
+        old.reverseHelloSent();
+        old.handoff(null);
+        CompletableFuture<ReverseConnectTargetSnapshot> removed =
+            fixture.manager.remove(fixture.target.getId());
+        CompletableFuture<ReverseConnectTargetHandle> added =
+            fixture.manager.addTargetAsync(fixture.target);
+
+        var oldChannel = new EmbeddedChannel();
+        var newChannel = new EmbeddedChannel();
+
+        old.deliverChannel(oldChannel);
         assertFalse(oldChannel.isOpen(), "late channel from the removed registration must close");
-        assertEquals(0, fixture.manager.snapshots().get(0).activeChannelCount());
-        fixture.transport.handoff(1);
-        fixture.transport.channels.get(1).complete(newChannel);
+        assertEquals(0, removed.get(5, TimeUnit.SECONDS).activeChannelCount());
+        added.get(5, TimeUnit.SECONDS);
+        assertEquals(0, fixture.snapshot().activeChannelCount());
+
+        FakeAttempt replacement = fixture.transport.attempt(1);
+        replacement.reverseHelloSent();
+        replacement.handoff(newChannel);
         assertTrue(newChannel.isOpen());
-        assertEquals(1, fixture.manager.snapshots().get(0).activeChannelCount());
-      } finally {
-        oldChannel.close();
-        newChannel.close();
+        assertEquals(1, fixture.snapshot().activeChannelCount());
       }
     }
-  }
 
-  @Test
-  void addPauseResumeTriggerRemoveAndSnapshots() throws Exception {
-    try (ControlledExecution fixture = ControlledExecution.empty()) {
-      fixture.manager.startup();
+    // The handle's controls and the snapshot fields an operator reads, through one target's life.
+    @Test
+    void addPauseResumeTriggerRemoveAndSnapshots() throws Exception {
+      try (Fixture fixture = Fixture.empty()) {
+        fixture.manager.startup();
 
-      ReverseConnectTarget target =
-          ReverseConnectTarget.builder()
-              .setClientListenerUrl("opc.tcp://localhost:12687")
-              .setEndpointUrl("opc.tcp://localhost:12686/reverse-target-test")
-              .setRegistrationPeriod(uint(250))
-              .setConnectTimeout(uint(100))
-              .build();
-      ReverseConnectTargetHandle handle = fixture.manager.addTarget(target);
+        ReverseConnectTarget target =
+            ReverseConnectTarget.builder()
+                .setClientListenerUrl(LISTENER_URL)
+                .setEndpointUrl(ENDPOINT_URL)
+                .setRegistrationPeriod(uint(250))
+                .setConnectTimeout(uint(100))
+                .build();
+        ReverseConnectTargetHandle handle = fixture.manager.addTarget(target);
 
-      fixture.runScheduledAttempt();
-      fixture.transport.fail(0, new IOException("connection refused"));
-      fixture.drainExecutor();
+        fixture.transport.attempt(0).connectFailed();
 
-      ReverseConnectAttemptEvent firstFailure = fixture.listener.events.get(0);
-      assertEquals(target.getId(), firstFailure.targetId());
-      assertEquals(1L, firstFailure.attemptNumber());
-      assertEquals(ReverseConnectAttemptState.FAILED, firstFailure.state());
+        ReverseConnectAttemptEvent firstFailure = fixture.listener.failures().get(0);
+        assertEquals(target.getId(), firstFailure.targetId());
+        assertEquals(1L, firstFailure.attemptNumber());
 
-      ReverseConnectTargetSnapshot failedSnapshot = handle.snapshot().orElseThrow();
-      assertEquals(target.getId(), failedSnapshot.targetId());
-      assertNotNull(failedSnapshot.lastAttemptTime());
-      assertNotNull(failedSnapshot.nextAttemptTime());
-      assertNotNull(failedSnapshot.lastError());
-      assertEquals(0, failedSnapshot.activeChannelCount());
-      assertEquals(List.of(0L, 250L), fixture.scheduledDelays);
+        ReverseConnectTargetSnapshot failedSnapshot = handle.snapshot().orElseThrow();
+        assertEquals(target.getId(), failedSnapshot.targetId());
+        assertNotNull(failedSnapshot.lastAttemptTime());
+        assertNotNull(failedSnapshot.nextAttemptTime());
+        assertNotNull(failedSnapshot.lastError());
+        assertEquals(0, failedSnapshot.activeChannelCount());
+        assertEquals(List.of(250L), fixture.scheduledDelays);
 
-      handle.trigger().get(5, TimeUnit.SECONDS);
-      fixture.runScheduledAttempt();
-      fixture.transport.fail(1, new IOException("connection refused"));
-      fixture.drainExecutor();
+        handle.trigger().get(5, TimeUnit.SECONDS);
+        assertTrue(fixture.scheduledTasks.isEmpty(), "trigger() replaces the retry timer");
+        fixture.transport.attempt(1).connectFailed();
+        assertEquals(2L, fixture.listener.failures().get(1).attemptNumber());
 
-      assertEquals(2L, fixture.listener.events.get(1).attemptNumber());
-      assertEquals(ReverseConnectAttemptState.FAILED, fixture.listener.events.get(1).state());
-
-      ReverseConnectTargetSnapshot paused = handle.pause().get(5, TimeUnit.SECONDS);
-      assertTrue(paused.paused());
-      assertNull(paused.nextAttemptTime());
-      assertTrue(fixture.scheduledTasks.isEmpty(), "pause must cancel any pending retry timer");
-
-      ReverseConnectTargetSnapshot resumed = handle.resume().get(5, TimeUnit.SECONDS);
-      assertFalse(resumed.paused());
-      assertNotNull(resumed.nextAttemptTime());
-
-      fixture.runScheduledAttempt();
-      fixture.transport.fail(2, new IOException("connection refused"));
-      fixture.drainExecutor();
-
-      assertEquals(3L, fixture.listener.events.get(2).attemptNumber());
-      assertEquals(ReverseConnectAttemptState.FAILED, fixture.listener.events.get(2).state());
-
-      ReverseConnectTargetSnapshot removed = handle.remove().get(5, TimeUnit.SECONDS);
-      fixture.drainExecutor();
-      assertEquals(target.getId(), removed.targetId());
-      assertTrue(fixture.manager.snapshots().isEmpty());
-      assertTrue(
-          fixture.listener.removed.stream()
-              .anyMatch(snapshot -> snapshot.targetId().equals(target.getId())));
-    }
-  }
-
-  @Test
-  void updatePausedTargetToUnpausedSchedulesAttempt() throws Exception {
-    ReverseConnectTarget pausedTarget =
-        ReverseConnectTarget.builder()
-            .setClientListenerUrl("opc.tcp://localhost:12687")
-            .setEndpointUrl("opc.tcp://localhost:12686/reverse-target-test")
-            .setRegistrationPeriod(uint(5_000))
-            .setConnectTimeout(uint(100))
-            .setPaused(true)
-            .build();
-
-    try (ControlledExecution fixture = new ControlledExecution(pausedTarget)) {
-      fixture.manager.startup();
-      fixture.drainExecutor();
-
-      assertTrue(fixture.scheduledTasks.isEmpty());
-      assertTrue(fixture.listener.events.isEmpty());
-
-      ReverseConnectTarget unpaused =
-          ReverseConnectTarget.builder()
-              .setId(pausedTarget.getId())
-              .setClientListenerUrl("opc.tcp://localhost:12688")
-              .setEndpointUrl(pausedTarget.getEndpointUrl())
-              .setRegistrationPeriod(uint(250))
-              .setConnectTimeout(uint(100))
-              .build();
-
-      ReverseConnectTargetSnapshot updated =
-          fixture.manager.update(unpaused).get(5, TimeUnit.SECONDS);
-      assertFalse(updated.paused());
-      assertNotNull(updated.nextAttemptTime());
-
-      fixture.runScheduledAttempt();
-      fixture.transport.fail(0);
-      fixture.drainExecutor();
-
-      assertEquals(1, fixture.listener.events.size());
-      assertEquals(1L, fixture.listener.events.get(0).attemptNumber());
-      assertEquals(ReverseConnectAttemptState.FAILED, fixture.listener.events.get(0).state());
-    }
-  }
-
-  @Test
-  void updateTargetUsesReplacementForFutureAttempts() throws Exception {
-    ReverseConnectTarget initial =
-        ReverseConnectTarget.builder()
-            .setClientListenerUrl("opc.tcp://localhost:12687")
-            .setEndpointUrl("opc.tcp://localhost:12686/reverse-target-test")
-            .setRegistrationPeriod(uint(5_000))
-            .setConnectTimeout(uint(100))
-            .build();
-
-    try (ControlledExecution fixture = new ControlledExecution(initial)) {
-      fixture.manager.startup();
-      fixture.runScheduledAttempt();
-      fixture.transport.fail(0);
-      fixture.drainExecutor();
-
-      ReverseConnectTarget replacement =
-          ReverseConnectTarget.builder()
-              .setId(initial.getId())
-              .setClientListenerUrl("opc.tcp://localhost:12699")
-              .setEndpointUrl(initial.getEndpointUrl())
-              .setRegistrationPeriod(uint(250))
-              .setConnectTimeout(uint(100))
-              .build();
-
-      ReverseConnectTargetSnapshot updated =
-          fixture.manager.update(replacement).get(5, TimeUnit.SECONDS);
-
-      assertEquals(replacement.getClientListenerUrl(), updated.clientListenerUrl());
-      assertEquals(replacement.getRegistrationPeriod(), updated.registrationPeriod());
-
-      fixture.runScheduledAttempt();
-      assertEquals(
-          replacement.getClientListenerUrl(),
-          fixture.transport.parameters.get(1).clientListenerUrl());
-
-      fixture.transport.fail(1);
-      fixture.drainExecutor();
-
-      assertEquals(2L, fixture.listener.events.get(1).attemptNumber());
-      assertEquals(ReverseConnectAttemptState.FAILED, fixture.listener.events.get(1).state());
-      assertEquals(250L, fixture.scheduledDelays.get(fixture.scheduledDelays.size() - 1));
-    }
-  }
-
-  @Test
-  void throwingRetryPolicyDoesNotSuppressTerminalNotifications() throws Exception {
-    AtomicBoolean policyInvoked = new AtomicBoolean(false);
-    ReverseConnectTarget target =
-        ReverseConnectTarget.builder()
-            .setClientListenerUrl("opc.tcp://localhost:12687")
-            .setEndpointUrl("opc.tcp://localhost:12686/reverse-target-test")
-            .setRegistrationPeriod(uint(5_000))
-            .setConnectTimeout(uint(100))
-            .setRetryPolicy(
-                (retryTarget, event) -> {
-                  policyInvoked.set(true);
-                  throw new RuntimeException("retry policy failure");
-                })
-            .build();
-
-    try (ControlledExecution fixture = new ControlledExecution(target)) {
-      fixture.manager.startup();
-      fixture.runScheduledAttempt();
-      fixture.listener.drain();
-
-      fixture.transport.fail(0, new IOException("connection refused"));
-      fixture.drainExecutor();
-
-      assertTrue(policyInvoked.get());
-      assertEquals(List.of("attempt:FAILED", "updated"), fixture.listener.drain());
-      assertEquals(List.of(0L, 5_000L), fixture.scheduledDelays);
-
-      ReverseConnectTargetHandle handle =
-          new ReverseConnectTargetHandle(fixture.manager, target.getId());
-      ReverseConnectTargetSnapshot snapshot = handle.snapshot().orElseThrow();
-      assertNotNull(snapshot.lastError());
-      assertNotNull(snapshot.nextAttemptTime());
-
-      ReverseConnectTargetSnapshot paused = handle.pause().get(5, TimeUnit.SECONDS);
-      assertTrue(paused.paused());
-      assertNull(paused.nextAttemptTime());
-    }
-  }
-
-  @Test
-  void triggerDoesNotScheduleAttemptWithActiveChannel() throws Exception {
-    try (ControlledExecution fixture = new ControlledExecution()) {
-      fixture.manager.startup();
-      fixture.runScheduledAttempt();
-
-      EmbeddedChannel channel = new EmbeddedChannel();
-      try {
-        fixture.transport.handoff(0);
-        fixture.transport.channels.get(0).complete(channel);
-        fixture.drainExecutor();
-
-        ReverseConnectTargetHandle handle =
-            new ReverseConnectTargetHandle(fixture.manager, fixture.target.getId());
-        ReverseConnectTargetSnapshot triggered = handle.trigger().get(5, TimeUnit.SECONDS);
-
-        assertEquals(1, triggered.activeChannelCount());
-        assertNull(triggered.nextAttemptTime());
-        assertTrue(fixture.scheduledTasks.isEmpty());
-        assertEquals(1, fixture.transport.attempts.size());
-      } finally {
-        channel.close();
-      }
-    }
-  }
-
-  @Test
-  void resumeDoesNotScheduleAttemptWithActiveChannel() throws Exception {
-    try (ControlledExecution fixture = new ControlledExecution()) {
-      fixture.manager.startup();
-      fixture.runScheduledAttempt();
-
-      EmbeddedChannel channel = new EmbeddedChannel();
-      try {
-        fixture.transport.handoff(0);
-        fixture.transport.channels.get(0).complete(channel);
-        fixture.drainExecutor();
-
-        ReverseConnectTargetHandle handle =
-            new ReverseConnectTargetHandle(fixture.manager, fixture.target.getId());
         ReverseConnectTargetSnapshot paused = handle.pause().get(5, TimeUnit.SECONDS);
         assertTrue(paused.paused());
-        assertEquals(1, paused.activeChannelCount());
+        assertNull(paused.nextAttemptTime());
+        assertTrue(fixture.scheduledTasks.isEmpty(), "pause must cancel any pending retry timer");
 
         ReverseConnectTargetSnapshot resumed = handle.resume().get(5, TimeUnit.SECONDS);
         assertFalse(resumed.paused());
-        assertEquals(1, resumed.activeChannelCount());
-        assertNull(resumed.nextAttemptTime());
-        assertTrue(fixture.scheduledTasks.isEmpty());
-        assertEquals(1, fixture.transport.attempts.size());
-      } finally {
-        channel.close();
+        assertEquals(3, fixture.transport.attempts.size(), "resume dials at once");
+
+        fixture.transport.attempt(2).connectFailed();
+        assertEquals(3L, fixture.listener.failures().get(2).attemptNumber());
+
+        ReverseConnectTargetSnapshot removed = handle.remove().get(5, TimeUnit.SECONDS);
+        assertEquals(target.getId(), removed.targetId());
+        assertTrue(fixture.manager.snapshots().isEmpty());
+        assertTrue(fixture.scheduledTasks.isEmpty(), "removal cancels the retry timer");
+        assertTrue(
+            fixture.listener.removed.stream()
+                .anyMatch(snapshot -> snapshot.targetId().equals(target.getId())));
       }
     }
-  }
 
-  @Test
-  void pauseEmitsTerminalEventForInvalidatedAttemptGeneration() throws Exception {
-    try (ControlledExecution fixture = new ControlledExecution()) {
-      fixture.manager.startup();
-      fixture.runScheduledAttempt();
+    // An update can carry a target out of its paused state, and the target must then dial.
+    @Test
+    void updatePausedTargetToUnpausedDials() throws Exception {
+      ReverseConnectTarget pausedTarget =
+          ReverseConnectTarget.builder()
+              .setClientListenerUrl(LISTENER_URL)
+              .setEndpointUrl(ENDPOINT_URL)
+              .setRegistrationPeriod(uint(5_000))
+              .setConnectTimeout(uint(100))
+              .setPaused(true)
+              .build();
 
-      fixture.transport.helloHandlerInstalled(0);
-      fixture.drainExecutor();
-      assertEquals(1, fixture.listener.events.size());
-      assertEquals(
-          ReverseConnectAttemptState.HELLO_HANDLER_INSTALLED,
-          fixture.listener.events.get(0).state());
+      try (Fixture fixture = new Fixture(pausedTarget)) {
+        fixture.manager.startup();
+        assertTrue(fixture.transport.attempts.isEmpty());
 
-      ReverseConnectTargetHandle handle =
-          new ReverseConnectTargetHandle(fixture.manager, fixture.target.getId());
-      ReverseConnectTargetSnapshot paused = handle.pause().get(5, TimeUnit.SECONDS);
-      assertTrue(paused.paused());
-      assertNull(paused.nextAttemptTime());
-      verify(fixture.transport.attempts.get(0)).close();
+        ReverseConnectTarget unpaused = replacement(pausedTarget, "opc.tcp://localhost:12688");
 
-      fixture.transport.closeAttempt(0);
-      fixture.drainExecutor();
+        ReverseConnectTargetSnapshot updated =
+            fixture.manager.update(unpaused).get(5, TimeUnit.SECONDS);
+        assertFalse(updated.paused());
 
-      assertEquals(2, fixture.listener.events.size());
-      assertEquals(1L, fixture.listener.events.get(1).attemptNumber());
-      assertEquals(ReverseConnectAttemptState.CLOSED, fixture.listener.events.get(1).state());
-      assertTrue(fixture.scheduledTasks.isEmpty());
+        fixture.transport.attempt(0).connectFailed();
+        assertEquals(1L, fixture.listener.failures().get(0).attemptNumber());
+      }
+    }
+
+    // An update replaces a pending retry delay: the next dial uses the new configuration at once,
+    // and the next retry delay comes from it.
+    @Test
+    void updateTargetUsesReplacementForFutureAttempts() throws Exception {
+      ReverseConnectTarget initial = target(new RecordingRetryPolicy(5_000L));
+
+      try (Fixture fixture = new Fixture(initial)) {
+        fixture.manager.startup();
+        fixture.transport.attempt(0).connectFailed();
+
+        ReverseConnectTarget replacement =
+            ReverseConnectTarget.builder()
+                .setId(initial.getId())
+                .setClientListenerUrl("opc.tcp://localhost:12699")
+                .setEndpointUrl(ENDPOINT_URL)
+                .setRegistrationPeriod(uint(250))
+                .setConnectTimeout(uint(100))
+                .build();
+
+        ReverseConnectTargetSnapshot updated =
+            fixture.manager.update(replacement).get(5, TimeUnit.SECONDS);
+
+        assertEquals(replacement.getClientListenerUrl(), updated.clientListenerUrl());
+        assertEquals(replacement.getRegistrationPeriod(), updated.registrationPeriod());
+        assertEquals(
+            replacement.getClientListenerUrl(), fixture.transport.attempt(1).listenerUrl());
+
+        fixture.transport.attempt(1).connectFailed();
+
+        assertEquals(2L, fixture.listener.failures().get(1).attemptNumber());
+        assertEquals(List.of(5_000L, 250L), fixture.scheduledDelays);
+      }
+    }
+
+    // A retry policy is application code; one that throws must not lose the failure event or
+    // strand the target without a retry.
+    @Test
+    void throwingRetryPolicyDoesNotSuppressTerminalNotifications() throws Exception {
+      AtomicBoolean policyInvoked = new AtomicBoolean(false);
+      ReverseConnectTarget target =
+          ReverseConnectTarget.builder()
+              .setClientListenerUrl(LISTENER_URL)
+              .setEndpointUrl(ENDPOINT_URL)
+              .setRegistrationPeriod(uint(5_000))
+              .setConnectTimeout(uint(100))
+              .setRetryPolicy(
+                  (retryTarget, event) -> {
+                    policyInvoked.set(true);
+                    throw new RuntimeException("retry policy failure");
+                  })
+              .build();
+
+      try (Fixture fixture = new Fixture(target)) {
+        fixture.manager.startup();
+        fixture.listener.drain();
+
+        fixture.transport.attempt(0).connectFailed();
+
+        assertTrue(policyInvoked.get());
+        assertEquals(List.of("attempt:FAILED", "updated", "updated"), fixture.listener.drain());
+        assertEquals(List.of(5_000L), fixture.scheduledDelays);
+
+        ReverseConnectTargetSnapshot snapshot = fixture.snapshot();
+        assertNotNull(snapshot.lastError());
+        assertNotNull(snapshot.nextAttemptTime());
+
+        ReverseConnectTargetSnapshot paused = fixture.handle().pause().get(5, TimeUnit.SECONDS);
+        assertTrue(paused.paused());
+        assertNull(paused.nextAttemptTime());
+      }
+    }
+
+    // trigger() dials at once unless a socket is already unfinished; it overrides a retry
+    // timer, so an operator can cut a backoff short.
+    @Test
+    void triggerRespectsUnfinishedHandshakeAndOverridesRetryDelay() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var channel = new EmbeddedChannel();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(channel);
+        first.establish();
+
+        ReverseConnectTargetSnapshot whileSpareDials =
+            fixture.handle().trigger().get(5, TimeUnit.SECONDS);
+        assertEquals(1, whileSpareDials.activeChannelCount());
+        assertEquals(2, fixture.transport.attempts.size());
+
+        fixture.transport.attempt(1).connectFailed();
+        assertEquals(List.of(1_000L), fixture.scheduledDelays);
+
+        ReverseConnectTargetSnapshot triggered =
+            fixture.handle().trigger().get(5, TimeUnit.SECONDS);
+        assertNull(triggered.nextAttemptTime());
+        assertTrue(fixture.scheduledTasks.isEmpty());
+        assertEquals(3, fixture.transport.attempts.size());
+      }
+    }
+
+    // OPC 10000-6 §7.1.3 (#2299): pausing closes the spare while keeping the active channel;
+    // resuming dials a fresh spare beside it.
+    @Test
+    void resumeDialsSpareBesideActiveChannel() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+
+        var channel = new EmbeddedChannel();
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.reverseHelloSent();
+        first.handoff(channel);
+        first.establish();
+        fixture.transport.attempt(1).reverseHelloSent();
+
+        ReverseConnectTargetSnapshot paused = fixture.handle().pause().get(5, TimeUnit.SECONDS);
+        assertTrue(paused.paused());
+        assertEquals(1, paused.activeChannelCount());
+        assertEquals(1, fixture.transport.attempt(1).closeCalls.get());
+        assertTrue(channel.isOpen());
+
+        ReverseConnectTargetSnapshot resumed = fixture.handle().resume().get(5, TimeUnit.SECONDS);
+        assertFalse(resumed.paused());
+        assertEquals(1, resumed.activeChannelCount());
+        assertEquals(3, fixture.transport.attempts.size());
+      }
+    }
+
+    // Pausing closes the spare, and listeners hear that socket's close, after the pause itself.
+    @Test
+    void pauseClosesSpareAndReportsItsClose() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.manager.startup();
+        fixture.transport.attempt(0).reverseHelloSent();
+        fixture.listener.drain();
+
+        ReverseConnectTargetSnapshot paused = fixture.handle().pause().get(5, TimeUnit.SECONDS);
+        assertTrue(paused.paused());
+        assertNull(paused.nextAttemptTime());
+
+        assertEquals(List.of("updated", "attempt:CLOSED", "updated"), fixture.listener.drain());
+        assertEquals(1L, fixture.listener.last().attemptNumber());
+        assertTrue(fixture.scheduledTasks.isEmpty());
+      }
+    }
+
+    // A failure can already be on its way when a pause lands. A paused target dials nothing, so
+    // the retry policy is not consulted and no timer is armed, but the failure is still reported.
+    @Test
+    void failureAfterPauseIsReportedWithoutConsultingRetryPolicy() throws Exception {
+      var policy = new RecordingRetryPolicy(5_000L);
+      try (Fixture fixture = new Fixture(target(policy))) {
+        fixture.manager.startup();
+
+        FakeAttempt first = fixture.transport.attempt(0);
+        first.connectFailed(() -> fixture.handle().pause());
+
+        assertTrue(policy.states.isEmpty(), "policy must not run for a paused target");
+        assertTrue(fixture.scheduledDelays.isEmpty(), "no retry may be scheduled");
+        assertEquals(1, fixture.listener.failures().size());
+        assertNull(fixture.snapshot().nextAttemptTime());
+      }
     }
   }
 
   /**
-   * Attempt startup and retry-policy evaluation can block (hostname resolution, transport startup,
-   * application-supplied policies). They must run on the server executor so a slow target cannot
-   * delay unrelated timers on the shared scheduler.
+   * The manager's lane, connect attempts, and listener callbacks run on the server executor; the
+   * scheduler only fires timers. Connect attempts can block resolving the client listener's host.
    */
   @Nested
   class ExecutionBoundaries {
 
+    // Timer callbacks run on the shared scheduler and stack events on Netty threads; neither may
+    // run a connect or a retry policy itself.
     @Test
-    void timerCallbackOnlyDispatchesAndAttemptStartsOnExecutor() throws Exception {
-      try (ControlledExecution fixture = new ControlledExecution()) {
+    void timersOnlyPostAndConnectAndRetryPolicyRunOnExecutor() {
+      var policy = new RecordingRetryPolicy(5_000L);
+      try (Fixture fixture = new Fixture(target(policy))) {
         fixture.manager.startup();
-        fixture.drainExecutor();
 
+        runAs("transport", () -> fixture.transport.attempt(0).connectFailed());
         fixture.fireTimer();
-
-        assertTrue(fixture.transport.attempts.isEmpty(), "timer callback must not start attempt");
-        assertEquals(1, fixture.executorTasks.size(), "attempt must be handed to the executor");
-
-        fixture.drainExecutor();
-
-        assertEquals(1, fixture.transport.attempts.size());
-        assertEquals(List.of("executor"), fixture.transport.runners);
-      }
-    }
-
-    @Test
-    void retryPolicyEvaluatesOnExecutorAndSchedulesPolicyDelay() throws Exception {
-      RecordingRetryPolicy policy = new RecordingRetryPolicy(5_000L);
-      try (ControlledExecution fixture = new ControlledExecution(target(policy))) {
-        fixture.manager.startup();
-        fixture.runScheduledAttempt();
-        fixture.listener.drain();
-
-        fixture.transport.fail(0);
-
-        assertTrue(policy.runners.isEmpty(), "policy must not run on the transport thread");
-        assertEquals(1, fixture.scheduledDelays.size(), "retry must not be scheduled yet");
-
-        fixture.drainExecutor();
 
         assertEquals(List.of("executor"), policy.runners);
-        assertEquals(List.of(0L, 5_000L), fixture.scheduledDelays);
-        assertEquals(List.of("attempt:FAILED", "updated"), fixture.listener.drain());
+        assertEquals(List.of("executor", "executor"), fixture.transport.runners());
       }
     }
 
+    // A connect blocked resolving the listener's host must not hold up the target's control.
     @Test
-    void activeChannelCloseEvaluatesReconnectPolicyOnExecutor() throws Exception {
-      RecordingRetryPolicy policy = new RecordingRetryPolicy(7_000L);
-      try (ControlledExecution fixture = new ControlledExecution(target(policy))) {
-        fixture.manager.startup();
-        fixture.runScheduledAttempt();
-        EmbeddedChannel channel = new EmbeddedChannel();
-        fixture.transport.handoff(0);
-        fixture.transport.channels.get(0).complete(channel);
-        fixture.drainExecutor();
-        fixture.listener.drain();
-
-        channel.close();
-
-        assertTrue(policy.runners.isEmpty(), "policy must not run on the channel thread");
-
-        fixture.drainExecutor();
-
-        assertEquals(List.of("executor"), policy.runners);
-        assertEquals(List.of(0L, 7_000L), fixture.scheduledDelays);
-        assertEquals(List.of("attempt:CLOSED", "updated"), fixture.listener.drain());
-      }
-    }
-
-    @Test
-    void blockedRetryPolicyDoesNotOccupyScheduler() throws Exception {
-      CountDownLatch policyEntered = new CountDownLatch(1);
-      CountDownLatch releasePolicy = new CountDownLatch(1);
-      ReverseConnectTarget blockingTarget =
-          target(
-              (target, event) -> {
-                policyEntered.countDown();
-                await(releasePolicy);
-                return 5_000L;
-              });
-
-      try (ControlledExecution fixture =
-          new ControlledExecution(blockingTarget, Executors.newSingleThreadExecutor())) {
-        fixture.manager.startup();
-        fixture.fireTimer();
-        fixture.listener.awaitNotification("updated");
-        fixture.listener.awaitNotification("updated");
-        assertEquals(1, fixture.transport.attempts.size());
-
-        fixture.transport.fail(0);
-        assertTrue(policyEntered.await(3, TimeUnit.SECONDS));
-        fixture.scheduledSignals.drainPermits();
-
-        // The scheduler keeps servicing other targets while the policy blocks the executor.
-        ReverseConnectTarget other = target(ReverseConnectRetryPolicy.registrationPeriod());
-        fixture.manager.addTarget(other);
-        fixture.scheduledSignals.drainPermits();
-        fixture.fireTimer();
-
-        verify(fixture.scheduler, never()).execute(any(Runnable.class));
-        assertEquals(1, fixture.transport.attempts.size(), "executor is still blocked");
-
-        releasePolicy.countDown();
-
-        assertTrue(fixture.scheduledSignals.tryAcquire(3, TimeUnit.SECONDS), "retry scheduled");
-        assertEquals(5_000L, fixture.scheduledDelays.get(fixture.scheduledDelays.size() - 1));
-        assertTrue(fixture.transport.attemptsStarted.tryAcquire(2, 3, TimeUnit.SECONDS));
-        assertEquals(2, fixture.transport.attempts.size());
-      }
-    }
-
-    @Test
-    void blockedAttemptStartDoesNotOccupySchedulerOrHoldLock() throws Exception {
+    void blockedConnectDoesNotBlockPause() throws Exception {
       CountDownLatch connectEntered = new CountDownLatch(1);
       CountDownLatch releaseConnect = new CountDownLatch(1);
 
-      try (ControlledExecution fixture =
-          new ControlledExecution(defaultTarget(), Executors.newSingleThreadExecutor())) {
+      try (Fixture fixture = new Fixture(defaultTarget(), Executors.newFixedThreadPool(2))) {
         fixture.transport.beforeConnect =
             () -> {
               connectEntered.countDown();
-              await(releaseConnect);
+              awaitRelease(releaseConnect);
             };
-        fixture.manager.startup();
 
-        fixture.fireTimer();
+        try {
+          fixture.manager.startup();
+          assertTrue(connectEntered.await(5, TimeUnit.SECONDS));
 
-        assertTrue(connectEntered.await(3, TimeUnit.SECONDS));
-        verify(fixture.scheduler, never()).execute(any(Runnable.class));
+          ReverseConnectTargetSnapshot paused = fixture.handle().pause().get(3, TimeUnit.SECONDS);
+          assertTrue(paused.paused());
+          assertEquals(1, releaseConnect.getCount(), "the pause completed while the connect held");
+        } finally {
+          releaseConnect.countDown();
+        }
 
-        ReverseConnectTargetHandle handle =
-            new ReverseConnectTargetHandle(fixture.manager, fixture.target.getId());
-        ReverseConnectTargetSnapshot paused =
-            assertTimeoutPreemptively(Duration.ofSeconds(3), () -> handle.pause().get());
-        assertTrue(paused.paused());
-
-        releaseConnect.countDown();
-
-        assertTrue(fixture.transport.attemptsStarted.tryAcquire(3, TimeUnit.SECONDS));
-        verify(fixture.transport.attempts.get(0), timeout(3_000)).close();
-        assertEquals(0, handle.snapshot().orElseThrow().activeChannelCount());
-      }
-    }
-  }
-
-  /**
-   * Cancelling a timer cannot recall work already queued on the executor, so queued attempt and
-   * retry tasks must revalidate ownership, generation, and lifecycle state before acting.
-   */
-  @Nested
-  class QueuedWorkAfterLifecycleChange {
-
-    @ParameterizedTest(name = "{0}")
-    @MethodSource(
-        "org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetManagerTest#lifecycleChanges")
-    void queuedAttemptDispatchIsHarmlessAndTargetRecovers(
-        String name, Consumer<ControlledExecution> change, Consumer<ControlledExecution> recover)
-        throws Exception {
-
-      try (ControlledExecution fixture = new ControlledExecution()) {
-        fixture.manager.startup();
-        fixture.drainExecutor();
-        fixture.fireTimer();
-        assertEquals(1, fixture.executorTasks.size(), "attempt dispatch is queued");
-
-        change.accept(fixture);
-        fixture.drainExecutor();
-
-        assertTrue(fixture.transport.attempts.isEmpty(), "stale dispatch must not start attempt");
-
-        recover.accept(fixture);
-        fixture.runScheduledAttempt();
-
-        assertEquals(1, fixture.transport.attempts.size(), "target is not stranded");
+        waitUntil(() -> fixture.transport.attempts.size() == 1);
+        waitUntil(() -> fixture.transport.attempt(0).closeCalls.get() == 1);
       }
     }
 
+    // A retry policy is application code. When a saturated executor runs the lane on the thread
+    // that reported a failure, the policy must not run there; the target waits its registration
+    // period instead.
     @Test
-    void staleRetryEvaluationSkipsPolicyButDeliversTerminalEvent() throws Exception {
-      RecordingRetryPolicy policy = new RecordingRetryPolicy(5_000L);
-      try (ControlledExecution fixture = new ControlledExecution(target(policy))) {
+    void rejectedRetryEvaluationWaitsTheRegistrationPeriodWithoutThePolicy() {
+      var policy = new RecordingRetryPolicy(5_000L);
+      try (Fixture fixture = new Fixture(target(policy))) {
         fixture.manager.startup();
-        fixture.runScheduledAttempt();
-        fixture.listener.drain();
 
-        fixture.transport.fail(0);
-        new ReverseConnectTargetHandle(fixture.manager, fixture.target.getId())
-            .pause()
-            .get(5, TimeUnit.SECONDS);
-        fixture.drainExecutor();
+        fixture.executor.rejecting.set(true);
+        runAs("transport", () -> fixture.transport.attempt(0).connectFailed());
+        fixture.executor.rejecting.set(false);
 
-        assertTrue(policy.runners.isEmpty(), "policy must not run for a paused target");
-        assertEquals(List.of(0L), fixture.scheduledDelays, "no retry may be scheduled");
-        assertEquals(List.of("updated", "attempt:FAILED"), fixture.listener.drain());
-        assertNull(
-            fixture.manager.snapshot(fixture.target.getId()).orElseThrow().nextAttemptTime());
+        assertTrue(policy.runners.isEmpty(), "the policy must not run on the reporting thread");
+        assertEquals(List.of(1_000L), fixture.scheduledDelays);
       }
     }
-  }
 
-  /**
-   * The server executor may reject work when saturated or shutting down. Rejection must leave the
-   * target in a defined, recoverable state and still deliver the notifications listeners rely on.
-   */
-  @Nested
-  class ExecutorRejection {
-
+    // A saturated executor must leave the target in a defined, recoverable state and still
+    // report the failure.
     @Test
-    void rejectedAttemptDispatchReportsFailedAttemptAndReschedules() throws Exception {
-      try (ControlledExecution fixture = new ControlledExecution()) {
+    void rejectedConnectReportsFailedAttemptAndRetries() throws Exception {
+      try (Fixture fixture = new Fixture()) {
+        fixture.executor.rejecting.set(true);
         fixture.manager.startup();
-        fixture.drainExecutor();
-        fixture.listener.drain();
-        fixture.rejectExecutor.set(true);
 
-        fixture.fireTimer();
-
-        assertTrue(fixture.transport.attempts.isEmpty());
-        assertEquals(List.of("attempt:FAILED", "updated"), fixture.listener.drain());
-
-        ReverseConnectAttemptEvent event = fixture.listener.events.get(0);
+        ReverseConnectAttemptEvent event = fixture.listener.failures().get(0);
         assertEquals(1L, event.attemptNumber());
         assertEquals(new StatusCode(StatusCodes.Bad_ResourceUnavailable), event.statusCode());
         assertInstanceOf(RejectedExecutionException.class, event.exception());
 
-        ReverseConnectTargetSnapshot snapshot =
-            fixture.manager.snapshot(fixture.target.getId()).orElseThrow();
+        ReverseConnectTargetSnapshot snapshot = fixture.snapshot();
         assertEquals(
             new StatusCode(StatusCodes.Bad_ResourceUnavailable), snapshot.lastStatusCode());
-        assertNotNull(snapshot.lastError());
         assertNotNull(snapshot.nextAttemptTime(), "target must be rescheduled");
-        assertEquals(
-            List.of(0L, 1_000L), fixture.scheduledDelays, "fallback uses the registration period");
+        assertEquals(List.of(1_000L), fixture.scheduledDelays);
 
-        fixture.rejectExecutor.set(false);
-        fixture.runScheduledAttempt();
-
+        fixture.executor.rejecting.set(false);
+        fixture.fireTimer();
         assertEquals(1, fixture.transport.attempts.size());
-        fixture.manager.trigger(fixture.target.getId()).get(5, TimeUnit.SECONDS);
-        assertEquals(1, fixture.transport.attempts.size(), "attempt already in progress");
-        assertTrue(fixture.scheduledTasks.isEmpty());
 
-        fixture.transport.fail(0);
-        fixture.drainExecutor();
-        assertEquals(2L, fixture.listener.events.get(1).attemptNumber());
-      }
-    }
-
-    @Test
-    void rejectedRetryEvaluationReschedulesWithRegistrationPeriod() throws Exception {
-      RecordingRetryPolicy policy = new RecordingRetryPolicy(5_000L);
-      try (ControlledExecution fixture = new ControlledExecution(target(policy))) {
-        fixture.manager.startup();
-        fixture.runScheduledAttempt();
-        fixture.listener.drain();
-        fixture.rejectExecutor.set(true);
-
-        fixture.transport.fail(0);
-
-        assertTrue(policy.runners.isEmpty(), "policy must not run on the rejecting thread");
-        assertEquals(List.of(0L, 1_000L), fixture.scheduledDelays);
-        assertEquals(List.of("attempt:FAILED", "updated"), fixture.listener.drain());
-
-        ReverseConnectTargetSnapshot snapshot = fixture.listener.lastUpdated();
-        assertNotNull(snapshot.nextAttemptTime());
-        assertEquals(new StatusCode(StatusCodes.Bad_ConnectionRejected), snapshot.lastStatusCode());
-      }
-    }
-
-    @Test
-    void rejectedPostCloseEvaluationReschedulesWithRegistrationPeriod() throws Exception {
-      RecordingRetryPolicy policy = new RecordingRetryPolicy(5_000L);
-      try (ControlledExecution fixture = new ControlledExecution(target(policy))) {
-        fixture.manager.startup();
-        fixture.runScheduledAttempt();
-        EmbeddedChannel channel = new EmbeddedChannel();
-        fixture.transport.handoff(0);
-        fixture.transport.channels.get(0).complete(channel);
-        fixture.drainExecutor();
-        fixture.listener.drain();
-        fixture.rejectExecutor.set(true);
-
-        channel.close();
-
-        assertTrue(policy.runners.isEmpty());
-        assertEquals(List.of(0L, 1_000L), fixture.scheduledDelays);
-        assertEquals(List.of("attempt:CLOSED", "updated"), fixture.listener.drain());
-        assertNotNull(fixture.listener.lastUpdated().nextAttemptTime());
+        fixture.transport.attempt(0).connectFailed();
+        assertEquals(2L, fixture.listener.failures().get(1).attemptNumber());
       }
     }
   }
@@ -936,106 +1318,97 @@ class ReverseConnectTargetManagerTest {
     return Stream.of(
         Arguments.of(
             "pause",
-            (Consumer<ControlledExecution>)
-                fixture ->
-                    join(
-                        new ReverseConnectTargetHandle(fixture.manager, fixture.target.getId())
-                            .pause()),
-            (Consumer<ControlledExecution>)
-                fixture ->
-                    join(
-                        new ReverseConnectTargetHandle(fixture.manager, fixture.target.getId())
-                            .resume())),
-        Arguments.of(
-            "remove",
-            (Consumer<ControlledExecution>)
-                fixture -> join(fixture.manager.remove(fixture.target.getId())),
-            (Consumer<ControlledExecution>) fixture -> fixture.manager.addTarget(fixture.target)),
+            (Consumer<Fixture>) fixture -> fixture.handle().pause(),
+            (Consumer<Fixture>) fixture -> join(fixture.handle().resume())),
         Arguments.of(
             "update",
-            (Consumer<ControlledExecution>)
-                fixture -> join(fixture.manager.update(replacement(fixture.target))),
-            (Consumer<ControlledExecution>) fixture -> {}),
+            (Consumer<Fixture>)
+                fixture ->
+                    fixture.manager.update(
+                        replacement(fixture.target, "opc.tcp://localhost:12699")),
+            (Consumer<Fixture>) fixture -> {}),
+        Arguments.of(
+            "remove",
+            (Consumer<Fixture>) fixture -> fixture.manager.remove(fixture.target.getId()),
+            (Consumer<Fixture>) fixture -> fixture.manager.addTarget(fixture.target)),
         Arguments.of(
             "shutdown",
-            (Consumer<ControlledExecution>) fixture -> fixture.manager.shutdown(),
-            (Consumer<ControlledExecution>) fixture -> fixture.manager.startup()));
+            (Consumer<Fixture>) fixture -> fixture.manager.shutdownAsync(),
+            (Consumer<Fixture>) fixture -> fixture.manager.startup()));
   }
 
-  private static ReverseConnectTarget replacement(ReverseConnectTarget target) {
-    return ReverseConnectTarget.builder()
-        .setId(target.getId())
-        .setClientListenerUrl("opc.tcp://localhost:12699")
-        .setEndpointUrl(target.getEndpointUrl())
-        .setRegistrationPeriod(target.getRegistrationPeriod())
-        .setConnectTimeout(target.getConnectTimeout())
-        .build();
+  static Stream<Arguments> closingOperations() {
+    return Stream.of(
+        Arguments.of(
+            "remove",
+            (Function<Fixture, CompletableFuture<?>>)
+                fixture -> fixture.manager.remove(fixture.target.getId())),
+        Arguments.of(
+            "shutdownAsync",
+            (Function<Fixture, CompletableFuture<?>>) fixture -> fixture.manager.shutdownAsync()));
   }
 
-  private static <T> T join(CompletableFuture<T> future) {
-    return assertDoesNotThrow(() -> future.get(5, TimeUnit.SECONDS));
-  }
+  // region Fixture
 
-  private static ReverseConnectTarget defaultTarget() {
-    return target("opc.tcp://localhost:12686/reverse-target-test", "opc.tcp://localhost:12687");
-  }
-
-  private static ReverseConnectTarget target(ReverseConnectRetryPolicy retryPolicy) {
-    return ReverseConnectTarget.builder()
-        .setClientListenerUrl("opc.tcp://localhost:12687")
-        .setEndpointUrl("opc.tcp://localhost:12686/reverse-target-test")
-        .setRegistrationPeriod(uint(1_000))
-        .setConnectTimeout(uint(100))
-        .setRetryPolicy(retryPolicy)
-        .build();
-  }
+  private static final ThreadLocal<String> RUNNER = new ThreadLocal<>();
 
   /**
-   * Manager fixture with a manual scheduler queue and, by default, a manual executor queue. Tests
-   * fire timers and drain the executor explicitly, which makes the handoff between the two visible
-   * and deterministic. A real executor can be supplied for tests that need work to actually block.
+   * A manager whose executor runs each task at once on the calling thread, so the order of the
+   * stack's events is the order the test plays them. The scheduler only records timers, which the
+   * test fires, and the pacer reads a clock the test advances.
    */
-  private static final class ControlledExecution implements AutoCloseable {
+  private static final class Fixture implements AutoCloseable {
 
-    static final ThreadLocal<String> RUNNER = new ThreadLocal<>();
-
-    final Queue<Runnable> executorTasks = new ConcurrentLinkedQueue<>();
+    final TestExecutor executor = new TestExecutor();
     final Queue<Runnable> scheduledTasks = new ConcurrentLinkedQueue<>();
     final List<Long> scheduledDelays = new CopyOnWriteArrayList<>();
-    final Semaphore scheduledSignals = new Semaphore(0);
-    final AtomicBoolean rejectExecutor = new AtomicBoolean();
-    final RecordingListener listener = new RecordingListener();
-    final ControlledTransport transport = new ControlledTransport();
     final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
-    final @Nullable ReverseConnectTarget target;
+    final AtomicLong nanoTime = new AtomicLong();
+    final FakeTransport transport;
+
+    /** The transport the manager's lookup returns; {@code null} once the server has let it go. */
+    volatile @Nullable OpcTcpServerTransport supplied;
+
+    final RecordingListener listener = new RecordingListener();
+    final ReverseConnectTarget target;
     final ReverseConnectTargetManager manager;
 
     private final @Nullable ExecutorService realExecutor;
 
-    ControlledExecution() {
-      this(defaultTarget(), null);
+    Fixture() {
+      this(defaultTarget());
     }
 
-    ControlledExecution(ReverseConnectTarget target) {
-      this(target, null);
+    Fixture(ReverseConnectTarget target) {
+      this(Set.of(target), target, null, new FakeTransport());
     }
 
-    ControlledExecution(ReverseConnectTarget target, @Nullable ExecutorService realExecutor) {
-      this(Set.of(target), target, target.getEndpointUrl(), realExecutor);
+    Fixture(ReverseConnectTarget target, ExecutorService realExecutor) {
+      this(Set.of(target), target, realExecutor, new FakeTransport());
     }
 
-    static ControlledExecution empty() {
-      return new ControlledExecution(
-          Set.of(), null, "opc.tcp://localhost:12686/reverse-target-test", null);
+    Fixture(FakeTransport transport) {
+      this(defaultTarget(), transport);
     }
 
-    private ControlledExecution(
+    private Fixture(ReverseConnectTarget target, FakeTransport transport) {
+      this(Set.of(target), target, null, transport);
+    }
+
+    static Fixture empty() {
+      return new Fixture(Set.of(), defaultTarget(), null, new FakeTransport());
+    }
+
+    private Fixture(
         Set<ReverseConnectTarget> initialTargets,
-        @Nullable ReverseConnectTarget target,
-        String endpointUrl,
-        @Nullable ExecutorService realExecutor) {
+        ReverseConnectTarget target,
+        @Nullable ExecutorService realExecutor,
+        FakeTransport transport) {
+
       this.target = target;
       this.realExecutor = realExecutor;
+      this.transport = transport;
+      this.supplied = transport;
 
       when(scheduler.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
           .thenAnswer(
@@ -1043,144 +1416,292 @@ class ReverseConnectTargetManagerTest {
                 Runnable task = invocation.getArgument(0);
                 scheduledTasks.add(task);
                 scheduledDelays.add(invocation.getArgument(1));
-                scheduledSignals.release();
                 ScheduledFuture<?> future = mock(ScheduledFuture.class);
-                when(future.cancel(anyBoolean()))
-                    .thenAnswer(
-                        cancelInvocation -> {
-                          scheduledTasks.remove(task);
-                          return true;
-                        });
+                when(future.cancel(anyBoolean())).thenAnswer(cancel -> scheduledTasks.remove(task));
                 return future;
               });
 
       manager =
           new ReverseConnectTargetManager(
               mock(ServerApplicationContext.class),
-              () -> List.of(endpointDescription(endpointUrl)),
-              profile -> transport,
+              () -> List.of(endpointDescription(ENDPOINT_URL)),
+              profile -> supplied,
               "urn:eclipse:milo:test:server:reverse-targets",
-              realExecutor != null ? realExecutor : manualExecutor(),
+              realExecutor != null ? realExecutor : executor,
               scheduler,
-              initialTargets);
+              initialTargets,
+              nanoTime::get);
       manager.addListener(listener);
     }
 
-    private ExecutorService manualExecutor() {
-      ExecutorService executor = mock(ExecutorService.class);
-      doAnswer(
-              invocation -> {
-                if (rejectExecutor.get()) {
-                  throw new RejectedExecutionException("saturated");
-                }
-                executorTasks.add(invocation.getArgument(0));
-                return null;
-              })
-          .when(executor)
-          .execute(any(Runnable.class));
-      return executor;
+    ReverseConnectTargetHandle handle() {
+      return new ReverseConnectTargetHandle(manager, target.getId());
     }
 
-    /** Run the next scheduler timer callback on the calling thread, tagged as the scheduler. */
+    ReverseConnectTargetSnapshot snapshot() {
+      return manager.snapshot(target.getId()).orElseThrow();
+    }
+
+    /** Run the next timer callback, as the scheduler. */
     void fireTimer() {
       runAs("scheduler", scheduledTasks.remove());
     }
 
-    /** Run every queued executor task on the calling thread, tagged as the executor. */
-    void drainExecutor() {
-      Runnable task;
-      while ((task = executorTasks.poll()) != null) {
-        runAs("executor", task);
-      }
-    }
-
-    void runScheduledAttempt() {
-      fireTimer();
-      drainExecutor();
-    }
-
-    private static void runAs(String runner, Runnable task) {
-      RUNNER.set(runner);
-      try {
-        task.run();
-      } finally {
-        RUNNER.remove();
-      }
+    void advanceMillis(long millis) {
+      nanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(millis));
     }
 
     @Override
     public void close() {
-      manager.shutdown();
+      // Bounded, so a socket that never closes fails the test instead of hanging it.
+      join(manager.shutdownAsync());
       if (realExecutor != null) {
         realExecutor.shutdownNow();
       }
     }
   }
 
-  private static final class ControlledTransport extends OpcTcpServerTransport {
-    final List<OpcTcpServerReverseConnectParameters> parameters = new CopyOnWriteArrayList<>();
-    final List<OpcTcpServerReverseConnectAttempt> attempts = new CopyOnWriteArrayList<>();
-    final List<CompletableFuture<Channel>> channels = new CopyOnWriteArrayList<>();
-    final List<String> runners = new CopyOnWriteArrayList<>();
-    final Semaphore attemptsStarted = new Semaphore(0);
+  /**
+   * An executor that runs each task at once on the calling thread, unless told to reject it, or to
+   * queue tasks for the test to run in the order it picks.
+   */
+  private static final class TestExecutor extends AbstractExecutorService {
+
+    final AtomicBoolean rejecting = new AtomicBoolean();
+    private final Deque<Runnable> queued = new ConcurrentLinkedDeque<>();
+    private volatile boolean queueing = false;
+
+    @Override
+    public void execute(Runnable task) {
+      if (rejecting.get()) {
+        throw new RejectedExecutionException("saturated");
+      }
+      if (queueing) {
+        queued.addLast(task);
+      } else {
+        runAs("executor", task);
+      }
+    }
+
+    void queueTasks() {
+      queueing = true;
+    }
+
+    void runNext() {
+      runAs("executor", queued.removeFirst());
+    }
+
+    void runLast() {
+      runAs("executor", queued.removeLast());
+    }
+
+    /** Run every queued task in order, and run later tasks at once again. */
+    void runAll() {
+      queueing = false;
+      Runnable task;
+      while ((task = queued.pollFirst()) != null) {
+        runAs("executor", task);
+      }
+    }
+
+    @Override
+    public void shutdown() {}
+
+    @Override
+    public List<Runnable> shutdownNow() {
+      return List.of();
+    }
+
+    @Override
+    public boolean isShutdown() {
+      return false;
+    }
+
+    @Override
+    public boolean isTerminated() {
+      return false;
+    }
+
+    @Override
+    public boolean awaitTermination(long timeout, TimeUnit unit) {
+      return false;
+    }
+  }
+
+  private static final class FakeTransport extends OpcTcpServerTransport {
+
+    final List<FakeAttempt> attempts = new CopyOnWriteArrayList<>();
     volatile Runnable beforeConnect = () -> {};
 
-    ControlledTransport() {
+    FakeTransport() {
       super(OpcTcpServerTransportConfig.newBuilder().build());
+    }
+
+    FakeTransport(EventLoopGroup eventLoop) {
+      super(OpcTcpServerTransportConfig.newBuilder().setEventLoop(eventLoop).build());
     }
 
     @Override
     public OpcTcpServerReverseConnectAttempt connectReverse(
         OpcTcpServerReverseConnectParameters parameters) {
+
       beforeConnect.run();
-      runners.add(String.valueOf(ControlledExecution.RUNNER.get()));
-      OpcTcpServerReverseConnectAttempt attempt = mock(OpcTcpServerReverseConnectAttempt.class);
-      CompletableFuture<Channel> channel = new CompletableFuture<>();
-      when(attempt.channelFuture()).thenReturn(channel);
-      when(attempt.state()).thenReturn(OpcTcpServerReverseConnectAttemptState.CONNECTING);
-      this.parameters.add(parameters);
+
+      var attempt = new FakeAttempt(parameters, String.valueOf(RUNNER.get()));
       attempts.add(attempt);
-      channels.add(channel);
-      attemptsStarted.release();
-      return attempt;
+      attempt.emit(OpcTcpServerReverseConnectAttemptState.CONNECTING, null, null);
+      return attempt.handle;
     }
 
-    void helloHandlerInstalled(int index) {
-      when(attempts.get(index).state())
-          .thenReturn(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED);
-      emit(index, OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED, null, null);
+    FakeAttempt attempt(int index) {
+      return attempts.get(index);
     }
 
-    void handoff(int index) {
-      when(attempts.get(index).state()).thenReturn(OpcTcpServerReverseConnectAttemptState.HANDOFF);
-      emit(index, OpcTcpServerReverseConnectAttemptState.HANDOFF, null, null);
+    List<String> runners() {
+      return attempts.stream().map(attempt -> attempt.runner).toList();
     }
 
-    void closeAttempt(int index) {
-      when(attempts.get(index).state()).thenReturn(OpcTcpServerReverseConnectAttemptState.CLOSED);
-      emit(index, OpcTcpServerReverseConnectAttemptState.CLOSED, null, null);
+    long unfinishedCount() {
+      return attempts.stream().filter(FakeAttempt::isUnfinished).count();
+    }
+  }
+
+  /** Plays the stack's side of one attempt: each method does what the real attempt would. */
+  private static final class FakeAttempt {
+
+    final OpcTcpServerReverseConnectAttempt handle = mock(OpcTcpServerReverseConnectAttempt.class);
+    final CompletableFuture<Channel> channelFuture = new CompletableFuture<>();
+    final CompletableFuture<Channel> secureChannelFuture = new CompletableFuture<>();
+    final CompletableFuture<Void> closeFuture = new CompletableFuture<>();
+    final AtomicInteger closeCalls = new AtomicInteger();
+
+    /** Hold the close of a socket that never reaches Hello, until {@link #releaseClose()}. */
+    volatile boolean holdClose = false;
+
+    final OpcTcpServerReverseConnectParameters parameters;
+    final String runner;
+
+    /** Whether the attempt has settled in the stack: handed off, failed, or closed. */
+    volatile boolean settled = false;
+
+    FakeAttempt(OpcTcpServerReverseConnectParameters parameters, String runner) {
+      this.parameters = parameters;
+      this.runner = runner;
+
+      when(handle.channelFuture()).thenReturn(channelFuture);
+      when(handle.secureChannelFuture()).thenReturn(secureChannelFuture);
+      when(handle.closeFuture()).thenReturn(closeFuture);
+      when(handle.closeAsync())
+          .thenAnswer(
+              invocation -> {
+                closeCalls.incrementAndGet();
+                if (!settled) {
+                  settle(
+                      OpcTcpServerReverseConnectAttemptState.CLOSED,
+                      new UaException(StatusCodes.Bad_Shutdown, "reverse-connect attempt closed"));
+                }
+                return closeFuture.copy();
+              });
     }
 
-    void fail(int index) {
-      fail(index, null);
+    @Nullable String listenerUrl() {
+      return parameters.clientListenerUrl();
     }
 
-    void fail(int index, @Nullable Throwable cause) {
-      when(attempts.get(index).state()).thenReturn(OpcTcpServerReverseConnectAttemptState.FAILED);
-      emit(
-          index,
+    void reverseHelloSent() {
+      emit(OpcTcpServerReverseConnectAttemptState.CONNECTED, null, null);
+      emit(OpcTcpServerReverseConnectAttemptState.REVERSE_HELLO_SENT, null, null);
+      emit(OpcTcpServerReverseConnectAttemptState.HELLO_HANDLER_INSTALLED, null, null);
+    }
+
+    void handoff(@Nullable Channel channel) {
+      handoff(channel, () -> {});
+    }
+
+    /**
+     * Hand off on the client's Hello. {@code raced} runs after the stack has settled the attempt
+     * but before the manager hears of it.
+     */
+    void handoff(@Nullable Channel channel, Runnable raced) {
+      settled = true;
+      raced.run();
+      emit(OpcTcpServerReverseConnectAttemptState.HANDOFF, null, null);
+      if (channel != null) {
+        deliverChannel(channel);
+      }
+    }
+
+    void deliverChannel(Channel channel) {
+      // When the channel closes, the stack fails the SecureChannel future if it is still pending,
+      // then completes the close future.
+      channel
+          .closeFuture()
+          .addListener(
+              future -> {
+                secureChannelFuture.completeExceptionally(
+                    new UaException(StatusCodes.Bad_ConnectionClosed));
+                closeFuture.complete(null);
+              });
+      channelFuture.complete(channel);
+    }
+
+    void releaseClose() {
+      closeFuture.complete(null);
+    }
+
+    void establish() {
+      secureChannelFuture.complete(channelFuture.join());
+    }
+
+    /** Hand off, then close before the SecureChannel opens: a failed handshake. */
+    void failHandshake() {
+      reverseHelloSent();
+      var channel = new EmbeddedChannel();
+      handoff(channel);
+      channel.close();
+    }
+
+    void connectFailed() {
+      connectFailed(() -> {});
+    }
+
+    void connectFailed(Runnable raced) {
+      settled = true;
+      raced.run();
+      settle(
           OpcTcpServerReverseConnectAttemptState.FAILED,
-          new StatusCode(StatusCodes.Bad_ConnectionRejected),
-          cause);
+          new UaException(StatusCodes.Bad_ConnectionRejected, new IOException("refused")));
     }
 
-    private void emit(
-        int index,
+    void clientError() {
+      settle(
+          OpcTcpServerReverseConnectAttemptState.CLIENT_ERROR,
+          new UaException(StatusCodes.Bad_Timeout, "client rejected reverse connection"));
+    }
+
+    boolean isUnfinished() {
+      if (secureChannelFuture.isDone()) {
+        return false;
+      }
+      return !channelFuture.isDone() || channelFuture.join().isOpen();
+    }
+
+    private void settle(OpcTcpServerReverseConnectAttemptState state, UaException cause) {
+      settled = true;
+      channelFuture.completeExceptionally(cause);
+      secureChannelFuture.completeExceptionally(cause);
+      emit(state, cause.getStatusCode(), cause);
+      if (!holdClose) {
+        closeFuture.complete(null);
+      }
+    }
+
+    void emit(
         OpcTcpServerReverseConnectAttemptState state,
         @Nullable StatusCode statusCode,
         @Nullable Throwable cause) {
+
       parameters
-          .get(index)
           .observer()
           .onStateTransition(
               new OpcTcpServerReverseConnectAttemptEvent(
@@ -1188,8 +1709,50 @@ class ReverseConnectTargetManagerTest {
     }
   }
 
+  /** Holds a channel's close until the test releases it, as a socket's close can take time. */
+  private static final class HeldClose extends ChannelOutboundHandlerAdapter {
+
+    private volatile @Nullable ChannelHandlerContext ctx;
+    private volatile @Nullable ChannelPromise promise;
+
+    @Override
+    public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+      this.ctx = ctx;
+      this.promise = promise;
+    }
+
+    boolean requested() {
+      return promise != null;
+    }
+
+    void release() {
+      ChannelHandlerContext ctx = this.ctx;
+      ChannelPromise promise = this.promise;
+      assertNotNull(ctx);
+      assertNotNull(promise);
+      ctx.close(promise);
+    }
+  }
+
+  /** Fails a channel's first close request, as Netty may, and leaves the channel open. */
+  private static final class RefusesFirstClose extends ChannelOutboundHandlerAdapter {
+
+    final AtomicInteger closeRequests = new AtomicInteger();
+
+    @Override
+    public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+      if (closeRequests.incrementAndGet() == 1) {
+        promise.setFailure(new IOException("close refused"));
+      } else {
+        ctx.close(promise);
+      }
+    }
+  }
+
   private static final class RecordingRetryPolicy implements ReverseConnectRetryPolicy {
+
     final List<String> runners = new CopyOnWriteArrayList<>();
+    final List<ReverseConnectAttemptState> states = new CopyOnWriteArrayList<>();
     private final long delayMillis;
 
     RecordingRetryPolicy(long delayMillis) {
@@ -1198,15 +1761,16 @@ class ReverseConnectTargetManagerTest {
 
     @Override
     public long getRetryDelayMillis(ReverseConnectTarget target, ReverseConnectAttemptEvent event) {
-      runners.add(String.valueOf(ControlledExecution.RUNNER.get()));
+      runners.add(String.valueOf(RUNNER.get()));
+      states.add(event.state());
       return delayMillis;
     }
   }
 
   private static final class RecordingListener implements ReverseConnectTargetListener {
+
     final BlockingQueue<String> notifications = new LinkedBlockingQueue<>();
     final List<ReverseConnectAttemptEvent> events = new CopyOnWriteArrayList<>();
-    final List<ReverseConnectTargetSnapshot> updated = new CopyOnWriteArrayList<>();
     final List<ReverseConnectTargetSnapshot> removed = new CopyOnWriteArrayList<>();
 
     @Override
@@ -1216,7 +1780,6 @@ class ReverseConnectTargetManagerTest {
 
     @Override
     public void onTargetUpdated(ReverseConnectTargetSnapshot snapshot) {
-      updated.add(snapshot);
       notifications.add("updated");
     }
 
@@ -1232,12 +1795,6 @@ class ReverseConnectTargetManagerTest {
       notifications.add("attempt:" + event.state());
     }
 
-    /** Block, with a bound, until the next notification equals {@code expected}. */
-    void awaitNotification(String expected) {
-      String actual = assertDoesNotThrow(() -> notifications.poll(3, TimeUnit.SECONDS));
-      assertEquals(expected, actual);
-    }
-
     /** Remove and return all notifications recorded so far, in delivery order. */
     List<String> drain() {
       List<String> drained = new ArrayList<>();
@@ -1245,9 +1802,90 @@ class ReverseConnectTargetManagerTest {
       return drained;
     }
 
-    ReverseConnectTargetSnapshot lastUpdated() {
-      return updated.get(updated.size() - 1);
+    List<ReverseConnectAttemptEvent> failures() {
+      return events.stream()
+          .filter(event -> event.state() == ReverseConnectAttemptState.FAILED)
+          .toList();
     }
+
+    ReverseConnectAttemptEvent last() {
+      return events.get(events.size() - 1);
+    }
+  }
+
+  private static final class FailingReverseTransport extends OpcTcpServerTransport {
+
+    private FailingReverseTransport() {
+      super(OpcTcpServerTransportConfig.newBuilder().build());
+    }
+
+    @Override
+    public OpcTcpServerReverseConnectAttempt connectReverse(
+        OpcTcpServerReverseConnectParameters parameters) {
+
+      throw new IllegalStateException("reverse attempt intentionally disabled");
+    }
+  }
+
+  // endregion
+
+  // region Helpers
+
+  private static ReverseConnectTarget defaultTarget() {
+    return target(ReverseConnectRetryPolicy.registrationPeriod());
+  }
+
+  private static ReverseConnectTarget target(ReverseConnectRetryPolicy retryPolicy) {
+    return ReverseConnectTarget.builder()
+        .setClientListenerUrl(LISTENER_URL)
+        .setEndpointUrl(ENDPOINT_URL)
+        .setRegistrationPeriod(uint(1_000))
+        .setConnectTimeout(uint(100))
+        .setRetryPolicy(retryPolicy)
+        .build();
+  }
+
+  private static ReverseConnectTarget replacement(
+      ReverseConnectTarget target, String clientListenerUrl) {
+
+    return ReverseConnectTarget.builder()
+        .setId(target.getId())
+        .setClientListenerUrl(clientListenerUrl)
+        .setEndpointUrl(target.getEndpointUrl())
+        .setRegistrationPeriod(target.getRegistrationPeriod())
+        .setConnectTimeout(target.getConnectTimeout())
+        .setRetryPolicy(target.getRetryPolicy())
+        .build();
+  }
+
+  private static EndpointDescription endpointDescription(String endpointUrl) {
+    EndpointDescription endpointDescription = mock(EndpointDescription.class);
+    when(endpointDescription.getEndpointUrl()).thenReturn(endpointUrl);
+    when(endpointDescription.getTransportProfileUri())
+        .thenReturn(TransportProfile.TCP_UASC_UABINARY.getUri());
+    return endpointDescription;
+  }
+
+  private static void runAs(String runner, Runnable task) {
+    String previous = RUNNER.get();
+    RUNNER.set(runner);
+    try {
+      task.run();
+    } finally {
+      RUNNER.set(previous);
+    }
+  }
+
+  private static void assertRefused(EventLoopGroup eventLoop, Runnable blockingForm) {
+    ExecutionException refused =
+        assertThrows(
+            ExecutionException.class,
+            () -> eventLoop.submit(blockingForm).get(5, TimeUnit.SECONDS));
+    assertInstanceOf(BlockingOperationException.class, refused.getCause());
+  }
+
+  private static <T> T join(CompletableFuture<T> future) {
+    return assertDoesNotThrow(() -> future.get(5, TimeUnit.SECONDS));
   }
 
   private static void assertUnknownTargetFailure(
@@ -1267,100 +1905,27 @@ class ReverseConnectTargetManagerTest {
     return assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
   }
 
-  private static void await(CountDownLatch latch) {
+  /** Hold until the test opens {@code gate}; fail rather than open it by timing out. */
+  private static void awaitRelease(CountDownLatch gate) {
     try {
-      latch.await(3, TimeUnit.SECONDS);
+      if (!gate.await(30, TimeUnit.SECONDS)) {
+        throw new AssertionError("the gate timed out instead of being released by the test");
+      }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new AssertionError(e);
     }
   }
 
-  private static ReverseConnectTarget target(String endpointUrl, String clientListenerUrl) {
-    return ReverseConnectTarget.builder()
-        .setClientListenerUrl(clientListenerUrl)
-        .setEndpointUrl(endpointUrl)
-        .setRegistrationPeriod(uint(1_000))
-        .setConnectTimeout(uint(100))
-        .build();
-  }
-
-  private static EndpointDescription endpointDescription(String endpointUrl) {
-    EndpointDescription endpointDescription = mock(EndpointDescription.class);
-    when(endpointDescription.getEndpointUrl()).thenReturn(endpointUrl);
-    when(endpointDescription.getTransportProfileUri())
-        .thenReturn(TransportProfile.TCP_UASC_UABINARY.getUri());
-    return endpointDescription;
-  }
-
-  @SuppressWarnings("unchecked")
-  private static void addActiveChannel(
-      ReverseConnectTargetManager manager, UUID targetId, EmbeddedChannel channel)
-      throws ReflectiveOperationException {
-
-    Object record = record(manager, targetId);
-    Field activeChannelsField = record.getClass().getDeclaredField("activeChannels");
-    activeChannelsField.setAccessible(true);
-    Map<String, EmbeddedChannel> activeChannels =
-        (Map<String, EmbeddedChannel>) activeChannelsField.get(record);
-
-    activeChannels.put(channel.id().asLongText(), channel);
-  }
-
-  @SuppressWarnings("unchecked")
-  private static void addPendingHandoffAttempt(
-      ReverseConnectTargetManager manager, UUID targetId, long number, long generation)
-      throws ReflectiveOperationException {
-
-    Object record = record(manager, targetId);
-    Field pendingField = record.getClass().getDeclaredField("pendingHandoffAttempts");
-    pendingField.setAccessible(true);
-    Set<Object> pending = (Set<Object>) pendingField.get(record);
-
-    Class<?> attemptKeyClass =
-        Class.forName(ReverseConnectTargetManager.class.getName() + "$AttemptKey");
-    var ctor = attemptKeyClass.getDeclaredConstructor(long.class, long.class);
-    ctor.setAccessible(true);
-    Object attemptKey = ctor.newInstance(number, generation);
-
-    pending.add(attemptKey);
-  }
-
-  @SuppressWarnings("unchecked")
-  private static int pendingHandoffAttemptCount(ReverseConnectTargetManager manager, UUID targetId)
-      throws ReflectiveOperationException {
-
-    Object record = record(manager, targetId);
-    Field pendingField = record.getClass().getDeclaredField("pendingHandoffAttempts");
-    pendingField.setAccessible(true);
-    Set<Object> pending = (Set<Object>) pendingField.get(record);
-
-    return pending.size();
-  }
-
-  @SuppressWarnings("unchecked")
-  private static Object record(ReverseConnectTargetManager manager, UUID targetId)
-      throws ReflectiveOperationException {
-
-    Field recordsField = ReverseConnectTargetManager.class.getDeclaredField("records");
-    recordsField.setAccessible(true);
-
-    Map<UUID, ?> records = (Map<UUID, ?>) recordsField.get(manager);
-
-    return records.get(targetId);
-  }
-
-  private static final class FailingReverseTransport extends OpcTcpServerTransport {
-
-    private FailingReverseTransport() {
-      super(OpcTcpServerTransportConfig.newBuilder().build());
-    }
-
-    @Override
-    public OpcTcpServerReverseConnectAttempt connectReverse(
-        OpcTcpServerReverseConnectParameters parameters) {
-
-      throw new IllegalStateException("reverse attempt intentionally disabled");
+  private static void waitUntil(BooleanSupplier condition) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!condition.getAsBoolean()) {
+      if (System.nanoTime() - deadline > 0) {
+        throw new AssertionError("timed out waiting for condition");
+      }
+      Thread.onSpinWait();
     }
   }
+
+  // endregion
 }

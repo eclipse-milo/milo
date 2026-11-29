@@ -18,8 +18,9 @@ import java.util.concurrent.CompletableFuture;
  * Runtime control handle for one server-side Reverse Connect target.
  *
  * <p>Handles are returned when a target is registered with the server. Each operation addresses the
- * target by its stable id and returns the resulting runtime snapshot when the manager has applied
- * the change.
+ * target by its stable id and returns a future, completed on the server executor with the resulting
+ * runtime snapshot once the manager has applied the change; {@link #snapshot()} then returns that
+ * snapshot or a later one.
  *
  * <pre>{@code
  * ReverseConnectTargetHandle handle = server.addReverseConnectTarget(target);
@@ -59,49 +60,54 @@ public final class ReverseConnectTargetHandle {
   }
 
   /**
-   * Pause the target and cancel any scheduled or in-flight attempt.
+   * Pause the target: cancel a pending dial and close the sockets the client has not yet sent
+   * {@code Hello} on.
    *
-   * <p>Existing reverse-opened channels remain open; pausing only prevents new attempts from being
-   * scheduled.
+   * <p>Sockets already handed to the server's SecureChannel path remain open; pausing only stops
+   * the target from dialing.
    *
-   * @return a completed future containing the updated snapshot, or a failed future if the target
-   *     has been removed.
+   * @return a future completed with the updated snapshot once the manager has applied the pause and
+   *     published that snapshot, or failed if the target has been removed.
    */
   public CompletableFuture<ReverseConnectTargetSnapshot> pause() {
     return manager.pause(targetId);
   }
 
   /**
-   * Resume the target and schedule an attempt if the server is running.
+   * Resume the target and dial it if the server is running.
    *
-   * @return a completed future containing the updated snapshot, or a failed future if the target
-   *     has been removed or cannot be scheduled.
+   * @return a future completed with the updated snapshot once the manager has applied the request
+   *     and published that snapshot, or failed if the target has been removed or cannot be
+   *     scheduled.
    */
   public CompletableFuture<ReverseConnectTargetSnapshot> resume() {
     return manager.resume(targetId);
   }
 
   /**
-   * Request an immediate attempt for the target when it is schedulable.
+   * Request an immediate dial for the target when it is schedulable.
    *
-   * <p>The request is ignored when the target is disabled, paused, the server is stopped, or an
-   * attempt is already pending.
+   * <p>A dial cancels a pending retry delay. The request is ignored when the target is disabled,
+   * paused, the server is stopped, or one of the target's sockets has not yet completed its first
+   * {@code OpenSecureChannel}.
    *
-   * @return a completed future containing the updated snapshot, or a failed future if the target
-   *     has been removed or cannot be scheduled.
+   * @return a future completed with the updated snapshot once the manager has applied the request
+   *     and published that snapshot, or failed if the target has been removed or cannot be
+   *     scheduled.
    */
   public CompletableFuture<ReverseConnectTargetSnapshot> trigger() {
     return manager.trigger(targetId);
   }
 
   /**
-   * Remove the target and close any resources it owns.
+   * Remove the target and close every socket it owns.
    *
-   * <p>Removal cancels scheduled work, closes any in-flight attempt, and closes active
-   * reverse-opened channels for this target.
+   * <p>Removal cancels a pending dial and closes the target's sockets, including those already
+   * handed to the server's SecureChannel path. Removing the target again while its sockets are
+   * closing joins the removal.
    *
-   * @return a completed future containing the final snapshot, or a failed future if the target has
-   *     already been removed.
+   * @return a future completed with the final snapshot once the target's sockets have closed, or
+   *     failed if the target's removal has already finished.
    */
   public CompletableFuture<ReverseConnectTargetSnapshot> remove() {
     return manager.remove(targetId);
