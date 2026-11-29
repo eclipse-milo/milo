@@ -919,6 +919,289 @@ class ServerChannelCloseTest {
     }
   }
 
+  @Test
+  void publicObserveCloseFiresOnceForCloseOrForce() throws Exception {
+    EventLoopGroup group = new NioEventLoopGroup(1);
+
+    try (ServerSocket listener = new ServerSocket()) {
+      listener.bind(new InetSocketAddress("127.0.0.1", 0));
+      listener.setSoTimeout(3_000);
+
+      Channel channel =
+          new Bootstrap()
+              .group(group)
+              .channel(NioSocketChannel.class)
+              .handler(
+                  new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {}
+                  })
+              .connect(new InetSocketAddress("127.0.0.1", listener.getLocalPort()))
+              .sync()
+              .channel();
+
+      try (Socket peer = listener.accept()) {
+        var calls = new AtomicInteger(0);
+        var observed = new CountDownLatch(1);
+        var callbackThread = new AtomicReference<String>();
+
+        OpcTcpServerTransport.observeClose(
+            channel,
+            () -> {
+              callbackThread.set(Thread.currentThread().getName());
+              calls.incrementAndGet();
+              observed.countDown();
+            });
+
+        // observeClose() must not initiate a close on an open channel.
+        Thread.sleep(60);
+        assertTrue(channel.isOpen());
+        assertEquals(0, calls.get());
+
+        OpcTcpServerTransport.closeOrForce(channel).get(3, TimeUnit.SECONDS);
+
+        assertTrue(observed.await(3, TimeUnit.SECONDS));
+        assertNotEquals("milo-channel-close-watchdog", callbackThread.get());
+        assertFalse(channel.isOpen());
+        assertEquals(-1, peer.getInputStream().read());
+
+        // Repeat closeOrForce() and wait past a watchdog tick to ensure onClosed never runs twice.
+        OpcTcpServerTransport.closeOrForce(channel).get(1, TimeUnit.SECONDS);
+        Thread.sleep(60);
+        assertEquals(1, calls.get());
+      }
+    } finally {
+      group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  @Test
+  void publicObserveCloseFiresOnceForPeerClose() throws Exception {
+    EventLoopGroup group = new NioEventLoopGroup(1);
+
+    try (ServerSocket listener = new ServerSocket()) {
+      listener.bind(new InetSocketAddress("127.0.0.1", 0));
+      listener.setSoTimeout(3_000);
+
+      Channel channel =
+          new Bootstrap()
+              .group(group)
+              .channel(NioSocketChannel.class)
+              .handler(
+                  new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {}
+                  })
+              .connect(new InetSocketAddress("127.0.0.1", listener.getLocalPort()))
+              .sync()
+              .channel();
+
+      try (Socket peer = listener.accept()) {
+        var calls = new AtomicInteger(0);
+        var observed = new CountDownLatch(1);
+        var callbackThread = new AtomicReference<String>();
+
+        OpcTcpServerTransport.observeClose(
+            channel,
+            () -> {
+              callbackThread.set(Thread.currentThread().getName());
+              calls.incrementAndGet();
+              observed.countDown();
+            });
+
+        Thread.sleep(60);
+        assertTrue(channel.isOpen());
+        assertEquals(0, calls.get());
+
+        peer.close();
+
+        assertTrue(observed.await(3, TimeUnit.SECONDS));
+        assertNotEquals("milo-channel-close-watchdog", callbackThread.get());
+        assertFalse(channel.isOpen());
+
+        Thread.sleep(60);
+        assertEquals(1, calls.get());
+      }
+    } finally {
+      group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  @Test
+  void publicObserveCloseFiresOnceAfterLoopEndsNormally() throws Exception {
+    // Case 1: Normal loop shutdown with SO_LINGER where Netty drops closeFuture() notification
+    // after the loop terminates; the watchdog must observe closure off-loop and publish onClosed
+    // on a worker thread.
+    EventLoopGroup lingerGroup = new NioEventLoopGroup(1);
+    var gateEntered = new CountDownLatch(1);
+    var releaseGlobalExecutor = new CountDownLatch(1);
+
+    try (ServerSocket listener = new ServerSocket()) {
+      listener.bind(new InetSocketAddress("127.0.0.1", 0));
+      listener.setSoTimeout(3_000);
+
+      Channel channel =
+          new Bootstrap()
+              .group(lingerGroup)
+              .channel(NioSocketChannel.class)
+              .option(ChannelOption.SO_LINGER, 1)
+              .handler(
+                  new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {}
+                  })
+              .connect(new InetSocketAddress("127.0.0.1", listener.getLocalPort()))
+              .sync()
+              .channel();
+
+      try (Socket peer = listener.accept()) {
+        var calls = new AtomicInteger(0);
+        var observed = new CountDownLatch(1);
+        var callbackThread = new AtomicReference<String>();
+
+        OpcTcpServerTransport.observeClose(
+            channel,
+            () -> {
+              callbackThread.set(Thread.currentThread().getName());
+              calls.incrementAndGet();
+              observed.countDown();
+            });
+
+        GlobalEventExecutor.INSTANCE.execute(
+            () -> {
+              gateEntered.countDown();
+              try {
+                releaseGlobalExecutor.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
+        assertTrue(gateEntered.await(3, TimeUnit.SECONDS));
+
+        lingerGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+        releaseGlobalExecutor.countDown();
+
+        assertTrue(observed.await(3, TimeUnit.SECONDS));
+        assertNotEquals("milo-channel-close-watchdog", callbackThread.get());
+        assertFalse(channel.isOpen());
+        assertEquals(-1, peer.getInputStream().read());
+
+        Thread.sleep(60);
+        assertEquals(1, calls.get());
+      }
+    } finally {
+      releaseGlobalExecutor.countDown();
+      lingerGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+
+    // Case 2: Deregistered channel whose loop has ended normally; observeClose() must not close
+    // the open socket itself, and must still fire once on a worker when the socket closes later.
+    EventLoopGroup endedGroup = new NioEventLoopGroup(1);
+
+    try (ServerSocket listener = new ServerSocket()) {
+      listener.bind(new InetSocketAddress("127.0.0.1", 0));
+      listener.setSoTimeout(3_000);
+
+      Channel channel =
+          new Bootstrap()
+              .group(endedGroup)
+              .channel(NioSocketChannel.class)
+              .handler(
+                  new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {}
+                  })
+              .connect(new InetSocketAddress("127.0.0.1", listener.getLocalPort()))
+              .sync()
+              .channel();
+
+      try (Socket peer = listener.accept()) {
+        channel.deregister().sync();
+        endedGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+
+        var calls = new AtomicInteger(0);
+        var observed = new CountDownLatch(1);
+        var callbackThread = new AtomicReference<String>();
+
+        OpcTcpServerTransport.observeClose(
+            channel,
+            () -> {
+              callbackThread.set(Thread.currentThread().getName());
+              calls.incrementAndGet();
+              observed.countDown();
+            });
+
+        Thread.sleep(60);
+        assertTrue(channel.isOpen(), "observeClose() must not start a close on an ended loop");
+        assertEquals(0, calls.get());
+
+        channel.unsafe().closeForcibly();
+
+        assertTrue(observed.await(3, TimeUnit.SECONDS));
+        assertNotEquals("milo-channel-close-watchdog", callbackThread.get());
+        assertFalse(channel.isOpen());
+        assertEquals(-1, peer.getInputStream().read());
+
+        Thread.sleep(60);
+        assertEquals(1, calls.get());
+      }
+    } finally {
+      endedGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
+  @Test
+  void publicObserveCloseFiresImmediatelyWhenAlreadyClosedAndNeverTwice() throws Exception {
+    EventLoopGroup group = new NioEventLoopGroup(1);
+
+    try (ServerSocket listener = new ServerSocket()) {
+      listener.bind(new InetSocketAddress("127.0.0.1", 0));
+      listener.setSoTimeout(3_000);
+
+      Channel channel =
+          new Bootstrap()
+              .group(group)
+              .channel(NioSocketChannel.class)
+              .handler(
+                  new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {}
+                  })
+              .connect(new InetSocketAddress("127.0.0.1", listener.getLocalPort()))
+              .sync()
+              .channel();
+
+      try (Socket peer = listener.accept()) {
+        // Close the socket and terminate its loop before calling observeClose().
+        channel.close().sync();
+        group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+        assertFalse(channel.isOpen());
+        assertEquals(-1, peer.getInputStream().read());
+
+        var calls = new AtomicInteger(0);
+        Thread callingThread = Thread.currentThread();
+        var callbackThread = new AtomicReference<Thread>();
+
+        OpcTcpServerTransport.observeClose(
+            channel,
+            () -> {
+              callbackThread.set(Thread.currentThread());
+              calls.incrementAndGet();
+            });
+
+        // Must run immediately (synchronously) and never a second time.
+        assertEquals(1, calls.get());
+        assertEquals(callingThread, callbackThread.get());
+
+        OpcTcpServerTransport.closeOrForce(channel).get(1, TimeUnit.SECONDS);
+        Thread.sleep(60);
+        assertEquals(1, calls.get());
+      }
+    } finally {
+      group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
+    }
+  }
+
   private static EventLoopGroup newBoundedGroup() {
     return new NioEventLoopGroup(
         1,
