@@ -1031,6 +1031,77 @@ class ReverseConnectManagerTest {
     }
   }
 
+  // Netty answers a close requested while another is under way through the channel's close
+  // future, on the channel's loop. With SO_LINGER set, a rejection's close ran on Netty's global
+  // executor while the stop asked for its own; the loop ended first, the answer to the stop's
+  // request was lost, and the stop waited with the socket closed. Once a loop has ended, the
+  // channel's state is the answer.
+  @Test
+  void stopObservesOverlappingClosesThatOutliveTheirEventLoop() throws Exception {
+    TwoLoopFixture fixture = new TwoLoopFixture();
+    RecordingListener listener = new RecordingListener();
+    AtomicInteger closes = new AtomicInteger();
+    CountDownLatch globalHeld = new CountDownLatch(1);
+    CountDownLatch releaseGlobal = new CountDownLatch(1);
+    fixture.onChild =
+        child ->
+            child
+                .pipeline()
+                .addLast(
+                    new ChannelOutboundHandlerAdapter() {
+                      @Override
+                      public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                        ctx.close(promise);
+                        closes.incrementAndGet();
+                      }
+                    });
+
+    ReverseConnectManager twoLoops =
+        fixture
+            .builder()
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap
+                        .childOption(ChannelOption.SO_LINGER, 1)
+                        .handler(fixture.parentHandler()))
+            .build();
+    twoLoops.addListener(listener);
+
+    try {
+      twoLoops.startup();
+
+      try (Socket ignored = sendReverseHello(boundAddress(twoLoops), endpointUrl())) {
+        Channel accepted = fixture.child.get(5, TimeUnit.SECONDS);
+        waitUntil(() -> listener.pending.size() == 1);
+
+        GlobalEventExecutor.INSTANCE.execute(
+            () -> {
+              globalHeld.countDown();
+              awaitGate(releaseGlobal);
+            });
+        assertTrue(globalHeld.await(5, TimeUnit.SECONDS));
+
+        // The rejection's close waits on the held global executor; the stop asks for its own.
+        UUID candidateId = listener.pending.get(0).id();
+        assertTrue(
+            twoLoops.reject(candidateId, new StatusCode(StatusCodes.Bad_Shutdown), "rejected"));
+        waitUntil(() -> closes.get() == 1);
+
+        CompletableFuture<Void> stopped = twoLoops.shutdownAsync();
+        waitUntil(() -> closes.get() == 2);
+
+        accepted.eventLoop().shutdownGracefully(0, 0, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+        releaseGlobal.countDown();
+
+        stopped.get(2, TimeUnit.SECONDS);
+        assertFalse(accepted.isOpen());
+      }
+    } finally {
+      releaseGlobal.countDown();
+      fixture.close(twoLoops);
+    }
+  }
+
   // A channel deregistered from its event loop stays open, and the loop's end does not close it.
   // The stop once took the end of a listener's loop for its close and release, and succeeded with
   // the port still bound. It checks the socket, and fails when it cannot close it.
@@ -1668,6 +1739,76 @@ class ReverseConnectManagerTest {
     }
   }
 
+  // With an inline callback executor, a callback once ran on Netty's global executor, which every
+  // Netty component in the process shares. A lingering close reports there; a shutdown
+  // continuation that blocked on it held up every other close in the process. A lane started from
+  // that executor goes to its own thread first.
+  @Test
+  void noCallbackRunsOnNettysGlobalExecutor() throws Exception {
+    RecordingListener listener = new RecordingListener();
+    CompletableFuture<Channel> accepted = new CompletableFuture<>();
+    CompletableFuture<Runnable> heldClose = new CompletableFuture<>();
+    AtomicReference<Thread> continuedOn = new AtomicReference<>();
+    CountDownLatch continued = new CountDownLatch(1);
+    CountDownLatch releaseContinuation = new CountDownLatch(1);
+
+    manager =
+        newManagerBuilder()
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap
+                        .childOption(ChannelOption.SO_LINGER, 1)
+                        .handler(
+                            new ChannelInboundHandlerAdapter() {
+                              @Override
+                              public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                                Channel child = (Channel) msg;
+                                child
+                                    .pipeline()
+                                    .addLast(
+                                        new ChannelOutboundHandlerAdapter() {
+                                          @Override
+                                          public void close(
+                                              ChannelHandlerContext c, ChannelPromise promise) {
+                                            heldClose.complete(
+                                                () -> c.executor().execute(() -> c.close(promise)));
+                                          }
+                                        });
+                                ctx.fireChannelRead(msg);
+                                accepted.complete(child);
+                              }
+                            }))
+            .build();
+    manager.addListener(listener);
+    manager.startup();
+
+    try (Socket ignored = new Socket()) {
+      ignored.connect(boundAddress(manager));
+      accepted.get(5, TimeUnit.SECONDS).eventLoop().submit(() -> {}).get(5, TimeUnit.SECONDS);
+
+      manager
+          .shutdownAsync()
+          .thenRun(
+              () -> {
+                continuedOn.set(Thread.currentThread());
+                continued.countDown();
+                awaitGate(releaseContinuation);
+              });
+
+      // The listener is released first, so the lingering close, on the global executor, is last.
+      waitUntil(() -> listener.unboundListeners.size() == 1);
+      heldClose.get(5, TimeUnit.SECONDS).run();
+      assertTrue(continued.await(5, TimeUnit.SECONDS));
+
+      assertFalse(
+          GlobalEventExecutor.INSTANCE.inEventLoop(continuedOn.get()),
+          "a callback ran on Netty's global executor");
+      GlobalEventExecutor.INSTANCE.submit(() -> {}).get(5, TimeUnit.SECONDS);
+    } finally {
+      releaseContinuation.countDown();
+    }
+  }
+
   // Each delivery of a registration's outcome that the executor refused once got a thread of its
   // own, so continuations that blocked could grow the manager's threads without bound. Deliveries
   // run one at a time on a lane of their own, and the events lane still finishes a stop.
@@ -1906,6 +2047,44 @@ class ReverseConnectManagerTest {
       assertTrue(registration.connectionFuture().isCompletedExceptionally());
       assertEquals(
           1, manager.snapshot().pendingCandidates().size(), "a cancelled selector claimed");
+    }
+  }
+
+  // A registration once became active before its callback handed it over, so a candidate arriving
+  // meanwhile could be claimed by a registration its caller did not hold yet, and so could not
+  // cancel. It becomes active only once the callback returns, and one closed there never does.
+  @Test
+  void registrationClosedBeforeItIsActiveNeverClaims() throws Exception {
+    RecordingListener listener = new RecordingListener();
+    AtomicReference<Socket> arriving = new AtomicReference<>();
+
+    manager = newManagerBuilder().setPendingConnectionHoldTime(Duration.ofSeconds(30)).build();
+    manager.addListener(listener);
+    manager.startup();
+    InetSocketAddress address = boundAddress(manager);
+
+    try {
+      ReverseConnectRegistration registration =
+          manager.registerSelector(
+              candidate -> true,
+              published -> {
+                // A candidate arrives, and is verified, before the caller holds the registration.
+                try {
+                  arriving.set(sendReverseHello(address, endpointUrl()));
+                } catch (Exception e) {
+                  throw new AssertionError(e);
+                }
+                waitUntil(() -> listener.pending.size() + listener.claimed.size() == 1);
+                published.close();
+              });
+
+      assertTrue(registration.connectionFuture().isCompletedExceptionally());
+      assertEquals(0, listener.claimed.size(), "a registration claimed before it was handed over");
+      assertEquals(1, manager.snapshot().pendingCandidates().size());
+    } finally {
+      if (arriving.get() != null) {
+        arriving.get().close();
+      }
     }
   }
 

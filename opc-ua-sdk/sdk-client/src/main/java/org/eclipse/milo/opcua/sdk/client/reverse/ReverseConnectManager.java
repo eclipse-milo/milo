@@ -33,6 +33,7 @@ import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.FutureListener;
 import io.netty.util.concurrent.GlobalEventExecutor;
+import io.netty.util.concurrent.ImmediateEventExecutor;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.channels.ServerSocketChannel;
@@ -99,10 +100,9 @@ import org.slf4j.LoggerFactory;
  * outcomes, for independent callers. Code the manager runs, such as listener callbacks, the
  * verifier, selectors, and continuations of the manager's futures, composes with the asynchronous
  * forms instead, just as a Netty handler does not call {@code close().sync()}: the work it would
- * wait for can be queued behind it. The blocking forms refuse only on the manager's own event
- * loops, its own threads, and Netty's global executor, which delivers the results of its closes:
- * there the wait could never end, so they request the operation and then throw. They promise
- * nothing on other executors' threads.
+ * wait for can be queued behind it. The blocking forms refuse only on the manager's own event loops
+ * and its own threads, where the wait could never end, by requesting the operation and then
+ * throwing; they promise nothing on other executors' threads.
  *
  * <h2>Candidates</h2>
  *
@@ -272,9 +272,8 @@ public final class ReverseConnectManager implements AutoCloseable {
    * startup depends on: it waits for the outcome. Listener callbacks, verifiers, selectors, and
    * continuations of the manager's futures use {@link #startupAsync()} instead. So does code on any
    * other executor that the startup could need; this method cannot tell, and promises nothing
-   * there. Only on one of the manager's own event loops, its own threads, or Netty's global
-   * executor, where the wait could never end, does it refuse: it requests the startup and then
-   * throws.
+   * there. Only on one of the manager's own event loops, or its own threads, where the wait could
+   * never end, does it refuse: it requests the startup and then throws.
    *
    * <p>If a listener fails to bind, its snapshot records the diagnostic, the manager stops, and the
    * exception is thrown once the stop is over. An interrupt while waiting stops the manager the
@@ -369,8 +368,8 @@ public final class ReverseConnectManager implements AutoCloseable {
    * callback will arrive. Listener callbacks, verifiers, selectors, and continuations of the
    * manager's futures use {@link #shutdownAsync()} instead. So does code on any other executor that
    * the stop could need; this method cannot tell, and promises nothing there. Only on one of the
-   * manager's own event loops, its own threads, or Netty's global executor, where the wait could
-   * never end, does it refuse: it requests the stop and then throws.
+   * manager's own event loops, or its own threads, where the wait could never end, does it refuse:
+   * it requests the stop and then throws.
    *
    * @throws IllegalStateException if called on one of the threads where it refuses, after
    *     requesting the stop.
@@ -471,14 +470,35 @@ public final class ReverseConnectManager implements AutoCloseable {
    * Register a one-shot selector, and hand its registration to {@code beforeMatching}, on the
    * calling thread, before any candidate is matched against it.
    *
-   * <p>A caller that may decide to cancel while the selector is being matched, as a transport that
-   * disconnects does, takes the registration here. From then on a close and a claim contend under
-   * the manager's lock, and exactly one of them wins.
+   * <p>The registration becomes active, and visible to candidates, only once {@code beforeMatching}
+   * returns. A caller that may decide to cancel while the selector is matched, as a transport that
+   * disconnects does, takes the registration here: a close before activation means it never becomes
+   * active, and after it a close and a claim contend under the manager's lock, and exactly one of
+   * them wins. If {@code beforeMatching} throws, the registration is closed and the exception is
+   * rethrown.
    */
   ReverseConnectRegistration registerSelector(
       ReverseConnectSelector selector, Consumer<ReverseConnectRegistration> beforeMatching) {
 
     SelectorRegistration registration = new SelectorRegistration(selector);
+    ReverseConnectRegistration published = new ReverseConnectRegistration(this, registration);
+
+    registration.connectionFuture.whenComplete(
+        (connection, failure) -> {
+          if (failure != null) {
+            unregisterSelector(registration);
+          }
+        });
+
+    // Handed over before it is active, so no candidate can match a registration its caller does
+    // not hold yet. One closed here never becomes active; if the callback throws, nothing was.
+    try {
+      beforeMatching.accept(published);
+    } catch (RuntimeException | Error e) {
+      published.close();
+      throw e;
+    }
+
     List<Candidate> pending = new ArrayList<>();
     List<ReverseConnectCandidateSnapshot> snapshots = new ArrayList<>();
     boolean waiting;
@@ -487,7 +507,7 @@ public final class ReverseConnectManager implements AutoCloseable {
     try {
       waiting = state != State.STOPPING && state != State.STOPPED;
 
-      if (waiting) {
+      if (waiting && !registration.ended) {
         selectorRegistrations.put(registration.id, registration);
 
         // Taken with the insertion, so each candidate is matched against this selector exactly
@@ -503,20 +523,10 @@ public final class ReverseConnectManager implements AutoCloseable {
       lock.unlock();
     }
 
-    registration.connectionFuture.whenComplete(
-        (connection, failure) -> {
-          if (failure != null) {
-            unregisterSelector(registration.id);
-          }
-        });
-
     if (!waiting) {
       registration.connectionFuture.completeExceptionally(
           new IllegalStateException("ReverseConnectManager is stopped"));
     }
-
-    ReverseConnectRegistration published = new ReverseConnectRegistration(this, registration);
-    beforeMatching.accept(published);
 
     for (int i = 0; i < pending.size() && !registration.connectionFuture.isDone(); i++) {
       Match match = matches(registration, snapshots.get(i));
@@ -601,17 +611,24 @@ public final class ReverseConnectManager implements AutoCloseable {
             null);
   }
 
-  void unregisterSelector(UUID registrationId) {
-    SelectorRegistration registration;
+  void unregisterSelector(SelectorRegistration registration) {
+    boolean cancelled = false;
 
     lock.lock();
     try {
-      registration = selectorRegistrations.remove(registrationId);
+      selectorRegistrations.remove(registration.id, registration);
+
+      // A registration that has claimed or failed keeps that outcome; one not yet active is closed
+      // before it can become so.
+      if (!registration.ended) {
+        registration.ended = true;
+        cancelled = true;
+      }
     } finally {
       lock.unlock();
     }
 
-    if (registration != null) {
+    if (cancelled) {
       registration.connectionFuture.completeExceptionally(
           new CancellationException("ReverseConnect selector registration closed"));
     }
@@ -1137,14 +1154,14 @@ public final class ReverseConnectManager implements AutoCloseable {
    * Close {@code channel} on its own event loop, and return the result.
    *
    * <p>Netty notifies a future's listeners on its executor, and a channel's loop that has ended
-   * loses them. The result here is a promise of the manager's own, which Netty's global executor
-   * notifies, so it reaches its listeners however the close goes: on the loop, or off it, as Netty
-   * closes a socket with {@code SO_LINGER} set. A loop that refuses the request is a result too.
-   * One that is shutting down closes every channel registered with it as it ends, so the result is
-   * then the channel's own state; one that is full reports its refusal.
+   * loses them. The result here is a promise of the manager's own whose listeners run on the thread
+   * that completes it, so it reaches them however the close goes: on the loop, or off it, as Netty
+   * closes a socket with {@code SO_LINGER} set on its global executor. A loop that refuses the
+   * request is a result too: one that is full reports its refusal, and one that is ending closes
+   * every channel registered with it, so the result is then the channel's own state.
    */
   private static ChannelFuture closeOnLoop(Channel channel) {
-    ChannelPromise result = new DefaultChannelPromise(channel, GlobalEventExecutor.INSTANCE);
+    ChannelPromise result = new DefaultChannelPromise(channel, ImmediateEventExecutor.INSTANCE);
 
     EventLoop loop;
     try {
@@ -1155,15 +1172,22 @@ public final class ReverseConnectManager implements AutoCloseable {
       return result;
     }
 
+    // Once the loop has ended, the channel's own state is the result, however many closes
+    // overlapped: Netty answers a close requested while another is under way through the channel's
+    // close future, whose notice the ended loop has lost.
+    io.netty.util.concurrent.Future<?> termination = loop.terminationFuture();
+    FutureListener<Object> onLoopEnd = f -> completeFromState(channel, result);
+    termination.addListener(onLoopEnd);
+    result.addListener(f -> termination.removeListener(onLoopEnd));
+
     if (loop.inEventLoop()) {
       channel.close(result);
     } else {
       try {
         loop.execute(() -> channel.close(result));
       } catch (RejectedExecutionException e) {
-        if (loop.isShuttingDown()) {
-          loop.terminationFuture().addListener(f -> completeFromState(channel, result));
-        } else {
+        // A loop that is shutting down leaves the result to its end.
+        if (!loop.isShuttingDown()) {
           result.tryFailure(e);
         }
       }
@@ -1452,6 +1476,7 @@ public final class ReverseConnectManager implements AutoCloseable {
       }
 
       selectorRegistrations.remove(registration.id);
+      registration.ended = true;
       connection = claimLocked(candidate);
 
       deliveries.addLocked(
@@ -1741,6 +1766,7 @@ public final class ReverseConnectManager implements AutoCloseable {
     lock.lock();
     try {
       if (selectorRegistrations.remove(registration.id) != null) {
+        registration.ended = true;
         recordErrorLocked(t);
         deliveries.addLocked(() -> registration.connectionFuture.completeExceptionally(t));
       }
@@ -1823,7 +1849,19 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
 
     cancelled.forEach(expiry -> expiry.cancel(false));
-    idle.forEach(this::dispatch);
+
+    // Netty's global executor serves every Netty component in the process, and a lingering close
+    // or a loop's end reaches the manager there. A lane started from it goes to its own thread
+    // first, so that no callback, however the executor runs it, holds up anyone else's close.
+    boolean shared = GlobalEventExecutor.INSTANCE.inEventLoop();
+
+    for (SerialLane lane : idle) {
+      if (shared) {
+        lane.fallback.execute(() -> dispatch(lane));
+      } else {
+        dispatch(lane);
+      }
+    }
   }
 
   /**
@@ -1851,16 +1889,11 @@ public final class ReverseConnectManager implements AutoCloseable {
   }
 
   /**
-   * True on one of the manager's own event loops, its own threads, or Netty's global executor,
-   * where waiting for the manager could never end.
+   * True on one of the manager's own event loops, or its own threads, where waiting for the manager
+   * could never end.
    */
   private boolean onOwnThread() {
     if (Thread.currentThread() instanceof ManagerThread thread && thread.manager == this) {
-      return true;
-    }
-
-    // Netty's global executor delivers the result of every close the manager asks for.
-    if (GlobalEventExecutor.INSTANCE.inEventLoop()) {
       return true;
     }
 
@@ -2175,6 +2208,9 @@ public final class ReverseConnectManager implements AutoCloseable {
     final UUID id = UUID.randomUUID();
     final ReverseConnectSelector selector;
     final CompletableFuture<ReverseConnectConnection> connectionFuture = new CompletableFuture<>();
+
+    // Guarded by the manager lock: it has claimed, failed, or been closed, and is active no more.
+    boolean ended;
 
     SelectorRegistration(ReverseConnectSelector selector) {
       this.selector = selector;

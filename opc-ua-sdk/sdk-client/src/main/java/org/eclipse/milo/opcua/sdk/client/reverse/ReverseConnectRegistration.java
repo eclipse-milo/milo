@@ -67,6 +67,6 @@ public final class ReverseConnectRegistration implements AutoCloseable {
    */
   @Override
   public void close() {
-    manager.unregisterSelector(registration.id);
+    manager.unregisterSelector(registration);
   }
 }

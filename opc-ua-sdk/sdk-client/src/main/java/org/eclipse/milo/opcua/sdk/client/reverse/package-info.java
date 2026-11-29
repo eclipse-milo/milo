@@ -111,12 +111,14 @@
  * registers it with a child event loop, until it closes or a claim hands it over, whether or not a
  * stop is under way. A close that fails leaves the socket the manager's. A stop asks each event
  * loop to close the listeners and accepted sockets on it, and waits for each result: a listener's
- * close and then its release by the operating system, and an accepted socket's close. Netty's
- * global executor delivers each result, so a loop that ends cannot lose it; a socket that a loop's
- * end left open, because it had been deregistered, fails the stop. A stop, and a startup that
- * failed, complete once they have every result and the manager's last callback has returned, so a
- * stopped manager's events never arrive after a newer manager's. A failure to close one socket does
- * not stop the others from closing, and is reported by the stop.
+ * close and then its release by the operating system, and an accepted socket's close. Each result
+ * reaches the stop on the thread that produces it, and a loop's end is a result too: the socket's
+ * own state, so a socket that a loop's end left open, because it had been deregistered, fails the
+ * stop. No callback runs on Netty's global executor, which every Netty component in the process
+ * shares; work that reaches the manager there goes to the manager's own thread first. A stop, and a
+ * startup that failed, complete once they have every result and the manager's last callback has
+ * returned, so a stopped manager's events never arrive after a newer manager's. A failure to close
+ * one socket does not stop the others from closing, and is reported by the stop.
  *
  * <p>A stop has no deadline. Each result arrives by itself on an event loop that runs, as Netty's
  * own {@code close()} does: a loop that refuses a close because it is shutting down closes its
@@ -138,8 +140,8 @@
  * selectors, and continuations of the manager's futures, composes with the asynchronous forms
  * instead, just as a Netty handler does not call {@code close().sync()}; so does code on any
  * executor the operation could need. The blocking forms refuse only on the manager's own event
- * loops, its own threads, and Netty's global executor, where the wait could never end: they request
- * the operation and then throw. They promise nothing on other executors' threads.
+ * loops and its own threads, where the wait could never end: they request the operation and then
+ * throw. They promise nothing on other executors' threads.
  *
  * <p>Netty's event loops only accept sockets, decode {@code ReverseHello}, and observe closes. The
  * verifier, and the selectors matching a newly verified candidate, run on the callback executor,

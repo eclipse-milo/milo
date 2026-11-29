@@ -471,13 +471,21 @@ on Netty's global executor, and can finish after its loop has gone.
   lingering close, or the caller whose registration a loop refused. Ownership
   ends there.
 - **A close the manager asked for has its result.** The manager asks on the
-  channel's own loop, with a promise of its own that the global executor
-  notifies. A loop that refuses the request is a result too: one that is
-  shutting down closes the channels registered with it as it ends, so the
-  result is then the channel's own state, and a channel deregistered before
-  is still open, which fails the stop; one that is full reports its refusal.
-  A failed request leaves the child owned and open, so the stop that follows
-  asks again, and only a stop records a failure.
+  channel's own loop, with a promise of its own whose listeners run on the
+  thread that completes it. Netty answers a close requested while another is
+  under way through the channel's close future, whose notice goes through the
+  loop, so the loop's end is a result too: the channel's own state, however
+  many closes overlapped. A channel that a loop's end left open, because it
+  had been deregistered, fails the stop. A loop that refuses the request
+  because it is full reports its refusal. A failed request leaves the child
+  owned and open, so the stop that follows asks again, and only a stop
+  records a failure.
+
+Netty's global executor is shared by every Netty component in the process,
+and a lingering close or a loop's end reaches the manager there. No callback
+runs on it: a lane started from it goes to its own thread first, so a
+callback that blocks, however the executor runs it, holds up no one else's
+close.
 
 A bootstrap customizer must not replace the child handler: without the
 manager's initializer, an accepted socket could be neither read nor closed by
@@ -544,15 +552,14 @@ hold an address.
 **Blocking calls.** `startup()` and `shutdown()` wrap the asynchronous forms
 for independent callers, and wait, as Netty's `sync()` does:
 
-| Call | Waits for | On the manager's own event loops, its own threads, or Netty's global executor |
+| Call | Waits for | On the manager's own event loops or its own threads |
 | --- | --- | --- |
 | `startup()` | the startup's outcome | requests the startup, then throws `IllegalStateException` |
 | `shutdown()` | the stop, including the last callback | requests the stop, then throws `IllegalStateException` |
 
 They refuse only where the wait could never end: the manager's own event loops,
-which run its binds and closes, its own threads, which run what the callback
-executor refuses, and Netty's global executor, which delivers the results of
-the closes it asks for. They promise nothing on other
+which run its binds and closes, and its own threads, which run what the
+callback executor refuses. They promise nothing on other
 executors' threads, since no test sees every Netty executor. Code the manager
 runs, such as listener callbacks, the verifier, selectors and continuations of
 the manager's futures, composes with `startupAsync()` and `shutdownAsync()`,
@@ -637,7 +644,7 @@ is separate, so a slow verifier cannot delay an unrelated listener.
 | callback executor, deliveries lane (serial) | completing a registration's future with its claimed connection or its failure |
 | the thread calling `registerSelector()` | matching the new selector against candidates already pending |
 | scheduler | the first-message and hold deadlines, which only record the transition |
-| Netty's global executor | the result of each close the manager asks for, which only records it |
+| Netty's global executor | a lingering close's result, or a loop's end, which only records it and hands any lane to its own thread |
 | a lane's own daemon thread | the lane, when the callback executor refuses it |
 
 Each lane has one daemon thread of its own for when the executor refuses it,
@@ -659,6 +666,15 @@ registering thread and on the matching lane at once, so it should be a
 stateless predicate. Matching on the registering thread also means a
 transport that re-registers before it notifies its disconnect listeners has
 claimed its candidate before any listener can see it pending.
+
+A package-private `registerSelector(selector, beforeMatching)` hands the
+registration to a callback on the registering thread before it becomes
+active, and so before any candidate, pending or arriving, can match it. A
+transport that may disconnect while its selector is matched takes the
+registration there. A close before activation means it never becomes active,
+and after it a close and a claim contend under the lock, so exactly one wins.
+If the callback throws, the registration is closed. The public
+`registerSelector(selector)` passes a callback that does nothing.
 
 **Public API:**
 
@@ -1652,12 +1668,14 @@ selector. It also holds the lifecycle contract:
   an address, has no deadline of its own, ends on an event loop that has shut
   down, and completes while a refused verifier still runs;
 - a stop that observes a close finishing after its loop has ended, as with
-  `SO_LINGER`, and fails, rather than succeeds, when a deregistered listener
-  or accepted socket outlives its loop open;
+  `SO_LINGER`, alone or overlapping another close, and fails, rather than
+  succeeds, when a deregistered listener or accepted socket outlives its loop
+  open;
 - a startup that refuses a customizer replacing the child handler, and fails
   at once on a shut-down group of the wrong kind;
-- refused registration deliveries run one at a time, and a registration
-  cancelled while its selector is matched does not claim;
+- refused registration deliveries run one at a time, no callback runs on
+  Netty's global executor, and a registration closed before it is active, or
+  cancelled while its selector is matched, does not claim;
 - sockets accepted after a failed stop retired, not kept, a listener's
   address bound again at once while an accepted socket lingers, outside
   Windows, and `SO_REUSEADDR` left at its default on Windows;
