@@ -18,8 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
@@ -30,6 +32,8 @@ import org.eclipse.milo.opcua.sdk.test.TestServer;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -62,6 +66,8 @@ public class SubscriptionNotificationDeliveryTest {
   private static final DataValue VALUE_2 = new DataValue(Variant.ofInt32(2));
 
   private static final String DATA_CALLBACK = "onDataReceived";
+  private static final String DATA_LOST_CALLBACK = "onNotificationDataLost";
+  private static final String EVENT_CALLBACK = "onEventReceived";
   private static final String KEEP_ALIVE_CALLBACK = "onKeepAliveReceived";
 
   /**
@@ -445,6 +451,239 @@ public class SubscriptionNotificationDeliveryTest {
                 + " when it ran");
       }
     }
+  }
+
+  /**
+   * The client decodes each NotificationData element only as it delivers the NotificationMessage.
+   * An element it could not decode used to end delivery: that element and every one after it were
+   * dropped, and the application was told nothing (#2325). The message was acknowledged on receipt,
+   * and a Republish returns the same bytes, so those notifications are lost for good.
+   */
+  @Nested
+  class UndecodableNotificationData {
+
+    // Only the element that can't be decoded is lost, here a DataChangeNotification holding a value
+    // nested deeper than the client's MaxRecursionDepth. onNotificationDataLost reports it in its
+    // place, inside the delivery task, so the application learns of the loss in order with the
+    // notifications around it, not after a later message.
+    @Test
+    void lossIsReportedInPlaceAndTheRemainingNotificationDataIsDelivered() throws Exception {
+      try (var fixture = new Fixture()) {
+        OpcUaSubscription subscription = fixture.createSubscription();
+
+        var dataItem = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
+        var eventItem = OpcUaMonitoredItem.newEventItem(NodeIds.Server);
+        subscription.addMonitoredItem(dataItem);
+        subscription.addMonitoredItem(eventItem);
+
+        List<String> observed = Collections.synchronizedList(new ArrayList<String>());
+        var eventDelivered = new CountDownLatch(1);
+
+        subscription.setSubscriptionListener(
+            new OpcUaSubscription.SubscriptionListener() {
+              @Override
+              public void onDataReceived(
+                  OpcUaSubscription s, List<OpcUaMonitoredItem> items, List<DataValue> values) {
+                observed.add(DATA_CALLBACK);
+              }
+
+              @Override
+              public void onNotificationDataLost(OpcUaSubscription s) {
+                observed.add(DATA_LOST_CALLBACK);
+              }
+
+              @Override
+              public void onEventReceived(
+                  OpcUaSubscription s, List<OpcUaMonitoredItem> items, List<Variant[]> fields) {
+                observed.add(EVENT_CALLBACK);
+                eventDelivered.countDown();
+              }
+            });
+
+        ExtensionObject[] notificationData = {
+          fixture.scriptable.encode(dataChange(clientHandle(dataItem), VALUE_1)),
+          fixture.scriptable.encode(
+              dataChange(clientHandle(dataItem), new DataValue(nestedPastRecursionLimit()))),
+          fixture.scriptable.encode(
+              new EventNotificationList(
+                  new EventFieldList[] {
+                    new EventFieldList(
+                        clientHandle(eventItem), new Variant[] {Variant.ofString("event")})
+                  }))
+        };
+
+        fixture.scriptable.enqueueNotification(subscriptionId(subscription), 1, notificationData);
+
+        assertTrue(
+            eventDelivered.await(5, TimeUnit.SECONDS),
+            "the EventNotificationList was never delivered: the undecodable element before it"
+                + " ended delivery of the NotificationMessage");
+        assertEquals(
+            List.of(DATA_CALLBACK, DATA_LOST_CALLBACK, EVENT_CALLBACK),
+            List.copyOf(observed),
+            "the undecodable element was not reported in its place");
+      }
+    }
+
+    // onNotificationDataLost is called in the middle of a NotificationMessage, and an application
+    // may answer it by resetting and recreating the Subscription. The replacement keeps the
+    // MonitoredItems and their ClientHandles, so the rest of the message, sent for the Subscription
+    // that is gone, would reach the replacement's items as if the replacement had sent it.
+    @Test
+    void remainingNotificationDataIsDiscardedWhenTheLossCallbackReplacesTheSubscription()
+        throws Exception {
+
+      try (var fixture = new Fixture()) {
+        OpcUaSubscription subscription = fixture.createSubscription();
+
+        var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
+        subscription.addMonitoredItem(item);
+
+        var lossReported = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var delivered = new CopyOnWriteArrayList<DataValue>();
+
+        subscription.setSubscriptionListener(
+            new OpcUaSubscription.SubscriptionListener() {
+              @Override
+              public void onNotificationDataLost(OpcUaSubscription s) {
+                lossReported.countDown();
+                awaitRelease(release);
+              }
+
+              @Override
+              public void onDataReceived(
+                  OpcUaSubscription s, List<OpcUaMonitoredItem> items, List<DataValue> values) {
+                delivered.addAll(values);
+              }
+            });
+
+        ExtensionObject[] notificationData = {
+          fixture.scriptable.encode(
+              dataChange(clientHandle(item), new DataValue(nestedPastRecursionLimit()))),
+          fixture.scriptable.encode(dataChange(clientHandle(item), VALUE_1))
+        };
+
+        fixture.scriptable.enqueueNotification(subscriptionId(subscription), 1, notificationData);
+
+        assertTrue(
+            lossReported.await(5, TimeUnit.SECONDS),
+            "the undecodable element was never reported as lost");
+
+        // Replace the Subscription while delivery is held in the callback, as an application doing
+        // it from the callback would.
+        try {
+          subscription.reset();
+          subscription.create();
+        } finally {
+          release.countDown();
+        }
+
+        subscription
+            .getDeliveryQueue()
+            .submit(() -> {})
+            .toCompletableFuture()
+            .get(5, TimeUnit.SECONDS);
+
+        assertEquals(
+            List.of(),
+            delivered,
+            "the replacement Subscription was handed a value sent for the one it replaced");
+      }
+    }
+
+    // An undecodable StatusChangeNotification may have been the Server's Bad_Timeout, but nothing
+    // says so. A teardown on that guess would hand onStatusChanged a status the Server never sent,
+    // and the reset would cancel the watchdog that reports a Subscription gone silent. So it is
+    // reported as lost data like any other element, and the Subscription is kept.
+    @Test
+    void undecodableStatusChangeIsReportedAsLostDataAndTheSubscriptionIsKept() throws Exception {
+      try (var fixture = new Fixture()) {
+        OpcUaSubscription subscription = fixture.createSubscription();
+
+        var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
+        subscription.addMonitoredItem(item);
+
+        var dataLost = new AtomicInteger();
+        var statusChanges = new CopyOnWriteArrayList<StatusCode>();
+        var dataDelivered = new CountDownLatch(1);
+
+        subscription.setSubscriptionListener(
+            new OpcUaSubscription.SubscriptionListener() {
+              @Override
+              public void onNotificationDataLost(OpcUaSubscription s) {
+                dataLost.incrementAndGet();
+              }
+
+              @Override
+              public void onStatusChanged(OpcUaSubscription s, StatusCode status) {
+                statusChanges.add(status);
+              }
+
+              @Override
+              public void onDataReceived(
+                  OpcUaSubscription s, List<OpcUaMonitoredItem> items, List<DataValue> values) {
+                dataDelivered.countDown();
+              }
+            });
+
+        // The body holds Bad_Timeout's StatusCode (0x800A0000), little-endian, and ends before the
+        // DiagnosticInfo that must follow it.
+        ExtensionObject truncated =
+            ExtensionObject.of(
+                ByteString.of(new byte[] {0x00, 0x00, 0x0A, (byte) 0x80}),
+                NodeIds.StatusChangeNotification_Encoding_DefaultBinary);
+
+        UInteger subscriptionId = subscriptionId(subscription);
+
+        fixture.scriptable.enqueueNotification(
+            subscriptionId, 1, new ExtensionObject[] {truncated});
+
+        // Message 2 waits for message 1's acknowledgement, so it can't overtake message 1 and open
+        // a
+        // gap that the client would report as lost data of its own.
+        assertTrue(
+            awaitTrue(() -> acknowledged(fixture.scriptable, subscriptionId, 1), 5000),
+            "the undecodable message was never acknowledged");
+
+        fixture.scriptable.enqueueDataChange(
+            subscriptionId, 2, List.of(new MonitoredItemNotification(clientHandle(item), VALUE_1)));
+
+        assertTrue(
+            dataDelivered.await(5, TimeUnit.SECONDS),
+            "the next NotificationMessage was never delivered: the Subscription was torn down");
+        assertEquals(1, dataLost.get(), "the StatusChangeNotification was not reported as lost");
+        assertEquals(List.of(), statusChanges, "onStatusChanged reported a status never sent");
+        assertTrue(subscription.getSubscriptionId().isPresent(), "the Subscription was reset");
+      }
+    }
+  }
+
+  private static DataChangeNotification dataChange(UInteger clientHandle, DataValue value) {
+    return new DataChangeNotification(
+        new MonitoredItemNotification[] {new MonitoredItemNotification(clientHandle, value)}, null);
+  }
+
+  /**
+   * A Variant nested deeper than a decoder with default EncodingLimits allows. The encoder has no
+   * such limit, so the Server sends it as it would any other value.
+   */
+  private static Variant nestedPastRecursionLimit() {
+    Variant variant = Variant.ofInt32(1);
+    for (int depth = 1; depth <= EncodingLimits.DEFAULT_MAX_RECURSION_DEPTH; depth++) {
+      variant = new Variant(new Variant[] {variant});
+    }
+    return variant;
+  }
+
+  private static boolean acknowledged(
+      ScriptableSubscriptionServiceSet scriptable, UInteger subscriptionId, long sequenceNumber) {
+
+    return scriptable.getReceivedAcknowledgements().stream()
+        .anyMatch(
+            ack ->
+                ack.getSubscriptionId().equals(subscriptionId)
+                    && ack.getSequenceNumber().longValue() == sequenceNumber);
   }
 
   private static UInteger subscriptionId(OpcUaSubscription subscription) {
