@@ -982,7 +982,7 @@ class ChangeIdentityIntegrationTest {
         transportConfigBuilder -> {},
         cfg ->
             cfg.setApplicationName(LocalizedText.english("eclipse milo test client"))
-                .setApplicationUri("urn:eclipse:milo:test:reverse:client")
+                .setApplicationUri("urn:eclipse:milo:test:client")
                 .setCertificateIdentity(
                     testServer.getClientKeyPair(), testServer.getClientCertificateChain())
                 .setCertificateValidator(new CertificateValidator.InsecureCertificateValidator())

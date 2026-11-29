@@ -19,12 +19,9 @@
  *
  * <ul>
  *   <li><b>Client pipelines</b>: installed at the head of the pipeline by {@code
- *       OpcTcpClientChannelInitializer} immediately after {@code
- *       UascClientAcknowledgeHandler.sendHelloIfChannelActive()}, so both outbound and
- *       reverse-connect clients coalesce service requests while the initial {@code Hello} handshake
- *       flushes immediately.
+ *       OpcTcpClientTransport} after the UASC handlers and the pipeline customizer.
  *   <li><b>Server pipelines</b>: installed ahead of {@code UascServerHelloHandler} by {@code
- *       OpcTcpServerChannelInitializer} for both passive and reverse-connect server channels.
+ *       OpcTcpServerTransport} on each accepted channel.
  * </ul>
  *
  * <h2>Threading and flush boundaries</h2>

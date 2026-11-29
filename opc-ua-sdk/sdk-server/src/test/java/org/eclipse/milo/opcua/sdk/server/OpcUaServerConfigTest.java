@@ -22,7 +22,6 @@ import java.util.function.Function;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SessionSecurityDiagnosticsAccessMode;
 import org.eclipse.milo.opcua.sdk.server.identity.IdentityValidator;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
 import org.eclipse.milo.opcua.stack.core.security.CertificateManager;
@@ -49,16 +48,10 @@ public class OpcUaServerConfigTest {
     SecurityKeysListener securityKeysListener = keyset -> {};
     ExecutorService executor = mock(ExecutorService.class);
     ScheduledExecutorService scheduledExecutor = mock(ScheduledExecutorService.class);
-    ReverseConnectTarget reverseConnectTarget =
-        ReverseConnectTarget.builder()
-            .setClientListenerUrl("opc.tcp://localhost:4841")
-            .setEndpointUrl("opc.tcp://localhost:4840")
-            .build();
 
     OpcUaServerConfig original =
         OpcUaServerConfig.builder()
             .setEndpoints(endpoints)
-            .addReverseConnectTarget(reverseConnectTarget)
             .setApplicationName(applicationName)
             .setApplicationUri("urn:application")
             .setProductUri("urn:product")
@@ -77,10 +70,9 @@ public class OpcUaServerConfigTest {
 
     OpcUaServerConfig copy = OpcUaServerConfig.copy(original).build();
 
-    // The builder defensively copies the endpoint set (like reverse-connect targets), so copies
-    // are equal but not the same instance.
+    // The builder defensively copies the endpoint set, so copies are equal but not the same
+    // instance.
     assertEquals(original.getEndpoints(), copy.getEndpoints());
-    assertEquals(original.getReverseConnectTargets(), copy.getReverseConnectTargets());
     assertSame(original.getApplicationName(), copy.getApplicationName());
     assertEquals(original.getApplicationUri(), copy.getApplicationUri());
     assertEquals(original.getProductUri(), copy.getProductUri());

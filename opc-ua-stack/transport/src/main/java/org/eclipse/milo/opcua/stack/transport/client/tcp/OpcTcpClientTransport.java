@@ -53,22 +53,25 @@ import org.eclipse.milo.opcua.stack.core.types.structured.CloseSecureChannelRequ
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.util.EndpointUtil;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
+import org.eclipse.milo.opcua.stack.transport.CoalescingFlushHandler;
 import org.eclipse.milo.opcua.stack.transport.client.AbstractUascClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.InboundUascResponseHandler.DelegatingUascResponseHandler;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientAcknowledgeHandler;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
 /**
- * UA-TCP client transport for the normal outbound client connection path.
+ * UA-TCP client transport.
  *
- * <p>The transport owns the outbound socket lifecycle through a {@link ChannelFsm}, installs the
- * client UASC pipeline, and exposes optional channel-state capabilities for higher-level client
- * lifecycle code. Session management remains in the SDK layer; this transport only reports when its
+ * <p>The transport owns the socket lifecycle through a {@link ChannelFsm}, installs the client UASC
+ * pipeline, and exposes optional channel-state capabilities for higher-level client lifecycle code.
+ * Session management remains in the SDK layer; this transport only reports when its
  * SecureChannel-backed Netty channel becomes available or leaves service.
  */
 public class OpcTcpClientTransport extends AbstractUascClientTransport
@@ -334,13 +337,17 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
               new ChannelInitializer<SocketChannel>() {
                 @Override
                 protected void initChannel(SocketChannel ch) {
-                  OpcTcpClientChannelInitializer.initializeOutboundChannel(
-                      ch,
-                      config,
-                      application,
-                      OpcTcpClientTransport.this,
-                      requestId::getAndIncrement,
-                      handshakeFuture);
+                  var acknowledgeHandler =
+                      new UascClientAcknowledgeHandler(
+                          config, application, requestId::getAndIncrement, handshakeFuture);
+
+                  ch.pipeline()
+                      .addLast(new DelegatingUascResponseHandler(OpcTcpClientTransport.this));
+                  ch.pipeline().addLast(acknowledgeHandler);
+
+                  config.getChannelPipelineCustomizer().accept(ch.pipeline());
+
+                  ch.pipeline().addFirst(new CoalescingFlushHandler());
                 }
               });
 

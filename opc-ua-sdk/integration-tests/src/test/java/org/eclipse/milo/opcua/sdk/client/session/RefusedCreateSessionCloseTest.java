@@ -463,7 +463,7 @@ class RefusedCreateSessionCloseTest {
         discoveryEndpoints,
         builder -> {
           builder
-              .setApplicationUri("urn:eclipse:milo:test:reverse:client")
+              .setApplicationUri("urn:eclipse:milo:test:client")
               .setCertificateGroup(
                   DefaultCertificateGroup.forIdentity(
                       testServer.getClientKeyPair(),
