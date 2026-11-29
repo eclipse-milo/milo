@@ -257,8 +257,10 @@ public final class ReverseConnectManagerBuilder {
    * not keep a new listener from binding the same address. A customizer that turns it off gives
    * that up. On Windows the option keeps its default.
    *
-   * <p>A stop waits for every close it requests. A handler the customizer adds must pass each
-   * accepted channel on, and complete each close it is given, or the stop waits for it.
+   * <p>The customizer must not replace the child handler, which is how the manager reads and closes
+   * each accepted channel; startup fails if it does. A stop waits for every close it requests, so a
+   * handler the customizer adds must pass each accepted channel on, and complete each close it is
+   * given.
    *
    * @param bootstrapCustomizer the customizer.
    * @return this builder.

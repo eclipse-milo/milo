@@ -456,25 +456,32 @@ it opened and after.
 moment its listener accepts it. The listener channel creates each child
 itself, as a `NioSocketChannel` subclass, in its own `doReadMessages`, before
 Netty hands the child to a child event loop to register. It owns the child
-until the child's close future completes, or a claim hands it over. Nothing
-else ends ownership, and no stop is needed for it: a listener whose close
-failed keeps accepting after the stop has ended, and the sockets it accepts
-then are closed and let go like any other.
+until it closes, or a claim hands it over. Nothing else ends ownership, and
+no stop is needed for it: a listener whose close failed keeps accepting after
+the stop has ended, and the sockets it accepts then are closed and let go like
+any other.
 
-Two facts are kept apart:
+Two facts are kept apart, and neither rests on a notification an event loop
+can lose. Netty notifies a channel future's listeners on the channel's loop,
+and a loop that has ended drops them; a socket with `SO_LINGER` set is closed
+on Netty's global executor, and can finish after its loop has gone.
 
-- **The socket closed.** A registered child's close future completes on its
-  own loop, and the manager listens to it there. The one close that happens
-  unregistered is Netty's forced close of a child whose registration a child
-  loop refused, because the loop was full or shutting down. Netty completes
-  that close future from the refusing caller's thread, so its listeners can be
-  lost, and the child's `doClose()` reports that close instead.
+- **The socket closed.** The child's `doClose()` reports every close, on
+  whichever thread closes the socket: its loop, the global executor for a
+  lingering close, or the caller whose registration a loop refused. Ownership
+  ends there.
 - **A close the manager asked for has its result.** The manager asks on the
-  channel's own loop, where the result is reported. A loop that refuses the
-  request is a result too: one that is shutting down closes its sockets as it
-  ends, and its termination stands for the result; one that is full reports
-  its refusal. A failed request leaves the child owned and open, so the stop
-  that follows asks again, and only a stop records a failure.
+  channel's own loop, with a promise of its own that the global executor
+  notifies. A loop that refuses the request is a result too: one that is
+  shutting down closes the channels registered with it as it ends, so the
+  result is then the channel's own state, and a channel deregistered before
+  is still open, which fails the stop; one that is full reports its refusal.
+  A failed request leaves the child owned and open, so the stop that follows
+  asks again, and only a stop records a failure.
+
+A bootstrap customizer must not replace the child handler: without the
+manager's initializer, an accepted socket could be neither read nor closed by
+the manager. Startup refuses such a customizer.
 
 **The stop.** One `Stop` object holds what it waits for: each listener it is
 closing, and each child it owned or accepted while closing. A child it is
@@ -497,8 +504,9 @@ descriptor in one call on the event-loop thread, so the manager checks the
 socket on that same thread, each millisecond, until it is released; a check
 there cannot fall between the two. This holds for the OpenJDK selectors;
 another provider could differ. The check reschedules itself from the loop, into
-the loop's queue of scheduled tasks, which has no bound, and a loop that ends
-releases every socket registered with it.
+the loop's queue of scheduled tasks, which has no bound. A loop that ends
+releases every socket registered with it, and the check then reads the
+socket's state, since one deregistered before is still open.
 
 **No deadline.** The stop waits as long as its closes take. Each result above
 arrives by itself on an event loop that runs, as Netty's own `close()` does;
@@ -536,14 +544,15 @@ hold an address.
 **Blocking calls.** `startup()` and `shutdown()` wrap the asynchronous forms
 for independent callers, and wait, as Netty's `sync()` does:
 
-| Call | Waits for | On the manager's own event loops or its own threads |
+| Call | Waits for | On the manager's own event loops, its own threads, or Netty's global executor |
 | --- | --- | --- |
 | `startup()` | the startup's outcome | requests the startup, then throws `IllegalStateException` |
 | `shutdown()` | the stop, including the last callback | requests the stop, then throws `IllegalStateException` |
 
 They refuse only where the wait could never end: the manager's own event loops,
-which run its binds and closes, and its own threads, which run what the
-callback executor refuses. They promise nothing on other
+which run its binds and closes, its own threads, which run what the callback
+executor refuses, and Netty's global executor, which delivers the results of
+the closes it asks for. They promise nothing on other
 executors' threads, since no test sees every Netty executor. Code the manager
 runs, such as listener callbacks, the verifier, selectors and continuations of
 the manager's futures, composes with `startupAsync()` and `shutdownAsync()`,
@@ -625,15 +634,16 @@ is separate, so a slow verifier cannot delay an unrelated listener.
 | Netty event loop | accepting a socket, decoding `ReverseHello`, observing a close. They only record the transition. |
 | callback executor, matching lane (serial) | the verifier, then the selectors waiting when a candidate is verified |
 | callback executor, events lane (serial) | listener callbacks; lifecycle future completions; cancelling registrations on shutdown |
-| callback executor | completing a registration's future with its claimed connection |
+| callback executor, deliveries lane (serial) | completing a registration's future with its claimed connection or its failure |
 | the thread calling `registerSelector()` | matching the new selector against candidates already pending |
 | scheduler | the first-message and hold deadlines, which only record the transition |
-| the manager's own daemon threads | any task the callback executor refuses, each on a thread of its own |
+| Netty's global executor | the result of each close the manager asks for, which only records it |
+| a lane's own daemon thread | the lane, when the callback executor refuses it |
 
-A task the executor refuses runs on a daemon thread of the manager's own
-instead, never on the thread that submitted it, and never behind another
-refused task, so the events lane does not wait behind a verifier on the
-matching lane. The JVM's common pool is not used, since it may have no worker
+Each lane has one daemon thread of its own for when the executor refuses it,
+so the manager never has more than three, and no lane waits behind another:
+the stop's completion on the events lane does not wait behind a verifier on
+the matching lane, or behind a slow continuation on the deliveries lane. The JVM's common pool is not used, since it may have no worker
 at all. A task runs at most once, even if the
 executor runs it and then throws. An executor that runs tasks inline, such as
 `Runnable::run`, runs those tasks on whichever thread caused them, event loops
@@ -1641,6 +1651,13 @@ selector. It also holds the lifecycle contract:
   for, closes a socket whose earlier close failed, names what may still hold
   an address, has no deadline of its own, ends on an event loop that has shut
   down, and completes while a refused verifier still runs;
+- a stop that observes a close finishing after its loop has ended, as with
+  `SO_LINGER`, and fails, rather than succeeds, when a deregistered listener
+  or accepted socket outlives its loop open;
+- a startup that refuses a customizer replacing the child handler, and fails
+  at once on a shut-down group of the wrong kind;
+- refused registration deliveries run one at a time, and a registration
+  cancelled while its selector is matched does not claim;
 - sockets accepted after a failed stop retired, not kept, a listener's
   address bound again at once while an accepted socket lingers, outside
   Windows, and `SO_REUSEADDR` left at its default on Windows;

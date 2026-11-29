@@ -21,6 +21,8 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.ChannelPromise;
+import io.netty.channel.DefaultChannelPromise;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
@@ -30,6 +32,7 @@ import io.netty.handler.codec.ByteToMessageDecoder;
 import io.netty.util.AttributeKey;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.FutureListener;
+import io.netty.util.concurrent.GlobalEventExecutor;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.channels.ServerSocketChannel;
@@ -52,10 +55,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -96,9 +99,10 @@ import org.slf4j.LoggerFactory;
  * outcomes, for independent callers. Code the manager runs, such as listener callbacks, the
  * verifier, selectors, and continuations of the manager's futures, composes with the asynchronous
  * forms instead, just as a Netty handler does not call {@code close().sync()}: the work it would
- * wait for can be queued behind it. The blocking forms refuse only on the manager's own event loops
- * and its own threads, where the wait could never end, by requesting the operation and then
- * throwing; they promise nothing on other executors' threads.
+ * wait for can be queued behind it. The blocking forms refuse only on the manager's own event
+ * loops, its own threads, and Netty's global executor, which delivers the results of its closes:
+ * there the wait could never end, so they request the operation and then throw. They promise
+ * nothing on other executors' threads.
  *
  * <h2>Candidates</h2>
  *
@@ -187,24 +191,25 @@ public final class ReverseConnectManager implements AutoCloseable {
   private final ReverseHelloVerifier reverseHelloVerifier;
   private final Consumer<ServerBootstrap> bootstrapCustomizer;
 
+  private final ChannelInitializer<SocketChannel> childInitializer =
+      new ChannelInitializer<>() {
+        @Override
+        protected void initChannel(SocketChannel channel) {
+          onChildRegistered(channel);
+        }
+      };
+
   // Completed through the events lane, after the events committed before them.
   private final CompletableFuture<Void> startupFuture = new CompletableFuture<>();
   private final CompletableFuture<Void> shutdownFuture = new CompletableFuture<>();
 
+  // Everything the manager runs on the callback executor runs on one of these lanes. Each runs one
+  // task at a time, and has one fallback thread of its own for when the executor refuses it, so
+  // the manager never has more than three threads, and no lane waits behind another: the stop's
+  // completion on the events lane never waits behind a verifier or a slow registration.
   private final SerialLane events = new SerialLane("event");
   private final SerialLane matching = new SerialLane("matching");
-
-  // Runs what the callback executor refuses on daemon threads of the manager's own, which exist
-  // only while they have work. A refused task never waits behind another, so the events lane, and
-  // with it the stop's completion, never waits behind a verifier on the matching lane.
-  private final Executor fallbackExecutor =
-      new ThreadPoolExecutor(
-          0,
-          Integer.MAX_VALUE,
-          1,
-          TimeUnit.SECONDS,
-          new SynchronousQueue<>(),
-          r -> new ManagerThread(this, r));
+  private final SerialLane deliveries = new SerialLane("delivery");
 
   private State state = State.NEW;
   private @Nullable Stop stop;
@@ -267,8 +272,9 @@ public final class ReverseConnectManager implements AutoCloseable {
    * startup depends on: it waits for the outcome. Listener callbacks, verifiers, selectors, and
    * continuations of the manager's futures use {@link #startupAsync()} instead. So does code on any
    * other executor that the startup could need; this method cannot tell, and promises nothing
-   * there. Only on one of the manager's own event loops, or its own threads, where the wait could
-   * never end, does it refuse: it requests the startup and then throws.
+   * there. Only on one of the manager's own event loops, its own threads, or Netty's global
+   * executor, where the wait could never end, does it refuse: it requests the startup and then
+   * throws.
    *
    * <p>If a listener fails to bind, its snapshot records the diagnostic, the manager stops, and the
    * exception is thrown once the stop is over. An interrupt while waiting stops the manager the
@@ -276,7 +282,7 @@ public final class ReverseConnectManager implements AutoCloseable {
    * open.
    *
    * @throws IllegalStateException if the manager has already been stopped, or if called on one of
-   *     the manager's own event loops or its own threads, after requesting the startup.
+   *     the threads where it refuses, after requesting the startup.
    * @throws InterruptedException if the calling thread is interrupted while waiting.
    * @throws Exception if a listener fails to bind, or the manager is shut down during startup.
    */
@@ -363,11 +369,11 @@ public final class ReverseConnectManager implements AutoCloseable {
    * callback will arrive. Listener callbacks, verifiers, selectors, and continuations of the
    * manager's futures use {@link #shutdownAsync()} instead. So does code on any other executor that
    * the stop could need; this method cannot tell, and promises nothing there. Only on one of the
-   * manager's own event loops, or its own threads, where the wait could never end, does it refuse:
-   * it requests the stop and then throws.
+   * manager's own event loops, its own threads, or Netty's global executor, where the wait could
+   * never end, does it refuse: it requests the stop and then throws.
    *
-   * @throws IllegalStateException if called on one of the manager's own event loops or its own
-   *     threads, after requesting the stop.
+   * @throws IllegalStateException if called on one of the threads where it refuses, after
+   *     requesting the stop.
    * @throws RuntimeException if a socket failed to close, or the stop did not finish in time.
    */
   public void shutdown() {
@@ -458,6 +464,20 @@ public final class ReverseConnectManager implements AutoCloseable {
    * @return the one-shot registration.
    */
   public ReverseConnectRegistration registerSelector(ReverseConnectSelector selector) {
+    return registerSelector(selector, registration -> {});
+  }
+
+  /**
+   * Register a one-shot selector, and hand its registration to {@code beforeMatching}, on the
+   * calling thread, before any candidate is matched against it.
+   *
+   * <p>A caller that may decide to cancel while the selector is being matched, as a transport that
+   * disconnects does, takes the registration here. From then on a close and a claim contend under
+   * the manager's lock, and exactly one of them wins.
+   */
+  ReverseConnectRegistration registerSelector(
+      ReverseConnectSelector selector, Consumer<ReverseConnectRegistration> beforeMatching) {
+
     SelectorRegistration registration = new SelectorRegistration(selector);
     List<Candidate> pending = new ArrayList<>();
     List<ReverseConnectCandidateSnapshot> snapshots = new ArrayList<>();
@@ -495,7 +515,10 @@ public final class ReverseConnectManager implements AutoCloseable {
           new IllegalStateException("ReverseConnectManager is stopped"));
     }
 
-    for (int i = 0; i < pending.size(); i++) {
+    ReverseConnectRegistration published = new ReverseConnectRegistration(this, registration);
+    beforeMatching.accept(published);
+
+    for (int i = 0; i < pending.size() && !registration.connectionFuture.isDone(); i++) {
       Match match = matches(registration, snapshots.get(i));
 
       if (match == Match.FAILED || match == Match.YES && claimFor(registration, pending.get(i))) {
@@ -503,7 +526,7 @@ public final class ReverseConnectManager implements AutoCloseable {
       }
     }
 
-    return new ReverseConnectRegistration(this, registration);
+    return published;
   }
 
   /**
@@ -661,13 +684,7 @@ public final class ReverseConnectManager implements AutoCloseable {
             .group(eventLoop)
             .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
             .childOption(ChannelOption.TCP_NODELAY, true)
-            .childHandler(
-                new ChannelInitializer<SocketChannel>() {
-                  @Override
-                  protected void initChannel(SocketChannel channel) {
-                    onChildRegistered(channel);
-                  }
-                });
+            .childHandler(childInitializer);
 
     if (POSIX_ADDRESS_REUSE) {
       // Accepted sockets inherit it, so one that the operating system has yet to release does not
@@ -676,6 +693,13 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
 
     bootstrapCustomizer.accept(bootstrap);
+
+    // Without its initializer the manager could neither read an accepted socket nor close it.
+    if (bootstrap.config().childHandler() != childInitializer) {
+      throw new IllegalStateException(
+          "a bootstrap customizer must not replace the child handler: the manager handles each"
+              + " accepted channel until it is claimed");
+    }
 
     // A listener accepts nothing until its bound event is committed, so no candidate event can
     // precede it. The customizer's own read setting applies once the listener is bound.
@@ -895,15 +919,15 @@ public final class ReverseConnectManager implements AutoCloseable {
   }
 
   private void closeListener(ListenerState listener, Channel channel) {
-    closeOnLoop(
-        channel,
-        failure -> {
-          if (failure == null) {
-            awaitSocketReleased(listener, channel);
-          } else {
-            onListenerClosed(listener, failure);
-          }
-        });
+    closeOnLoop(channel)
+        .addListener(
+            closed -> {
+              if (closed.isSuccess()) {
+                awaitSocketReleased(listener, channel);
+              } else {
+                onListenerClosed(listener, closed.cause());
+              }
+            });
   }
 
   private void onListenerClosed(ListenerState listener, @Nullable Throwable failure) {
@@ -944,22 +968,20 @@ public final class ReverseConnectManager implements AutoCloseable {
 
   // region Child retirement
   //
-  // The manager owns an accepted child from the moment its listener accepts it until its close
-  // future completes, or a claim hands it over. Nothing else ends ownership.
+  // The manager owns an accepted child from the moment its listener accepts it until it closes, or
+  // a claim hands it over. Nothing else ends ownership.
   //
-  // Two facts are kept apart. The child closed: onChildClosed() ends its ownership. A close the
-  // manager requested has its result: onChildCloseResult() records it on the stop that asked. A
+  // Two facts are kept apart, and neither waits on a notification that an event loop can lose.
+  // The child closed: ChildChannel.doClose() reports it, on whichever thread closes the socket,
+  // the moment before its close future completes. That is the child's loop, Netty's global
+  // executor for a socket with SO_LINGER set, or the caller whose registration a loop refused. A
+  // close the manager requested has its result: the request carries a promise that Netty's global
+  // executor notifies, and onChildCloseResult() records the result on the stop that asked. A
   // failed request leaves the child owned and open, so a stop asks again.
-  //
-  // A registered child's close future completes on its own event loop, which notifies the
-  // future's listeners there. The one close that happens unregistered is Netty's forced close of a
-  // child whose registration a child loop refused: Netty completes that close future from the
-  // refusing caller's thread, and the refusing loop can lose its listeners, so ChildChannel reports
-  // that close inline.
 
   /** Close a child the manager owns, and pass the result to the stop that asked, if any. */
   private void requestChildClose(Channel child, @Nullable Stop requestedBy) {
-    closeOnLoop(child, failure -> onChildCloseResult(child, requestedBy, failure));
+    closeOnLoop(child).addListener(f -> onChildCloseResult(child, requestedBy, f.cause()));
   }
 
   /** A close the manager requested has its result. Only a stop records it. */
@@ -988,9 +1010,7 @@ public final class ReverseConnectManager implements AutoCloseable {
     afterChange();
   }
 
-  /**
-   * The child has closed: its close future has completed, or Netty force-closed it unregistered.
-   */
+  /** From {@link ChildChannel#doClose()}: the child has closed, by whatever path. */
   private void onChildClosed(Channel child) {
     lock.lock();
     try {
@@ -1080,11 +1100,16 @@ public final class ReverseConnectManager implements AutoCloseable {
    * run, so it stands in for a notification the loop lost.
    */
   private static void whenDone(ChannelFuture future, Consumer<ChannelFuture> action) {
+    // A registration a loop refused at once is done already, and its loop may be gone.
+    if (future.isDone()) {
+      action.accept(future);
+      return;
+    }
+
     EventLoop loop;
     try {
       loop = future.channel().eventLoop();
     } catch (IllegalStateException neverRegistered) {
-      // Netty completes the future of a channel it never registered on its global executor.
       future.addListener(f -> action.accept(future));
       return;
     }
@@ -1109,38 +1134,54 @@ public final class ReverseConnectManager implements AutoCloseable {
   }
 
   /**
-   * Close {@code channel} on its own event loop, and pass the result to {@code onResult} once.
+   * Close {@code channel} on its own event loop, and return the result.
    *
-   * <p>Netty notifies a channel future's listeners on the channel's loop, and a loop that refuses
-   * that notification loses it. A close requested on the loop completes there, and is reported
-   * there. A loop that refuses the request is a result too: one that is shutting down closes every
-   * channel it has as it ends, and its termination future is completed by another thread; one that
-   * is full reports its refusal.
+   * <p>Netty notifies a future's listeners on its executor, and a channel's loop that has ended
+   * loses them. The result here is a promise of the manager's own, which Netty's global executor
+   * notifies, so it reaches its listeners however the close goes: on the loop, or off it, as Netty
+   * closes a socket with {@code SO_LINGER} set. A loop that refuses the request is a result too.
+   * One that is shutting down closes every channel registered with it as it ends, so the result is
+   * then the channel's own state; one that is full reports its refusal.
    */
-  private static void closeOnLoop(Channel channel, Consumer<@Nullable Throwable> onResult) {
+  private static ChannelFuture closeOnLoop(Channel channel) {
+    ChannelPromise result = new DefaultChannelPromise(channel, GlobalEventExecutor.INSTANCE);
+
     EventLoop loop;
     try {
       loop = channel.eventLoop();
     } catch (IllegalStateException neverRegistered) {
       // Netty closes a channel outright when it cannot register it.
-      onResult.accept(null);
-      return;
+      completeFromState(channel, result);
+      return result;
     }
 
-    Runnable close = () -> channel.close().addListener(f -> onResult.accept(f.cause()));
-
     if (loop.inEventLoop()) {
-      close.run();
+      channel.close(result);
     } else {
       try {
-        loop.execute(close);
+        loop.execute(() -> channel.close(result));
       } catch (RejectedExecutionException e) {
         if (loop.isShuttingDown()) {
-          loop.terminationFuture().addListener(f -> onResult.accept(null));
+          loop.terminationFuture().addListener(f -> completeFromState(channel, result));
         } else {
-          onResult.accept(e);
+          result.tryFailure(e);
         }
       }
+    }
+
+    return result;
+  }
+
+  /**
+   * Complete a close the loop could not run from the channel's state. A channel deregistered from
+   * its loop outlives the loop's end, still open.
+   */
+  private static void completeFromState(Channel channel, ChannelPromise result) {
+    if (channel.isOpen()) {
+      result.tryFailure(
+          new IllegalStateException(channel + " is still open, and its event loop has ended"));
+    } else {
+      result.trySuccess();
     }
   }
 
@@ -1151,8 +1192,7 @@ public final class ReverseConnectManager implements AutoCloseable {
    * selector deregisters the channel's key, then closes its descriptor, in one call on the
    * event-loop thread. Checking on that same thread therefore cannot land between the two. The
    * check repeats each millisecond, from the loop's own queue of scheduled tasks, which has no
-   * bound, until it succeeds. A loop that ends closes its selector, which releases every socket
-   * registered with it.
+   * bound, until it succeeds or the loop ends.
    */
   private void awaitSocketReleased(ListenerState listener, Channel channel) {
     AtomicBoolean reported = new AtomicBoolean(false);
@@ -1178,8 +1218,16 @@ public final class ReverseConnectManager implements AutoCloseable {
       return;
     }
 
+    // A loop that ends releases every socket registered with it; one deregistered from it before
+    // is left as it was.
     io.netty.util.concurrent.Future<?> termination = loop.terminationFuture();
-    FutureListener<Object> onTermination = f -> reportOnce.accept(null);
+    FutureListener<Object> onTermination =
+        f ->
+            reportOnce.accept(
+                listenerChannel.isSocketReleased()
+                    ? null
+                    : new IllegalStateException(
+                        channel + " is still open, and its event loop has ended"));
     termination.addListener(onTermination);
 
     Runnable check =
@@ -1267,9 +1315,6 @@ public final class ReverseConnectManager implements AutoCloseable {
       child.close();
       return;
     }
-
-    // Registered, its close future completes on this loop, which notifies its listeners here.
-    child.closeFuture().addListener(f -> onChildClosed(child));
 
     boolean live;
     Stop requestedBy;
@@ -1408,20 +1453,20 @@ public final class ReverseConnectManager implements AutoCloseable {
 
       selectorRegistrations.remove(registration.id);
       connection = claimLocked(candidate);
+
+      deliveries.addLocked(
+          () -> {
+            if (!registration.connectionFuture.complete(connection)) {
+              logger.debug(
+                  "Closing claimed reverse-connect candidate {} because its registration future"
+                      + " no longer accepts delivery.",
+                  connection.candidateId());
+              connection.close();
+            }
+          });
     } finally {
       lock.unlock();
     }
-
-    dispatch(
-        () -> {
-          if (!registration.connectionFuture.complete(connection)) {
-            logger.debug(
-                "Closing claimed reverse-connect candidate {} because its registration future no"
-                    + " longer accepts delivery.",
-                connection.candidateId());
-            connection.close();
-          }
-        });
 
     afterChange();
 
@@ -1693,21 +1738,14 @@ public final class ReverseConnectManager implements AutoCloseable {
   }
 
   private void failRegistration(SelectorRegistration registration, Throwable t) {
-    boolean removed;
-
     lock.lock();
     try {
-      removed = selectorRegistrations.remove(registration.id) != null;
-
-      if (removed) {
+      if (selectorRegistrations.remove(registration.id) != null) {
         recordErrorLocked(t);
+        deliveries.addLocked(() -> registration.connectionFuture.completeExceptionally(t));
       }
     } finally {
       lock.unlock();
-    }
-
-    if (removed) {
-      dispatch(() -> registration.connectionFuture.completeExceptionally(t));
     }
 
     afterChange();
@@ -1768,43 +1806,39 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
 
     List<ScheduledFuture<?>> cancelled;
-    boolean startEvents;
-    boolean startMatching;
+    List<SerialLane> idle = new ArrayList<>();
 
     lock.lock();
     try {
       cancelled = List.copyOf(obsoleteExpiries);
       obsoleteExpiries.clear();
 
-      startEvents = events.claimStartLocked();
-      startMatching = matching.claimStartLocked();
+      for (SerialLane lane : List.of(events, deliveries, matching)) {
+        if (lane.claimStartLocked()) {
+          idle.add(lane);
+        }
+      }
     } finally {
       lock.unlock();
     }
 
     cancelled.forEach(expiry -> expiry.cancel(false));
-
-    if (startEvents) {
-      dispatch(events);
-    }
-    if (startMatching) {
-      dispatch(matching);
-    }
+    idle.forEach(this::dispatch);
   }
 
   /**
-   * Run {@code task} once on the callback executor.
+   * Run {@code lane} once on the callback executor.
    *
-   * <p>If the executor refuses it, the task runs on a thread of the manager's own instead, never on
-   * this thread, which may be a Netty event loop, and never behind another refused task. An
-   * executor that runs the task and then throws cannot make it run twice.
+   * <p>If the executor refuses it, the lane runs on its own fallback thread instead, never on this
+   * thread, which may be a Netty event loop, and never behind another lane. An executor that runs
+   * the lane and then throws cannot make it run twice.
    */
-  private void dispatch(Runnable task) {
+  private void dispatch(SerialLane lane) {
     AtomicBoolean ran = new AtomicBoolean(false);
     Runnable once =
         () -> {
           if (ran.compareAndSet(false, true)) {
-            task.run();
+            lane.run();
           }
         };
 
@@ -1812,16 +1846,21 @@ public final class ReverseConnectManager implements AutoCloseable {
       executor.execute(once);
     } catch (RuntimeException e) {
       logger.debug("Callback executor refused a task; running it on the manager's own thread.", e);
-      fallbackExecutor.execute(once);
+      lane.fallback.execute(once);
     }
   }
 
   /**
-   * True on one of the manager's own event loops, or its own threads, where waiting for the manager
-   * could never end.
+   * True on one of the manager's own event loops, its own threads, or Netty's global executor,
+   * where waiting for the manager could never end.
    */
   private boolean onOwnThread() {
     if (Thread.currentThread() instanceof ManagerThread thread && thread.manager == this) {
+      return true;
+    }
+
+    // Netty's global executor delivers the result of every close the manager asks for.
+    if (GlobalEventExecutor.INSTANCE.inEventLoop()) {
       return true;
     }
 
@@ -2078,6 +2117,16 @@ public final class ReverseConnectManager implements AutoCloseable {
     private final Deque<Runnable> tasks = new ArrayDeque<>();
     private boolean running = false;
 
+    // A daemon thread of the manager's own, which exists only while the lane has work there.
+    final Executor fallback =
+        new ThreadPoolExecutor(
+            0,
+            1,
+            1,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(),
+            r -> new ManagerThread(ReverseConnectManager.this, r));
+
     SerialLane(String name) {
       this.name = name;
     }
@@ -2215,11 +2264,11 @@ public final class ReverseConnectManager implements AutoCloseable {
   private static final class ListenerChannel extends NioServerSocketChannel {
 
     private final Consumer<ChildChannel> onAccepted;
-    private final Consumer<Channel> onForcedClose;
+    private final Consumer<Channel> onChildClosed;
 
-    ListenerChannel(Consumer<ChildChannel> onAccepted, Consumer<Channel> onForcedClose) {
+    ListenerChannel(Consumer<ChildChannel> onAccepted, Consumer<Channel> onChildClosed) {
       this.onAccepted = onAccepted;
-      this.onForcedClose = onForcedClose;
+      this.onChildClosed = onChildClosed;
     }
 
     @Override
@@ -2231,7 +2280,7 @@ public final class ReverseConnectManager implements AutoCloseable {
 
       ChildChannel child;
       try {
-        child = new ChildChannel(this, socket, onForcedClose);
+        child = new ChildChannel(this, socket, onChildClosed);
       } catch (Throwable t) {
         socket.close();
         throw t;
@@ -2251,19 +2300,16 @@ public final class ReverseConnectManager implements AutoCloseable {
     }
   }
 
-  /**
-   * An accepted socket that reports Netty's forced close of it when a child loop refused to
-   * register it, the one close whose close-future listeners can be lost.
-   */
+  /** An accepted socket that reports its close on every path that closes it. */
   private static final class ChildChannel extends NioSocketChannel {
 
-    private final Consumer<Channel> onForcedClose;
+    private final Consumer<Channel> onClosed;
 
     ChildChannel(
-        Channel parent, java.nio.channels.SocketChannel socket, Consumer<Channel> onForcedClose) {
+        Channel parent, java.nio.channels.SocketChannel socket, Consumer<Channel> onClosed) {
 
       super(parent, socket);
-      this.onForcedClose = onForcedClose;
+      this.onClosed = onClosed;
     }
 
     @Override
@@ -2271,10 +2317,7 @@ public final class ReverseConnectManager implements AutoCloseable {
       try {
         super.doClose();
       } finally {
-        // A registered child is still registered while it closes; only the forced close is not.
-        if (!isRegistered()) {
-          onForcedClose.accept(this);
-        }
+        onClosed.accept(this);
       }
     }
   }
