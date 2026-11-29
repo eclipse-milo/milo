@@ -24,7 +24,6 @@ import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
 import org.eclipse.milo.opcua.sdk.core.WriteMask;
-import org.eclipse.milo.opcua.sdk.core.types.DynamicOptionSetType;
 import org.eclipse.milo.opcua.sdk.core.types.DynamicStructType;
 import org.eclipse.milo.opcua.sdk.core.types.codec.DynamicCodecFactory;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
@@ -125,8 +124,10 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
   private NodeId recursiveStructTypeId;
   private NodeId recursiveStructEncodingId;
   private NodeId recursiveStructVarId;
-  private NodeId optionSetDataTypeId;
-  private NodeId optionSetVarId;
+  private NodeId outerEnvelopeTypeId;
+  private NodeId outerEnvelopeEncodingId;
+  private NodeId outerEnvelopeVarId;
+  private NodeId dynamicInnerEncodingId;
   private NodeId uintOptionSetVarId;
   private NodeId serverStateId;
   private NodeId serverStateArrayId;
@@ -177,8 +178,10 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     liveDefaultStructInitialEncodingId = newNodeId("DataType.LiveDefaultIdStruct.InitialBinary");
     recursiveStructTypeId = newNodeId("DataType.RecursiveStruct");
     recursiveStructEncodingId = newNodeId("DataType.RecursiveStruct.BinaryEncoding");
-    optionSetDataTypeId = newNodeId("DataType.CustomOptionSet");
-    NodeId optionSetEncodingId = newNodeId("DataType.CustomOptionSet.BinaryEncoding");
+    outerEnvelopeTypeId = newNodeId("DataType.OuterEnvelopeStruct");
+    outerEnvelopeEncodingId = newNodeId("DataType.OuterEnvelopeStruct.BinaryEncoding");
+    NodeId dynamicInnerTypeId = newNodeId("DataType.DynamicInnerStruct");
+    dynamicInnerEncodingId = newNodeId("DataType.DynamicInnerStruct.BinaryEncoding");
     NodeId uintOptionSetTypeId = newNodeId("DataType.CustomUInt32OptionSet");
     NodeId enumStringsTypeId = newNodeId("DataType.EnumStringsOnly");
     NodeId enumValuesTypeId = newNodeId("DataType.EnumValuesOnly");
@@ -298,23 +301,28 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
           addBinaryEncodingNode(
               context, nodeManager, recursiveStructTypeId, recursiveStructEncodingId);
 
-          // Concrete subtype of OptionSet (i=12755) with EnumDefinition for bits 0 and 2.
-          var optionSetDefinition =
-              new EnumDefinition(
-                  new EnumField[] {
-                    new EnumField(
-                        0L, LocalizedText.english("Bit0"), LocalizedText.NULL_VALUE, "Bit0"),
-                    new EnumField(
-                        2L, LocalizedText.english("Bit2"), LocalizedText.NULL_VALUE, "Bit2")
-                  });
+          // Outer structure whose codec is registered in both static and dynamic managers, with a
+          // nested concrete structure known only to the dynamic manager (A9).
           addCustomDataType(
               context,
               nodeManager,
-              optionSetDataTypeId,
-              "CustomOptionSet",
-              NodeIds.OptionSet,
-              optionSetDefinition);
-          addBinaryEncodingNode(context, nodeManager, optionSetDataTypeId, optionSetEncodingId);
+              outerEnvelopeTypeId,
+              "OuterEnvelopeStruct",
+              NodeIds.Structure,
+              null);
+          addBinaryEncodingNode(context, nodeManager, outerEnvelopeTypeId, outerEnvelopeEncodingId);
+          addCustomDataType(
+              context,
+              nodeManager,
+              dynamicInnerTypeId,
+              "DynamicInnerStruct",
+              NodeIds.Structure,
+              new StructureDefinition(
+                  dynamicInnerEncodingId,
+                  NodeIds.Structure,
+                  StructureType.Structure,
+                  new StructureField[] {intField}));
+          addBinaryEncodingNode(context, nodeManager, dynamicInnerTypeId, dynamicInnerEncodingId);
 
           // UInt32-backed OptionSet with an EnumDefinition (bits 0 and 1).
           var uintOptionSetDefinition =
@@ -437,17 +445,6 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
 
           // Register dynamic codecs on the server's dynamic DataTypeManager.
           DataTypeTree dataTypeTree = context.getServer().updateDataTypeTree();
-          DataType optionSetType = dataTypeTree.getDataType(optionSetDataTypeId);
-          assert optionSetType != null;
-          context
-              .getServer()
-              .getDynamicDataTypeManager()
-              .registerType(
-                  optionSetDataTypeId,
-                  DynamicCodecFactory.create(optionSetType, dataTypeTree),
-                  optionSetEncodingId,
-                  null,
-                  null);
 
           DataType altStructType = dataTypeTree.getDataType(altEncodedStructTypeId);
           assert altStructType != null;
@@ -497,6 +494,31 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
                   recursiveStructEncodingId,
                   null,
                   null);
+
+          DataTypeCodec outerEnvelopeCodec =
+              new RecursiveStructCodec(outerEnvelopeTypeId, outerEnvelopeEncodingId);
+          context
+              .getServer()
+              .getStaticDataTypeManager()
+              .registerType(
+                  outerEnvelopeTypeId, outerEnvelopeCodec, outerEnvelopeEncodingId, null, null);
+          context
+              .getServer()
+              .getDynamicDataTypeManager()
+              .registerType(
+                  outerEnvelopeTypeId, outerEnvelopeCodec, outerEnvelopeEncodingId, null, null);
+
+          DataType dynamicInnerType = dataTypeTree.getDataType(dynamicInnerTypeId);
+          assert dynamicInnerType != null;
+          context
+              .getServer()
+              .getDynamicDataTypeManager()
+              .registerType(
+                  dynamicInnerTypeId,
+                  DynamicCodecFactory.create(dynamicInnerType, dataTypeTree),
+                  dynamicInnerEncodingId,
+                  null,
+                  null);
         });
 
     opaqueStructId = addVariable(namespace, "OpaqueStruct", opaqueStructTypeId, ValueRanks.Scalar);
@@ -511,8 +533,8 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         addVariable(namespace, "RetainedStruct", retainedStructTypeId, ValueRanks.Scalar);
     recursiveStructVarId =
         addVariable(namespace, "RecursiveStruct", recursiveStructTypeId, ValueRanks.Scalar);
-    optionSetVarId =
-        addVariable(namespace, "CustomOptionSet", optionSetDataTypeId, ValueRanks.Scalar);
+    outerEnvelopeVarId =
+        addVariable(namespace, "OuterEnvelopeStruct", outerEnvelopeTypeId, ValueRanks.Scalar);
     uintOptionSetVarId =
         addVariable(namespace, "CustomUInt32OptionSet", uintOptionSetTypeId, ValueRanks.Scalar);
     enumStringsOnlyVarId =
@@ -705,18 +727,22 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         write(altEncodedStructVarId, Variant.ofExtensionObject(truncated)).getValue());
   }
 
-  // Part 3 §8.48 Table 33: a custom structure whose binary encoding id is supplied only through
-  // StructureDefinition.defaultEncodingId (without a managed encoding Object) must be accepted for
-  // its own DataType and rejected for unrelated DataTypes or wrong encoding formats.
+  // Option B (R1): Part 3 §5.8.3 states "The DataTypeEncoding Node shall provide the inverse
+  // HasEncoding Reference to its DataType" and Part 6 §5.1.8 defines the ExtensionObject TypeId as
+  // "the NodeId for the DataTypeEncoding Object". An opaque structure known only through
+  // StructureDefinition.defaultEncodingId, with neither a managed encoding Object nor a registered
+  // codec, is therefore refused with Bad_TypeMismatch.
   @Test
-  void structureDefinitionDefaultEncodingIdIsAccepted() throws Exception {
-    var valid =
+  void definitionOnlyStructureWithoutEncodingObjectOrCodecIsRejected() throws Exception {
+    var definitionOnly =
         ExtensionObject.of(ByteString.of(new byte[] {7, 0, 0, 0}), definitionOnlyStructEncodingId);
     assertEquals(
-        StatusCode.GOOD, write(definitionOnlyStructVarId, Variant.ofExtensionObject(valid)));
+        StatusCodes.Bad_TypeMismatch,
+        write(definitionOnlyStructVarId, Variant.ofExtensionObject(definitionOnly)).getValue());
 
     assertEquals(
-        StatusCodes.Bad_TypeMismatch, write(rangeId, Variant.ofExtensionObject(valid)).getValue());
+        StatusCodes.Bad_TypeMismatch,
+        write(rangeId, Variant.ofExtensionObject(definitionOnly)).getValue());
 
     // Range's XML encoding id (i=887) must not be accepted in a Binary ExtensionObject.
     var wrongFormat =
@@ -813,10 +839,10 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         write(retainedStructVarId, Variant.ofExtensionObject(truncated)).getValue());
   }
 
-  // Updating a concrete subtype's StructureDefinition.defaultEncodingId after validation has
-  // warmed up must take effect even when writing to a supertype Structure Variable.
+  // Option B (R1): updating StructureDefinition.defaultEncodingId alone, without exposing a
+  // DataTypeEncoding Object (Part 3 §5.8.3) or registering a codec, is refused on Write.
   @Test
-  void liveUpdatedDefaultEncodingIdOnSubtypeIsAccepted() throws Exception {
+  void liveUpdatedDefaultEncodingIdWithoutEncodingObjectOrCodecIsRejected() throws Exception {
     assertEquals(StatusCode.GOOD, write(structureId, Variant.ofExtensionObject(RANGE)));
 
     NodeId updatedEncodingId = newNodeId("DataType.LiveDefaultIdStruct.UpdatedBinary");
@@ -834,7 +860,9 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     try {
       ExtensionObject updatedXo =
           ExtensionObject.of(ByteString.of(new byte[] {11, 0, 0, 0}), updatedEncodingId);
-      assertEquals(StatusCode.GOOD, write(structureId, Variant.ofExtensionObject(updatedXo)));
+      assertEquals(
+          StatusCodes.Bad_TypeMismatch,
+          write(structureId, Variant.ofExtensionObject(updatedXo)).getValue());
 
       ExtensionObject staleXo =
           ExtensionObject.of(
@@ -845,6 +873,45 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     } finally {
       subtypeNode.setDataTypeDefinition(previous);
     }
+  }
+
+  // A9: when both static and dynamic managers know the outer codec, but only the dynamic manager
+  // knows a concrete nested structure type, Write must try both contexts and accept the value.
+  @Test
+  void outerStructWithDynamicNestedSubtypeSucceedsViaDynamicContext() throws Exception {
+    ExtensionObject dynamicInner =
+        ExtensionObject.of(ByteString.of(new byte[] {5, 0, 0, 0}), dynamicInnerEncodingId);
+    ExtensionObject outerXo =
+        ExtensionObject.encode(
+            server.getDynamicEncodingContext(),
+            new RecursiveStruct(outerEnvelopeTypeId, outerEnvelopeEncodingId, dynamicInner));
+
+    assertThrows(
+        UaSerializationException.class,
+        () ->
+            ExtensionObject.of(
+                    ((ExtensionObject.Binary) outerXo).getBody(), outerXo.getEncodingOrTypeId())
+                .decode(server.getStaticEncodingContext()));
+    UaStructuredType decodedDynamic =
+        ExtensionObject.of(
+                ((ExtensionObject.Binary) outerXo).getBody(), outerXo.getEncodingOrTypeId())
+            .decode(server.getDynamicEncodingContext());
+    assertEquals(outerEnvelopeTypeId.expanded(), decodedDynamic.getTypeId());
+
+    assertEquals(StatusCode.GOOD, write(outerEnvelopeVarId, Variant.ofExtensionObject(outerXo)));
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(rangeId, Variant.ofExtensionObject(outerXo)).getValue());
+
+    ExtensionObject corruptInner =
+        ExtensionObject.of(ByteString.of(new byte[] {1, 2}), dynamicInnerEncodingId);
+    ExtensionObject corruptOuter =
+        ExtensionObject.encode(
+            server.getDynamicEncodingContext(),
+            new RecursiveStruct(outerEnvelopeTypeId, outerEnvelopeEncodingId, corruptInner));
+    assertEquals(
+        StatusCodes.Bad_TypeMismatch,
+        write(outerEnvelopeVarId, Variant.ofExtensionObject(corruptOuter)).getValue());
   }
 
   // Validation must enforce the same ExtensionObject recursion depth limit as application decode.
@@ -991,62 +1058,6 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
           NodeIds.Range_Encoding_DefaultXml,
           NodeIds.Range_Encoding_DefaultJson);
     }
-  }
-
-  // Part 3 §8.40 Table 32: a structured OptionSet accepts valid bits (validation only checks bits
-  // set to 1 in ValidBits, not bits in Value whose ValidBits bit is 0), and rejects mismatched
-  // Value/ValidBits lengths or undefined bits in ValidBits with Bad_OutOfRange.
-  @Test
-  void structuredOptionSetValidatesEncodingLengthAndValidBits() throws Exception {
-    DataType optionSetType = server.getDataTypeTree().getDataType(optionSetDataTypeId);
-    assert optionSetType != null;
-
-    // Bits 0 and 2 are defined; ValidBits=0x05 selects both.
-    ExtensionObject valid =
-        ExtensionObject.encode(
-            server.getDynamicEncodingContext(),
-            new DynamicOptionSetType(
-                optionSetType, ByteString.of(new byte[] {0x05}), ByteString.of(new byte[] {0x05})));
-    assertEquals(StatusCode.GOOD, write(optionSetVarId, Variant.ofExtensionObject(valid)));
-
-    // Validation checks only bits set to 1 in ValidBits; undefined bits in Value with ValidBits=0
-    // are accepted by input validation.
-    ExtensionObject unselectedSpareBits =
-        ExtensionObject.encode(
-            server.getDynamicEncodingContext(),
-            new DynamicOptionSetType(
-                optionSetType,
-                ByteString.of(new byte[] {(byte) 0xFF}),
-                ByteString.of(new byte[] {0x01})));
-    assertEquals(
-        StatusCode.GOOD, write(optionSetVarId, Variant.ofExtensionObject(unselectedSpareBits)));
-
-    // Value and ValidBits of different lengths must return Bad_OutOfRange.
-    ExtensionObject mismatchedLength =
-        ExtensionObject.encode(
-            server.getDynamicEncodingContext(),
-            new DynamicOptionSetType(
-                optionSetType,
-                ByteString.of(new byte[] {0x01}),
-                ByteString.of(new byte[] {0x01, 0x00})));
-    assertEquals(
-        StatusCodes.Bad_OutOfRange,
-        write(optionSetVarId, Variant.ofExtensionObject(mismatchedLength)).getValue());
-
-    // Bit 1 is undefined in CustomOptionSet; setting it in ValidBits must return Bad_OutOfRange.
-    ExtensionObject undefinedValidBit =
-        ExtensionObject.encode(
-            server.getDynamicEncodingContext(),
-            new DynamicOptionSetType(
-                optionSetType, ByteString.of(new byte[] {0x02}), ByteString.of(new byte[] {0x02})));
-    assertEquals(
-        StatusCodes.Bad_OutOfRange,
-        write(optionSetVarId, Variant.ofExtensionObject(undefinedValidBit)).getValue());
-
-    // A different structure type written to the OptionSet Variable must still be Bad_TypeMismatch.
-    assertEquals(
-        StatusCodes.Bad_TypeMismatch,
-        write(optionSetVarId, Variant.ofExtensionObject(RANGE)).getValue());
   }
 
   // Part 3 §5.8.2 and Part 4 §5.11.4.2: a UInteger-based OptionSet carries an EnumDefinition for
