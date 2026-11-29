@@ -314,7 +314,7 @@ Modified: `AbstractUascClientTransport`, `OpcTcpClientTransport`,
 | File | Purpose |
 | --- | --- |
 | `transport/.../server/tcp/OpcTcpServerReverseConnector.java` | Reusable outbound dialer (lazy in `OpcTcpServerTransport`) |
-| `transport/.../server/tcp/OpcTcpServerReverseConnectAttempt.java` | Per-attempt state holder + `channelFuture` |
+| `transport/.../server/tcp/OpcTcpServerReverseConnectAttempt.java` | Per-attempt state holder + `channelFuture` + `secureChannelFuture` + `closeFuture` |
 | `transport/.../server/tcp/OpcTcpServerReverseConnectAttemptEvent.java` | Immutable transition event |
 | `transport/.../server/tcp/OpcTcpServerReverseConnectAttemptObserver.java` | Functional observer for attempt transitions |
 | `transport/.../server/tcp/OpcTcpServerReverseConnectAttemptState.java` | Attempt state enum (9 values, 5 terminal) |
@@ -1041,15 +1041,32 @@ the transport config's `reverseConnectBootstrapCustomizer`, and returns a new
    the attempt to the bookkeeping set. (The order matters: if
    `bootstrap.connect()` throws synchronously, the attempt does not leak into
    the in-flight set. See commit `Harden reverse TCP attempt handling`.)
-2. Emit `CONNECTING` to the observer.
+2. Emit `CONNECTING` to the observer. If `connectFuture` has already failed
+   (for example, registration rejected on a terminated or incompatible
+   `EventLoopGroup`, or `Bootstrap.init(Channel)` failure where Netty calls
+   `unsafe().closeForcibly()` without setting `channel.closeFuture()`),
+   fail the attempt and settle `attempt.closeFuture()` directly when the
+   channel is already closed without a Netty callback (`closeFuture().isDone()`
+   or `!isRegistered() && !isOpen()`), keeping the Netty `closeFuture`
+   barrier for registered channels. Otherwise attach both the connect listener
+   and the `connectFuture.channel().closeFuture()` observer immediately so
+   `attempt.closeFuture()` settles as soon as the Netty channel closes—even if
+   an outer connect promise is uncancellable and held when the attempt is
+   cancelled or closed, or if asynchronous registration fails without
+   registering the channel.
 3. The connect listener fires (on a Netty I/O thread). On failure, classify
    via `connectFailureStatusCode(cause)` (`Bad_Timeout` for
    `ConnectTimeoutException`, `Bad_ConnectionRejected` for
    `ConnectException` / `UnknownHostException` / `NoRouteToHostException`,
    `Bad_ConnectionClosed` otherwise) and fail the attempt. On success,
-   re-check connector and attempt state (race with concurrent `close()` /
-   `cancel()`), set the channel, attach the pre-handoff `closeFuture`
-   listener, and emit `CONNECTED`.
+   atomically check `!closed && !channelClosed && attempt.attachChannel(channel)`
+   and register `channel` in `channels` under the connector lock (so
+   concurrent `close()`, `cancel()`, or early channel closure cannot leak an
+   open socket), and emit `CONNECTED`. Each accessor on
+   `OpcTcpServerReverseConnectAttempt` (`channelFuture()`,
+   `secureChannelFuture()`, `closeFuture()`) returns a caller-owned
+   dependent future backed by the attempt's private completion so one
+   caller's timeout or completion cannot affect other consumers.
 4. `channel.eventLoop().execute(() -> writeReverseHello(...))`. Encode
    `new ReverseHelloMessage(serverUri, endpointUrl)` via
    `TcpMessageEncoder.encode(...)` and `writeAndFlush`. On failure → `FAILED`
@@ -1057,8 +1074,9 @@ the transport config's `reverseConnectBootstrapCustomizer`, and returns a new
    `installServerHelloPath`. Handler installation is intentionally delayed
    until the write completes so an early client `Hello` cannot be processed
    before the server's `ReverseHello` has been flushed.
-5. `installServerHelloPath` adds `OpcTcpServerReverseConnectResponseHandler`
-   to the pipeline, then calls
+5. `installServerHelloPath` adds a pipeline listener for
+   `SecureChannelOpenedEvent` and `OpcTcpServerReverseConnectResponseHandler`,
+   then calls
    `OpcTcpServerChannelInitializer.initializeReverseChannel(channel, config,
    applicationContext)` — which marks the channel with an internal
    reverse-connect attribute and installs the standard `UascServerHelloHandler`
@@ -1070,8 +1088,11 @@ the transport config's `reverseConnectBootstrapCustomizer`, and returns a new
    `UascServerHelloHandler` installs `UascServerAsymmetricHandler`, which
    enforces `getOpenSecureChannelDeadline()` on reverse channels and fires
    `SecureChannelOpenedEvent` when the initial `OpenSecureChannelResponse`
-   write succeeds. `ERR/F` → `onClientError` → emit `CLIENT_ERROR`. Anything
-   else (or exception in the handler) → `onFirstMessageInvalid` → emit `FAILED`.
+   write succeeds — completing `attempt.secureChannelFuture()`. If the channel
+   closes or times out before `OpenSecureChannel` completes,
+   `secureChannelFuture()` fails with `Bad_ConnectionClosed` or `Bad_Timeout`.
+   `ERR/F` → `onClientError` → emit `CLIENT_ERROR`. Anything else (or
+   exception in the handler) → `onFirstMessageInvalid` → emit `FAILED`.
 
 **Attempt state machine** (mirrored in
 `OpcTcpServerReverseConnectAttemptState` and the SDK

@@ -34,8 +34,11 @@
  * <p>The package keeps the low-level socket mechanics separate from later SDK concerns. Target
  * registries, retry scheduling, public server configuration, and {@code OpcUaServer} lifecycle
  * integration belong in higher layers. The types here provide the primitives those layers can
- * schedule and observe: connection parameters, attempt futures, attempt state transitions, Netty
- * pipeline handoff, and connector-owned channel cleanup.
+ * schedule and observe: connection parameters, caller-owned attempt futures ({@code
+ * channelFuture()} at {@code Hello} handoff, {@code secureChannelFuture()} once the initial {@code
+ * OpenSecureChannel} response write succeeds, and {@code closeFuture()} once the underlying channel
+ * closes in any terminal state, observed as soon as the channel exists), attempt state transitions,
+ * Netty pipeline handoff, and connector-owned channel cleanup.
  *
  * <h2>Reverse-connect attempt state machine</h2>
  *
@@ -49,8 +52,11 @@
  * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerReverseConnectAttemptState#HELLO_HANDLER_INSTALLED}.
  * When the client sends {@code Hello}, the attempt enters terminal {@link
  * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerReverseConnectAttemptState#HANDOFF}
- * and the channel future completes with the channel now running the normal server UASC path.
- * Terminal failure states are {@link
+ * and {@code channelFuture()} completes with the channel now running the normal server UASC path.
+ * {@code secureChannelFuture()} completes with the same channel once {@link
+ * org.eclipse.milo.opcua.stack.transport.server.uasc.SecureChannelOpenedEvent} is observed on the
+ * pipeline, or fails with {@code Bad_Timeout} or {@code Bad_ConnectionClosed} if negotiation times
+ * out or closes first. Terminal failure states are {@link
  * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerReverseConnectAttemptState#CLIENT_ERROR}
  * when the client listener returns {@code ERR/F}, {@link
  * org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerReverseConnectAttemptState#FAILED}

@@ -18,6 +18,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
@@ -38,6 +39,8 @@ public final class OpcTcpServerReverseConnectAttempt {
   private final Object stateLock = new Object();
   private final Deque<PendingTransition> pendingTransitions = new ArrayDeque<>();
   private final CompletableFuture<Channel> channelFuture = new CompletableFuture<>();
+  private final CompletableFuture<Channel> secureChannelFuture = new CompletableFuture<>();
+  private final CompletableFuture<Void> closeFuture = new CompletableFuture<>();
   private final AtomicBoolean completed = new AtomicBoolean(false);
   private final AtomicReference<OpcTcpServerReverseConnectAttemptState> state =
       new AtomicReference<>(OpcTcpServerReverseConnectAttemptState.CONNECTING);
@@ -75,16 +78,55 @@ public final class OpcTcpServerReverseConnectAttempt {
   }
 
   /**
-   * Get the future completed when this attempt enters the normal server UASC path.
+   * Get a caller-owned future completed when this attempt enters the normal server UASC path.
    *
    * <p>The future completes with the handed-off channel after the client sends {@code Hello}. It is
    * completed exceptionally or cancelled when the attempt fails before handoff, is cancelled, or is
-   * closed.
+   * closed. Each call returns an independent dependent future so completing, cancelling, or timing
+   * out one caller's future does not affect other callers.
    *
-   * @return the channel future.
+   * @return a caller-owned channel future.
    */
   public CompletableFuture<Channel> channelFuture() {
-    return channelFuture;
+    return dependentCopy(channelFuture);
+  }
+
+  /**
+   * Get a caller-owned future completed once the initial {@code OpenSecureChannelResponse} has been
+   * written successfully on the handed-off channel.
+   *
+   * <p>The future completes with the channel when {@link
+   * org.eclipse.milo.opcua.stack.transport.server.uasc.SecureChannelOpenedEvent} is observed on the
+   * channel pipeline. It completes exceptionally or is cancelled if the attempt fails, is
+   * cancelled, times out waiting for {@code OpenSecureChannel}, or its channel closes before a
+   * SecureChannel is established. Each call returns an independent dependent future so completing,
+   * cancelling, or timing out one caller's future does not affect other callers.
+   *
+   * @return a caller-owned SecureChannel establishment future.
+   */
+  public CompletableFuture<Channel> secureChannelFuture() {
+    return dependentCopy(secureChannelFuture);
+  }
+
+  /**
+   * Get a caller-owned future completed once this attempt's underlying Netty channel has closed,
+   * regardless of the terminal state the attempt reached.
+   *
+   * <p>The future completes normally after the channel's Netty {@code closeFuture} finishes and
+   * attempt teardown callbacks have run, whether the attempt failed during TCP connect, was
+   * cancelled or closed before {@code Hello}, rejected with {@code ErrorMessage}, or closed after
+   * {@link OpcTcpServerReverseConnectAttemptState#HANDOFF}. Each call returns an independent
+   * dependent future so completing, cancelling, or timing out one caller's future does not affect
+   * other callers.
+   *
+   * @return a caller-owned channel-close completion future.
+   */
+  public CompletableFuture<Void> closeFuture() {
+    return dependentCopy(closeFuture);
+  }
+
+  boolean isSecureChannelDone() {
+    return secureChannelFuture.isDone();
   }
 
   OpcTcpServerReverseConnectParameters parameters() {
@@ -95,8 +137,15 @@ public final class OpcTcpServerReverseConnectAttempt {
     return channel;
   }
 
-  void setChannel(Channel channel) {
-    this.channel = requireNonNull(channel, "channel");
+  boolean attachChannel(Channel channel) {
+    requireNonNull(channel, "channel");
+    synchronized (stateLock) {
+      if (isTerminalState(state.get())) {
+        return false;
+      }
+      this.channel = channel;
+      return true;
+    }
   }
 
   @Nullable ChannelFuture connectFuture() {
@@ -125,6 +174,20 @@ public final class OpcTcpServerReverseConnectAttempt {
     }
   }
 
+  void markSecureChannelEstablished(Channel channel) {
+    if (state.get() == OpcTcpServerReverseConnectAttemptState.HANDOFF) {
+      secureChannelFuture.complete(channel);
+    }
+  }
+
+  void failSecureChannel(Throwable cause) {
+    secureChannelFuture.completeExceptionally(cause);
+  }
+
+  void markClosed() {
+    closeFuture.complete(null);
+  }
+
   boolean fail(
       OpcTcpServerReverseConnectAttemptState state,
       Throwable cause,
@@ -133,7 +196,11 @@ public final class OpcTcpServerReverseConnectAttempt {
 
     if (completeTerminal(state, statusCode, cause, message)) {
       channelFuture.completeExceptionally(cause);
+      secureChannelFuture.completeExceptionally(cause);
       emitPendingTransitions();
+      if (connectFuture == null && channel == null) {
+        closeFuture.complete(null);
+      }
       return true;
     } else {
       return false;
@@ -144,7 +211,11 @@ public final class OpcTcpServerReverseConnectAttempt {
     if (completeTerminal(
         OpcTcpServerReverseConnectAttemptState.CANCELLED, statusCode, cause, message)) {
       channelFuture.cancel(false);
+      secureChannelFuture.cancel(false);
       emitPendingTransitions();
+      if (connectFuture == null && channel == null) {
+        closeFuture.complete(null);
+      }
       return true;
     } else {
       return false;
@@ -260,6 +331,27 @@ public final class OpcTcpServerReverseConnectAttempt {
    */
   public void close() {
     connector.close(this);
+  }
+
+  private static <T> CompletableFuture<T> dependentCopy(CompletableFuture<T> source) {
+    var copy = new CompletableFuture<T>();
+    source.whenComplete(
+        (value, error) -> {
+          if (error == null) {
+            copy.complete(value);
+          } else {
+            copy.completeExceptionally(unwrapCompletionException(error));
+          }
+        });
+    return copy;
+  }
+
+  private static Throwable unwrapCompletionException(Throwable throwable) {
+    Throwable current = throwable;
+    while (current instanceof CompletionException && current.getCause() != null) {
+      current = current.getCause();
+    }
+    return current;
   }
 
   private record PendingTransition(
