@@ -23,6 +23,10 @@ public interface OpcClientTransportConfig {
   /**
    * Get the {@link ExecutorService} to be used by this transport.
    *
+   * <p>Do not configure an executor that runs rejected work on the submitting thread (such as
+   * {@link java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy}): submissions made from a
+   * Netty event loop may then run application callbacks or request suppliers on that loop.
+   *
    * @return the {@link ExecutorService} to be used by this transport.
    */
   ExecutorService getExecutor();

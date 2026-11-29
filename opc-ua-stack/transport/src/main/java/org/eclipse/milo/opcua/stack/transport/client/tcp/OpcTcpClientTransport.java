@@ -31,21 +31,19 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.util.Timeout;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
-import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
-import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
@@ -84,13 +82,23 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
       "org.eclipse.milo.opcua.stack.client.ChannelFsm";
   private static final AtomicLong INSTANCE_ID = new AtomicLong();
 
+  private record ChannelSnapshot(ChannelState state, @Nullable Channel channel) {}
+
   private final String instanceId;
 
   private final ChannelFsm channelFsm;
 
   private final OpcTcpClientTransportConfig config;
   private volatile ClientSecureChannel secureChannel;
+  private volatile ChannelSnapshot snapshot = new ChannelSnapshot(ChannelState.DISCONNECTED, null);
   private volatile @Nullable Channel activeChannel;
+
+  // ChannelFsm submits connect/disconnect future completions from onTransitionTo actions that run
+  // before transition listeners publish the new ChannelSnapshot. Deferring those submissions until
+  // our listener publishes the volatile snapshot guarantees callers waking from connect() or
+  // disconnect() never observe a stale snapshot, while keeping getChannelState() and
+  // getCurrentChannel() completely lock-free.
+  private final ThreadLocal<@Nullable List<Runnable>> deferredCompletions = new ThreadLocal<>();
 
   // The ChannelFsm shelves Disconnect while an attempt is in progress, so disconnect() aborts the
   // in-flight socket and handshake itself rather than waiting for a peer or a handshake timeout.
@@ -124,7 +132,7 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
             .setMaxReconnectDelaySeconds(16)
             .setPersistent(true)
             .setChannelActions(new ClientChannelActions())
-            .setExecutor(config.getExecutor())
+            .setExecutor(newChannelFsmExecutor(config.getExecutor()))
             .setScheduler(config.getScheduledExecutor())
             .setLoggerName(CHANNEL_FSM_LOGGER_NAME)
             .setLoggingContext(Map.of("instance-id", instanceId))
@@ -136,14 +144,24 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
 
     channelFsm.addTransitionListener(
         (from, to, via) -> {
+          ChannelSnapshot next;
+          if (to == State.Connected && via instanceof Event.ConnectSuccess connectSuccess) {
+            next = new ChannelSnapshot(ChannelState.CONNECTED, connectSuccess.channel);
+          } else if (to == State.Connected) {
+            next = new ChannelSnapshot(ChannelState.CONNECTED, snapshot.channel());
+          } else {
+            next = new ChannelSnapshot(toChannelState(to), null);
+          }
+          snapshot = next;
+          activeChannel = next.channel();
+          flushDeferredCompletions(config.getExecutor());
+
           if (via instanceof Event.ConnectFailure connectFailure) {
             notifyConnectFailure(connectFailure.failure);
           }
           if (from != State.Connected && to == State.Connected) {
-            activeChannel = getCurrentChannel();
             notifyTransitionListeners(true);
           } else if (from == State.Connected && to != State.Connected) {
-            activeChannel = null;
             notifyTransitionListeners(false);
           }
         });
@@ -189,7 +207,7 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
 
   @Override
   protected CompletableFuture<Channel> getChannel() {
-    return channelFsm.getChannel();
+    return getChannelFsm().getChannel();
   }
 
   @Override
@@ -211,37 +229,6 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
     return Optional.ofNullable(secureChannel);
   }
 
-  /**
-   * {@inheritDoc}
-   *
-   * <p>The request is built only after the ChannelFsm's channel future completes, which happens
-   * after the handshake publishes the new channel's certificate and thumbprint, so a channel-bound
-   * signature never covers a dead channel during a reconnect.
-   */
-  @Override
-  public CompletableFuture<UaResponseMessageType> sendRequestMessage(
-      Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
-    CompletableFuture<Channel> channelReady = getChannelFsm().getChannel().copy();
-    if (channelTimeoutMillis > 0) {
-      channelReady.orTimeout(channelTimeoutMillis, TimeUnit.MILLISECONDS);
-    }
-    return channelReady
-        .exceptionallyCompose(
-            error ->
-                CompletableFuture.failedFuture(
-                    error instanceof TimeoutException
-                        ? new UaException(StatusCodes.Bad_Timeout, "timed out waiting for channel")
-                        : error))
-        .thenCompose(
-            channel -> {
-              try {
-                return sendRequestMessage(requestSupplier.call(), channel);
-              } catch (Exception e) {
-                return CompletableFuture.failedFuture(e);
-              }
-            });
-  }
-
   @Override
   public void addTransitionListener(ChannelStateObservable.TransitionListener listener) {
     transitionListeners.add(listener);
@@ -255,7 +242,8 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
   /**
    * {@inheritDoc}
    *
-   * <p>The state follows this transport's {@link ChannelFsm}:
+   * <p>The state follows this transport's {@link ChannelFsm} via a lock-free snapshot updated on
+   * each transition:
    *
    * <ul>
    *   <li>{@code NotConnected} is {@link ChannelState#DISCONNECTED}: before the first connect, and
@@ -269,7 +257,16 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
    */
   @Override
   public ChannelState getChannelState() {
-    return switch (channelFsm.getState()) {
+    return snapshot.state();
+  }
+
+  @Override
+  public @Nullable Channel getCurrentChannel() {
+    return snapshot.channel();
+  }
+
+  private static ChannelState toChannelState(State state) {
+    return switch (state) {
       case NotConnected -> ChannelState.DISCONNECTED;
       case Connecting -> ChannelState.CONNECTING;
       case Connected -> ChannelState.CONNECTED;
@@ -279,12 +276,39 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
     };
   }
 
-  @Override
-  public @Nullable Channel getCurrentChannel() {
-    try {
-      return channelFsm.getChannel().getNow(null);
-    } catch (RuntimeException e) {
-      return null;
+  private Executor newChannelFsmExecutor(Executor delegate) {
+    return command -> {
+      List<Runnable> deferred = deferredCompletions.get();
+      if (deferred != null) {
+        deferred.add(command);
+        return;
+      }
+
+      delegate.execute(
+          () -> {
+            List<Runnable> batch = new ArrayList<>(2);
+            deferredCompletions.set(batch);
+            try {
+              command.run();
+            } finally {
+              if (deferredCompletions.get() == batch) {
+                deferredCompletions.remove();
+                for (Runnable task : batch) {
+                  delegate.execute(task);
+                }
+              }
+            }
+          });
+    };
+  }
+
+  private void flushDeferredCompletions(Executor delegate) {
+    List<Runnable> batch = deferredCompletions.get();
+    if (batch != null) {
+      deferredCompletions.remove();
+      for (Runnable task : batch) {
+        delegate.execute(task);
+      }
     }
   }
 

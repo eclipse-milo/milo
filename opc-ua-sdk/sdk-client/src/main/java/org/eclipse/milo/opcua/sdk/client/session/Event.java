@@ -88,10 +88,23 @@ interface Event {
   }
 
   class CreateSessionSuccess implements Event {
+    final SessionFsm.SessionAttempt attempt;
     final CreateSessionResponse response;
+    final EndpointDescription endpoint;
+    final ByteString clientNonce;
+    final ByteString clientCertificate;
 
-    CreateSessionSuccess(CreateSessionResponse response) {
+    CreateSessionSuccess(
+        SessionFsm.SessionAttempt attempt,
+        CreateSessionResponse response,
+        EndpointDescription endpoint,
+        ByteString clientNonce,
+        ByteString clientCertificate) {
+      this.attempt = attempt;
       this.response = response;
+      this.endpoint = endpoint;
+      this.clientNonce = clientNonce;
+      this.clientCertificate = clientCertificate;
     }
 
     @Override
@@ -101,10 +114,17 @@ interface Event {
   }
 
   class CreateSessionFailure implements Event {
+    final SessionFsm.SessionAttempt attempt;
     final Throwable failure;
+    final @Nullable CreateSessionResponse pendingResponse;
 
-    CreateSessionFailure(Throwable failure) {
+    CreateSessionFailure(
+        SessionFsm.SessionAttempt attempt,
+        Throwable failure,
+        @Nullable CreateSessionResponse pendingResponse) {
+      this.attempt = attempt;
       this.failure = failure;
+      this.pendingResponse = pendingResponse;
     }
 
     @Override
@@ -140,9 +160,11 @@ interface Event {
   }
 
   class ReactivateSessionSuccess implements Event {
+    final SessionFsm.SessionAttempt attempt;
     final OpcUaSession session;
 
-    ReactivateSessionSuccess(OpcUaSession session) {
+    ReactivateSessionSuccess(SessionFsm.SessionAttempt attempt, OpcUaSession session) {
+      this.attempt = attempt;
       this.session = session;
     }
 
@@ -153,9 +175,11 @@ interface Event {
   }
 
   class ReactivateSessionFailure implements Event {
+    final SessionFsm.SessionAttempt attempt;
     final Throwable failure;
 
-    ReactivateSessionFailure(Throwable failure) {
+    ReactivateSessionFailure(SessionFsm.SessionAttempt attempt, Throwable failure) {
+      this.attempt = attempt;
       this.failure = failure;
     }
 
