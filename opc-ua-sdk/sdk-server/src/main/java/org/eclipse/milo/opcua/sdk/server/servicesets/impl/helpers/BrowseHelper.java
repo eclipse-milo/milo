@@ -201,8 +201,9 @@ public class BrowseHelper {
         continue;
       }
 
+      // A symmetric Reference is forward from both of its ends, whichever way it is stored.
       List<Reference> stage1Refs =
-          references.stream()
+          BrowseUtil.symmetricAsForward(server, references).stream()
               .filter(reference -> filterDirection(browseDescription, reference))
               .filter(reference -> filterReferenceType(server, browseDescription, reference))
               .toList();
