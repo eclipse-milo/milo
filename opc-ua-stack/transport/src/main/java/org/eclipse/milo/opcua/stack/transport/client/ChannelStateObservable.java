@@ -50,6 +50,10 @@ public interface ChannelStateObservable {
    * attempts abandon the Session instead of reactivating it and are not reported to {@code
    * SessionActivityListener}: nothing connects the transport again until the application does.
    *
+   * <p>Implementations must return without acquiring locks that may be held while notifying
+   * transition listeners or completing channel futures, because higher-level FSM guards read this
+   * while holding their own locks.
+   *
    * @return the state of this transport's channel.
    */
   ChannelState getChannelState();

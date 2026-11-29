@@ -67,9 +67,18 @@
  * {@code CreateSessionResponse} arrives, any subsequent client-side verification refusal or
  * activation, transfer, or initialization failure closes that unactivated Session on the Server
  * best-effort while the channel is still connected so refused Sessions are not left to accumulate
- * until timeout. When disconnecting after the Session's SecureChannel has been lost, the state
- * machine skips {@code CloseSession} and transitions directly to {@code Inactive}, leaving the
- * Session to expire on the Server instead of waiting for a reconnect to send a request the Server
- * would reject on the new channel.
+ * until timeout. Disconnecting after the Session's SecureChannel has been lost, or while creating a
+ * Session without a connected channel, skips {@code CloseSession} and transitions directly to
+ * {@code Inactive}, abandoning the in-flight attempt, failing pending open and session futures with
+ * {@code Bad_SessionClosed}, and leaving any existing Session to expire on the Server instead of
+ * waiting for a reconnect to send a request the Server would reject on the new channel. In {@code
+ * Creating}, this check uses {@link
+ * org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable}; a transport that does not
+ * implement it is treated as connected and keeps the shelved {@code CloseSession} path. In {@code
+ * Reactivating} (as in {@code Active} and {@code ReactivatingWait}), either a non-{@code CONNECTED}
+ * state from {@code ChannelStateObservable} or an absent, inactive, or replaced channel from {@link
+ * org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider} takes the direct edge,
+ * while a transport implementing neither capability keeps the existing shelved best-effort {@code
+ * CloseSession} path.
  */
 package org.eclipse.milo.opcua.sdk.client.session;

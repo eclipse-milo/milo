@@ -27,7 +27,6 @@ import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.OpcUaSession;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
-import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionResponse;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
@@ -152,6 +151,10 @@ public class SessionFsm {
     return fsm.getState();
   }
 
+  Fsm<State, Event> getFsm() {
+    return fsm;
+  }
+
   public void addInitializer(SessionInitializer initializer) {
     sessionInitializers.add(initializer);
   }
@@ -208,8 +211,8 @@ public class SessionFsm {
   static final FsmContext.Key<SessionFuture> KEY_SESSION_FUTURE =
       new FsmContext.Key<>("sessionFuture", SessionFuture.class);
 
-  static final FsmContext.Key<ByteString> KEY_CREATE_SESSION_CLIENT_NONCE =
-      new FsmContext.Key<>("createSessionClientNonce", ByteString.class);
+  static final FsmContext.Key<SessionAttempt> KEY_SESSION_ATTEMPT =
+      new FsmContext.Key<>("sessionAttempt", SessionAttempt.class);
 
   /**
    * The number of consecutive keep-alive failures observed during the current Session epoch.
@@ -247,6 +250,18 @@ public class SessionFsm {
 
   static final FsmContext.Key<ChangeIdentityAttempt> KEY_CHANGE_IDENTITY_ATTEMPT =
       new FsmContext.Key<>("changeIdentityAttempt", ChangeIdentityAttempt.class);
+
+  static final class SessionAttempt {
+    private volatile boolean active = true;
+
+    boolean isActive() {
+      return active;
+    }
+
+    void deactivate() {
+      active = false;
+    }
+  }
 
   static final class ChangeIdentityAttempt {
     final Event.ChangeIdentity event;

@@ -45,10 +45,12 @@ import io.netty.util.Timeout;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.stack.core.Stack;
@@ -67,6 +69,7 @@ import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientConfig;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -84,6 +87,9 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
 
   private final OpcWebSocketClientTransportConfig config;
 
+  private volatile ChannelState channelState = ChannelState.DISCONNECTED;
+  private final ThreadLocal<@Nullable List<Runnable>> deferredCompletions = new ThreadLocal<>();
+
   private final List<ChannelStateObservable.TransitionListener> transitionListeners =
       new CopyOnWriteArrayList<>();
 
@@ -91,6 +97,8 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
     super(config);
 
     this.config = config;
+
+    Executor fsmDelegate = Stack.sharedExecutor();
 
     // TODO use configurable executors
     ChannelFsmConfig fsmConfig =
@@ -100,7 +108,7 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
             .setMaxReconnectDelaySeconds(16)
             .setPersistent(true)
             .setChannelActions(new ClientChannelActions(config))
-            .setExecutor(Stack.sharedExecutor())
+            .setExecutor(newChannelFsmExecutor(fsmDelegate))
             .setScheduler(Stack.sharedScheduledExecutor())
             .setLoggerName(CHANNEL_FSM_LOGGER_NAME)
             .setLoggingContext(Map.of("instance-id", String.valueOf(INSTANCE_ID.incrementAndGet())))
@@ -112,6 +120,9 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
 
     channelFsm.addTransitionListener(
         (from, to, via) -> {
+          channelState = toChannelState(to);
+          flushDeferredCompletions(fsmDelegate);
+
           if (via instanceof Event.ConnectFailure connectFailure) {
             notifyConnectFailure(connectFailure.failure);
           }
@@ -158,7 +169,8 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
   /**
    * {@inheritDoc}
    *
-   * <p>The state follows this transport's {@link ChannelFsm}:
+   * <p>The state follows this transport's {@link ChannelFsm} via a lock-free snapshot updated on
+   * each transition:
    *
    * <ul>
    *   <li>{@code NotConnected} is {@link ChannelState#DISCONNECTED}: before the first connect, and
@@ -172,7 +184,11 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
    */
   @Override
   public ChannelState getChannelState() {
-    return switch (channelFsm.getState()) {
+    return channelState;
+  }
+
+  private static ChannelState toChannelState(State state) {
+    return switch (state) {
       case NotConnected -> ChannelState.DISCONNECTED;
       case Connecting -> ChannelState.CONNECTING;
       case Connected -> ChannelState.CONNECTED;
@@ -180,6 +196,42 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
       case Idle, ReconnectWait, Reconnecting -> ChannelState.RECONNECTING;
       case Disconnecting -> ChannelState.DISCONNECTING;
     };
+  }
+
+  private Executor newChannelFsmExecutor(Executor delegate) {
+    return command -> {
+      List<Runnable> deferred = deferredCompletions.get();
+      if (deferred != null) {
+        deferred.add(command);
+        return;
+      }
+
+      delegate.execute(
+          () -> {
+            List<Runnable> batch = new ArrayList<>(2);
+            deferredCompletions.set(batch);
+            try {
+              command.run();
+            } finally {
+              if (deferredCompletions.get() == batch) {
+                deferredCompletions.remove();
+                for (Runnable task : batch) {
+                  delegate.execute(task);
+                }
+              }
+            }
+          });
+    };
+  }
+
+  private void flushDeferredCompletions(Executor delegate) {
+    List<Runnable> batch = deferredCompletions.get();
+    if (batch != null) {
+      deferredCompletions.remove();
+      for (Runnable task : batch) {
+        delegate.execute(task);
+      }
+    }
   }
 
   private void notifyConnectFailure(Throwable failure) {

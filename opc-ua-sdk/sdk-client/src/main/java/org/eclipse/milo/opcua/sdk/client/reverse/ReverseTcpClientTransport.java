@@ -64,6 +64,8 @@ import org.jspecify.annotations.Nullable;
 public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     implements ChannelStateObservable, CurrentChannelProvider {
 
+  private record ChannelSnapshot(ChannelState state, @Nullable Channel channel) {}
+
   private final Object lock = new Object();
 
   private final @Nullable ReverseConnectManager manager;
@@ -76,7 +78,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
   private final Deque<Boolean> pendingTransitions = new ArrayDeque<>();
   private boolean notifyingTransitions = false;
 
-  private CompletableFuture<Channel> channelFuture = new CompletableFuture<>();
+  private volatile CompletableFuture<Channel> channelFuture = new CompletableFuture<>();
+  private volatile ChannelSnapshot snapshot = new ChannelSnapshot(ChannelState.DISCONNECTED, null);
 
   private boolean started = false;
   private boolean disconnecting = true;
@@ -165,10 +168,11 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     synchronized (lock) {
       this.applicationContext = applicationContext;
-      started = true;
       disconnecting = false;
 
       if (currentChannel != null && currentChannel.isActive()) {
+        started = true;
+        publishSnapshotLocked();
         return CompletableFuture.completedFuture(Unit.VALUE);
       }
 
@@ -182,13 +186,13 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
               && !channelFuture.isCompletedExceptionally()
               && !channelFuture.isCancelled();
 
-      currentChannel = null;
-      if (emitSyntheticDisconnect) {
-        pendingTransitions.add(false);
-      }
-
       if (channelFuture.isDone()) {
         channelFuture = new CompletableFuture<>();
+      }
+      currentChannel = null;
+      started = true;
+      if (emitSyntheticDisconnect) {
+        pendingTransitions.add(false);
       }
 
       futureToReturn = channelFuture;
@@ -197,6 +201,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
         waitingForReverseConnection = true;
         futureToRegister = channelFuture;
       }
+
+      publishSnapshotLocked();
     }
 
     if (emitSyntheticDisconnect) {
@@ -218,14 +224,17 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     synchronized (lock) {
       this.applicationContext = applicationContext;
-      started = true;
       disconnecting = false;
 
       if (currentChannel != null && currentChannel.isActive()) {
+        started = true;
+        publishSnapshotLocked();
         return CompletableFuture.completedFuture(Unit.VALUE);
       }
 
       if (directTerminalFailure != null) {
+        started = true;
+        publishSnapshotLocked();
         return CompletableFuture.failedFuture(directTerminalFailure);
       }
 
@@ -235,6 +244,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
                 StatusCodes.Bad_ConnectionClosed,
                 "reverse-connect direct connection has already been consumed");
 
+        started = true;
         enterDirectTerminalStateLocked(failure);
 
         return CompletableFuture.failedFuture(failure);
@@ -245,6 +255,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       if (channelFuture.isDone()) {
         channelFuture = new CompletableFuture<>();
       }
+      started = true;
+      publishSnapshotLocked();
 
       futureToReturn = channelFuture;
       connectionToInitialize = directConnection;
@@ -308,6 +320,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
             CompletableFuture.failedFuture(
                 new UaException(StatusCodes.Bad_ConnectionClosed, "transport disconnected"));
       }
+
+      publishSnapshotLocked();
     }
 
     if (registrationToClose != null) {
@@ -342,9 +356,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
   @Override
   protected CompletableFuture<Channel> getChannel() {
-    synchronized (lock) {
-      return channelFuture;
-    }
+    return channelFuture;
   }
 
   @Override
@@ -379,26 +391,12 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
    */
   @Override
   public ChannelState getChannelState() {
-    synchronized (lock) {
-      if (!started) {
-        return ChannelState.DISCONNECTED;
-      } else if (!channelFuture.isDone()) {
-        return ChannelState.CONNECTING;
-      } else if (channelFuture.isCompletedExceptionally()) {
-        // A failed channel future is replaced before it fails whenever the transport waits for
-        // another channel, so one that stays failed waits for nothing until connect().
-        return ChannelState.DISCONNECTED;
-      } else {
-        return ChannelState.CONNECTED;
-      }
-    }
+    return snapshot.state();
   }
 
   @Override
   public @Nullable Channel getCurrentChannel() {
-    synchronized (lock) {
-      return currentChannel;
-    }
+    return snapshot.channel();
   }
 
   private void registerForNextChannel(CompletableFuture<Channel> targetFuture) {
@@ -407,7 +405,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     ReverseConnectSelector selector = this.selector;
 
     if (manager == null || selector == null) {
-      failRegistration(
+      failCurrentFuture(
           targetFuture,
           new UaException(StatusCodes.Bad_UnexpectedError, "reverse-connect manager is null"));
       return;
@@ -416,7 +414,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     try {
       nextRegistration = manager.registerSelector(selector);
     } catch (Throwable t) {
-      failRegistration(targetFuture, t);
+      failCurrentFuture(targetFuture, t);
       return;
     }
 
@@ -461,6 +459,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       @Nullable Throwable ex) {
 
     boolean stale;
+    Throwable claimFailure = null;
 
     synchronized (lock) {
       stale = disconnecting || registration != claimedRegistration || targetFuture != channelFuture;
@@ -468,6 +467,18 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       if (!stale) {
         registration = null;
         waitingForReverseConnection = false;
+
+        if (ex != null) {
+          claimFailure = unwrap(ex);
+        } else if (connection == null) {
+          claimFailure =
+              new UaException(StatusCodes.Bad_UnexpectedError, "reverse-connect claim was null");
+        }
+
+        if (claimFailure != null) {
+          channelFuture = CompletableFuture.failedFuture(claimFailure);
+          publishSnapshotLocked();
+        }
       }
     }
 
@@ -478,14 +489,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       return;
     }
 
-    if (ex != null) {
-      targetFuture.completeExceptionally(unwrap(ex));
-      return;
-    }
-
-    if (connection == null) {
-      targetFuture.completeExceptionally(
-          new UaException(StatusCodes.Bad_UnexpectedError, "reverse-connect claim was null"));
+    if (claimFailure != null) {
+      targetFuture.completeExceptionally(claimFailure);
       return;
     }
 
@@ -539,14 +544,16 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       var failure =
           new UaException(StatusCodes.Bad_UnexpectedError, "client application context is null");
 
+      channel.close();
+
       if (!rearmOnFailure) {
         synchronized (lock) {
           enterDirectTerminalStateLocked(failure);
         }
+        targetFuture.completeExceptionally(failure);
+      } else {
+        failCurrentFuture(targetFuture, failure);
       }
-
-      channel.close();
-      targetFuture.completeExceptionally(failure);
       return;
     }
 
@@ -559,6 +566,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       }
 
       currentChannel = channel;
+      publishSnapshotLocked();
     }
 
     // Fail handshakeFuture if the channel closes before or while the initializer dispatches its
@@ -627,6 +635,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
                       if (started && !disconnecting && targetFuture == channelFuture) {
                         enterDirectTerminalStateLocked(failure);
                       }
+                      publishSnapshotLocked();
                     }
                   }
 
@@ -662,6 +671,7 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
       channelFuture = new CompletableFuture<>();
       waitingForReverseConnection = true;
+      publishSnapshotLocked();
 
       return channelFuture;
     }
@@ -674,15 +684,21 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
       stale = disconnecting || targetFuture != channelFuture;
       if (!stale) {
         currentChannel = channel;
-        // Reserve the notification before completion can invoke a reentrant close callback.
+        // Publish the completed channelFuture and CONNECTED snapshot and reserve the connected
+        // transition before releasing the monitor, then complete targetFuture outside the lock.
+        // That way synchronous or caller-runs continuations on targetFuture never hold the
+        // transport monitor, while any concurrent disconnect() or onChannelClosed() observes the
+        // completed channelFuture and queues its disconnect transition after this one.
+        channelFuture = CompletableFuture.completedFuture(channel);
         pendingTransitions.add(true);
-        targetFuture.complete(channel);
+        snapshot = new ChannelSnapshot(ChannelState.CONNECTED, channel);
       }
     }
 
     if (stale) {
       channel.close();
     } else {
+      targetFuture.complete(channel);
       drainTransitionNotifications();
       // Attach post-handshake close handling only after the handshake settles so a close triggered
       // by a handshake timeout or error cannot overwrite the specific failure with
@@ -700,8 +716,6 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
 
     synchronized (lock) {
       if (currentChannel == closedChannel) {
-        currentChannel = null;
-
         notifyDisconnected =
             channelFuture.isDone()
                 && !channelFuture.isCompletedExceptionally()
@@ -710,6 +724,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
         if (notifyDisconnected) {
           pendingTransitions.add(false);
         }
+
+        currentChannel = null;
 
         if (started && !disconnecting) {
           closedFuture = channelFuture;
@@ -721,6 +737,8 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
             enterDirectTerminalStateLocked(failure);
           }
         }
+
+        publishSnapshotLocked();
       }
     }
 
@@ -737,14 +755,30 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     }
   }
 
-  private void failRegistration(CompletableFuture<Channel> targetFuture, Throwable t) {
+  private void failCurrentFuture(CompletableFuture<Channel> targetFuture, Throwable failure) {
     synchronized (lock) {
       if (targetFuture == channelFuture) {
         waitingForReverseConnection = false;
+        channelFuture = CompletableFuture.failedFuture(failure);
+        publishSnapshotLocked();
       }
     }
 
-    targetFuture.completeExceptionally(t);
+    targetFuture.completeExceptionally(failure);
+  }
+
+  private void publishSnapshotLocked() {
+    ChannelState state;
+    if (!started) {
+      state = ChannelState.DISCONNECTED;
+    } else if (!channelFuture.isDone()) {
+      state = ChannelState.CONNECTING;
+    } else if (channelFuture.isCompletedExceptionally()) {
+      state = ChannelState.DISCONNECTED;
+    } else {
+      state = ChannelState.CONNECTED;
+    }
+    snapshot = new ChannelSnapshot(state, currentChannel);
   }
 
   private void enterDirectTerminalStateLocked(Throwable failure) {
@@ -752,17 +786,20 @@ public final class ReverseTcpClientTransport extends AbstractUascClientTransport
     // onChannelClosed already recorded "channel closed") must not overwrite the earlier, more
     // specific failure.
     if (directTerminalFailure != null) {
+      publishSnapshotLocked();
       return;
     }
 
     directTerminalFailure = failure;
     waitingForReverseConnection = false;
 
-    if (!channelFuture.isDone()) {
-      channelFuture.completeExceptionally(failure);
-    }
-
+    CompletableFuture<Channel> previousFuture = channelFuture;
     channelFuture = CompletableFuture.failedFuture(failure);
+    publishSnapshotLocked();
+
+    if (!previousFuture.isDone()) {
+      previousFuture.completeExceptionally(failure);
+    }
   }
 
   private void notifyConnectFailure(Throwable failure) {

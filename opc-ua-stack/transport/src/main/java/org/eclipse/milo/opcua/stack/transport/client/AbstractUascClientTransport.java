@@ -15,10 +15,12 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.util.Timeout;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -91,6 +93,49 @@ public abstract class AbstractUascClientTransport
             });
 
     return pending.future;
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The request is built on {@link OpcClientTransportConfig#getExecutor()} only after {@link
+   * #getChannel()} completes, and is written directly to that channel via {@link
+   * #sendRequestMessage(UaRequestMessageType, Channel)} so a channel that closes during
+   * construction never redirects to a replacement. An executor that runs rejected work on the
+   * submitting thread (such as {@link java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy})
+   * may run the supplier on a Netty event loop; Milo does not guard against that.
+   */
+  @Override
+  public CompletableFuture<UaResponseMessageType> sendRequestMessage(
+      Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
+
+    CompletableFuture<Channel> channelReady;
+    try {
+      channelReady = getChannel().copy();
+    } catch (Throwable t) {
+      return CompletableFuture.failedFuture(t);
+    }
+
+    if (channelTimeoutMillis > 0) {
+      channelReady.orTimeout(channelTimeoutMillis, TimeUnit.MILLISECONDS);
+    }
+
+    return channelReady
+        .exceptionallyCompose(
+            error ->
+                CompletableFuture.failedFuture(
+                    error instanceof TimeoutException
+                        ? new UaException(StatusCodes.Bad_Timeout, "timed out waiting for channel")
+                        : error))
+        .thenComposeAsync(
+            channel -> {
+              try {
+                return sendRequestMessage(requestSupplier.call(), channel);
+              } catch (Throwable t) {
+                return CompletableFuture.failedFuture(t);
+              }
+            },
+            this::execute);
   }
 
   protected CompletableFuture<UaResponseMessageType> sendRequestMessage(

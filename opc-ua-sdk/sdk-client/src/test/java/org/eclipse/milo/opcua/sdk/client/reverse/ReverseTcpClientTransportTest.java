@@ -11,9 +11,11 @@
 package org.eclipse.milo.opcua.sdk.client.reverse;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -37,13 +39,18 @@ import java.util.UUID;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfig;
 import org.eclipse.milo.opcua.stack.core.Stack;
@@ -52,13 +59,19 @@ import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
+import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.ReadRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
@@ -543,6 +556,342 @@ class ReverseTcpClientTransportTest {
       transport.disconnect().get(5, TimeUnit.SECONDS);
       channel.finishAndReleaseAll();
       timer.stop();
+    }
+  }
+
+  // Regression test for #2296 (A1): SessionFsm guards read getChannelState() and
+  // getCurrentChannel() while holding SessionFsm's lock, so both accessors must read the lock-free
+  // snapshot without acquiring the transport's internal monitor and observe CONNECTED as soon as
+  // completeHandshake notifies waiters.
+  @Test
+  void getChannelStateAndCurrentChannelDoNotBlockWhileHandshakeCompletionRuns() throws Exception {
+    EmbeddedChannel channel = new EmbeddedChannel();
+    ReverseTcpClientTransport transport = newTransport(channel);
+    CompletableFuture<Channel> activeFuture = new CompletableFuture<>();
+    ExecutorService reader =
+        Executors.newSingleThreadExecutor(
+            r -> {
+              Thread t = new Thread(r, "reverse-a1-reader");
+              t.setDaemon(true);
+              return t;
+            });
+
+    setField(transport, "started", true);
+    setField(transport, "disconnecting", false);
+    setField(transport, "channelFuture", activeFuture);
+
+    var callbackResult = new CompletableFuture<Void>();
+    activeFuture.thenRun(
+        () -> {
+          try {
+            ChannelStateObservable.ChannelState state =
+                CompletableFuture.supplyAsync(transport::getChannelState, reader)
+                    .get(2, TimeUnit.SECONDS);
+            Channel current =
+                CompletableFuture.supplyAsync(transport::getCurrentChannel, reader)
+                    .get(2, TimeUnit.SECONDS);
+            assertEquals(ChannelStateObservable.ChannelState.CONNECTED, state);
+            assertSame(channel, current);
+            callbackResult.complete(null);
+          } catch (Throwable t) {
+            callbackResult.completeExceptionally(t);
+          }
+        });
+
+    try {
+      invokeCompleteHandshake(transport, activeFuture, channel);
+      callbackResult.get(5, TimeUnit.SECONDS);
+    } finally {
+      reader.shutdownNow();
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Regression test for #2296: ReverseTcpClientTransport inherits AbstractUascClientTransport's
+  // deferred supplier dispatch so Session requests are not built eagerly while waiting for a
+  // reverse channel, run on the transport executor rather than under completeHandshake's lock,
+  // write nothing when the supplier aborts an abandoned attempt, and time out without invoking the
+  // supplier.
+  @Test
+  void sendRequestMessageDefersSupplierUntilChannelReady() throws Exception {
+    EmbeddedChannel channel = new EmbeddedChannel();
+    QueuingExecutorService queuedExecutor = new QueuingExecutorService();
+    executor = queuedExecutor;
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(transportConfig(queuedExecutor), newConnection(channel));
+    CompletableFuture<Channel> activeFuture = new CompletableFuture<>();
+
+    setField(transport, "started", true);
+    setField(transport, "disconnecting", false);
+    setField(transport, "channelFuture", activeFuture);
+
+    var supplierCalls = new AtomicInteger();
+    var readRequest =
+        new ReadRequest(
+            new RequestHeader(
+                NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), null, uint(5_000), null),
+            0.0,
+            TimestampsToReturn.Both,
+            null);
+
+    try {
+      CompletableFuture<UaResponseMessageType> timedOut =
+          transport.sendRequestMessage(
+              () -> {
+                supplierCalls.incrementAndGet();
+                return readRequest;
+              },
+              50);
+
+      assertEquals(
+          0, supplierCalls.get(), "supplier must not run before a reverse channel is ready");
+
+      ExecutionException timeoutFailure =
+          assertThrows(ExecutionException.class, () -> timedOut.get(5, TimeUnit.SECONDS));
+      UaException timeoutCause =
+          assertInstanceOf(UaException.class, unwrap(timeoutFailure.getCause()));
+      assertEquals(StatusCodes.Bad_Timeout, timeoutCause.getStatusCode().value());
+      assertEquals(0, supplierCalls.get(), "timed-out wait must never invoke supplier");
+
+      CompletableFuture<UaResponseMessageType> abandoned =
+          transport.sendRequestMessage(
+              () -> {
+                supplierCalls.incrementAndGet();
+                throw new UaException(StatusCodes.Bad_SessionClosed);
+              },
+              5_000);
+
+      assertEquals(0, supplierCalls.get(), "supplier must remain deferred while waiting");
+
+      invokeCompleteHandshake(transport, activeFuture, channel);
+      assertEquals(
+          0,
+          supplierCalls.get(),
+          "supplier must run on the transport executor, not inside completeHandshake's lock");
+
+      queuedExecutor.drain();
+
+      assertEquals(1, supplierCalls.get());
+      ExecutionException abandonedFailure =
+          assertThrows(ExecutionException.class, () -> abandoned.get(5, TimeUnit.SECONDS));
+      UaException abandonedCause =
+          assertInstanceOf(UaException.class, unwrap(abandonedFailure.getCause()));
+      assertEquals(StatusCodes.Bad_SessionClosed, abandonedCause.getStatusCode().value());
+      assertNull(channel.readOutbound(), "aborted supplier must not write anything to the channel");
+
+      transport.sendRequestMessage(
+          () -> {
+            supplierCalls.incrementAndGet();
+            return readRequest;
+          },
+          5_000);
+      queuedExecutor.drain();
+
+      assertEquals(2, supplierCalls.get());
+      assertNotNull(channel.readOutbound(), "live supplier on active channel must write request");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Regression test for #2296 (A11): completeHandshake must release the transport monitor before
+  // completing targetFuture so that a saturated executor (CallerRunsPolicy) or inline rejection
+  // fallback running requestSupplier synchronously on the handshake thread does not hold the
+  // monitor and block a concurrent disconnect().
+  @Test
+  void disconnectDoesNotBlockBehindPausedSupplierOnSaturatedExecutor() throws Exception {
+    EmbeddedChannel channel = new EmbeddedChannel();
+    var saturatedExecutor =
+        new ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new SynchronousQueue<>(),
+            r -> {
+              Thread t = new Thread(r, "reverse-a11-caller-runs");
+              t.setDaemon(true);
+              return t;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy());
+    executor = saturatedExecutor;
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(transportConfig(saturatedExecutor), newConnection(channel));
+    CompletableFuture<Channel> activeFuture = new CompletableFuture<>();
+
+    setField(transport, "started", true);
+    setField(transport, "disconnecting", false);
+    setField(transport, "channelFuture", activeFuture);
+
+    var transitions = new CopyOnWriteArrayList<Boolean>();
+    transport.addTransitionListener(transitions::add);
+
+    var insideSupplier = new CountDownLatch(1);
+    var releaseSupplier = new CountDownLatch(1);
+    var supplierError = new AtomicReference<Throwable>();
+    var readRequest =
+        new ReadRequest(
+            new RequestHeader(
+                NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), null, uint(5_000), null),
+            0.0,
+            TimestampsToReturn.Both,
+            null);
+
+    try {
+      CompletableFuture<UaResponseMessageType> pending =
+          transport.sendRequestMessage(
+              () -> {
+                insideSupplier.countDown();
+                try {
+                  if (!releaseSupplier.await(5, TimeUnit.SECONDS)) {
+                    supplierError.set(new AssertionError("supplier release timed out"));
+                  }
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  supplierError.set(e);
+                }
+                return readRequest;
+              },
+              5_000);
+
+      // Run completeHandshake on the sole worker thread so thenComposeAsync's submission triggers
+      // CallerRunsPolicy and executes the supplier inline on the handshake thread.
+      CompletableFuture<Void> handshakeTask =
+          CompletableFuture.runAsync(
+              () -> {
+                try {
+                  invokeCompleteHandshake(transport, activeFuture, channel);
+                } catch (Exception e) {
+                  throw new CompletionException(e);
+                }
+              },
+              saturatedExecutor);
+
+      assertTrue(
+          insideSupplier.await(5, TimeUnit.SECONDS),
+          "supplier should run inline on the saturated executor worker");
+
+      // disconnect() must complete promptly without waiting on the paused supplier.
+      ExecutorService disconnector =
+          Executors.newSingleThreadExecutor(
+              r -> {
+                Thread t = new Thread(r, "reverse-a11-disconnect");
+                t.setDaemon(true);
+                return t;
+              });
+      try {
+        CompletableFuture.supplyAsync(transport::disconnect, disconnector)
+            .thenCompose(f -> f)
+            .get(2, TimeUnit.SECONDS);
+      } finally {
+        disconnector.shutdownNow();
+      }
+      assertEquals(ChannelStateObservable.ChannelState.DISCONNECTED, transport.getChannelState());
+      assertNull(transport.getCurrentChannel());
+      assertEquals(List.of(true, false), transitions);
+
+      releaseSupplier.countDown();
+      handshakeTask.get(5, TimeUnit.SECONDS);
+      assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+      if (supplierError.get() != null) {
+        throw new AssertionError("supplier failed unexpectedly", supplierError.get());
+      }
+    } finally {
+      releaseSupplier.countDown();
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Regression test for #2296 (A6): while a manager-backed reverse transport rearms onto a new
+  // channelFuture after a failed claim and fails the old future, a concurrent getChannelState()
+  // reader must never observe DISCONNECTED (which would make SessionFsm abandon recovery).
+  @Test
+  void channelStateRemainsConnectingDuringFailedClaimRecovery() throws Exception {
+    ReverseConnectManager manager =
+        ReverseConnectManager.builder()
+            .addBindAddress(new InetSocketAddress("127.0.0.1", 0))
+            .setExecutor(executor())
+            .setScheduler(scheduledExecutor())
+            .build();
+    ReverseTcpClientTransport transport =
+        new ReverseTcpClientTransport(transportConfig(), manager, ReverseConnectSelector.any());
+    var client = new OpcUaClient(clientConfig(), transport);
+    var channel = new EmbeddedChannel();
+
+    ExecutorService reader =
+        Executors.newSingleThreadExecutor(
+            r -> {
+              Thread t = new Thread(r, "reverse-a6-reader");
+              t.setDaemon(true);
+              return t;
+            });
+
+    var readerEnteredIsDone = new CountDownLatch(1);
+    var releaseReader = new CountDownLatch(1);
+    var readerThreadRef = new AtomicReference<Thread>();
+
+    CompletableFuture<Channel> pausingFuture =
+        new CompletableFuture<>() {
+          @Override
+          public boolean isDone() {
+            if (Thread.currentThread() == readerThreadRef.get()
+                && readerEnteredIsDone.getCount() > 0) {
+              readerEnteredIsDone.countDown();
+              try {
+                releaseReader.await(5, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+            return super.isDone();
+          }
+        };
+
+    try {
+      // Enter CONNECTING through the real connect() path, then substitute pausingFuture so a
+      // non-snapshot reader that inspects channelFuture.isDone() can be paused across rearming.
+      transport.connect(
+          (ClientApplicationContext)
+              declaredField(OpcUaClient.class, "applicationContext").get(client));
+      assertEquals(ChannelStateObservable.ChannelState.CONNECTING, transport.getChannelState());
+
+      setField(transport, "channelFuture", pausingFuture);
+
+      CompletableFuture<ChannelStateObservable.ChannelState> readResult =
+          CompletableFuture.supplyAsync(
+              () -> {
+                readerThreadRef.set(Thread.currentThread());
+                return transport.getChannelState();
+              },
+              reader);
+
+      // Wait until either the reader paused inside pausingFuture.isDone() (unfixed code) or
+      // returned immediately from the immutable snapshot (fixed code).
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (readerEnteredIsDone.getCount() > 0
+          && !readResult.isDone()
+          && System.nanoTime() < deadline) {
+        Thread.yield();
+      }
+
+      // Run the production blank-claim recovery path: replaces channelFuture and fails old future.
+      invokeInitializeClaimedConnection(transport, newConnection(channel, " "), pausingFuture);
+      releaseReader.countDown();
+
+      assertEquals(
+          ChannelStateObservable.ChannelState.CONNECTING,
+          readResult.get(5, TimeUnit.SECONDS),
+          "concurrent reader must not observe DISCONNECTED while transport is rearming");
+      assertEquals(
+          ChannelStateObservable.ChannelState.CONNECTING,
+          transport.getChannelState(),
+          "transport must still report CONNECTING after rearming");
+    } finally {
+      releaseReader.countDown();
+      transport.disconnect().get(5, TimeUnit.SECONDS);
+      reader.shutdownNow();
+      channel.finishAndReleaseAll();
+      manager.shutdown();
     }
   }
 
