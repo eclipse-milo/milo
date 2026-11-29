@@ -52,10 +52,10 @@
  * stopped, the peer closed the channel, or a selector threw.
  *
  * <p>Claimed snapshots, callbacks, and counters record ownership reserved for a selector. Delivery
- * to its registration future happens afterward. If cancellation or another exceptional completion
- * prevents delivery, the manager takes the undelivered connection back, closes it as it closes any
- * accepted socket, and logs a debug diagnostic; the recorded claim remains part of the manager's
- * history.
+ * to its registration future happens afterward. If the future completes first, by cancellation or
+ * otherwise, the manager takes the undelivered connection back at that moment, whether or not its
+ * delivery has run, closes it as it closes any accepted socket, and logs a debug diagnostic; the
+ * recorded claim remains part of the manager's history.
  *
  * <p>Listener callbacks are serialized on the manager callback executor, in the order the manager's
  * state changed. For a successfully claimed candidate the callback order is accepted, then claimed

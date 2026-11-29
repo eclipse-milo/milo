@@ -467,10 +467,11 @@ moment its listener accepts it. The listener channel creates each child
 itself, as a `NioSocketChannel` subclass, in its own `doReadMessages`, before
 Netty hands the child to a child event loop to register. It owns the child
 until it closes, or a claim hands it over. Nothing else ends ownership, and
-no stop is needed for it. A claim whose registration no longer takes the
-connection, because it was cancelled before delivery, hands the child back,
-and the manager closes it as it closes any accepted socket; a stop that has
-yet to complete waits for it. The child's `doClose()` reports every close, on
+no stop is needed for it. A claim whose registration's future completes
+before its delivery, by cancellation or otherwise, hands the child back at
+that moment, whether or not the delivery has run: a delivery waits behind the
+continuations of earlier ones. The manager closes it as it closes any
+accepted socket, and a stop that has yet to complete waits for it. The child's `doClose()` reports every close, on
 whichever thread closes the socket: its loop, Netty's global executor for a
 socket with `SO_LINGER` set, the transport's close threads for a close forced
 past the pipeline, or the caller whose registration a loop refused. None of
@@ -1781,7 +1782,8 @@ selector. It also holds the lifecycle contract:
   still registering on another loop, retires a socket whose registration a
   full loop refused, forces a refused close of an accepted socket, completes
   only once the listener socket is released, even from a full loop, closes an
-  undelivered claim past a refusing pipeline, closes a socket whose earlier
+  undelivered claim past a refusing pipeline, and a cancelled claim whose
+  delivery is still queued, closes a socket whose earlier
   close was refused, ends on an event loop that has shut down, and completes
   while a refused verifier still runs;
 - a stop that observes a close finishing after its loop has ended, as with

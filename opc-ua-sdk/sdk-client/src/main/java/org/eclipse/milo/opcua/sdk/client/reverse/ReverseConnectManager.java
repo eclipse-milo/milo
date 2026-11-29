@@ -172,10 +172,10 @@ public final class ReverseConnectManager implements AutoCloseable {
    * A resource is owned from the moment it exists. A listener is reserved as BINDING before bind()
    * is called. A child channel is owned from the moment its listener accepts it, before Netty
    * registers it with a child event loop, until it closes or a claim hands it over, whether or not
-   * a stop is under way; a claim its registration would not take hands it back. Every close the
-   * manager asks for ends with the socket closed, forced past the pipeline if it must be. A stop
-   * settles once, when every listener it closed is released and the manager owns no accepted
-   * socket.
+   * a stop is under way; a claim whose registration completes without it hands it back. Every
+   * close the manager asks for ends with the socket closed, forced past the pipeline if it must be.
+   * A stop settles once, when every listener it closed is released and the manager owns no
+   * accepted socket.
    */
   private final ReentrantLock lock = new ReentrantLock();
 
@@ -474,11 +474,7 @@ public final class ReverseConnectManager implements AutoCloseable {
     ReverseConnectRegistration published = new ReverseConnectRegistration(this, registration);
 
     registration.connectionFuture.whenComplete(
-        (connection, failure) -> {
-          if (failure != null) {
-            unregisterSelector(registration);
-          }
-        });
+        (connection, failure) -> onRegistrationDone(registration, connection));
 
     // Handed over before it is active, so no candidate can match a registration its caller does
     // not hold yet. One closed here never becomes active; if the callback throws, nothing was.
@@ -621,6 +617,49 @@ public final class ReverseConnectManager implements AutoCloseable {
     if (cancelled) {
       registration.connectionFuture.completeExceptionally(
           new CancellationException("ReverseConnect selector registration closed"));
+    }
+  }
+
+  /**
+   * From the registration's future, on whichever thread completes it, however it completes.
+   *
+   * <p>A connection claimed for the registration and not delivered to it returns to the manager at
+   * once, whether or not its delivery has run, and is closed as any accepted socket is closed; a
+   * stop that has yet to complete waits for it.
+   */
+  private void onRegistrationDone(
+      SelectorRegistration registration, @Nullable ReverseConnectConnection delivered) {
+
+    Channel undelivered = null;
+
+    lock.lock();
+    try {
+      selectorRegistrations.remove(registration.id, registration);
+      registration.ended = true;
+
+      ReverseConnectConnection claimed = registration.claimed;
+      registration.claimed = null;
+
+      if (claimed != null && claimed != delivered) {
+        undelivered = claimed.channel();
+
+        // ChildChannel.doClose() closes the socket before it reports the close. A socket still
+        // open here is therefore reported after the manager owns it again; one closed already
+        // needs no owner.
+        if (undelivered.isOpen()) {
+          ownedChannels.add(undelivered);
+        }
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (undelivered != null) {
+      logger.debug(
+          "Closing claimed reverse-connect channel {} because its registration completed before"
+              + " delivery.",
+          undelivered);
+      OpcTcpServerTransport.closeOrForce(undelivered);
     }
   }
 
@@ -958,10 +997,10 @@ public final class ReverseConnectManager implements AutoCloseable {
   // region Child retirement
   //
   // The manager owns an accepted child from the moment its listener accepts it until it closes, or
-  // a claim hands it over. Nothing else ends ownership, and a claim its registration would not take
-  // hands the child back. ChildChannel.doClose() reports the close, on whichever thread closes the
-  // socket: the child's loop, Netty's global executor for a socket with SO_LINGER set, the
-  // transport's close threads for a close forced past the pipeline, or the caller whose
+  // a claim hands it over. Nothing else ends ownership, and a claim whose registration completes
+  // without it hands the child back. ChildChannel.doClose() reports the close, on whichever thread
+  // closes the socket: the child's loop, Netty's global executor for a socket with SO_LINGER set,
+  // the transport's close threads for a close forced past the pipeline, or the caller whose
   // registration a loop refused.
   //
   // Every close the manager asks for goes through OpcTcpServerTransport.closeOrForce(): the
@@ -1343,17 +1382,11 @@ public final class ReverseConnectManager implements AutoCloseable {
       selectorRegistrations.remove(registration.id);
       registration.ended = true;
       connection = claimLocked(candidate);
+      registration.claimed = connection;
 
-      deliveries.addLocked(
-          () -> {
-            if (!registration.connectionFuture.complete(connection)) {
-              logger.debug(
-                  "Closing claimed reverse-connect candidate {} because its registration future"
-                      + " no longer accepts delivery.",
-                  connection.candidateId());
-              closeUndelivered(connection.channel());
-            }
-          });
+      // A registration that completed first has had the connection back already, from
+      // onRegistrationDone(), so a delivery it refuses has nothing left to do.
+      deliveries.addLocked(() -> registration.connectionFuture.complete(connection));
     } finally {
       lock.unlock();
     }
@@ -1361,26 +1394,6 @@ public final class ReverseConnectManager implements AutoCloseable {
     afterChange();
 
     return true;
-  }
-
-  /**
-   * Take back a claimed socket that its registration would not take, and close it as any accepted
-   * socket is closed. A stop that has yet to complete waits for it.
-   */
-  private void closeUndelivered(Channel channel) {
-    lock.lock();
-    try {
-      // ChildChannel.doClose() closes the socket before it reports the close. A socket still open
-      // here is therefore reported after the manager owns it again; one closed already needs no
-      // owner.
-      if (channel.isOpen()) {
-        ownedChannels.add(channel);
-      }
-    } finally {
-      lock.unlock();
-    }
-
-    OpcTcpServerTransport.closeOrForce(channel);
   }
 
   private void holdCandidate(Candidate candidate) {
@@ -2101,6 +2114,9 @@ public final class ReverseConnectManager implements AutoCloseable {
 
     // Guarded by the manager lock: it has claimed, failed, or been closed, and is active no more.
     boolean ended;
+
+    // Guarded by the manager lock: the connection claimed for it, until its future completes.
+    @Nullable ReverseConnectConnection claimed;
 
     SelectorRegistration(ReverseConnectSelector selector) {
       this.selector = selector;

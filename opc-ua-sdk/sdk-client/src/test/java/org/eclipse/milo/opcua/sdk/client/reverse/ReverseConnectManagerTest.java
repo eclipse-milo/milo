@@ -60,6 +60,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -74,6 +75,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -2025,6 +2027,71 @@ class ReverseConnectManagerTest {
       }
     } finally {
       callbacks.runInline();
+    }
+  }
+
+  // A claim's delivery waits on the deliveries lane, behind the continuations of earlier
+  // deliveries. A cancelled claim once returned to the manager only when its delivery ran, so a
+  // cancellation that finished before the stop began still let the stop complete with its socket
+  // open.
+  @Test
+  void cancelledClaimReturnsToTheManagerBeforeItsDeliveryRuns() throws Exception {
+    ExecutorService callbacks = Executors.newFixedThreadPool(3);
+    RecordingListener listener = new RecordingListener();
+    BlockingQueue<Channel> accepted = new LinkedBlockingQueue<>();
+    CountDownLatch firstDelivered = new CountDownLatch(1);
+    CountDownLatch releaseContinuation = new CountDownLatch(1);
+
+    manager =
+        newManagerBuilder()
+            .setExecutor(callbacks)
+            .setBootstrapCustomizer(
+                bootstrap ->
+                    bootstrap.handler(
+                        new ChannelInboundHandlerAdapter() {
+                          @Override
+                          public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                            accepted.add((Channel) msg);
+                            ctx.fireChannelRead(msg);
+                          }
+                        }))
+            .build();
+    manager.addListener(listener);
+    manager.startup();
+
+    try {
+      ReverseConnectRegistration first = manager.registerSelector(ReverseConnectSelector.any());
+      first
+          .connectionFuture()
+          .thenRun(
+              () -> {
+                firstDelivered.countDown();
+                awaitGate(releaseContinuation);
+              });
+
+      try (Socket firstPeer = sendReverseHello(boundAddress(manager), endpointUrl())) {
+        assertTrue(firstDelivered.await(5, TimeUnit.SECONDS));
+        Channel firstChannel = requireNonNull(accepted.poll(5, TimeUnit.SECONDS));
+
+        // The second claim's delivery waits behind the first delivery's continuation.
+        ReverseConnectRegistration second = manager.registerSelector(ReverseConnectSelector.any());
+
+        try (Socket secondPeer = sendReverseHello(boundAddress(manager), endpointUrl())) {
+          waitUntil(() -> listener.claimed.size() == 2);
+          Channel secondChannel = requireNonNull(accepted.poll(5, TimeUnit.SECONDS));
+          assertTrue(second.connectionFuture().cancel(false));
+
+          manager.shutdownAsync().get(5, TimeUnit.SECONDS);
+
+          assertFalse(
+              secondChannel.isOpen(), "the stop completed with a cancelled claim's socket open");
+          assertPeerClosed(secondPeer);
+          assertTrue(firstChannel.isOpen(), "the stop closed a delivered claim");
+        }
+      }
+    } finally {
+      releaseContinuation.countDown();
+      callbacks.shutdownNow();
     }
   }
 
