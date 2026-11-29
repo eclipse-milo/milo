@@ -1399,7 +1399,9 @@ Until the last channel has closed, a client can still send requests, such as
 `GetEndpoints`, that need what step 3 stops, so step 3 waits for steps 1 and
 2 to finish. Each step runs even if an earlier one failed; the first
 failure fails the shutdown, and later ones are attached to it. A rollback of
-a failed startup runs the same steps on its own thread.
+a failed startup runs the same steps on its own thread, and what it could
+not clean up, such as a transport that failed to unbind, fails the shutdown
+that follows it.
 
 Steps 1 and 2 end only once their sockets have closed: the manager and the
 transport close a socket past its pipeline if the pipeline refuses or holds

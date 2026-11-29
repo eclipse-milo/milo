@@ -232,8 +232,10 @@ public class OpcUaServer extends AbstractServiceHandler {
 
   // A shutdown waits for startup on startupFinished, which nothing else depends on. Startup
   // completes it before startupCompletion, so the shutdown is released before any caller's callback
-  // can run; a callback may itself wait for the shutdown.
-  private @Nullable CompletableFuture<Void> startupFinished;
+  // can run; a callback may itself wait for the shutdown. It carries the failures a startup
+  // rollback
+  // could not clean up, which are part of the shutdown's result.
+  private @Nullable CompletableFuture<List<Throwable>> startupFinished;
   private @Nullable CompletableFuture<OpcUaServer> startupCompletion;
   private @Nullable CompletableFuture<OpcUaServer> shutdownCompletion;
 
@@ -421,7 +423,7 @@ public class OpcUaServer extends AbstractServiceHandler {
    * @return a future completed with this server when startup succeeds.
    */
   public CompletableFuture<OpcUaServer> startup() {
-    CompletableFuture<Void> finished;
+    CompletableFuture<List<Throwable>> finished;
     CompletableFuture<OpcUaServer> completion;
 
     synchronized (lifecycleLock) {
@@ -471,7 +473,7 @@ public class OpcUaServer extends AbstractServiceHandler {
                 }
               }
 
-              finishStartup(finished, completion, null);
+              finishStartup(finished, completion, null, List.of());
             });
 
     return forCaller(completion);
@@ -479,13 +481,13 @@ public class OpcUaServer extends AbstractServiceHandler {
 
   private void failStartup(
       Throwable failure,
-      CompletableFuture<Void> finished,
+      CompletableFuture<List<Throwable>> finished,
       CompletableFuture<OpcUaServer> completion) {
 
     runTeardown(
         "milo-server-startup-rollback",
         () -> {
-          rollbackStartup(failure);
+          List<Throwable> cleanupFailures = rollbackStartup(failure);
 
           synchronized (lifecycleLock) {
             if (lifecycleState == ServerLifecycleState.STARTING) {
@@ -493,20 +495,22 @@ public class OpcUaServer extends AbstractServiceHandler {
             }
           }
 
-          finishStartup(finished, completion, failure);
+          finishStartup(finished, completion, failure, cleanupFailures);
         });
   }
 
   /**
-   * Release a shutdown's wait for startup, then tell callers how startup ended. Callers' callbacks
-   * run as the completion completes, and one may wait for that shutdown.
+   * Release a shutdown's wait for startup, handing it what a rollback could not clean up, then tell
+   * callers how startup ended. Callers' callbacks run as the completion completes, and one may wait
+   * for that shutdown.
    */
   private void finishStartup(
-      CompletableFuture<Void> finished,
+      CompletableFuture<List<Throwable>> finished,
       CompletableFuture<OpcUaServer> completion,
-      @Nullable Throwable failure) {
+      @Nullable Throwable failure,
+      List<Throwable> cleanupFailures) {
 
-    finished.complete(null);
+    finished.complete(cleanupFailures);
 
     if (failure == null) {
       completion.complete(this);
@@ -664,8 +668,9 @@ public class OpcUaServer extends AbstractServiceHandler {
    *
    * <p>Every step runs even if an earlier one fails. The first failure completes the returned
    * future exceptionally, and later failures are attached to it as suppressed exceptions; a
-   * transport that fails to unbind is one such failure. Calling shutdown before startup does not
-   * start or stop registered participants.
+   * transport that fails to unbind is one such failure. After a failed startup, the failures its
+   * rollback could not clean up come first, in the order they happened. Calling shutdown before
+   * startup does not start or stop registered participants.
    *
    * <p>The sequence drains session listener callbacks, so a session listener that requests shutdown
    * receives an already-completed future unless the shutdown has finished; a callback that waited
@@ -683,7 +688,7 @@ public class OpcUaServer extends AbstractServiceHandler {
 
     synchronized (lifecycleLock) {
       if (shutdownCompletion == null) {
-        CompletableFuture<Void> startup = startupFinished;
+        CompletableFuture<List<Throwable>> startup = startupFinished;
         CompletableFuture<OpcUaServer> shutdown = shutdownCompletion = new CompletableFuture<>();
         lifecycleState = ServerLifecycleState.SHUTTING_DOWN;
 
@@ -710,14 +715,17 @@ public class OpcUaServer extends AbstractServiceHandler {
    * before it to finish.
    */
   private void performShutdown(
-      @Nullable CompletableFuture<Void> startup, CompletableFuture<OpcUaServer> completion) {
-
-    if (startup != null) {
-      // Startup finishes, or rolls back, before the teardown looks at what it started.
-      startup.join();
-    }
+      @Nullable CompletableFuture<List<Throwable>> startup,
+      CompletableFuture<OpcUaServer> completion) {
 
     var failures = new FailureAccumulator();
+
+    if (startup != null) {
+      // Startup finishes, or rolls back, before the teardown looks at what it started. What a
+      // rollback could not clean up, such as a transport still bound, is this teardown's failure
+      // too.
+      startup.join().forEach(failures::record);
+    }
 
     // Close everything a client can reach first. Until the last channel has closed, a client can
     // still send requests that need the sessions, participants, and namespaces stopped below.
@@ -756,8 +764,10 @@ public class OpcUaServer extends AbstractServiceHandler {
    * #performShutdown}, on the rollback's own thread.
    *
    * <p>Cleanup failures are attached to {@code startupFailure} as suppressed exceptions.
+   *
+   * @return the cleanup failures, in the order they happened.
    */
-  private void rollbackStartup(Throwable startupFailure) {
+  private List<Throwable> rollbackStartup(Throwable startupFailure) {
     sessionManager.beginShutdown();
 
     var failures = new FailureAccumulator(startupFailure);
@@ -766,6 +776,8 @@ public class OpcUaServer extends AbstractServiceHandler {
     failures.run(sessionManager::shutdown);
     stopStartedParticipants(failures);
     stopEventServices(failures);
+
+    return failures.recorded();
   }
 
   /**
@@ -844,6 +856,7 @@ public class OpcUaServer extends AbstractServiceHandler {
   private static final class FailureAccumulator {
 
     private @Nullable Throwable failure;
+    private final List<Throwable> recorded = new ArrayList<>();
 
     FailureAccumulator() {}
 
@@ -862,6 +875,8 @@ public class OpcUaServer extends AbstractServiceHandler {
 
     /** Record {@code t} as the primary failure, or attach it to the primary one. */
     void record(Throwable t) {
+      recorded.add(t);
+
       if (failure == null) {
         failure = t;
       } else if (failure != t) {
@@ -871,6 +886,11 @@ public class OpcUaServer extends AbstractServiceHandler {
 
     @Nullable Throwable failure() {
       return failure;
+    }
+
+    /** The failures recorded, in order, without one given at construction. */
+    List<Throwable> recorded() {
+      return List.copyOf(recorded);
     }
   }
 

@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
+import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
@@ -315,6 +316,63 @@ class OpcUaServerLifecycleParticipantTest {
     assertSame(startupFailure, ex.getCause());
     assertEquals(List.of(cleanupB, cleanupA), List.of(startupFailure.getSuppressed()));
     assertEquals(List.of("start-a", "start-b", "stop-b", "stop-a"), events);
+
+    // The rollback did not clean up, so the shutdown that ends the server fails too, as an
+    // ordinary shutdown would, without stopping the participants a second time.
+    ExecutionException shutdownFailure =
+        assertThrows(ExecutionException.class, () -> server.shutdown().get(5, TimeUnit.SECONDS));
+    assertSame(cleanupB, shutdownFailure.getCause());
+    assertEquals(List.of(cleanupA), List.of(cleanupB.getSuppressed()));
+    assertEquals(List.of("start-a", "start-b", "stop-b", "stop-a"), events);
+    servers.remove(server);
+  }
+
+  // A failed startup rolls back, and what the rollback could not clean up is part of the server's
+  // shutdown. Here the rollback fails to unbind the transport, so its listener may still accept:
+  // neither a shutdown that overlaps the rollback nor a later one may report success, and each
+  // reports the unbind's own exception, as an ordinary shutdown would, so a caller handling it by
+  // type finds it.
+  @Test
+  void shutdownReportsWhatTheStartupRollbackCouldNotUnbind() throws Exception {
+    var inUnbind = new CountDownLatch(1);
+    var releaseUnbind = new CountDownLatch(1);
+    var unbinds = new AtomicInteger();
+    var unbindFailure = new IllegalStateException("rollback unbind failed");
+    var transport =
+        new OpcServerTransport() {
+          @Override
+          public void bind(ServerApplicationContext context, InetSocketAddress bindAddress) {}
+
+          @Override
+          public void unbind() {
+            unbinds.incrementAndGet();
+            inUnbind.countDown();
+            await(releaseUnbind);
+            throw unbindFailure;
+          }
+        };
+    // The server binds its endpoint, then fails startup on a target its transport cannot dial.
+    var target =
+        ReverseConnectTarget.builder()
+            .setEndpointUrl("opc.tcp://localhost:4840/milo")
+            .setClientListenerUrl("opc.tcp://localhost:5000")
+            .build();
+    OpcUaServer server =
+        newServer(4840, transport, config -> config.addReverseConnectTarget(target));
+
+    CompletableFuture<OpcUaServer> startup = server.startup();
+    await(inUnbind);
+    CompletableFuture<OpcUaServer> overlapping = server.shutdown();
+    releaseUnbind.countDown();
+
+    assertThrows(ExecutionException.class, () -> startup.get(5, TimeUnit.SECONDS));
+    for (CompletableFuture<OpcUaServer> shutdown : List.of(overlapping, server.shutdown())) {
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> shutdown.get(5, TimeUnit.SECONDS));
+      assertSame(unbindFailure, failure.getCause());
+    }
+    assertEquals(1, unbinds.get());
+    servers.remove(server);
   }
 
   @Test
