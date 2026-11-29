@@ -77,6 +77,7 @@ public class UaNodeTest {
     Mockito.when(server.getObjectTypeManager()).thenReturn(objectTypeManager);
     Mockito.when(server.getVariableTypeManager()).thenReturn(variableTypeManager);
     Mockito.when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
+    Mockito.when(server.getEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     Mockito.when(server.getEncodingManager()).thenReturn(OpcUaEncodingManager.getInstance());
     Mockito.when(server.getTypeModelCache()).thenReturn(new TypeModelCache(server));
 

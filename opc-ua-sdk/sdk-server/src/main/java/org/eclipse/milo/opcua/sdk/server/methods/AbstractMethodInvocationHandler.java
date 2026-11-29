@@ -401,7 +401,7 @@ public abstract class AbstractMethodInvocationHandler implements MethodInvocatio
     if (xo == null || xo.isNull()) {
       return null;
     }
-    return xo.decode(node.getNodeContext().getServer().getStaticEncodingContext());
+    return xo.decode(node.getNodeContext().getServer().getEncodingContext());
   }
 
   /**
@@ -483,22 +483,25 @@ public abstract class AbstractMethodInvocationHandler implements MethodInvocatio
    *
    * <p>Follows the {@code OpcUaBinaryDecoder#decodeStructArray} precedent: the element class comes
    * from the registered {@link DataTypeCodec}, so even an empty array is correctly typed. If no
-   * codec is registered, e.g. because the DataType is abstract, the {@link UaStructuredType} array
-   * is returned as-is.
+   * codec is registered, e.g. because the DataType is abstract, or an element isn't an instance of
+   * the codec's class, as when its encoding's codec is not the DataType's, the {@link
+   * UaStructuredType} array is returned as-is.
    *
    * @param argDataTypeId the {@link NodeId} of the Argument's DataType.
    * @param elements the decoded {@link UaStructuredType} elements.
-   * @return an array of the codec's registered class containing {@code elements}.
+   * @return an array of the codec's registered class containing {@code elements}, or {@code
+   *     elements} itself.
    */
   private Object typedStructArray(NodeId argDataTypeId, UaStructuredType[] elements) {
     DataTypeCodec codec =
         node.getNodeContext()
             .getServer()
-            .getStaticEncodingContext()
+            .getEncodingContext()
             .getDataTypeManager()
             .getCodec(argDataTypeId);
 
-    if (codec == null) {
+    if (codec == null
+        || !Arrays.stream(elements).allMatch(e -> e == null || codec.getType().isInstance(e))) {
       return elements;
     }
 

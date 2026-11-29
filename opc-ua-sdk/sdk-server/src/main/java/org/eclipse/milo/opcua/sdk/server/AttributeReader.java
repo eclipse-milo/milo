@@ -383,7 +383,7 @@ public class AttributeReader {
 
     if (newEncodingId != null) {
       return xo.transcode(
-          node.getNodeContext().getServer().getStaticEncodingContext(), newEncodingId, newEncoding);
+          node.getNodeContext().getServer().getEncodingContext(), newEncodingId, newEncoding);
     } else {
       return xo;
     }

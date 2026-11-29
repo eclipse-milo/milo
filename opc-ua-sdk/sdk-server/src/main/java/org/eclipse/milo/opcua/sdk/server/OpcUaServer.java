@@ -240,6 +240,7 @@ public class OpcUaServer extends AbstractServiceHandler {
 
   private final EncodingContext staticEncodingContext;
   private final EncodingContext dynamicEncodingContext;
+  private final EncodingContext encodingContext;
 
   private final OpcUaNamespace opcUaNamespace;
   private final ServerNamespace serverNamespace;
@@ -285,61 +286,11 @@ public class OpcUaServer extends AbstractServiceHandler {
             config.getScheduledExecutorService(),
             config.getReverseConnectTargets());
 
-    staticEncodingContext =
-        new EncodingContext() {
-          @Override
-          public DataTypeManager getDataTypeManager() {
-            return staticDataTypeManager;
-          }
-
-          @Override
-          public EncodingManager getEncodingManager() {
-            return encodingManager;
-          }
-
-          @Override
-          public EncodingLimits getEncodingLimits() {
-            return config.getEncodingLimits();
-          }
-
-          @Override
-          public NamespaceTable getNamespaceTable() {
-            return namespaceTable;
-          }
-
-          @Override
-          public ServerTable getServerTable() {
-            return serverTable;
-          }
-        };
-
-    dynamicEncodingContext =
-        new EncodingContext() {
-          @Override
-          public DataTypeManager getDataTypeManager() {
-            return dynamicDataTypeManager;
-          }
-
-          @Override
-          public EncodingManager getEncodingManager() {
-            return encodingManager;
-          }
-
-          @Override
-          public EncodingLimits getEncodingLimits() {
-            return config.getEncodingLimits();
-          }
-
-          @Override
-          public NamespaceTable getNamespaceTable() {
-            return namespaceTable;
-          }
-
-          @Override
-          public ServerTable getServerTable() {
-            return serverTable;
-          }
-        };
+    staticEncodingContext = newEncodingContext(staticDataTypeManager);
+    dynamicEncodingContext = newEncodingContext(dynamicDataTypeManager);
+    encodingContext =
+        newEncodingContext(
+            new CompositeDataTypeManager(staticDataTypeManager, dynamicDataTypeManager));
 
     Stream<String> paths =
         config.getEndpoints().stream()
@@ -882,20 +833,97 @@ public class OpcUaServer extends AbstractServiceHandler {
     return encodingManager;
   }
 
+  /**
+   * Get the {@link DataTypeManager} for codecs the application ships with, such as generated
+   * codecs. The server looks up a codec here first, then in {@link #getDynamicDataTypeManager()};
+   * see {@link #getEncodingContext()}.
+   *
+   * @return the static {@link DataTypeManager}.
+   */
   public DataTypeManager getStaticDataTypeManager() {
     return staticDataTypeManager;
   }
 
+  /**
+   * Get the {@link DataTypeManager} for codecs created at runtime, such as a {@code
+   * DynamicStructCodec} built from a DataType's definition. The server looks up a codec here when
+   * {@link #getStaticDataTypeManager()} has none, so a type registered with both is encoded and
+   * decoded with its static codec; see {@link #getEncodingContext()}.
+   *
+   * @return the dynamic {@link DataTypeManager}.
+   */
   public DataTypeManager getDynamicDataTypeManager() {
     return dynamicDataTypeManager;
   }
 
+  /**
+   * Get an {@link EncodingContext} that finds codecs in {@link #getStaticDataTypeManager()} only.
+   * To encode or decode an application's values as the server does, use {@link
+   * #getEncodingContext()}.
+   *
+   * @return the {@link EncodingContext} of the static {@link DataTypeManager}.
+   */
   public EncodingContext getStaticEncodingContext() {
     return staticEncodingContext;
   }
 
+  /**
+   * Get an {@link EncodingContext} that finds codecs in {@link #getDynamicDataTypeManager()} only,
+   * so it decodes a type registered with both managers with its dynamic codec. To encode or decode
+   * an application's values as the server does, use {@link #getEncodingContext()}.
+   *
+   * @return the {@link EncodingContext} of the dynamic {@link DataTypeManager}.
+   */
   public EncodingContext getDynamicEncodingContext() {
     return dynamicEncodingContext;
+  }
+
+  /**
+   * Get the {@link EncodingContext} the server encodes and decodes an application's values with.
+   *
+   * <p>It finds a codec in {@link #getStaticDataTypeManager()} first, then in {@link
+   * #getDynamicDataTypeManager()}, for a value and for each structure nested in it. The server
+   * encodes every response and NotificationMessage with it, and decodes with it the structures in
+   * Call inputs, Write values and Properties. So a Variable or Property can hold a structure
+   * decoded, and a Method can return one, whichever manager its codec is registered with.
+   *
+   * <p>Register codecs with either manager. This context's {@link DataTypeManager} is a read-only
+   * view of both, and registering through it throws {@link UnsupportedOperationException}. It is
+   * also the context {@link #getApplicationContext()} gives the transport.
+   *
+   * @return the {@link EncodingContext} that finds codecs in both DataTypeManagers.
+   */
+  public EncodingContext getEncodingContext() {
+    return encodingContext;
+  }
+
+  private EncodingContext newEncodingContext(DataTypeManager dataTypeManager) {
+    return new EncodingContext() {
+      @Override
+      public DataTypeManager getDataTypeManager() {
+        return dataTypeManager;
+      }
+
+      @Override
+      public EncodingManager getEncodingManager() {
+        return encodingManager;
+      }
+
+      @Override
+      public EncodingLimits getEncodingLimits() {
+        return config.getEncodingLimits();
+      }
+
+      @Override
+      public NamespaceTable getNamespaceTable() {
+        return namespaceTable;
+      }
+
+      @Override
+      public ServerTable getServerTable() {
+        return serverTable;
+      }
+    };
   }
 
   public NamespaceTable getNamespaceTable() {
@@ -1665,7 +1693,7 @@ public class OpcUaServer extends AbstractServiceHandler {
 
     @Override
     public EncodingContext getEncodingContext() {
-      return staticEncodingContext;
+      return encodingContext;
     }
 
     @Override

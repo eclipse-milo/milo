@@ -45,6 +45,7 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -427,17 +428,18 @@ public abstract class UaNode implements UaServerNode {
 
     if (namespaceIndex != null) {
       QualifiedName browseName = new QualifiedName(namespaceIndex, property.getBrowseName());
+      EncodingContext encodingContext = context.getServer().getEncodingContext();
 
       try {
         Object v = getProperty(browseName).orElse(null);
 
         if (v instanceof ExtensionObject xo) {
-          v = xo.decode(context.getServer().getStaticEncodingContext());
+          v = xo.decode(encodingContext);
         } else if (v instanceof ExtensionObject[] xos) {
           Object array = Array.newInstance(property.getJavaType().getComponentType(), xos.length);
 
           for (int i = 0; i < xos.length; i++) {
-            Array.set(array, i, xos[i].decode(context.getServer().getStaticEncodingContext()));
+            Array.set(array, i, xos[i].decode(encodingContext));
           }
 
           v = array;
@@ -448,7 +450,7 @@ public abstract class UaNode implements UaServerNode {
               matrix.transform(
                   e -> {
                     if (e instanceof ExtensionObject xo) {
-                      return xo.decode(context.getServer().getStaticEncodingContext());
+                      return xo.decode(encodingContext);
                     } else {
                       return e;
                     }

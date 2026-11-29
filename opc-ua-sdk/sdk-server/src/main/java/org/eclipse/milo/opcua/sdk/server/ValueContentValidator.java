@@ -35,7 +35,6 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingManager;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncoding;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
-import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -62,7 +61,7 @@ import org.jspecify.annotations.Nullable;
  * Validates written structure and enumeration content on direct evidence from the server's
  * decoders, address space, or live enumeration metadata.
  *
- * <p>Structures are decoded through the server's static and dynamic contexts using the modeled
+ * <p>Structures are decoded through {@link OpcUaServer#getEncodingContext()} using the modeled
  * encoding Object's registered {@link DataTypeEncoding} or the container's standard encoding, via a
  * fresh {@link ExtensionObject} wrapper so recursion depth matches application decode without
  * filling the stored object's cache. The decoded {@link UaStructuredType#getTypeId()} must name a
@@ -178,35 +177,18 @@ final class ValueContentValidator {
       @Nullable DataTypeEncoding customProvider,
       DataTypeEncoding format) {
 
-    NodeId id = xo.getEncodingOrTypeId();
-    boolean attempted = false;
-    EncodingContext[] contexts = {
-      server.getStaticEncodingContext(), server.getDynamicEncodingContext()
-    };
+    EncodingContext context = server.getEncodingContext();
 
-    for (EncodingContext ctx : contexts) {
-      if (ctx == null) {
-        continue;
-      }
-      if (customProvider == null) {
-        DataTypeManager manager = ctx.getDataTypeManager();
-        if (manager == null || manager.getCodec(id) == null) {
-          continue;
-        }
-      }
-
-      attempted = true;
-      try {
-        UaStructuredType decoded = freshCopy(xo).decode(ctx, format);
-        if (decoded != null) {
-          return new DecodeAttempt(true, decoded);
-        }
-      } catch (UaSerializationException ignored) {
-        // Try the next context.
-      }
+    if (customProvider == null
+        && context.getDataTypeManager().getCodec(xo.getEncodingOrTypeId()) == null) {
+      return new DecodeAttempt(false, null);
     }
 
-    return new DecodeAttempt(attempted, null);
+    try {
+      return new DecodeAttempt(true, freshCopy(xo).decode(context, format));
+    } catch (UaSerializationException e) {
+      return new DecodeAttempt(true, null);
+    }
   }
 
   private static @Nullable UaStructuredType decodeStructured(

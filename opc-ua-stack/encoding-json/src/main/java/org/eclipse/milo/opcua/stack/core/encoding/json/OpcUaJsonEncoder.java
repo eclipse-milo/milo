@@ -30,6 +30,7 @@ import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
@@ -63,6 +64,7 @@ import org.eclipse.milo.opcua.stack.core.util.ArrayUtil;
 import org.eclipse.milo.opcua.stack.core.util.Namespaces;
 import org.eclipse.milo.opcua.stack.core.util.UriUtil;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
@@ -774,10 +776,10 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         } else {
           JsonObject body =
               value instanceof ExtensionObject.Json xo ? readNativeBody(xo.getBody()) : null;
-          NodeId typeId = value.getEncodingOrTypeId();
-          if (!(value instanceof ExtensionObject.Json)) {
-            typeId = encodingContext.getDataTypeManager().getDataTypeId(typeId);
-          }
+          NodeId typeId =
+              value instanceof ExtensionObject.Json
+                  ? value.getEncodingOrTypeId()
+                  : opaqueBodyDataTypeId(value);
           if (typeId == null || typeId.isNull()) {
             throw new UaSerializationException(
                 StatusCodes.Bad_EncodingError,
@@ -812,6 +814,43 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
+  }
+
+  /**
+   * Resolve the DataType of a Binary or XML ExtensionObject for its envelope, which names the
+   * DataType and the body's format but not the encoding id. A decoder takes the encoding id back
+   * from the DataType's forward mapping for that format, so a body is written only when that
+   * mapping returns the body's own id. A body labelled with its DataType's id fails the same way,
+   * unless the DataType is registered as its own encoding id.
+   *
+   * @return the body's DataType id, or {@code null} if the body's id resolves to none.
+   * @throws UaSerializationException with {@code Bad_EncodingError} if a decoder would give the
+   *     body another id, or none.
+   */
+  private @Nullable NodeId opaqueBodyDataTypeId(ExtensionObject value) {
+    DataTypeManager manager = encodingContext.getDataTypeManager();
+    NodeId encodingId = value.getEncodingOrTypeId();
+    NodeId dataTypeId = manager.getDataTypeId(encodingId);
+
+    if (dataTypeId == null) {
+      return null;
+    }
+
+    NodeId decodedId =
+        value instanceof ExtensionObject.Binary
+            ? manager.getBinaryEncodingId(dataTypeId)
+            : manager.getXmlEncodingId(dataTypeId);
+
+    if (!encodingId.equals(decodedId)) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "a JSON envelope would bring ExtensionObject encoding id "
+              + encodingId.toParseableString()
+              + " back as "
+              + (decodedId != null ? decodedId.toParseableString() : "no id"));
+    }
+
+    return dataTypeId;
   }
 
   private JsonObject readNativeBody(String body) throws IOException {

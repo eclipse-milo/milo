@@ -95,7 +95,12 @@ public class OpcUaDefaultXmlEncoding implements DataTypeEncoding {
 
       // We have to use decoder.decodeStruct() instead of codec.decode() because
       // XML-encoded structs are wrapped in a container element with the struct name.
-      return decoder.decodeStruct(null, codec);
+      try {
+        return decoder.decodeStruct(null, codec);
+      } catch (ClassCastException e) {
+        // A nested structure decoded to a class other than the one the codec expects.
+        throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
+      }
     } else {
       throw new UaSerializationException(
           StatusCodes.Bad_DecodingError, "not XML encoded" + encoded);

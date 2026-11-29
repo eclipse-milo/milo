@@ -127,7 +127,7 @@ public class Subscription {
 
     subscriptionDiagnostics = new SubscriptionDiagnostics(this);
 
-    encodingContext = subscriptionManager.getServer().getStaticEncodingContext();
+    encodingContext = subscriptionManager.getServer().getEncodingContext();
 
     setPublishingInterval(publishingInterval);
     setMaxKeepAliveCount(maxKeepAliveCount);
