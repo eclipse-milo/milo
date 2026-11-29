@@ -315,6 +315,92 @@ class JsonExtensionObjectMappingTest {
     }
   }
 
+  // A retired encoding id can come back as the DataType's id for the other format. The envelope
+  // keeps only the body's format, so the old body would come back under that format's new id.
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void rejectsOpaqueIdentityReusedByTheOtherFormat(int bodyFormat) {
+    var manager = new DefaultDataTypeManager();
+    var localContext =
+        new DefaultEncodingContext() {
+          @Override
+          public DataTypeManager getDataTypeManager() {
+            return manager;
+          }
+        };
+    NodeId typeId = new NodeId(0, 70000);
+    NodeId reusedId = new NodeId(0, 70001);
+    NodeId newId = new NodeId(0, 70002);
+    manager.registerType(
+        typeId,
+        new EUInformation.Codec(),
+        bodyFormat == 1 ? reusedId : null,
+        bodyFormat == 2 ? reusedId : null,
+        null);
+    manager.registerType(
+        typeId,
+        new EUInformation.Codec(),
+        bodyFormat == 1 ? newId : reusedId,
+        bodyFormat == 2 ? newId : reusedId,
+        null);
+    ExtensionObject saved =
+        bodyFormat == 1
+            ? ExtensionObject.of(ByteString.of(new byte[] {1, 2, 3}), reusedId)
+            : ExtensionObject.of(new XmlElement("<x/>"), reusedId);
+    UaSerializationException error =
+        assertThrows(
+            UaSerializationException.class,
+            () -> {
+              try (var encoder = new OpcUaJsonEncoder(localContext)) {
+                encoder.encodeExtensionObject(null, saved);
+              }
+            });
+    assertEquals(StatusCodes.Bad_EncodingError, error.getStatusCode().getValue());
+  }
+
+  // An envelope can't say a body was labelled with its DataType's id: a decoder gives the body the
+  // encoding id its DataType maps to, so the body is refused instead of relabelled. A DataType
+  // registered as its own encoding id maps back to that id, so its body still round-trips.
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2})
+  void rejectsOpaqueBodyLabelledWithItsDataTypeId(int bodyFormat) throws Exception {
+    NodeId euInformation = new NodeId(0, 887);
+    ExtensionObject labelled =
+        bodyFormat == 1
+            ? ExtensionObject.of(ByteString.of(new byte[] {1, 2, 3}), euInformation)
+            : ExtensionObject.of(new XmlElement("<x/>"), euInformation);
+    UaSerializationException error =
+        assertThrows(UaSerializationException.class, () -> encode(labelled, Encoding.COMPACT));
+    assertEquals(StatusCodes.Bad_EncodingError, error.getStatusCode().getValue());
+
+    var manager = new DefaultDataTypeManager();
+    var localContext =
+        new DefaultEncodingContext() {
+          @Override
+          public DataTypeManager getDataTypeManager() {
+            return manager;
+          }
+        };
+    NodeId typeId = new NodeId(0, 70000);
+    manager.registerType(
+        typeId,
+        new EUInformation.Codec(),
+        bodyFormat == 1 ? typeId : null,
+        bodyFormat == 2 ? typeId : null,
+        null);
+    ExtensionObject selfMapped =
+        bodyFormat == 1
+            ? ExtensionObject.of(ByteString.of(new byte[] {1, 2, 3}), typeId)
+            : ExtensionObject.of(new XmlElement("<x/>"), typeId);
+    try (var encoder = new OpcUaJsonEncoder(localContext)) {
+      encoder.encodeExtensionObject(null, selfMapped);
+      assertEquals(
+          selfMapped,
+          new OpcUaJsonDecoder(localContext, encoder.getOutputString())
+              .decodeExtensionObject(null));
+    }
+  }
+
   // Nested arrays and Variants use the same envelope, and must leave the following field intact.
   @ParameterizedTest
   @EnumSource(Encoding.class)

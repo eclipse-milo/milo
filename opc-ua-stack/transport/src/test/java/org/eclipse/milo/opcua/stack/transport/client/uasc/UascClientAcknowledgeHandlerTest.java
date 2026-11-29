@@ -66,6 +66,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class UascClientAcknowledgeHandlerTest {
 
@@ -198,6 +199,46 @@ class UascClientAcknowledgeHandlerTest {
       assertTrue(
           wheelTimer.stop().isEmpty(),
           "closing the channel after Error must cancel the acknowledge timeout");
+    } finally {
+      channel.finishAndReleaseAll();
+      wheelTimer.stop();
+    }
+  }
+
+  // Identical wire errors must retain the handshake phase so only OPN failures prompt discovery.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void marksErrorOnlyAfterAcknowledge(boolean acknowledged) throws Exception {
+    var wheelTimer = new HashedWheelTimer();
+    var channel = new EmbeddedChannel();
+    var handshakeFuture = new CompletableFuture<ClientSecureChannel>();
+
+    try {
+      channel.pipeline().addLast(new DelegatingUascResponseHandler(NoopResponseHandler.INSTANCE));
+      channel
+          .pipeline()
+          .addLast(
+              new UascClientAcknowledgeHandler(
+                  config(wheelTimer, 60_000),
+                  application(),
+                  new AtomicLong(1L)::getAndIncrement,
+                  handshakeFuture));
+
+      if (acknowledged) {
+        channel.writeInbound(
+            TcpMessageEncoder.encode(new AcknowledgeMessage(0, 65535, 65535, 0, 0)));
+        channel.runPendingTasks();
+      }
+      channel.writeInbound(
+          TcpMessageEncoder.encode(new ErrorMessage(StatusCodes.Bad_UnexpectedError, "rejected")));
+
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> handshakeFuture.get(2, TimeUnit.SECONDS));
+
+      assertEquals(acknowledged, failure.getCause() instanceof SecureChannelHandshakeException);
+      assertEquals(
+          StatusCodes.Bad_UnexpectedError,
+          UaException.extractStatusCode(failure).orElseThrow().value());
     } finally {
       channel.finishAndReleaseAll();
       wheelTimer.stop();
@@ -565,8 +606,16 @@ class UascClientAcknowledgeHandlerTest {
   @Test
   void handlerRemovedBeforeHelloSentLeavesHandshakeUncompleted() {
     var wheelTimer = new HashedWheelTimer();
-    var channel = new EmbeddedChannel();
     var handshakeFuture = new CompletableFuture<ClientSecureChannel>();
+
+    // A TCP channel whose connect has not completed: never active, so Hello is never sent.
+    var channel =
+        new EmbeddedChannel() {
+          @Override
+          public boolean isActive() {
+            return false;
+          }
+        };
 
     try {
       var handler =
@@ -574,9 +623,7 @@ class UascClientAcknowledgeHandlerTest {
               config(wheelTimer, 60_000),
               application(),
               new AtomicLong(1L)::getAndIncrement,
-              handshakeFuture,
-              () -> "opc.tcp://localhost:0/test",
-              false);
+              handshakeFuture);
 
       channel.pipeline().addLast(handler);
       channel.pipeline().remove(handler);
@@ -606,11 +653,9 @@ class UascClientAcknowledgeHandlerTest {
       var handler =
           new UascClientAcknowledgeHandler(
               config(wheelTimer, 60_000),
-              application(),
+              application(oversizedUrl),
               new AtomicLong(1L)::getAndIncrement,
-              handshakeFuture,
-              () -> oversizedUrl,
-              true);
+              handshakeFuture);
 
       channel.pipeline().addLast(handler);
 
@@ -676,9 +721,13 @@ class UascClientAcknowledgeHandlerTest {
   }
 
   private static ClientApplicationContext application() {
+    return application("opc.tcp://localhost:0/test");
+  }
+
+  private static ClientApplicationContext application(String endpointUrl) {
     EndpointDescription endpoint =
         new EndpointDescription(
-            "opc.tcp://localhost:0/test",
+            endpointUrl,
             new ApplicationDescription(
                 "urn:eclipse:milo:test",
                 "urn:eclipse:milo:test",

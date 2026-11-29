@@ -13,16 +13,15 @@ package org.eclipse.milo.opcua.stack.transport.server.tcp;
 import static org.eclipse.milo.opcua.stack.transport.TestPortAllocator.allocatePort;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -35,13 +34,11 @@ import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
+import org.eclipse.milo.opcua.stack.transport.server.uasc.UascServerHelloHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 class OpcTcpServerTransportTest {
-
-  private static final String SERVER_URI = "urn:server";
-  private static final String ENDPOINT_URL = "opc.tcp://localhost:12685/milo";
 
   private EventLoopGroup eventLoop;
 
@@ -49,38 +46,6 @@ class OpcTcpServerTransportTest {
   void tearDown() throws Exception {
     if (eventLoop != null) {
       eventLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
-    }
-  }
-
-  @Test
-  void unbindRejectsLaterReverseConnectWithoutOpeningSocket() throws Exception {
-    eventLoop = new NioEventLoopGroup(1);
-
-    OpcTcpServerTransportConfig config =
-        OpcTcpServerTransportConfig.newBuilder().setEventLoop(eventLoop).build();
-
-    var transport = new OpcTcpServerTransport(config);
-
-    try (ServerSocket listener = new ServerSocket()) {
-      listener.bind(new InetSocketAddress("127.0.0.1", 0));
-      listener.setSoTimeout(50);
-
-      transport.unbind();
-
-      var parameters =
-          OpcTcpServerReverseConnectParameters.fromAddress(
-              newServerApplicationContext(),
-              new InetSocketAddress("127.0.0.1", listener.getLocalPort()),
-              ENDPOINT_URL,
-              SERVER_URI,
-              1_000,
-              event -> {});
-
-      IllegalStateException exception =
-          assertThrows(IllegalStateException.class, () -> transport.connectReverse(parameters));
-
-      assertEquals("transport is unbound", exception.getMessage());
-      assertThrows(SocketTimeoutException.class, listener::accept);
     }
   }
 
@@ -116,6 +81,42 @@ class OpcTcpServerTransportTest {
 
       assertFalse(channel.isOpen());
       assertTrue(channel.closeFuture().isDone());
+    } finally {
+      transport.unbind();
+    }
+  }
+
+  // Each accepted channel starts with the listener's admission control, RateLimitingHandler, and
+  // has the server Hello handler, both installed before the pipeline customizer runs.
+  @Test
+  void acceptedChannelStartsWithRateLimitingAndHelloHandlers() throws Exception {
+    eventLoop = new NioEventLoopGroup(1);
+    var handlersSeenByCustomizer = new CompletableFuture<List<Class<?>>>();
+
+    OpcTcpServerTransportConfig config =
+        OpcTcpServerTransportConfig.newBuilder()
+            .setEventLoop(eventLoop)
+            .setChannelPipelineCustomizer(
+                pipeline ->
+                    handlersSeenByCustomizer.complete(
+                        pipeline.toMap().values().stream()
+                            // The initializer running this customizer is still in the pipeline.
+                            .filter(handler -> !(handler instanceof ChannelInitializer))
+                            .<Class<?>>map(ChannelHandler::getClass)
+                            .toList()))
+            .build();
+
+    var transport = new OpcTcpServerTransport(config);
+    var bindAddress = new InetSocketAddress("localhost", allocatePort());
+
+    try (var socket = new Socket()) {
+      transport.bind(newServerApplicationContext(), bindAddress);
+      socket.connect(bindAddress);
+
+      List<Class<?>> handlers = handlersSeenByCustomizer.get(3, TimeUnit.SECONDS);
+
+      assertEquals(RateLimitingHandler.class, handlers.get(0));
+      assertTrue(handlers.contains(UascServerHelloHandler.class));
     } finally {
       transport.unbind();
     }

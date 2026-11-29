@@ -45,11 +45,10 @@ import org.slf4j.LoggerFactory;
  * Handles the client side of the UA-TCP {@code Hello}/{@code Acknowledge} exchange before the
  * SecureChannel is opened.
  *
- * <p>The handler sends {@code Hello} when an outbound TCP channel becomes active, and also when it
- * is added to a channel that is already active. That second path lets transports attach the normal
- * client UASC handshake to a channel whose socket was established elsewhere. After {@code
- * Acknowledge} is received the handler installs {@link UascClientMessageHandler}, which continues
- * with {@code OpenSecureChannel} and normal service request handling.
+ * <p>The handler sends {@code Hello} when a TCP channel becomes active, or when it is added to a
+ * channel that is already active, such as a WebSocket after its upgrade. After {@code Acknowledge}
+ * is received the handler installs {@link UascClientMessageHandler}, which continues with {@code
+ * OpenSecureChannel} and normal service request handling.
  */
 public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMessageType> {
 
@@ -65,14 +64,10 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
 
   private final UascClientConfig config;
   private final ClientApplicationContext application;
-  private final Supplier<String> endpointUrlSupplier;
   private final Supplier<Long> requestIdSupplier;
   private final CompletableFuture<ClientSecureChannel> handshakeFuture;
   private boolean acknowledgeReceived;
   private boolean secureChannelHandshakeStarted;
-  private final boolean sendHelloWhenAddedToActiveChannel;
-
-  private @Nullable ChannelHandlerContext handlerContext;
 
   public UascClientAcknowledgeHandler(
       UascClientConfig config,
@@ -80,67 +75,10 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
       Supplier<Long> requestIdSupplier,
       CompletableFuture<ClientSecureChannel> handshakeFuture) {
 
-    this(
-        config,
-        application,
-        requestIdSupplier,
-        handshakeFuture,
-        () -> application.getEndpoint().getEndpointUrl(),
-        true);
-  }
-
-  /**
-   * Creates a handler that can source the endpoint URL encoded in {@code Hello} independently from
-   * the selected {@link ClientApplicationContext} endpoint.
-   *
-   * <p>Normal outbound clients use the constructor that reads the endpoint URL from {@link
-   * ClientApplicationContext#getEndpoint()}. Reverse-connect clients can use this form after a
-   * claimed reverse socket has supplied the endpoint URL from {@code ReverseHello}, while still
-   * sharing the same client UASC handshake and SecureChannel setup.
-   *
-   * @param config the client UASC transport configuration.
-   * @param application the client application context used for encoding limits, credentials, and
-   *     SecureChannel setup.
-   * @param requestIdSupplier the source of UASC request ids after {@code Acknowledge}.
-   * @param handshakeFuture the future completed when the SecureChannel handshake succeeds or fails.
-   * @param endpointUrlSupplier the source of the endpoint URL encoded in {@code Hello}.
-   */
-  public UascClientAcknowledgeHandler(
-      UascClientConfig config,
-      ClientApplicationContext application,
-      Supplier<Long> requestIdSupplier,
-      CompletableFuture<ClientSecureChannel> handshakeFuture,
-      Supplier<String> endpointUrlSupplier) {
-
-    this(config, application, requestIdSupplier, handshakeFuture, endpointUrlSupplier, true);
-  }
-
-  /**
-   * Creates a handler with explicit control over active-channel {@code Hello} timing.
-   *
-   * @param config the client UASC transport configuration.
-   * @param application the client application context used for encoding limits, credentials, and
-   *     SecureChannel setup.
-   * @param requestIdSupplier the source of UASC request ids after {@code Acknowledge}.
-   * @param handshakeFuture the future completed when the SecureChannel handshake succeeds or fails.
-   * @param endpointUrlSupplier the source of the endpoint URL encoded in {@code Hello}.
-   * @param sendHelloWhenAddedToActiveChannel true to send {@code Hello} immediately when this
-   *     handler is added to an already-active channel.
-   */
-  public UascClientAcknowledgeHandler(
-      UascClientConfig config,
-      ClientApplicationContext application,
-      Supplier<Long> requestIdSupplier,
-      CompletableFuture<ClientSecureChannel> handshakeFuture,
-      Supplier<String> endpointUrlSupplier,
-      boolean sendHelloWhenAddedToActiveChannel) {
-
     this.config = config;
     this.application = application;
-    this.endpointUrlSupplier = endpointUrlSupplier;
     this.requestIdSupplier = requestIdSupplier;
     this.handshakeFuture = handshakeFuture;
-    this.sendHelloWhenAddedToActiveChannel = sendHelloWhenAddedToActiveChannel;
   }
 
   /*
@@ -180,10 +118,10 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
 
   @Override
   public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
-    handlerContext = ctx;
-
-    if (sendHelloWhenAddedToActiveChannel) {
-      sendHelloIfChannelActive();
+    try {
+      sendHelloIfChannelActive(ctx);
+    } catch (Throwable t) {
+      exceptionCaught(ctx, t);
     }
 
     super.handlerAdded(ctx);
@@ -191,8 +129,6 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
 
   @Override
   public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
-    handlerContext = null;
-
     if (helloTimeout != null) {
       helloTimeout.cancel();
       helloTimeout = null;
@@ -207,25 +143,6 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
     }
 
     super.handlerRemoved(ctx);
-  }
-
-  /**
-   * Send {@code Hello} if this handler has been added to an already-active channel.
-   *
-   * <p>This lets TCP initializers install pipeline customizers after the acknowledge handler but
-   * before active reverse channels emit their initial {@code Hello}.
-   */
-  public void sendHelloIfChannelActive() {
-    ChannelHandlerContext ctx = handlerContext;
-    if (ctx == null) {
-      throw new IllegalStateException("UascClientAcknowledgeHandler is not in a pipeline");
-    }
-
-    try {
-      sendHelloIfChannelActive(ctx);
-    } catch (Throwable t) {
-      exceptionCaught(ctx, t);
-    }
   }
 
   private void failHandshake(Throwable cause) {
@@ -259,7 +176,7 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
   private void sendHello(ChannelHandlerContext ctx) throws UaException {
     helloTimeout = startHelloTimeout(ctx);
 
-    String endpointUrl = endpointUrlSupplier.get();
+    String endpointUrl = application.getEndpoint().getEndpointUrl();
 
     EncodingLimits encodingLimits = application.getEncodingContext().getEncodingLimits();
 

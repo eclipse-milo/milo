@@ -81,7 +81,12 @@ public class OpcUaDefaultJsonEncoding implements DataTypeEncoding {
 
       var decoder = new OpcUaJsonDecoder(context, xo.getBody());
 
-      return decoder.decodeStruct(null, codec);
+      try {
+        return decoder.decodeStruct(null, codec);
+      } catch (ClassCastException e) {
+        // A nested structure decoded to a class other than the one the codec expects.
+        throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
+      }
     } else {
       throw new UaSerializationException(
           StatusCodes.Bad_DecodingError, "not JSON encoded: " + encoded);

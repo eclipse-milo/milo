@@ -230,10 +230,9 @@ class OpcUaClientDisconnectTest {
     }
   }
 
-  // Reproduces the ReverseTcpClientTransport.completeHandshake() <-> disconnectAsync() lock
-  // ordering: completing the transport connect future inline while holding an internal transport
-  // lock concurrently with disconnectAsync() (which acquires that same transport lock inside
-  // transport.disconnect()) must never deadlock because lifecycleLock is a strict leaf lock.
+  // A transport may complete its connect future inline while holding an internal lock that its
+  // disconnect() also acquires. Racing that completion with disconnectAsync() must never deadlock
+  // because lifecycleLock is a strict leaf lock.
   @Test
   void disconnectConcurrentWithTransportCompletingUnderLockDoesNotDeadlock() throws Exception {
     OpcUaClient.disconnectCloseSessionTimeoutMillis = 40L;
@@ -1066,8 +1065,7 @@ class OpcUaClientDisconnectTest {
           barrier.await(5, TimeUnit.SECONDS);
         }
         if (pendingConnect != null) {
-          // Intentionally complete inline while holding transportLock, mirroring
-          // ReverseTcpClientTransport.completeHandshake().
+          // Intentionally complete inline while holding transportLock.
           pendingConnect.complete(Unit.VALUE);
         }
       }

@@ -31,6 +31,19 @@
  * keeps a bounded queue of notifications. The Subscription's publishing timer drains those queues
  * into NotificationMessages and completes queued Publish requests with them.
  *
+ * <p>A value the server can't encode costs only its own item. When a cycle's notifications can't be
+ * encoded together, they are written again one value at a time, and each value that fails is sent
+ * as a status in its place: {@code Bad_EncodingLimitsExceeded} if it is too large or too deeply
+ * nested for the encoder, {@code Bad_EncodingError} otherwise. A data item gets a DataValue with
+ * that status, no value, its own timestamps and its Overflow bit (Part 4 §7.25.2); an event field
+ * holds that StatusCode (Part 4 §7.22.3). EventId, EventType and ReceiveTime can't hold a
+ * StatusCode, so a MonitoredEventItem encodes each of them it selects as it selects an event's
+ * fields, which costs a few dozen bytes of encoding per event. An event with one the server can't
+ * encode is dropped there, before it is queued, and never reaches a NotificationMessage; the other
+ * events and items are sent. The publishing timer is started again whatever a cycle throws, and
+ * each Publish request the cycle took is answered, with a ServiceFault if the cycle failed before
+ * it responded.
+ *
  * <p>The PublishQueue holds a bounded number of Publish requests per Session. The bound is {@link
  * org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits#getMaxPublishRequestsPerSession}, or
  * one more than the Session's Subscription count if that is larger. A request that arrives when the

@@ -879,7 +879,7 @@ class SessionFsmCloseSessionTest {
     }
   }
 
-  // Regression test for #2296 abandoned attempts on UASC transports: reverse TCP and WebSocket
+  // Regression test for #2296 abandoned attempts on UASC transports: TCP and WebSocket
   // share AbstractUascClientTransport's deferred supplier path. If a Creating or Reactivating
   // attempt is parked awaiting a channel, abandoned by disconnectAsync(), and a replacement channel
   // arrives after SessionFsm reached Inactive but before transport.disconnect() finishes closing,
@@ -1488,7 +1488,7 @@ class SessionFsmCloseSessionTest {
   /**
    * Minimal {@link AbstractUascClientTransport} backed by Netty {@link EmbeddedChannel}s that
    * inherits {@link AbstractUascClientTransport#sendRequestMessage(Callable, long)} directly,
-   * matching reverse TCP and WebSocket.
+   * matching TCP and WebSocket.
    */
   private static final class UascEmbeddedStubTransport extends AbstractUascClientTransport
       implements ChannelStateObservable, CurrentChannelProvider {

@@ -16,21 +16,20 @@
  * callers connect, disconnect, and exchange messages through {@code sendRequestMessage}. {@link
  * org.eclipse.milo.opcua.stack.transport.client.AbstractUascClientTransport} implements the request
  * bookkeeping shared by every UASC (binary protocol) transport; concrete transports (opc.tcp in the
- * {@code tcp} subpackage, WebSocket and reverse-connect variants in other modules) supply the
- * channel by implementing {@code getChannel()}.
+ * {@code tcp} subpackage, WebSocket in another module) supply the channel by implementing {@code
+ * getChannel()}.
  *
  * <h2>Channel lifecycle</h2>
  *
  * <p>A transport outlives the Netty channels it uses. {@code getChannel()} may complete later
- * rather than immediately: a reconnecting transport is between channels, and a reverse-connect
- * transport waits for the server to dial in. A request submitted during such a gap parks until the
- * next channel arrives, so the death of one channel must not indiscriminately fail requests that
- * are parked for its replacement. Channel failure is therefore scoped: an Error message or {@code
- * channelInactive} on a channel fails the requests that channel was carrying, and parked requests
- * survive. The ordering that makes this safe: Netty fires {@code channelInactive} from a task
- * queued after the channel's {@code closeFuture} listeners have run, and a reverse-connect
- * transport rearms onto its next connection from one of those listeners, so requests parked for the
- * replacement channel can already exist when the dead channel's requests are failed.
+ * rather than immediately: a reconnecting transport is between channels. A request submitted during
+ * such a gap parks until the next channel arrives, so the death of one channel must not
+ * indiscriminately fail requests that are parked for its replacement. Channel failure is therefore
+ * scoped: an Error message or {@code channelInactive} on a channel fails the requests that channel
+ * was carrying, and parked requests survive. The ordering that makes this safe: Netty fires {@code
+ * channelInactive} from a task queued after the channel's {@code closeFuture} listeners have run,
+ * and a reconnecting transport learns of the loss from one of those listeners, so requests parked
+ * for the replacement channel can already exist when the dead channel's requests are failed.
  *
  * <h2>Request lifecycle</h2>
  *

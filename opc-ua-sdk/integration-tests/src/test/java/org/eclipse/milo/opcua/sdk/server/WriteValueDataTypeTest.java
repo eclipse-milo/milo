@@ -881,7 +881,7 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
   }
 
   // A9: when both static and dynamic managers know the outer codec, but only the dynamic manager
-  // knows a concrete nested structure type, Write must try both contexts and accept the value.
+  // knows a concrete nested structure type, Write must find codecs in both and accept the value.
   @Test
   void outerStructWithDynamicNestedSubtypeSucceedsViaDynamicContext() throws Exception {
     ExtensionObject dynamicInner =

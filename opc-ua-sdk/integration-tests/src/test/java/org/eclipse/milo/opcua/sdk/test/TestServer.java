@@ -303,7 +303,7 @@ public final class TestServer {
       SelfSignedCertificateBuilder clientCertBuilder =
           new SelfSignedCertificateBuilder(clientKeyPair);
       clientCertBuilder.setCommonName("TestClient");
-      clientCertBuilder.setApplicationUri("urn:eclipse:milo:test:reverse:client");
+      clientCertBuilder.setApplicationUri("urn:eclipse:milo:test:client");
       X509Certificate clientCertificate = clientCertBuilder.build();
       X509Certificate[] clientCertificateChain = new X509Certificate[] {clientCertificate};
 

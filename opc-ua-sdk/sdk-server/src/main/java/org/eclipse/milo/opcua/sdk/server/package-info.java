@@ -50,12 +50,12 @@
  * <p>{@link org.eclipse.milo.opcua.sdk.server.OpcUaServer#addLifecycleParticipant(
  * org.eclipse.milo.opcua.sdk.server.Lifecycle)} transfers lifecycle ownership of an application
  * component to the server before startup. The server starts these participants in registration
- * order after its standard namespaces and event facilities are available, then exposes passive and
- * reverse-connect endpoints. Startup rollback and terminal shutdown stop only successfully started
- * participants, in reverse order. On normal shutdown, transports and sessions are quiesced first;
- * participant shutdown therefore runs without external server visibility but before the standard
- * address space and event facilities are torn down. Shutdown waits for the actual startup work,
- * even if an application cancels or completes the public startup result.
+ * order after its standard namespaces and event facilities are available, then binds its endpoints.
+ * Startup rollback and terminal shutdown stop only successfully started participants, in reverse
+ * order. On normal shutdown, transports and sessions are quiesced first; participant shutdown
+ * therefore runs without external server visibility but before the standard address space and event
+ * facilities are torn down. Shutdown waits for the actual startup work, even if an application
+ * cancels or completes the public startup result.
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.LifecycleManager} applies the same ownership rule
  * within composite components: failed child startup unwinds successfully started children in
