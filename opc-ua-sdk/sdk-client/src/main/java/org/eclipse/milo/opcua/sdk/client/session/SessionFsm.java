@@ -18,7 +18,6 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -28,6 +27,7 @@ import org.eclipse.milo.opcua.sdk.client.OpcUaSession;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionResponse;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.jspecify.annotations.Nullable;
@@ -298,17 +298,7 @@ public class SessionFsm {
     final Executor executor;
 
     private SessionActivityListeners(Executor delegate) {
-      executor =
-          MoreExecutors.newSequentialExecutor(
-              command -> {
-                try {
-                  delegate.execute(command);
-                } catch (RejectedExecutionException e) {
-                  // Lifecycle notifications must remain ordered even when dispatch falls back
-                  // inline.
-                  command.run();
-                }
-              });
+      executor = MoreExecutors.newSequentialExecutor(RejectedExecutionFallback.wrap(delegate));
     }
 
     final List<SessionActivityListener> sessionActivityListeners = new CopyOnWriteArrayList<>();

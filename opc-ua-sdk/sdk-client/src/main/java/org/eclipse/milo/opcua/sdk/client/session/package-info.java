@@ -19,11 +19,13 @@
  * transport's caller-owned executor. The state machine can continue while an earlier notification
  * waits to run. Consumers such as the publishing manager observe inactive before the subsequent
  * active notification, which lets them suspend and recover their work in that order. Rejected
- * dispatch runs inline to preserve this lifecycle ordering; the client does not shut down the
- * caller's executor. Every failed attempt that the state machine will retry is reported in the same
- * order, with the step that failed and its cause, so an application can see why the Session is not
- * coming back and disconnect to stop the retries. The step is the state the attempt failed in:
- * Creating, Activating, Transferring, Initializing or Reactivating. A SecureChannel that cannot be
+ * dispatch moves to Milo's fallback threads and keeps this lifecycle ordering; the client does not
+ * shut down the caller's executor. The state machine itself runs on the same executor, and a
+ * rejected step, or a rejected completion of a caller's future, moves to a fallback thread too.
+ * Every failed attempt that the state machine will retry is reported in the same order, with the
+ * step that failed and its cause, so an application can see why the Session is not coming back and
+ * disconnect to stop the retries. The step is the state the attempt failed in: Creating,
+ * Activating, Transferring, Initializing or Reactivating. A SecureChannel that cannot be
  * established fails the step whose request waits for it, Creating or Reactivating. An attempt that
  * fails after the application started to disconnect is not reported, whether it was in progress
  * then or runs over a transport that is disconnected. A listener that throws is logged and does not

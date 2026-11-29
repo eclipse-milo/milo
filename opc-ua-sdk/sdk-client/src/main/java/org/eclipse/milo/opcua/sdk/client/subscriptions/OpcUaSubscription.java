@@ -33,7 +33,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -69,6 +68,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemNotificat
 import org.eclipse.milo.opcua.stack.core.types.structured.SetMonitoringModeResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.SetPublishingModeResponse;
 import org.eclipse.milo.opcua.stack.core.util.NonBlockingLazy;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.TaskQueue;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.jspecify.annotations.Nullable;
@@ -253,16 +253,7 @@ public class OpcUaSubscription {
     Executor executor = client.getTransport().getConfig().getExecutor();
     deliveryQueue = new TaskQueue(executor);
     transitionHandoffExecutor =
-        MoreExecutors.newSequentialExecutor(
-            command -> {
-              try {
-                executor.execute(command);
-              } catch (RejectedExecutionException e) {
-                // Finishing a transition must release its successor even when the executor shuts
-                // down.
-                command.run();
-              }
-            });
+        MoreExecutors.newSequentialExecutor(RejectedExecutionFallback.wrap(executor));
   }
 
   /**
@@ -3019,25 +3010,22 @@ public class OpcUaSubscription {
     resetInternal();
 
     try {
-      client
-          .getTransport()
-          .getConfig()
-          .getExecutor()
-          .execute(
-              () -> {
-                transferFailureAlreadyHandled.set(Boolean.TRUE);
+      RejectedExecutionFallback.execute(
+          client.getTransport().getConfig().getExecutor(),
+          () -> {
+            transferFailureAlreadyHandled.set(Boolean.TRUE);
 
-                try {
-                  notifyTransferFailed(status);
-                } catch (Exception e) {
-                  LOGGER.warn("notifyTransferFailed threw an unhandled Exception", e);
-                } finally {
-                  transferFailureAlreadyHandled.remove();
-                }
-              });
+            try {
+              notifyTransferFailed(status);
+            } catch (Exception e) {
+              LOGGER.warn("notifyTransferFailed threw an unhandled Exception", e);
+            } finally {
+              transferFailureAlreadyHandled.remove();
+            }
+          });
     } catch (Exception e) {
-      // Cleanup is complete. A rejected application notification must not fail Session transfer or
-      // leave the FSM waiting forever for work its executor will never accept.
+      // Cleanup is complete. An executor that throws must not fail Session transfer or leave the
+      // FSM waiting forever; a rejected notification goes to a fallback thread instead.
       LOGGER.warn("could not dispatch notifyTransferFailed", e);
     }
   }

@@ -44,11 +44,15 @@
  *
  * <h2>Threading</h2>
  *
- * <p>Request futures normally complete on the transport config's executor. If that executor rejects
- * work, completion runs on the submitting thread so requests do not remain pending after their
- * response or failure has been consumed. Caller continuations should return promptly because this
- * fallback may run on an I/O or timer thread. Publish responses pass through a dedicated {@code
- * ExecutionQueue} that preserves their order across normal dispatch and rejection fallback.
+ * <p>Request futures complete on the transport config's executor. If that executor rejects work,
+ * completion moves to one of Milo's fallback threads, described by {@link
+ * org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback}, so requests do not remain
+ * pending after their response or failure has been consumed. Rejection never moves caller
+ * continuations onto the transport's I/O or timer threads, and a continuation on a fallback thread
+ * may make a blocking request of its own. Publish responses pass through a dedicated {@code
+ * ExecutionQueue} that preserves their order across normal dispatch and rejection fallback. The
+ * channel state machine runs on the same executor and moves a rejected step to a fallback thread
+ * too, so a full executor delays a reconnect but never stalls it.
  *
  * <p>Each connection attempt reads {@link ClientApplicationContext#getEndpoint()} afresh, and
  * transports that implement {@link ChannelStateObservable} report failed attempts through {@link

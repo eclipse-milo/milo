@@ -70,6 +70,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SetPublishingModeRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.StatusChangeNotification;
 import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -1171,11 +1172,11 @@ public class Subscription {
               .getServer()
               .getScheduledExecutorService()
               .schedule(
+                  // Each tick schedules the next, so a rejected tick must still run, and once.
                   () ->
-                      subscriptionManager
-                          .getServer()
-                          .getExecutorService()
-                          .execute(this::onPublishingTimer),
+                      RejectedExecutionFallback.execute(
+                          subscriptionManager.getServer().getExecutorService(),
+                          this::onPublishingTimer),
                   delayNanos,
                   TimeUnit.NANOSECONDS);
     }

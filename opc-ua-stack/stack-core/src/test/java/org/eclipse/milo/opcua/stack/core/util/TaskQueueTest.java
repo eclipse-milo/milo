@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.stack.core.util;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.jspecify.annotations.NonNull;
@@ -325,6 +326,31 @@ class TaskQueueTest {
     assertDoesNotThrow(
         () -> callback.toCompletableFuture().get(5, TimeUnit.SECONDS),
         "Callback should complete even when scheduling the completion throws");
+  }
+
+  // TaskQueue used to report a task queued and then drop it when the executor rejected it, so a
+  // PublishResponse handed to a full executor was never processed. A rejected task must still run,
+  // in its turn, on one of Milo's fallback threads.
+  @Test
+  void rejectedTasksRunInOrderOnFallbackThread() throws Exception {
+    var taskQueue =
+        new TaskQueue(
+            command -> {
+              throw new RejectedExecutionException("saturated");
+            });
+
+    var completed = new CopyOnWriteArrayList<Integer>();
+    for (int i = 0; i < 5; i++) {
+      int n = i;
+      assertTrue(taskQueue.execute(() -> completed.add(n)));
+    }
+
+    var lastThread = new CompletableFuture<String>();
+    assertTrue(taskQueue.execute(() -> lastThread.complete(Thread.currentThread().getName())));
+
+    String name = lastThread.get(5, TimeUnit.SECONDS);
+    assertTrue(name.startsWith("milo-rejected-execution-fallback-"), "ran on " + name);
+    assertEquals(List.of(0, 1, 2, 3, 4), completed);
   }
 
   @Test
