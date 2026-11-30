@@ -29,9 +29,11 @@ import java.nio.ByteOrder;
 import java.security.KeyPair;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -79,7 +81,9 @@ import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /** Chunk failures must preserve the authenticated sequence stream for the next message. */
 class UascChunkRecoveryTest {
@@ -171,6 +175,60 @@ class UascChunkRecoveryTest {
     } finally {
       channel.finishAndReleaseAll();
     }
+  }
+
+  // Part 4 §5.3: a Server that can't parse a request "shall return a ServiceFault with result code
+  // of Bad_DecodingError or Bad_EncodingLimitsExceeded". The request's chunks passed their checks,
+  // so the channel stays open and the next request is decoded. The server used to send an Error and
+  // close the channel, failing every request on it. The fault carries the RequestHandle when the
+  // RequestHeader decodes on its own, and 0 when it doesn't.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("undecodableRequests")
+  void requestThatCannotBeDecodedGetsAServiceFault(
+      String name, byte[] body, long expectedStatus, long expectedRequestHandle) throws Exception {
+
+    var fixture = new Fixture(SecurityPolicy.None);
+    var requestEncoder = new ChunkEncoder(PARAMETERS);
+    var responseDecoder = new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    try {
+      channel.writeInbound(encodeRequestBody(requestEncoder, fixture.client, body));
+
+      UaResponseMessageType fault =
+          decodeResponse(responseDecoder, fixture.client, outbound(channel));
+      assertInstanceOf(ServiceFault.class, fault);
+      assertEquals(new StatusCode(expectedStatus), fault.getResponseHeader().getServiceResult());
+      assertEquals(uint(expectedRequestHandle), fault.getResponseHeader().getRequestHandle());
+      assertTrue(channel.isOpen(), "a request that can't be decoded fails alone");
+
+      channel.writeInbound(encodeRequest(requestEncoder, fixture.client));
+      assertInstanceOf(
+          UascServiceRequest.class, channel.readInbound(), "the next request is decoded");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  private static Stream<Arguments> undecodableRequests() {
+    byte[] body = getEndpointsRequestBody();
+
+    // The body ends with the lengths of the null LocaleIds and ProfileUris arrays.
+    byte[] tooLong = body.clone();
+    ByteBuffer.wrap(tooLong).order(ByteOrder.LITTLE_ENDIAN).putInt(body.length - 4, 0x7FFFFFFF);
+
+    return Stream.of(
+        Arguments.of(
+            "a body cut short inside its RequestHeader",
+            Arrays.copyOf(body, 7),
+            StatusCodes.Bad_DecodingError,
+            0L),
+        Arguments.of(
+            "an array longer than the server's limits",
+            tooLong,
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            1L));
   }
 
   // Part 6 §7.1.2.3: an OpenSecureChannel response over the client's MaxMessageSize gets a
@@ -425,6 +483,35 @@ class UascChunkRecoveryTest {
           new OpcUaBinaryDecoder(ENCODING).setBuffer(decoded.getMessage()).decodeMessage(null);
     } finally {
       decoded.getMessage().release();
+    }
+  }
+
+  private static byte[] getEndpointsRequestBody() {
+    ByteBuf body = Unpooled.buffer();
+    try {
+      new OpcUaBinaryEncoder(ENCODING)
+          .setBuffer(body)
+          .encodeMessage(null, new GetEndpointsRequest(requestHeader(), ENDPOINT_URL, null, null));
+      byte[] bytes = new byte[body.readableBytes()];
+      body.readBytes(bytes);
+      return bytes;
+    } finally {
+      body.release();
+    }
+  }
+
+  /** Frame an encoded request body, valid or not, as the client would send it. */
+  private static ByteBuf encodeRequestBody(
+      ChunkEncoder encoder, ClientSecureChannel channel, byte[] body) throws Exception {
+
+    ByteBuf buffer = Unpooled.wrappedBuffer(body);
+    try {
+      return encoder
+          .encodeSymmetric(channel, 1, buffer, MessageType.SecureMessage)
+          .getMessageChunks()
+          .get(0);
+    } finally {
+      buffer.release();
     }
   }
 
