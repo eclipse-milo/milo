@@ -57,6 +57,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -500,6 +501,7 @@ class OpcTcpTransportTest extends SecurityFixture {
     OpcServerTransport serverTransport =
         bindServerTransport(SecurityPolicy.None, MessageSecurityMode.None);
 
+    var clientEventLoop = new NioEventLoopGroup(1);
     ExecutorService rejecting =
         new ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, new LinkedBlockingQueue<>()) {
           @Override
@@ -511,35 +513,43 @@ class OpcTcpTransportTest extends SecurityFixture {
     try {
       var transport =
           new OpcTcpClientTransport(
-              OpcTcpClientTransportConfig.newBuilder().setExecutor(rejecting).build());
+              OpcTcpClientTransportConfig.newBuilder()
+                  .setEventLoop(clientEventLoop)
+                  .setExecutor(rejecting)
+                  .build());
 
-      // The handshake takes round trips, so each continuation is attached before it completes.
-      var connected = new CompletableFuture<String>();
-      transport
-          .connect(noSecurityClientApplicationContext())
-          .whenComplete(
-              (u, ex) ->
-                  connected.complete(
-                      Thread.currentThread().getName() + " " + transport.getChannelState()));
-
-      String connectedOn = connected.get(5, TimeUnit.SECONDS);
+      String connectedOn =
+          observeCompletion(
+                  transport, () -> transport.connect(noSecurityClientApplicationContext()))
+              .get(5, TimeUnit.SECONDS);
       assertTrue(connectedOn.startsWith(FALLBACK_THREAD), connectedOn);
       assertTrue(connectedOn.endsWith(" " + ChannelState.CONNECTED), connectedOn);
 
-      var disconnected = new CompletableFuture<String>();
-      transport
-          .disconnect()
-          .whenComplete(
-              (u, ex) ->
-                  disconnected.complete(
-                      Thread.currentThread().getName() + " " + transport.getChannelState()));
-
-      String disconnectedOn = disconnected.get(5, TimeUnit.SECONDS);
+      String disconnectedOn =
+          observeCompletion(transport, transport::disconnect).get(5, TimeUnit.SECONDS);
       assertTrue(disconnectedOn.startsWith(FALLBACK_THREAD), disconnectedOn);
       assertTrue(disconnectedOn.endsWith(" " + ChannelState.DISCONNECTED), disconnectedOn);
     } finally {
+      clientEventLoop.shutdownGracefully(0, 1, TimeUnit.SECONDS);
       rejecting.shutdownNow();
       serverTransport.unbind();
+    }
+  }
+
+  private static CompletableFuture<String> observeCompletion(
+      OpcTcpClientTransport transport, Supplier<CompletableFuture<Unit>> operation) {
+
+    // Gate the dedicated client event loop so the handshake or socket close cannot race the
+    // continuation registration. A continuation attached after completion runs on the caller.
+    var release = new CompletableFuture<Void>();
+    transport.getConfig().getEventLoop().execute(release::join);
+
+    try {
+      return operation
+          .get()
+          .thenApply(u -> Thread.currentThread().getName() + " " + transport.getChannelState());
+    } finally {
+      release.complete(null);
     }
   }
 
