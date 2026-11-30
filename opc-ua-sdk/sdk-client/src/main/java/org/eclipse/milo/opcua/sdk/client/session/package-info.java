@@ -100,12 +100,15 @@
  * transport that implements {@link
  * org.eclipse.milo.opcua.stack.transport.client.ChannelBoundTransport}, as Milo's UASC transports
  * do, the state machine records that channel from the request that carried it, and never takes the
- * transport's current channel in its place. The first {@code ActivateSession} and every {@code
- * CloseSession}, including the best-effort close of a refused or abandoned Session, go out on the
- * recorded channel only. When that channel is no longer active, {@code CloseSession} is skipped and
- * the Session is left to expire on the Server; it is never sent on a replacement channel. Reaching
- * {@code Active} after the recorded channel was lost counts as a lost connection, and the Session
- * is reactivated on the transport's next channel.
+ * transport's current channel in its place. The first {@code ActivateSession}, the {@code
+ * ActivateSession} requests of an identity change, and every {@code CloseSession}, including the
+ * best-effort close of a refused or abandoned Session, go out on the recorded channel only. When
+ * that channel is no longer active, {@code CloseSession} is skipped and the Session is left to
+ * expire on the Server; it is never sent on a replacement channel. An identity change is not sent
+ * either. It fails with {@code Bad_ServerNotConnected} and is handled like a refusal from the
+ * Server: the previous identity stays, and the lost connection, once reported, reactivates the
+ * Session. Reaching {@code Active} after the recorded channel was lost counts as a lost connection,
+ * and the Session is reactivated on the transport's next channel.
  *
  * <p>A transport without {@code ChannelBoundTransport} gets best effort: {@code CloseSession} goes
  * out on whatever channel the transport has, when its channel state from {@code

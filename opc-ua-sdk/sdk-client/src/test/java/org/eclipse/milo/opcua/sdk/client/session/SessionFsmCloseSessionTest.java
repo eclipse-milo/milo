@@ -962,6 +962,51 @@ class SessionFsmCloseSessionTest {
     }
   }
 
+  // #2328: an identity change made after the Session's channel dropped, but before the state
+  // machine heard of it, waited for the transport's next channel and went out there, where the
+  // Server could apply a change the caller was told had failed. It goes out on the Session's own
+  // channel only. With that channel gone it is not sent, and the Session is kept, to be reactivated
+  // once the loss is reported.
+  @Test
+  void identityChangeAfterTheSessionChannelIsLostIsNotSentAndKeepsTheSession() throws Exception {
+    var transport = new UascEmbeddedStubTransport();
+    OpcUaClient client = newClient(transport);
+
+    try {
+      client.connectAsync().get(5, TimeUnit.SECONDS);
+      assertEquals(State.Active, client.getSessionFsm().getState());
+
+      transport.dropChannelAndWaitForeverForNext(ChannelState.RECONNECTING, false);
+      CompletableFuture<Channel> nextChannelReady = transport.currentChannelFuture();
+
+      // The stub's endpoint offers only anonymous tokens; which identity is asked for doesn't
+      // matter here, only where its ActivateSession goes.
+      CompletableFuture<OpcUaSession> change =
+          client.changeIdentityAsync(AnonymousProvider.INSTANCE);
+
+      // The next channel arrives before the loss is reported, as a quick reconnect can.
+      EmbeddedChannel nextChannel = transport.newActiveReplacementChannel();
+      nextChannelReady.complete(nextChannel);
+
+      assertFailedWithStatus(change, StatusCodes.Bad_ServerNotConnected);
+      transport.awaitExecutorIdle();
+      assertFalse(
+          transport.activateSessionChannels.contains(nextChannel),
+          "the identity change must not go out on the transport's next channel");
+      awaitState(client, State.Active, "an identity change that was never sent keeps the Session");
+
+      // Reporting the loss reactivates the same Session on a new channel.
+      EmbeddedChannel reconnected = transport.replaceChannel();
+      awaitCondition(
+          () -> transport.activateSessionChannels.contains(reconnected),
+          "the lost connection should reactivate the Session");
+      awaitState(client, State.Active, "the Session should be active again after reactivation");
+      assertEquals(1, transport.createSessionChannels.size(), "the Session must not be replaced");
+    } finally {
+      transport.cleanup();
+    }
+  }
+
   // Regression test for #2296 mid-build abort: even on a transport that defers supplier invocation
   // until a channel is ready, disconnectAsync() can abandon the attempt while the supplier is
   // already building/signing the request. The supplier's post-build attempt check must prevent
