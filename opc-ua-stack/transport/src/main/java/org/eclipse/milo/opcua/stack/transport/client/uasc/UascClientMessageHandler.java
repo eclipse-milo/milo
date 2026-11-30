@@ -469,8 +469,26 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
   }
 
   private void decodeAndEmitResponse(long requestId, ByteBuf messageBuffer, List<Object> out) {
-    binaryDecoder.setBuffer(messageBuffer);
-    UaMessageType message = binaryDecoder.decodeMessage(null);
+    UaMessageType message;
+
+    try {
+      binaryDecoder.setBuffer(messageBuffer);
+      message = binaryDecoder.decodeMessage(null);
+    } catch (RuntimeException e) {
+      // Part 4 §5.3: a response the client can't decode is reported to the application. Its chunks
+      // passed their checks and the next message starts where this one ends, so only this request
+      // fails and the channel stays open.
+      UaException failure =
+          e instanceof UaSerializationException
+              ? new UaException(e)
+              : new UaException(StatusCodes.Bad_DecodingError, e);
+
+      LOGGER.warn(
+          "Error decoding response for requestId={}: {}", requestId, failure.getStatusCode(), e);
+
+      out.add(UascResponse.failure(requestId, failure));
+      return;
+    }
 
     if (message instanceof ServiceFault serviceFault) {
       UascResponse response =

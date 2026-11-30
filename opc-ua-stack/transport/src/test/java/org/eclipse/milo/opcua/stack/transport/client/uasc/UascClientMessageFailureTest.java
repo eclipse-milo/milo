@@ -17,22 +17,28 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.HashedWheelTimer;
 import io.netty.util.ReferenceCountUtil;
 import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelParameters;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelSecurity;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.security.CertificateIdentity;
 import org.eclipse.milo.opcua.stack.core.security.CertificateValidator;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
@@ -51,11 +57,16 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription
 import org.eclipse.milo.opcua.stack.core.types.structured.ChannelSecurityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.WriteResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * A request or response the client can't encode or decode fails alone. The channel stays open and
@@ -89,6 +100,80 @@ class UascClientMessageFailureTest {
       next.release();
     } finally {
       fixture.close();
+    }
+  }
+
+  // Part 4 §5.3: the client reports a response it can't decode to the application. The response's
+  // chunks passed their checks, so only its request fails, with the decoder's status, and the next
+  // response on the channel is decoded. The client used to close the channel and fail every request
+  // on it with Bad_ConnectionClosed. A truncated body fails with an IndexOutOfBoundsException, not
+  // a UaSerializationException.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("undecodableResponses")
+  void responseThatCannotBeDecodedFailsOnlyItsRequest(String name, byte[] body, long expectedStatus)
+      throws Exception {
+
+    var fixture = new Fixture(new ChannelParameters(65535, 65535, 8192, 0, 0, 65535, 8192, 0));
+    try {
+      fixture.channel.writeInbound(secureMessage(1, 7, body));
+
+      UascResponse failed = fixture.channel.readInbound();
+      assertNotNull(failed, "the request fails with the decoder's status");
+      assertEquals(7, failed.getRequestId());
+      assertEquals(new StatusCode(expectedStatus), failed.getException().getStatusCode());
+      assertTrue(fixture.channel.isOpen(), "a response that can't be decoded fails alone");
+
+      fixture.channel.writeInbound(secureMessage(2, 8, writeResponseBody()));
+
+      UascResponse next = fixture.channel.readInbound();
+      assertEquals(8, next.getRequestId());
+      assertTrue(next.isSuccess(), "the next response on the channel is decoded");
+    } finally {
+      fixture.close();
+    }
+  }
+
+  static Stream<Arguments> undecodableResponses() {
+    byte[] body = writeResponseBody();
+
+    // The body ends with the lengths of the null Results and DiagnosticInfos arrays.
+    byte[] tooLong = body.clone();
+    ByteBuffer.wrap(tooLong).order(ByteOrder.LITTLE_ENDIAN).putInt(body.length - 8, 0x7FFFFFFF);
+
+    return Stream.of(
+        Arguments.of("a body cut short", Arrays.copyOf(body, 7), StatusCodes.Bad_DecodingError),
+        Arguments.of(
+            "an array longer than the client's limits",
+            tooLong,
+            StatusCodes.Bad_EncodingLimitsExceeded));
+  }
+
+  /** A SecureMessage chunk on SecureChannel 1, token 1, as SecurityPolicy None frames it. */
+  private static ByteBuf secureMessage(int sequenceNumber, int requestId, byte[] body) {
+    ByteBuf chunk = Unpooled.buffer();
+    chunk.writeBytes(new byte[] {'M', 'S', 'G', 'F'});
+    chunk.writeIntLE(24 + body.length).writeIntLE(1).writeIntLE(1);
+    chunk.writeIntLE(sequenceNumber).writeIntLE(requestId).writeBytes(body);
+    return chunk;
+  }
+
+  private static byte[] writeResponseBody() {
+    var response =
+        new WriteResponse(
+            new ResponseHeader(DateTime.now(), uint(1), StatusCode.GOOD, null, null, null),
+            null,
+            null);
+
+    ByteBuf buffer = Unpooled.buffer();
+    try {
+      new OpcUaBinaryEncoder(DefaultEncodingContext.INSTANCE)
+          .setBuffer(buffer)
+          .encodeMessage(null, response);
+      byte[] bytes = new byte[buffer.readableBytes()];
+      buffer.readBytes(bytes);
+      return bytes;
+    } finally {
+      buffer.release();
     }
   }
 
