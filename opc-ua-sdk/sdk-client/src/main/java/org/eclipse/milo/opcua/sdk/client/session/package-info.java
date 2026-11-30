@@ -37,11 +37,13 @@
  * policy declines, the failure goes to {@code Inactive} instead of {@code CreatingWait} or {@code
  * ReactivatingWait}, so no retry is scheduled. The failure is still reported, any Session the
  * attempt leaves on the Server is closed best-effort without deleting its Subscriptions, and the
- * client is disconnected as by {@code disconnectAsync()}. That disconnect starts on the executor,
- * outside the transition, and before {@code connect()} and {@code getSession()} fail with the
- * attempt's failure, so an application that connects again at once waits for it to finish. A policy
- * that throws is logged and treated as one that retries, since an exception while the state machine
- * picks a transition would stop it from processing events.
+ * client is disconnected as by {@code disconnectAsync()}. That disconnect starts outside the
+ * transition, but before the application can react: ahead of the failure on the listeners'
+ * executor, and ahead of failing {@code connect()} and {@code getSession()} on the client's
+ * executor, whichever runs first. An application that connects again from the listener, or as soon
+ * as {@code connect()} fails, waits for the disconnect to finish rather than being undone by it. A
+ * policy that throws is logged and treated as one that retries, since an exception while the state
+ * machine picks a transition would stop it from processing events.
  *
  * <p>Changing the user identity of an active Session transitions from {@link
  * org.eclipse.milo.opcua.sdk.client.session.State#Active} to {@link

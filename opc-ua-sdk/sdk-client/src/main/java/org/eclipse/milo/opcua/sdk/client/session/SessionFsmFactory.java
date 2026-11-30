@@ -1927,8 +1927,6 @@ public class SessionFsmFactory {
 
     KEY_WAIT_TIME.remove(ctx);
 
-    notifySessionAttemptFailed(client, ctx, e.step, e.failure);
-
     // Close any Session the attempt leaves on the Server best-effort, before the transport is
     // disconnected, and without deleting its Subscriptions, so the Session the application creates
     // when it connects again can transfer them.
@@ -1948,21 +1946,54 @@ public class SessionFsmFactory {
       abandonSession(ctx, client, session);
     }
 
-    // Disconnect from the executor, not from this transition: disconnectAsync() sends the FSM a
-    // CloseSession, and takes the client's lifecycle locks. It starts before connect() and
-    // getSession() fail, so an application that connects again as soon as connect() fails waits for
-    // this disconnect to finish, instead of having its new connection closed by it.
+    // Start the disconnect outside this transition, since disconnectAsync() sends the FSM a
+    // CloseSession and takes the client's lifecycle locks, but before the application hears of the
+    // failure: an application that connects again from onSessionAttemptFailed, or as soon as
+    // connect() fails, then waits for this disconnect instead of having its new connection closed
+    // by
+    // it. It is queued ahead of the notification on the listeners' executor, and ahead of failing
+    // connect() and getSession() on the client's executor, which a slow listener can't hold up.
+    var startDisconnect = new StartDisconnectOnce(client);
+
+    KEY_SESSION_ACTIVITY_LISTENERS.get(ctx).executor.execute(startDisconnect);
+
+    notifySessionAttemptFailed(client, ctx, e.step, e.failure);
+
     SessionFuture sessionFuture = KEY_SESSION_FUTURE.remove(ctx);
 
     completeOnExecutor(
         client,
         () -> {
-          client.disconnectAsync();
+          startDisconnect.run();
 
           if (sessionFuture != null) {
             sessionFuture.future.completeExceptionally(e.failure);
           }
         });
+  }
+
+  /**
+   * Starts {@link OpcUaClient#disconnectAsync()} once, from whichever caller runs first. A caller
+   * that runs second returns only once the first has started it.
+   */
+  private static final class StartDisconnectOnce implements Runnable {
+
+    private final OpcUaClient client;
+
+    private boolean started = false;
+
+    StartDisconnectOnce(OpcUaClient client) {
+      this.client = client;
+    }
+
+    @Override
+    public synchronized void run() {
+      if (!started) {
+        started = true;
+
+        client.disconnectAsync();
+      }
+    }
   }
 
   /**

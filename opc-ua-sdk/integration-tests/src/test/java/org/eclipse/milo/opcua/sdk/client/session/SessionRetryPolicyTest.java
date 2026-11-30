@@ -21,6 +21,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
@@ -48,6 +51,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable.ChannelState;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -124,6 +128,54 @@ class SessionRetryPolicyTest {
     }
   }
 
+  // Review of #2359: a listener told of the declined attempt ran before the automatic disconnect
+  // started, so a connectAsync() it made was cancelled by that disconnect. With one client thread
+  // the listener and the disconnect run in the order they were queued, which makes the race
+  // deterministic.
+  @Test
+  void connectFromTheFailureCallbackIsNotUndoneByTheDisconnect() throws Exception {
+    ExecutorService clientExecutor = Executors.newSingleThreadExecutor();
+
+    try (var fixture = new Fixture(SessionRetryPolicy.UNLESS_IDENTITY_REJECTED, clientExecutor)) {
+      var reconnected = new CompletableFuture<OpcUaClient>();
+
+      fixture.client.addSessionActivityListener(
+          new SessionActivityListener() {
+            @Override
+            public void onSessionAttemptFailed(AttemptStep step, Throwable failure) {
+              fixture.acceptLogins();
+
+              fixture
+                  .client
+                  .connectAsync()
+                  .whenComplete(
+                      (client, ex) -> {
+                        if (ex != null) {
+                          reconnected.completeExceptionally(ex);
+                        } else {
+                          reconnected.complete(client);
+                        }
+                      });
+            }
+          });
+
+      fixture.acceptLogins();
+      fixture.client.connect();
+
+      fixture.rejectLogins();
+      fixture.loseConnection();
+
+      reconnected.get(10, SECONDS);
+
+      DataValue value =
+          fixture.client.readValue(
+              0, TimestampsToReturn.Neither, NodeIds.Server_ServerStatus_State);
+      assertTrue(value.getStatusCode().isGood());
+    } finally {
+      clientExecutor.shutdown();
+    }
+  }
+
   /** Records each callback it receives, in the order they arrive. */
   private static final class RecordingListener implements SessionActivityListener {
 
@@ -183,6 +235,12 @@ class SessionRetryPolicyTest {
     private final OpcUaClient client;
 
     Fixture(SessionRetryPolicy retryPolicy) throws Exception {
+      this(retryPolicy, null);
+    }
+
+    Fixture(SessionRetryPolicy retryPolicy, @Nullable ExecutorService clientExecutor)
+        throws Exception {
+
       int port = TestPortAllocator.allocatePort();
 
       EndpointConfig endpoint =
@@ -212,6 +270,11 @@ class SessionRetryPolicyTest {
       client =
           TestClient.create(
               server,
+              transportConfig -> {
+                if (clientExecutor != null) {
+                  transportConfig.setExecutor(clientExecutor);
+                }
+              },
               config ->
                   config
                       .setIdentityProvider(new UsernameProvider("user1", "password"))
