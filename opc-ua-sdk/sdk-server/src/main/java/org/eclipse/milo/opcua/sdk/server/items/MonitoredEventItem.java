@@ -32,6 +32,7 @@ import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
@@ -184,10 +185,10 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
    * Select an event's fields with the installed filter's select clauses.
    *
    * <p>EventId, EventType and ReceiveTime can't hold a StatusCode in place of a value the server
-   * can't encode, as other fields can when the event is published (Part 4 §7.22.3). So each of them
-   * that is selected is encoded here, and an event with one that can't be is not sent at all. Here
-   * the event is judged by the select clauses that selected its fields, whatever the filter is when
-   * it is published.
+   * can't encode, or one larger than the Session's MaxResponseMessageSize, as other fields can when
+   * the event is published (Part 4 §7.22.3). So each of them that is selected is encoded here, and
+   * an event with one that can't be sent is not sent at all. Here the event is judged by the select
+   * clauses that selected its fields, whatever the filter is when it is published.
    *
    * @return the event's fields, or {@code null} if the event can't be sent.
    */
@@ -206,7 +207,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
 
         if (failure != null) {
           LOGGER.warn(
-              "[id={}] clientHandle={}: event field {} can't be encoded, and the event can't be"
+              "[id={}] clientHandle={}: event field {} can't be sent, and the event can't be"
                   + " sent without it; dropping the event: {}",
               subscriptionId,
               getClientHandle(),
@@ -231,9 +232,11 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
   }
 
   /**
-   * Encode an event field only to learn whether the server can.
+   * Encode an event field only to learn whether the server can send it.
    *
-   * @return what the encoder threw, or {@code null} if the field encodes.
+   * @return what the encoder threw, a Bad_EncodingLimitsExceeded {@link UaSerializationException}
+   *     if the field is larger than the Session's MaxResponseMessageSize, or {@code null} if the
+   *     field can be sent.
    */
   private @Nullable Throwable encodeFailure(Variant field) {
     ByteBuf buffer = BufferUtil.pooledBuffer();
@@ -241,12 +244,31 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
     try {
       new OpcUaBinaryEncoder(server.getEncodingContext()).setBuffer(buffer).encodeVariant(field);
 
+      long limit = maxResponseMessageSize();
+
+      if (limit > 0 && buffer.readableBytes() > limit) {
+        return new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            "encoded size "
+                + buffer.readableBytes()
+                + " exceeds the Session's MaxResponseMessageSize "
+                + limit);
+      }
+
       return null;
     } catch (RuntimeException | StackOverflowError e) {
       return e;
     } finally {
       buffer.release();
     }
+  }
+
+  /** The Session's MaxResponseMessageSize, or 0 if it sets no limit. */
+  private long maxResponseMessageSize() {
+    Session session = getSession();
+    UInteger limit = session != null ? session.getMaxResponseMessageSize() : null;
+
+    return limit != null ? limit.longValue() : 0L;
   }
 
   @Override

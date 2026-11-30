@@ -43,11 +43,7 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
     if (future.isDone() && !future.isCompletedExceptionally()) {
       UaResponseMessageType response = future.join();
       if (response != null) {
-        var serviceResponse = new UascServiceResponse(response, serviceRequest.getRequestId());
-
-        serviceRequest
-            .getChannel()
-            .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
+        writeResponse(serviceRequest, response);
         return;
       }
     }
@@ -55,11 +51,7 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
     future.whenComplete(
         ((response, ex) -> {
           if (response != null) {
-            var serviceResponse = new UascServiceResponse(response, serviceRequest.getRequestId());
-
-            serviceRequest
-                .getChannel()
-                .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
+            writeResponse(serviceRequest, response);
           } else {
             StatusCode serviceResult =
                 UaException.extractStatusCode(ex)
@@ -82,5 +74,23 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
                 .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
           }
         }));
+  }
+
+  /**
+   * Write a service's response, with the largest body the client accepts for it. The limit is
+   * looked up once the response is ready, so a response to the request that activates a Session is
+   * already held to that Session's limit.
+   */
+  private void writeResponse(UascServiceRequest serviceRequest, UaResponseMessageType response) {
+    long maxBodySize =
+        applicationContext.getMaxResponseBodySize(
+            serviceRequest, serviceRequest.getRequestMessage());
+
+    var serviceResponse =
+        new UascServiceResponse(response, serviceRequest.getRequestId(), maxBodySize);
+
+    serviceRequest
+        .getChannel()
+        .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
   }
 }
