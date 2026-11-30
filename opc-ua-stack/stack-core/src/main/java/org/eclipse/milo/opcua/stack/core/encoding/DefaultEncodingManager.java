@@ -11,7 +11,6 @@
 package org.eclipse.milo.opcua.stack.core.encoding;
 
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncoding;
@@ -45,47 +44,42 @@ public class DefaultEncodingManager implements EncodingManager {
     return encodings.remove(encodingName);
   }
 
-  private static final String XML_ENCODING_CLASS =
-      "org.eclipse.milo.opcua.stack.core.encoding.xml.OpcUaDefaultXmlEncoding";
-  private static final String JSON_ENCODING_CLASS =
-      "org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaDefaultJsonEncoding";
-
   public static DefaultEncodingManager createAndInitialize() {
     DefaultEncodingManager encodingManager = new DefaultEncodingManager();
     encodingManager.registerEncoding(OpcUaDefaultBinaryEncoding.getInstance());
 
-    Logger logger = LoggerFactory.getLogger(DefaultEncodingManager.class);
-
-    try {
-      Class<?> clazz = DefaultEncodingManager.class.getClassLoader().loadClass(XML_ENCODING_CLASS);
-      Method getInstance = clazz.getMethod("getInstance");
-      DataTypeEncoding encoding = (DataTypeEncoding) getInstance.invoke(null);
-
-      encodingManager.registerEncoding(encoding);
-
-      logger.debug("Default XML encoding found");
-    } catch (ClassNotFoundException
-        | NoSuchMethodException
-        | IllegalAccessException
-        | InvocationTargetException e) {
-      logger.debug("Default XML encoding not found");
+    if (OptionalEncodings.XML != null) {
+      encodingManager.registerEncoding(OptionalEncodings.XML);
     }
-
-    try {
-      Class<?> clazz = DefaultEncodingManager.class.getClassLoader().loadClass(JSON_ENCODING_CLASS);
-      Method getInstance = clazz.getMethod("getInstance");
-      DataTypeEncoding encoding = (DataTypeEncoding) getInstance.invoke(null);
-
-      encodingManager.registerEncoding(encoding);
-
-      logger.debug("Default JSON encoding found");
-    } catch (ClassNotFoundException
-        | NoSuchMethodException
-        | IllegalAccessException
-        | InvocationTargetException e) {
-      logger.debug("Default JSON encoding not found");
+    if (OptionalEncodings.JSON != null) {
+      encodingManager.registerEncoding(OptionalEncodings.JSON);
     }
 
     return encodingManager;
+  }
+
+  private static final class OptionalEncodings {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(DefaultEncodingManager.class);
+
+    private static final @Nullable DataTypeEncoding XML =
+        load("XML", "org.eclipse.milo.opcua.stack.core.encoding.xml.OpcUaDefaultXmlEncoding");
+    private static final @Nullable DataTypeEncoding JSON =
+        load("JSON", "org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaDefaultJsonEncoding");
+
+    private static @Nullable DataTypeEncoding load(String format, String className) {
+      try {
+        Class<?> clazz = DefaultEncodingManager.class.getClassLoader().loadClass(className);
+        var encoding = (DataTypeEncoding) clazz.getMethod("getInstance").invoke(null);
+        LOGGER.debug("Default {} encoding found", format);
+        return encoding;
+      } catch (ClassNotFoundException
+          | NoSuchMethodException
+          | IllegalAccessException
+          | InvocationTargetException e) {
+        LOGGER.debug("Default {} encoding not found", format);
+        return null;
+      }
+    }
   }
 }

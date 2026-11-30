@@ -19,9 +19,10 @@
  * and managers cache failed resolutions until cleared, except when an attempt is aborted by thread
  * interruption.
  *
- * <p>DataType managers register codecs from the resolved metadata. A structure's DefaultEncodingId
- * supplies its binary encoding ID when the server omits HasEncoding references. The effective ID
- * belongs to the metadata as well as the registration, allowing decoded dynamic values to be
- * encoded again. Definitions and codec registrations must describe the same type-tree generation.
+ * <p>DataType managers start with built-in codecs and register dynamic codecs from the resolved
+ * metadata. A structure's DefaultEncodingId supplies its binary encoding ID when the server omits
+ * HasEncoding references. The effective ID belongs to the metadata as well as the registration,
+ * allowing decoded dynamic values to be encoded again. Definitions and codec registrations must
+ * describe the same type-tree generation.
  */
 package org.eclipse.milo.opcua.sdk.client.typetree;
