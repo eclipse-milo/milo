@@ -189,6 +189,36 @@ public final class ChunkEncoder {
   }
 
   /**
+   * Returns whether {@link #encodeSymmetric} can send a message body of {@code bodySize} bytes on
+   * {@code channel} in no more chunks than the peer's MaxChunkCount allows.
+   *
+   * <p>{@link #encodeSymmetric} refuses a body that needs more chunks with a {@link
+   * MessageEncodeException}, the exception it also throws when it fails partway through a message
+   * and the channel's sequence stream can no longer be trusted. A caller that checks first can
+   * refuse just that message and keep using the channel.
+   *
+   * @param channel the channel the message would be sent on.
+   * @param bodySize the size of the encoded message body, in bytes.
+   * @return {@code true} if the body fits, or if the peer sets no MaxChunkCount.
+   * @throws MessageEncodeException if the chunk layout for {@code channel} can't be determined.
+   */
+  public boolean fitsRemoteMaxChunkCount(SecureChannel channel, long bodySize)
+      throws MessageEncodeException {
+
+    try {
+      return fitsRemoteMaxChunkCount(bodySize, symmetricEncoder.getMaxBodySize(channel));
+    } catch (UaException e) {
+      throw new MessageEncodeException(e);
+    }
+  }
+
+  private boolean fitsRemoteMaxChunkCount(long bodySize, int maxBodySize) {
+    int remoteMaxChunkCount = parameters.getRemoteMaxChunkCount();
+
+    return remoteMaxChunkCount <= 0 || bodySize <= (long) maxBodySize * remoteMaxChunkCount;
+  }
+
+  /**
    * Returns the maximum body size that can be framed in-place as a single symmetric chunk via
    * {@link #finishSymmetricSingleChunk}, or {@code -1} if in-place single-chunk framing is not
    * supported for {@code channel} (for example, AEAD security profiles).
@@ -339,13 +369,7 @@ public final class ChunkEncoder {
 
       int maxChunkSize = parameters.getLocalSendBufferSize();
       int paddingOverhead = encrypted ? getPaddingOverhead(channel, cipherTextBlockSize) : 0;
-
-      int maxCipherTextSize = maxChunkSize - SECURE_MESSAGE_HEADER_SIZE - securityHeaderSize;
-      int maxCipherTextBlocks = maxCipherTextSize / cipherTextBlockSize;
-      int maxPlainTextSize = maxCipherTextBlocks * plainTextBlockSize;
-      int maxBodySize = maxPlainTextSize - SEQUENCE_HEADER_SIZE - paddingOverhead - signatureSize;
-
-      assert (maxPlainTextSize + securityHeaderSize + SECURE_MESSAGE_HEADER_SIZE <= maxChunkSize);
+      int maxBodySize = getMaxBodySize(channel);
 
       if (messageBuffer.isReadable() && maxBodySize <= 0) {
         throw new UaException(
@@ -354,11 +378,10 @@ public final class ChunkEncoder {
 
       // No chunk has been emitted yet. Reject the complete message before reserving sequence
       // numbers or AEAD nonces so a following ServiceFault uses the peer's expected stream state.
-      int remoteMaxChunkCount = parameters.getRemoteMaxChunkCount();
-      if (remoteMaxChunkCount > 0
-          && messageBuffer.readableBytes() > (long) maxBodySize * remoteMaxChunkCount) {
+      if (!fitsRemoteMaxChunkCount(messageBuffer.readableBytes(), maxBodySize)) {
         throw new UaException(
-            chunkCountExceededStatus, "remote chunk count exceeded: " + remoteMaxChunkCount);
+            chunkCountExceededStatus,
+            "remote chunk count exceeded: " + parameters.getRemoteMaxChunkCount());
       }
 
       byte[] lastSignature = null;
@@ -506,6 +529,27 @@ public final class ChunkEncoder {
       }
 
       return new EncodedMessage(chunks, requestId, lastSignature);
+    }
+
+    /** Returns the largest message body one chunk can carry within the local send buffer. */
+    int getMaxBodySize(SecureChannel channel) throws UaException {
+      boolean encrypted = isEncryptionEnabled(channel);
+      boolean signed = isSigningEnabled(channel);
+
+      int securityHeaderSize = getSecurityHeaderSize(channel);
+      int cipherTextBlockSize = getCipherTextBlockSize(channel);
+      int plainTextBlockSize = getPlainTextBlockSize(channel);
+      int signatureSize = signed || encrypted ? getSignatureSize(channel) : 0;
+      int paddingOverhead = encrypted ? getPaddingOverhead(channel, cipherTextBlockSize) : 0;
+
+      int maxChunkSize = parameters.getLocalSendBufferSize();
+      int maxCipherTextSize = maxChunkSize - SECURE_MESSAGE_HEADER_SIZE - securityHeaderSize;
+      int maxCipherTextBlocks = maxCipherTextSize / cipherTextBlockSize;
+      int maxPlainTextSize = maxCipherTextBlocks * plainTextBlockSize;
+
+      assert (maxPlainTextSize + securityHeaderSize + SECURE_MESSAGE_HEADER_SIZE <= maxChunkSize);
+
+      return maxPlainTextSize - SEQUENCE_HEADER_SIZE - paddingOverhead - signatureSize;
     }
 
     private void encryptAeadChunk(

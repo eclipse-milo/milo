@@ -135,7 +135,10 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
     chunkDecoder =
         new ChunkDecoder(channelParameters, application.getEncodingContext().getEncodingLimits());
-    chunkEncoder = new ChunkEncoder(channelParameters);
+    // Part 6 §7.1.2.4: a request over the server's MaxChunkCount is aborted with
+    // Bad_RequestTooLarge. sendRequest() checks first, so the encoder's own refusal applies only to
+    // the OpenSecureChannel and CloseSecureChannel requests.
+    chunkEncoder = new ChunkEncoder(channelParameters, StatusCodes.Bad_RequestTooLarge);
 
     handshakeFuture.thenAccept(
         sc -> {
@@ -281,6 +284,11 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
         ownershipTransferred = true;
         ctx.write(buffer, promise);
       } else {
+        // A request over the server's MaxChunkCount is refused here, before the encoder reserves
+        // a sequence number, so it fails alone and the channel stays open, as it does for a
+        // request over the server's MaxMessageSize.
+        checkChunkCount(bodySize);
+
         buffer.readerIndex(ChunkEncoder.SYMMETRIC_HEADER_SIZE);
 
         EncodedMessage encodedMessage =
@@ -953,6 +961,16 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       throw new UaSerializationException(
           StatusCodes.Bad_RequestTooLarge,
           "request exceeds remote max message size: " + messageSize + " > " + remoteMaxMessageSize);
+    }
+  }
+
+  private void checkChunkCount(int messageSize)
+      throws MessageEncodeException, UaSerializationException {
+
+    if (!chunkEncoder.fitsRemoteMaxChunkCount(secureChannel, messageSize)) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_RequestTooLarge,
+          "request exceeds remote max chunk count: " + channelParameters.getRemoteMaxChunkCount());
     }
   }
 
