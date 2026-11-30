@@ -33,6 +33,8 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
+import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
@@ -502,8 +504,7 @@ public class SubscriptionNotificationDeliveryTest {
 
         ExtensionObject[] notificationData = {
           fixture.scriptable.encode(dataChange(clientHandle(dataItem), VALUE_1)),
-          fixture.scriptable.encode(
-              dataChange(clientHandle(dataItem), new DataValue(nestedPastRecursionLimit()))),
+          undecodableDataChange(clientHandle(dataItem)),
           fixture.scriptable.encode(
               new EventNotificationList(
                   new EventFieldList[] {
@@ -559,8 +560,7 @@ public class SubscriptionNotificationDeliveryTest {
             });
 
         ExtensionObject[] notificationData = {
-          fixture.scriptable.encode(
-              dataChange(clientHandle(item), new DataValue(nestedPastRecursionLimit()))),
+          undecodableDataChange(clientHandle(item)),
           fixture.scriptable.encode(dataChange(clientHandle(item), VALUE_1))
         };
 
@@ -665,9 +665,27 @@ public class SubscriptionNotificationDeliveryTest {
   }
 
   /**
-   * A Variant nested deeper than a decoder with default EncodingLimits allows. The encoder has no
-   * such limit, so the Server sends it as it would any other value.
+   * A DataChangeNotification holding a Variant nested deeper than a decoder with default
+   * EncodingLimits allows. A Milo server's encoder refuses such a value, so it is encoded here with
+   * no depth limit, as a server without one would send it.
    */
+  private static ExtensionObject undecodableDataChange(UInteger clientHandle) {
+    EncodingContext noDepthLimit =
+        new DefaultEncodingContext() {
+          @Override
+          public EncodingLimits getEncodingLimits() {
+            return new EncodingLimits(
+                EncodingLimits.DEFAULT_MAX_CHUNK_SIZE,
+                EncodingLimits.DEFAULT_MAX_CHUNK_COUNT,
+                EncodingLimits.DEFAULT_MAX_MESSAGE_SIZE,
+                Integer.MAX_VALUE);
+          }
+        };
+
+    return ExtensionObject.encode(
+        noDepthLimit, dataChange(clientHandle, new DataValue(nestedPastRecursionLimit())));
+  }
+
   private static Variant nestedPastRecursionLimit() {
     Variant variant = Variant.ofInt32(1);
     for (int depth = 1; depth <= EncodingLimits.DEFAULT_MAX_RECURSION_DEPTH; depth++) {

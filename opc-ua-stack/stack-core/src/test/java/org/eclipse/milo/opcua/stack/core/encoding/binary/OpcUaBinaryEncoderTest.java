@@ -23,7 +23,9 @@ import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
+import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.*;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
@@ -31,11 +33,25 @@ import org.eclipse.milo.opcua.stack.core.types.structured.AccessLevelType;
 import org.eclipse.milo.opcua.stack.core.types.structured.XVType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 public class OpcUaBinaryEncoderTest {
+
+  /** A context with no limit, to write values past the default limits. */
+  private static final EncodingContext UNLIMITED =
+      new DefaultEncodingContext() {
+        @Override
+        public EncodingLimits getEncodingLimits() {
+          return new EncodingLimits(
+              EncodingLimits.DEFAULT_MAX_CHUNK_SIZE,
+              EncodingLimits.DEFAULT_MAX_CHUNK_COUNT,
+              Integer.MAX_VALUE,
+              Integer.MAX_VALUE);
+        }
+      };
 
   ByteBuf buffer;
   OpcUaBinaryEncoder encoder;
@@ -444,5 +460,64 @@ public class OpcUaBinaryEncoderTest {
     DataValue decodedDataValue = decoder.decodeDataValue();
 
     assertEquals(new StatusCode(StatusCodes.Good_Overload), decodedDataValue.statusCode());
+  }
+
+  static Stream<Arguments> valueOverDecoderLimitIsRefusedByEncoder() {
+    int overMaxMessageSize = EncodingLimits.DEFAULT_MAX_MESSAGE_SIZE + 1;
+    int overMaxRecursionDepth = EncodingLimits.DEFAULT_MAX_RECURSION_DEPTH + 1;
+
+    return Stream.of(
+        Arguments.of("ByteString", new Variant(ByteString.of(new byte[overMaxMessageSize]))),
+        Arguments.of("XmlElement", new Variant(new XmlElement("a".repeat(overMaxMessageSize)))),
+        Arguments.of("array", new Variant(new byte[overMaxMessageSize])),
+        Arguments.of("nested Variant", nestedVariant(overMaxRecursionDepth)));
+  }
+
+  // The encoder refuses a value that a decoder with the same limits refuses (#2351, #2327). It used
+  // to write these, and the peer then refused the whole message: a Read lost every result, and a
+  // Subscription lost every value in the NotificationMessage. Refused here, the value costs only
+  // itself. A Subscription sends its item a status in its place, and a Read gets a ServiceFault.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource
+  void valueOverDecoderLimitIsRefusedByEncoder(String name, Variant value) {
+    ByteBuf written = Unpooled.buffer();
+    new OpcUaBinaryEncoder(UNLIMITED).setBuffer(written).encodeVariant(value);
+
+    var decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE).setBuffer(written);
+    assertEncodingLimitsExceeded(decoder::decodeVariant);
+
+    assertEncodingLimitsExceeded(() -> encoder.encodeVariant(value));
+  }
+
+  // The encoder counts nesting the way the decoder does, a level for each Variant, so the deepest
+  // Variant the decoder reads is the deepest the encoder writes. An encoder outlives one message,
+  // so a refused value must not leave its levels counted; the same encoder is used again here.
+  @Test
+  void variantNestedToMaxRecursionDepthIsWrittenAndOneMoreIsNot() {
+    int maxDepth = EncodingLimits.DEFAULT_MAX_RECURSION_DEPTH;
+
+    assertEncodingLimitsExceeded(() -> encoder.encodeVariant(nestedVariant(maxDepth + 1)));
+
+    buffer.clear();
+    encoder.encodeVariant(nestedVariant(maxDepth));
+
+    var decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer);
+    decoder.decodeVariant();
+    assertEquals(0, buffer.readableBytes());
+  }
+
+  private static void assertEncodingLimitsExceeded(Executable executable) {
+    UaSerializationException e = assertThrows(UaSerializationException.class, executable);
+
+    assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, e.getStatusCode().value());
+  }
+
+  /** An Int32 inside one-element Variant arrays, {@code levels} Variants deep in all. */
+  private static Variant nestedVariant(int levels) {
+    var variant = new Variant(1);
+    for (int i = 1; i < levels; i++) {
+      variant = new Variant(new Variant[] {variant});
+    }
+    return variant;
   }
 }
