@@ -31,6 +31,7 @@ import io.netty.util.HashedWheelTimer;
 import io.netty.util.ReferenceCountUtil;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -40,6 +41,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.channel.ChannelParameters;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
@@ -379,6 +381,44 @@ class UascClientAcknowledgeHandlerTest {
             "OpenSecureChannel without a security header",
             header("OPN", 12).writeIntLE(0),
             StatusCodes.Bad_DecodingError));
+  }
+
+  // An OpenSecureChannel request the client cannot split into chunks within the server's limits is
+  // never sent. The handshake must fail with the encoder's status; it used to fail with the
+  // Bad_ConnectionClosed of the close that follows. A client's certificate chain can leave no room
+  // for a body in the 8192 bytes Part 6 §7.1.2.4 allows; an unsecured request needs a smaller
+  // send buffer to do the same.
+  @Test
+  void openSecureChannelRequestThatCannotBeEncodedFailsHandshakeWithItsStatus() throws Exception {
+    var wheelTimer = new HashedWheelTimer();
+    var channel = new EmbeddedChannel();
+    var handshakeFuture = new CompletableFuture<ClientSecureChannel>();
+
+    try {
+      channel
+          .pipeline()
+          .addLast(
+              new UascClientMessageHandler(
+                  config(wheelTimer, 60_000),
+                  application(),
+                  new AtomicLong(1L)::getAndIncrement,
+                  handshakeFuture,
+                  new ArrayList<>(),
+                  new ChannelParameters(65535, 65535, 79, 0, 0, 65535, 65535, 0)));
+      channel.runPendingTasks();
+
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> handshakeFuture.get(1, TimeUnit.SECONDS));
+
+      SecureChannelHandshakeException handshakeFailure =
+          assertInstanceOf(SecureChannelHandshakeException.class, failure.getCause());
+      assertEquals(
+          StatusCodes.Bad_EncodingLimitsExceeded, handshakeFailure.getStatusCode().value());
+      assertFalse(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+      wheelTimer.stop();
+    }
   }
 
   // After Acknowledge, UascClientAcknowledgeHandler remains in the pipeline until OPN succeeds.
