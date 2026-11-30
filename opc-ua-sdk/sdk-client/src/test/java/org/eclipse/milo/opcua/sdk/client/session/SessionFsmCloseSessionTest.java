@@ -713,6 +713,12 @@ class SessionFsmCloseSessionTest {
       assertEquals(State.Inactive, client.getSessionFsm().getState());
       assertFailedWithStatus(waitingSession, StatusCodes.Bad_SessionClosed);
 
+      // #2328: a UASC transport would still write an ActivateSession it had already built, and the
+      // Server would reactivate the Session the client just abandoned.
+      assertTrue(
+          transport.lastHeldActivateSession.get().isCancelled(),
+          "disconnectAsync() must cancel the abandoned reactivation's request");
+
       // A late ActivateSessionResponse from the abandoned reactivation must be ignored.
       heldReactivation.complete(StubSessionTransport.activateSessionResponse());
       drainSessionActivityListeners(client);
@@ -1298,6 +1304,10 @@ class SessionFsmCloseSessionTest {
     private final AtomicReference<@Nullable CompletableFuture<UaResponseMessageType>>
         nextHeldActivateSession = new AtomicReference<>();
 
+    // The response future returned for the last held ActivateSession, as the state machine sees it.
+    final AtomicReference<CompletableFuture<UaResponseMessageType>> lastHeldActivateSession =
+        new AtomicReference<>();
+
     @Override
     public OpcClientTransportConfig getConfig() {
       return config;
@@ -1366,7 +1376,9 @@ class SessionFsmCloseSessionTest {
       if (requestMessage instanceof ActivateSessionRequest) {
         CompletableFuture<UaResponseMessageType> held = nextHeldActivateSession.getAndSet(null);
         if (held != null) {
-          return held.copy();
+          CompletableFuture<UaResponseMessageType> response = held.copy();
+          lastHeldActivateSession.set(response);
+          return response;
         }
         return CompletableFuture.completedFuture(activateSessionResponse());
       }

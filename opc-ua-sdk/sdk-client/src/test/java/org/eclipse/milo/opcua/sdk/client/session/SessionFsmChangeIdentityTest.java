@@ -537,6 +537,12 @@ class SessionFsmChangeIdentityTest {
             listener.awaitInactiveCount(1, TIMEOUT_SECONDS),
             "leaving ChangingIdentity for ReactivatingWait must fire onSessionInactive");
 
+        // #2328: a UASC transport would write the parked ActivateSession to the next channel, where
+        // the Server could apply the change the caller was told had failed.
+        assertTrue(
+            attempt1Req.future.isCancelled(),
+            "aborting the identity change must cancel its request so the transport withdraws it");
+
         // Simulate the transport reconnecting before reactivation completes.
         transport.reconnect();
         transport.releaseBackoff();

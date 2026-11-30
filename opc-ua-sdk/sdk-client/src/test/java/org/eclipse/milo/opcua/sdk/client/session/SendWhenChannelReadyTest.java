@@ -341,11 +341,13 @@ class SendWhenChannelReadyTest {
     }
 
     @Override
-    protected CompletableFuture<UaResponseMessageType> sendRequestMessage(
-        UaRequestMessageType requestMessage, Channel channel) {
+    protected void sendRequestMessage(
+        UaRequestMessageType requestMessage,
+        Channel channel,
+        CompletableFuture<UaResponseMessageType> result) {
 
       sentRequests.add(requestMessage);
-      return CompletableFuture.completedFuture(new ReadResponse(null, null, null));
+      result.complete(new ReadResponse(null, null, null));
     }
   }
 
