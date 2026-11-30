@@ -31,6 +31,15 @@
  * security checks still apply, and the decoder releases the accumulated message. Disconnect,
  * handler removal, and exception cleanup release any partial message that can no longer complete.
  *
+ * <p>A request or response that fails on its own does not close the channel. A request over the
+ * server's MaxMessageSize or MaxChunkCount is refused with {@code Bad_RequestTooLarge} before any
+ * of its chunks is written. A response whose chunks pass their security and sequence checks but
+ * whose body does not decode fails its request with the decoder's status, {@code Bad_DecodingError}
+ * or {@code Bad_EncodingLimitsExceeded}. Message boundaries come from the chunk headers, and the
+ * sequence state advances with each chunk, so the next message on the channel is unaffected. A
+ * chunk that fails its own checks, or a request that fails once the encoder has started framing it,
+ * still closes the channel.
+ *
  * <p>Channel state and buffer ownership follow the Netty event loop. The transport receives decoded
  * responses and owns their request-future completion; this package handles framing, cryptographic
  * state, handshake completion, and renewal scheduling.

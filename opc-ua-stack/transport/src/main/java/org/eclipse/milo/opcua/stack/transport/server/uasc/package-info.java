@@ -29,6 +29,13 @@
  * maximum allowed number of intermediate chunks, adding at most one size-limited chunk before the
  * decoder releases the accumulated message.
  *
+ * <p>A request whose chunks pass their security and sequence checks but whose body does not decode
+ * gets a ServiceFault with the decoder's status, {@code Bad_DecodingError} or {@code
+ * Bad_EncodingLimitsExceeded}, and the channel stays open. Message boundaries come from the chunk
+ * headers, so the next message starts where this one ends, and the decoder keeps no state from one
+ * message to the next. The fault carries the request's RequestHandle if its RequestHeader decodes
+ * on its own, and 0 if it doesn't. A chunk that fails its own checks still closes the channel.
+ *
  * <p>Buffer ownership stays on the channel's event loop. Accumulation transfers retained buffers to
  * the decoder for message completion, and disconnect, handler removal, and exception cleanup
  * release buffers still owned by the handler. Service dispatch begins only after successful

@@ -10,6 +10,8 @@
 
 package org.eclipse.milo.opcua.stack.transport.server.uasc;
 
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
@@ -36,11 +38,14 @@ import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
+import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
 import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
@@ -69,8 +74,9 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   private final ServerSecureChannel secureChannel;
   private final SecurityTokenDeadlines tokenDeadlines;
 
-  // Set once a message has failed. Its error is reported once and the channel closes; any input
-  // still unread, the failed frame included, is discarded rather than decoded again.
+  // Set once a chunk is refused. Its error is reported once and the channel closes; any input
+  // still unread, the failed frame included, is discarded rather than decoded again. A request
+  // whose body alone fails to decode doesn't set it: it gets a ServiceFault, and the channel stays.
   private boolean failed;
 
   private boolean channelAttributesCached;
@@ -237,10 +243,15 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
     try {
       long requestId = chunkDecoder.decodeSymmetricSingleChunkInPlace(secureChannel, buffer);
+      int bodyStart = buffer.readerIndex();
 
-      binaryDecoder.setBuffer(buffer);
-      UaRequestMessageType requestMessage =
-          (UaRequestMessageType) binaryDecoder.decodeMessage(null);
+      UaRequestMessageType requestMessage;
+      try {
+        requestMessage = decodeRequest(buffer);
+      } catch (UaException e) {
+        sendDecodingFault(ctx, requestId, buffer, bodyStart, e);
+        return;
+      }
 
       ensureChannelAttributesCached(ctx);
 
@@ -313,10 +324,15 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
         message = decodedMessage.getMessage();
         long requestId = decodedMessage.getRequestId();
+        int bodyStart = message.readerIndex();
 
-        binaryDecoder.setBuffer(message);
-        UaRequestMessageType requestMessage =
-            (UaRequestMessageType) binaryDecoder.decodeMessage(null);
+        UaRequestMessageType requestMessage;
+        try {
+          requestMessage = decodeRequest(message);
+        } catch (UaException e) {
+          sendDecodingFault(ctx, requestId, message, bodyStart, e);
+          return;
+        }
 
         ensureChannelAttributesCached(ctx);
 
@@ -344,6 +360,89 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
         }
         buffersToDecode.clear();
       }
+    }
+  }
+
+  /**
+   * Decode the body of a message whose chunks passed their checks.
+   *
+   * @param message the message body.
+   * @return the request it holds.
+   * @throws UaException with the decoder's status, or {@code Bad_DecodingError}, if the body does
+   *     not decode to a request.
+   */
+  private UaRequestMessageType decodeRequest(ByteBuf message) throws UaException {
+    UaMessageType decoded;
+    try {
+      decoded = binaryDecoder.setBuffer(message).decodeMessage(null);
+    } catch (UaSerializationException e) {
+      throw new UaException(e);
+    } catch (RuntimeException e) {
+      // A truncated body fails in a primitive read, with an IndexOutOfBoundsException.
+      throw new UaException(StatusCodes.Bad_DecodingError, e);
+    }
+
+    if (decoded instanceof UaRequestMessageType request) {
+      return request;
+    } else {
+      throw new UaException(
+          StatusCodes.Bad_DecodingError, "not a request: " + decoded.getClass().getSimpleName());
+    }
+  }
+
+  /**
+   * Answer a request whose body did not decode with a ServiceFault, and keep the channel open.
+   *
+   * <p>Part 4 §5.3: a Server that can't parse a message "shall return a ServiceFault with result
+   * code of Bad_DecodingError or Bad_EncodingLimitsExceeded". The request's chunks passed their
+   * security and sequence checks, and the next message starts where this one ends, so the channel
+   * is still sound. The fault carries the request's RequestHandle if its RequestHeader decodes on
+   * its own, and 0 if it doesn't.
+   */
+  private void sendDecodingFault(
+      ChannelHandlerContext ctx,
+      long requestId,
+      ByteBuf message,
+      int bodyStart,
+      UaException failure) {
+
+    LOGGER.debug(
+        "[remote={}] Request could not be decoded, requestId={}: {}",
+        ctx.channel().remoteAddress(),
+        requestId,
+        failure.getStatusCode(),
+        failure);
+
+    var serviceFault =
+        new ServiceFault(
+            new ResponseHeader(
+                DateTime.now(),
+                decodeRequestHandle(message, bodyStart),
+                failure.getStatusCode(),
+                null,
+                null,
+                null));
+
+    sendServiceResponse(ctx, new UascServiceResponse(serviceFault, requestId), ctx.newPromise());
+    ctx.flush();
+  }
+
+  /**
+   * Decode only the RequestHeader of a request whose body did not decode.
+   *
+   * @return its RequestHandle, or 0 if the RequestHeader does not decode either.
+   */
+  private UInteger decodeRequestHandle(ByteBuf message, int bodyStart) {
+    try {
+      binaryDecoder.setBuffer(message.readerIndex(bodyStart));
+      binaryDecoder.decodeNodeId();
+
+      var requestHeader =
+          (RequestHeader) binaryDecoder.decodeStruct("RequestHeader", RequestHeader.TYPE_ID);
+
+      return requestHeader.getRequestHandle();
+    } catch (RuntimeException e) {
+      return uint(0);
     }
   }
 
