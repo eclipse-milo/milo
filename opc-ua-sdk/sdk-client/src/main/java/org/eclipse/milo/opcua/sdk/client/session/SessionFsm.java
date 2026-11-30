@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.client.session;
 import com.digitalpetri.fsm.Fsm;
 import com.digitalpetri.fsm.FsmContext;
 import com.google.common.util.concurrent.MoreExecutors;
+import io.netty.channel.Channel;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -196,17 +197,16 @@ public class SessionFsm {
       new FsmContext.Key<>("session", OpcUaSession.class);
 
   /**
-   * The response to the CreateSession request for a Session that exists on the Server but has not
-   * been established yet, i.e. it is not reachable via {@link #KEY_SESSION} because the FSM has not
-   * reached {@link State#Active}.
+   * A Session that exists on the Server but has not been established yet, i.e. it is not reachable
+   * via {@link #KEY_SESSION} because the FSM has not reached {@link State#Active}.
    *
    * <p>Set as soon as the {@link CreateSessionResponse} arrives (before client-side verification
    * runs) and removed when establishment fails or on entry to {@link State#Active}. If verification
    * refuses the response or a later establishment step fails, the Session is closed on the Server
    * rather than left to expire on its own when the Session timeout elapses.
    */
-  static final FsmContext.Key<CreateSessionResponse> KEY_PENDING_SESSION =
-      new FsmContext.Key<>("pendingSession", CreateSessionResponse.class);
+  static final FsmContext.Key<PendingSession> KEY_PENDING_SESSION =
+      new FsmContext.Key<>("pendingSession", PendingSession.class);
 
   static final FsmContext.Key<SessionFuture> KEY_SESSION_FUTURE =
       new FsmContext.Key<>("sessionFuture", SessionFuture.class);
@@ -251,8 +251,21 @@ public class SessionFsm {
   static final FsmContext.Key<ChangeIdentityAttempt> KEY_CHANGE_IDENTITY_ATTEMPT =
       new FsmContext.Key<>("changeIdentityAttempt", ChangeIdentityAttempt.class);
 
+  /**
+   * A Session created on the Server, and the SecureChannel that carried its CreateSession.
+   *
+   * <p>Until it is activated, the Server accepts the Session's requests only on that channel (OPC
+   * 10000-4 §5.7.3.1, §5.7.4.1).
+   *
+   * @param response the {@link CreateSessionResponse} that created the Session.
+   * @param channel the channel that carried CreateSession, or {@code null} if the transport does
+   *     not report it.
+   */
+  record PendingSession(CreateSessionResponse response, @Nullable Channel channel) {}
+
   static final class SessionAttempt {
     private volatile boolean active = true;
+    private volatile @Nullable Channel channel;
 
     boolean isActive() {
       return active;
@@ -260,6 +273,20 @@ public class SessionFsm {
 
     void deactivate() {
       active = false;
+    }
+
+    /**
+     * Get the SecureChannel this attempt's request was built for and written to.
+     *
+     * @return the channel, or {@code null} before the request is built or if the transport does not
+     *     report it.
+     */
+    @Nullable Channel channel() {
+      return channel;
+    }
+
+    void setChannel(Channel channel) {
+      this.channel = channel;
     }
   }
 

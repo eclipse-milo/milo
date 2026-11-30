@@ -91,10 +91,28 @@
  * Creating}, this check uses {@link
  * org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable}; a transport that does not
  * implement it is treated as connected and keeps the shelved {@code CloseSession} path. In {@code
- * Reactivating} (as in {@code Active} and {@code ReactivatingWait}), either a non-{@code CONNECTED}
- * state from {@code ChannelStateObservable} or an absent, inactive, or replaced channel from {@link
- * org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider} takes the direct edge,
- * while a transport implementing neither capability keeps the existing shelved best-effort {@code
- * CloseSession} path.
+ * Reactivating}, {@code Active} and {@code ReactivatingWait}, the check is whether the Session's
+ * SecureChannel can still carry {@code CloseSession}, as described next.
+ *
+ * <p>A Session belongs to one SecureChannel: the one that carried its {@code CreateSession}, and
+ * after that the one that carried its last successful {@code ActivateSession} (OPC 10000-4
+ * §5.7.2.1, §5.7.3.1). The Server rejects the Session's requests on any other channel. Over a
+ * transport that implements {@link
+ * org.eclipse.milo.opcua.stack.transport.client.ChannelBoundTransport}, as Milo's UASC transports
+ * do, the state machine records that channel from the request that carried it, and never takes the
+ * transport's current channel in its place. The first {@code ActivateSession} and every {@code
+ * CloseSession}, including the best-effort close of a refused or abandoned Session, go out on the
+ * recorded channel only. When that channel is no longer active, {@code CloseSession} is skipped and
+ * the Session is left to expire on the Server; it is never sent on a replacement channel. Reaching
+ * {@code Active} after the recorded channel was lost counts as a lost connection, and the Session
+ * is reactivated on the transport's next channel.
+ *
+ * <p>A transport without {@code ChannelBoundTransport} gets best effort: {@code CloseSession} goes
+ * out on whatever channel the transport has, when its channel state from {@code
+ * ChannelStateObservable} is {@code CONNECTED} and, if it implements {@link
+ * org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider}, its current channel is
+ * still the one it had when the Session became active. A transport implementing neither capability
+ * always attempts {@code CloseSession}, and a channel change can carry it to a channel the Server
+ * rejects it on.
  */
 package org.eclipse.milo.opcua.sdk.client.session;

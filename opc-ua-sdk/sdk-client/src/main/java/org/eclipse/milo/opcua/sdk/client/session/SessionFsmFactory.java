@@ -66,6 +66,7 @@ import org.eclipse.milo.opcua.sdk.client.identity.ChannelSignatureInputs;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProviderContext;
 import org.eclipse.milo.opcua.sdk.client.identity.SignedIdentityToken;
+import org.eclipse.milo.opcua.sdk.client.session.SessionFsm.PendingSession;
 import org.eclipse.milo.opcua.sdk.client.session.SessionFsm.SessionFuture;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.stack.core.*;
@@ -112,10 +113,12 @@ import org.eclipse.milo.opcua.stack.core.util.EndpointUtil;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
 import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
+import org.eclipse.milo.opcua.stack.transport.client.ChannelBoundTransport;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider;
 import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -308,7 +311,8 @@ public class SessionFsmFactory {
         .viaAny()
         .execute(
             ctx -> {
-              KEY_SESSION_CHANNEL.remove(ctx);
+              // KEY_SESSION_CHANNEL stays: it leaves with the Session it belongs to, which an
+              // action that runs after this one may still abandon on that channel.
               KEY_SESSION_CHANNEL_LOST.remove(ctx);
 
               SessionFuture sessionFuture = new SessionFuture();
@@ -389,8 +393,9 @@ public class SessionFsmFactory {
             ctx -> {
               Event.CreateSessionFailure e = (Event.CreateSessionFailure) ctx.event();
 
-              if (e.pendingResponse != null) {
-                KEY_PENDING_SESSION.set(ctx, e.pendingResponse);
+              PendingSession pendingSession = e.pendingSession();
+              if (pendingSession != null) {
+                KEY_PENDING_SESSION.set(ctx, pendingSession);
               }
 
               notifySessionAttemptFailed(client, ctx, AttemptStep.CREATE_SESSION, e.failure);
@@ -495,12 +500,15 @@ public class SessionFsmFactory {
 
               // Record the Server-side Session on the FSM actor so any later activation, transfer,
               // or initialization failure closes it best-effort via handleFailureToOpenSession.
-              KEY_PENDING_SESSION.set(ctx, event.response);
+              // The Session is bound to the channel that carried CreateSession, and its first
+              // ActivateSession has to go out on that channel too (Part 4 §5.7.3.1).
+              var pendingSession = new PendingSession(event.response, event.attempt.channel());
+              KEY_PENDING_SESSION.set(ctx, pendingSession);
 
               activateSession(
                       ctx,
                       client,
-                      event.response,
+                      pendingSession,
                       event.endpoint,
                       event.clientNonce,
                       event.clientCertificate)
@@ -686,6 +694,9 @@ public class SessionFsmFactory {
             ctx -> {
               Event.ReactivateSessionSuccess event = (Event.ReactivateSessionSuccess) ctx.event();
 
+              // A successful ActivateSession binds the Session to the channel that carried it.
+              setSessionChannel(ctx, event.attempt.channel());
+
               OpcUaSession session = event.session;
 
               initialize(ctx, client, session)
@@ -814,8 +825,13 @@ public class SessionFsmFactory {
 
               KEY_SESSION.set(ctx, event.session);
 
-              // The Session is established; it's reachable via KEY_SESSION from here on.
-              KEY_PENDING_SESSION.remove(ctx);
+              // The Session is established; it's reachable via KEY_SESSION from here on. A new
+              // Session stays bound to the channel that carried its CreateSession and its first
+              // ActivateSession.
+              PendingSession pendingSession = KEY_PENDING_SESSION.remove(ctx);
+              if (pendingSession != null) {
+                setSessionChannel(ctx, pendingSession.channel());
+              }
 
               SessionFuture sessionFuture = KEY_SESSION_FUTURE.get(ctx);
 
@@ -840,10 +856,17 @@ public class SessionFsmFactory {
                 KEY_CHANNEL_STATE_TRANSITION_LISTENER.set(ctx, listener);
               }
 
-              // Capture the active channel and check for channel loss only after registering the
-              // TransitionListener above, so a drop cannot slip between the liveness check and
-              // listener registration.
-              if (transport instanceof CurrentChannelProvider channelProvider) {
+              // Check for channel loss only after registering the TransitionListener above, so a
+              // drop cannot slip between the liveness check and listener registration.
+              if (transport instanceof ChannelBoundTransport) {
+                Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
+                if (sessionChannel == null || !sessionChannel.isActive()) {
+                  KEY_SESSION_CHANNEL.remove(ctx);
+                  KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+                }
+              } else if (transport instanceof CurrentChannelProvider channelProvider) {
+                // Best effort for a transport that doesn't report which channel carried the
+                // activation: take the channel it has now as the Session's.
                 Channel currentChannel = channelProvider.getCurrentChannel();
                 if (currentChannel != null && currentChannel.isActive()) {
                   KEY_SESSION_CHANNEL.set(ctx, currentChannel);
@@ -1109,10 +1132,7 @@ public class SessionFsmFactory {
               // Registered after onSessionInactive(), so listeners already received the departing
               // Session. Abandon it best-effort without deleting Subscriptions so the replacement
               // Session created under the retained provider can transfer them.
-              OpcUaSession session = KEY_SESSION.remove(ctx);
-              if (session != null) {
-                abandonSession(ctx, client, session);
-              }
+              abandonEstablishedSession(ctx, client);
 
               completeOnExecutor(
                   client, () -> event.attempt.event.future.completeExceptionally(event.failure));
@@ -1251,8 +1271,9 @@ public class SessionFsmFactory {
               complete(closeSession.future).with(closeFuture.future);
 
               OpcUaSession session = KEY_SESSION.get(ctx);
+              Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
 
-              closeSession(ctx, client, session)
+              closeSession(ctx, client, session, sessionChannel)
                   .whenComplete(
                       (u, ex) -> {
                         try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
@@ -1495,11 +1516,7 @@ public class SessionFsmFactory {
               // Bad_IdentityTokenRejected rather than Bad_SessionIdInvalid), so close it
               // best-effort without deleting its Subscriptions: the replacement Session will try
               // to transfer them. A fault in response to this is expected and ignored.
-              OpcUaSession session = KEY_SESSION.remove(ctx);
-
-              if (session != null) {
-                abandonSession(ctx, client, session);
-              }
+              abandonEstablishedSession(ctx, client);
             });
 
     // If reactivating fails for any other reason, move back to ReactivatingWait and keep trying to
@@ -1771,13 +1788,25 @@ public class SessionFsmFactory {
    * SecureChannel or transmit over a replacement channel that the Server will reject with {@code
    * Bad_SessionIdInvalid}.
    *
+   * <p>A {@link ChannelBoundTransport} sends CloseSession on the Session's channel only, so that
+   * channel has to be active. Any other transport sends it on whatever channel it has, and the
+   * check is best effort.
+   *
+   * <p>This runs in transition guards, under the FSM's lock, so it must not block or throw.
+   *
    * @param ctx the current FSM context.
    * @param client the {@link OpcUaClient} the Session belongs to.
-   * @return {@code true} if CloseSession should be attempted on the current channel.
+   * @return {@code true} if CloseSession should be attempted.
    */
   private static boolean canCloseSession(FsmContext<State, Event> ctx, OpcUaClient client) {
     if (Boolean.TRUE.equals(KEY_SESSION_CHANNEL_LOST.get(ctx))) {
       return false;
+    }
+
+    Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
+
+    if (client.getTransport() instanceof ChannelBoundTransport) {
+      return sessionChannel != null && sessionChannel.isActive();
     }
 
     if (!isChannelConnected(client)) {
@@ -1785,7 +1814,6 @@ public class SessionFsmFactory {
     }
 
     if (client.getTransport() instanceof CurrentChannelProvider channelProvider) {
-      Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
       Channel currentChannel = channelProvider.getCurrentChannel();
 
       return currentChannel != null
@@ -1831,7 +1859,7 @@ public class SessionFsmFactory {
     // immediate disconnect triggered by the failure, while preserving any Subscriptions already
     // transferred to it so the replacement Session can recover them. Failure to close changes
     // nothing about the outcome here.
-    CreateSessionResponse pendingSession = KEY_PENDING_SESSION.remove(ctx);
+    PendingSession pendingSession = KEY_PENDING_SESSION.remove(ctx);
 
     if (pendingSession != null) {
       abandonSession(ctx, client, pendingSession);
@@ -1932,21 +1960,17 @@ public class SessionFsmFactory {
     // Close any Session the attempt leaves on the Server best-effort, before the transport is
     // disconnected, and without deleting its Subscriptions, so the Session the application creates
     // when it connects again can transfer them.
-    if (e instanceof Event.CreateSessionFailure f && f.pendingResponse != null) {
-      KEY_PENDING_SESSION.set(ctx, f.pendingResponse);
+    if (e instanceof Event.CreateSessionFailure f && f.pendingSession() != null) {
+      KEY_PENDING_SESSION.set(ctx, f.pendingSession());
     }
 
-    CreateSessionResponse pendingSession = KEY_PENDING_SESSION.remove(ctx);
+    PendingSession pendingSession = KEY_PENDING_SESSION.remove(ctx);
 
     if (pendingSession != null) {
       abandonSession(ctx, client, pendingSession);
     }
 
-    OpcUaSession session = KEY_SESSION.remove(ctx);
-
-    if (session != null) {
-      abandonSession(ctx, client, session);
-    }
+    abandonEstablishedSession(ctx, client);
 
     // Start the disconnect outside this transition, since disconnectAsync() sends the FSM a
     // CloseSession and takes the client's lifecycle locks, but before the application hears of the
@@ -2104,41 +2128,74 @@ public class SessionFsmFactory {
   }
 
   private static CompletableFuture<Unit> closeSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, OpcUaSession session) {
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      OpcUaSession session,
+      @Nullable Channel sessionChannel) {
 
     return closeSession(
         ctx.getUserContext().toString(),
         client,
         session.getSessionId(),
         session.getAuthenticationToken(),
-        true);
+        true,
+        sessionChannel);
+  }
+
+  /**
+   * Close the established Session in {@link SessionFsm#KEY_SESSION} best-effort, without deleting
+   * its Subscriptions, and forget it along with its channel.
+   */
+  private static void abandonEstablishedSession(FsmContext<State, Event> ctx, OpcUaClient client) {
+    OpcUaSession session = KEY_SESSION.remove(ctx);
+    Channel sessionChannel = KEY_SESSION_CHANNEL.remove(ctx);
+
+    if (session != null) {
+      abandonSession(
+          ctx, client, session.getSessionId(), session.getAuthenticationToken(), sessionChannel);
+    }
   }
 
   private static CompletableFuture<Unit> abandonSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, OpcUaSession session) {
+      FsmContext<State, Event> ctx, OpcUaClient client, PendingSession session) {
 
-    return abandonSession(ctx, client, session.getSessionId(), session.getAuthenticationToken());
+    CreateSessionResponse response = session.response();
+
+    return abandonSession(
+        ctx, client, response.getSessionId(), response.getAuthenticationToken(), session.channel());
   }
 
+  /**
+   * Close a Session best-effort, without deleting its Subscriptions, if the channel it is bound to
+   * can still carry CloseSession.
+   *
+   * @param sessionChannel the channel the Session is bound to, or {@code null} if it is unknown.
+   */
   private static CompletableFuture<Unit> abandonSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, CreateSessionResponse session) {
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      NodeId sessionId,
+      NodeId authToken,
+      @Nullable Channel sessionChannel) {
 
-    return abandonSession(ctx, client, session.getSessionId(), session.getAuthenticationToken());
-  }
+    boolean channelAvailable;
+    if (client.getTransport() instanceof ChannelBoundTransport) {
+      channelAvailable = sessionChannel != null && sessionChannel.isActive();
+    } else {
+      channelAvailable = isChannelConnected(client);
+    }
 
-  private static CompletableFuture<Unit> abandonSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, NodeId sessionId, NodeId authToken) {
-
-    if (!isChannelConnected(client)) {
+    if (!channelAvailable) {
       try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
           MDCCloseable ignoredSessionId = putSessionId(sessionId)) {
 
-        LOGGER.debug("Skipping abandon CloseSession: transport channel is not connected");
+        LOGGER.debug("Skipping abandon CloseSession: Session's SecureChannel is not available");
       }
       return completedFuture(Unit.VALUE);
     }
 
-    return closeSession(ctx.getUserContext().toString(), client, sessionId, authToken, false);
+    return closeSession(
+        ctx.getUserContext().toString(), client, sessionId, authToken, false, sessionChannel);
   }
 
   /**
@@ -2149,12 +2206,23 @@ public class SessionFsmFactory {
     RejectedExecutionFallback.execute(client.getTransport().getConfig().getExecutor(), completion);
   }
 
+  /**
+   * Send CloseSession for a Session.
+   *
+   * <p>Over a {@link ChannelBoundTransport}, the request goes out on {@code sessionChannel} only.
+   * When that channel is gone or unknown, it is not sent, and the returned future fails with {@code
+   * Bad_ServerNotConnected}.
+   *
+   * @param sessionChannel the channel the Session is bound to, or {@code null} if it is unknown.
+   * @return a future that completes when the Server answers, or fails with the request's failure.
+   */
   static CompletableFuture<Unit> closeSession(
       String instanceId,
       OpcUaClient client,
       NodeId sessionId,
       NodeId authToken,
-      boolean deleteSubscriptions) {
+      boolean deleteSubscriptions,
+      @Nullable Channel sessionChannel) {
 
     try {
       CompletableFuture<Unit> closeFuture = new CompletableFuture<>();
@@ -2169,9 +2237,7 @@ public class SessionFsmFactory {
         LOGGER.debug("Sending CloseSessionRequest...");
       }
 
-      client
-          .getTransport()
-          .sendRequestMessage(request)
+      sendOnSessionChannel(client.getTransport(), sessionChannel, request)
           .whenCompleteAsync(
               (csr, ex2) -> {
                 if (ex2 != null) {
@@ -2185,6 +2251,48 @@ public class SessionFsmFactory {
       return closeFuture;
     } catch (Exception ex) {
       return failedFuture(ex);
+    }
+  }
+
+  /**
+   * Send a request that belongs to a Session on the channel the Session is bound to.
+   *
+   * <p>A {@link ChannelBoundTransport} sends it on {@code sessionChannel} and no other. When that
+   * channel is no longer active, or is unknown, the request is not sent, and the returned future
+   * fails with {@code Bad_ServerNotConnected}. Any other transport sends it on whatever channel it
+   * has.
+   *
+   * @param sessionChannel the channel the Session is bound to, or {@code null} if it is unknown.
+   */
+  private static CompletableFuture<UaResponseMessageType> sendOnSessionChannel(
+      OpcClientTransport transport,
+      @Nullable Channel sessionChannel,
+      UaRequestMessageType request) {
+
+    if (transport instanceof ChannelBoundTransport channelBound) {
+      if (sessionChannel == null) {
+        return failedFuture(
+            new UaException(StatusCodes.Bad_ServerNotConnected, "Session's channel is unknown"));
+      }
+
+      return channelBound.sendRequestMessageOn(sessionChannel, request);
+    }
+
+    return transport.sendRequestMessage(request);
+  }
+
+  /**
+   * Record the channel the Session in {@link SessionFsm#KEY_SESSION} is bound to.
+   *
+   * @param channel the channel that carried the Session's last successful ActivateSession, or
+   *     {@code null} if the transport does not report it.
+   */
+  private static void setSessionChannel(FsmContext<State, Event> ctx, @Nullable Channel channel) {
+
+    if (channel != null) {
+      KEY_SESSION_CHANNEL.set(ctx, channel);
+    } else {
+      KEY_SESSION_CHANNEL.remove(ctx);
     }
   }
 
@@ -2251,9 +2359,8 @@ public class SessionFsmFactory {
     IdentityProvider identityProvider = getIdentityProvider(ctx, client);
 
     try {
-      return client
-          .getTransport()
-          .sendRequestMessage(
+      return sendWhenChannelReady(
+              client.getTransport(),
               () -> {
                 if (!attempt.isActive()) {
                   throw new UaException(StatusCodes.Bad_SessionClosed);
@@ -2266,7 +2373,8 @@ public class SessionFsmFactory {
                 created.set(built);
                 return built.request();
               },
-              client.getConfig().getRequestTimeout().longValue())
+              client.getConfig().getRequestTimeout().longValue(),
+              attempt::setChannel)
           .thenApply(CreateSessionResponse.class::cast)
           .thenCompose(
               response -> {
@@ -2839,12 +2947,13 @@ public class SessionFsmFactory {
   private static CompletableFuture<OpcUaSession> activateSession(
       FsmContext<State, Event> ctx,
       OpcUaClient client,
-      CreateSessionResponse csr,
+      PendingSession pendingSession,
       EndpointDescription endpoint,
       ByteString clientNonce,
       ByteString clientCertificate) {
 
     try {
+      CreateSessionResponse csr = pendingSession.response();
       IdentityProvider identityProvider = getIdentityProvider(ctx, client);
 
       ByteString csrNonce = csr.getServerNonce();
@@ -2887,9 +2996,7 @@ public class SessionFsmFactory {
         LOGGER.debug("Sending ActivateSessionRequest...");
       }
 
-      return client
-          .getTransport()
-          .sendRequestMessage(request)
+      return sendOnSessionChannel(client.getTransport(), pendingSession.channel(), request)
           .thenApply(ActivateSessionResponse.class::cast)
           .thenCompose(
               asr -> {
@@ -3040,7 +3147,8 @@ public class SessionFsmFactory {
       return sendWhenChannelReady(
               client.getTransport(),
               requestSupplier,
-              client.getConfig().getRequestTimeout().longValue())
+              client.getConfig().getRequestTimeout().longValue(),
+              attempt::setChannel)
           .thenApply(ActivateSessionResponse.class::cast)
           .thenCompose(
               asr -> {
@@ -3476,25 +3584,40 @@ public class SessionFsmFactory {
    * Send a request whose contents may bind to the carrying SecureChannel, building it only once the
    * transport's channel is ready.
    *
-   * <p>Delegates to {@link OpcClientTransport#sendRequestMessage(Callable, long)}. A channel-bound
-   * request built eagerly (e.g. an enhanced-policy ActivateSession signature over {@link
-   * OpcClientTransport#getChannelThumbprint()}) could sign over a dead channel's thumbprint during
-   * a reconnect; UASC transports invoke {@code requestSupplier} only once a channel is ready.
-   * Non-UASC transports build immediately. The initial ActivateSession does not use this: it
-   * follows a CreateSession response received on the same channel, so that channel is known to be
-   * ready when the request is built.
+   * <p>A channel-bound request built eagerly (e.g. an enhanced-policy ActivateSession signature
+   * over {@link OpcClientTransport#getChannelThumbprint()}) could sign over a dead channel's
+   * thumbprint during a reconnect; UASC transports invoke {@code requestSupplier} only once a
+   * channel is ready. Non-UASC transports build immediately. The initial ActivateSession does not
+   * use this: it goes out on the channel that carried CreateSession, which is known to be ready
+   * when the request is built.
+   *
+   * <p>A {@link ChannelBoundTransport} also reports the channel the request is written to, so the
+   * caller can bind a Session to it.
    *
    * @param transport the {@link OpcClientTransport} to send on.
    * @param requestSupplier supplies the request to send, invoked once the channel is ready; any
    *     exception it throws completes the returned future exceptionally.
    * @param channelTimeoutMillis the maximum wait for a channel, or zero for no deadline.
+   * @param carryingChannel receives the channel the request is written to, after the request is
+   *     built and before it is written; not called by a transport that doesn't report it.
    * @return a {@link CompletableFuture} that completes successfully with the {@link
    *     UaResponseMessageType} or completes exceptionally if an error occurred.
    */
   static CompletableFuture<UaResponseMessageType> sendWhenChannelReady(
       OpcClientTransport transport,
       Callable<UaRequestMessageType> requestSupplier,
-      long channelTimeoutMillis) {
+      long channelTimeoutMillis,
+      Consumer<Channel> carryingChannel) {
+
+    if (transport instanceof ChannelBoundTransport channelBound) {
+      return channelBound.sendRequestMessage(
+          channel -> {
+            UaRequestMessageType request = requestSupplier.call();
+            carryingChannel.accept(channel);
+            return request;
+          },
+          channelTimeoutMillis);
+    }
 
     return transport.sendRequestMessage(requestSupplier, channelTimeoutMillis);
   }

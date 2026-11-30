@@ -32,7 +32,6 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -83,6 +82,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck;
+import org.eclipse.milo.opcua.stack.transport.client.ChannelBoundTransport.ChannelRequestBuilder;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
 import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransport;
@@ -338,11 +338,11 @@ class CreateSessionClientCertificateChainTest {
           new OpcTcpClientTransport(transportConfig) {
             @Override
             public CompletableFuture<UaResponseMessageType> sendRequestMessage(
-                Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
+                ChannelRequestBuilder builder, long channelTimeoutMillis) {
 
               return super.sendRequestMessage(
-                  () -> {
-                    UaRequestMessageType request = requestSupplier.call();
+                  channel -> {
+                    UaRequestMessageType request = builder.build(channel);
                     if (request instanceof CreateSessionRequest createSession) {
                       createSessionCertificates.add(createSession.getClientCertificate());
                     }

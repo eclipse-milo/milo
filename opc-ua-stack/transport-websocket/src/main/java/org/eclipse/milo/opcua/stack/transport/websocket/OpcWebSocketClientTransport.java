@@ -67,6 +67,7 @@ import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.AbstractUascClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
+import org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientConfig;
 import org.jspecify.annotations.Nullable;
@@ -74,7 +75,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class OpcWebSocketClientTransport extends AbstractUascClientTransport
-    implements ChannelStateObservable {
+    implements ChannelStateObservable, CurrentChannelProvider {
 
   private static final FsmContext.Key<ClientApplicationContext> KEY_CLIENT_APPLICATION =
       new FsmContext.Key<>("clientApplication", ClientApplicationContext.class);
@@ -83,11 +84,13 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
       "org.eclipse.milo.opcua.stack.client.WebSocketChannelFsm";
   private static final AtomicLong INSTANCE_ID = new AtomicLong();
 
+  private record ChannelSnapshot(ChannelState state, @Nullable Channel channel) {}
+
   private final ChannelFsm channelFsm;
 
   private final OpcWebSocketClientTransportConfig config;
 
-  private volatile ChannelState channelState = ChannelState.DISCONNECTED;
+  private volatile ChannelSnapshot snapshot = new ChannelSnapshot(ChannelState.DISCONNECTED, null);
   private final ThreadLocal<@Nullable List<Runnable>> deferredCompletions = new ThreadLocal<>();
 
   private final List<ChannelStateObservable.TransitionListener> transitionListeners =
@@ -120,7 +123,13 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
 
     channelFsm.addTransitionListener(
         (from, to, via) -> {
-          channelState = toChannelState(to);
+          if (to == State.Connected && via instanceof Event.ConnectSuccess connectSuccess) {
+            snapshot = new ChannelSnapshot(ChannelState.CONNECTED, connectSuccess.channel);
+          } else if (to == State.Connected) {
+            snapshot = new ChannelSnapshot(ChannelState.CONNECTED, snapshot.channel());
+          } else {
+            snapshot = new ChannelSnapshot(toChannelState(to), null);
+          }
           flushDeferredCompletions(fsmDelegate);
 
           if (via instanceof Event.ConnectFailure connectFailure) {
@@ -184,7 +193,12 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
    */
   @Override
   public ChannelState getChannelState() {
-    return channelState;
+    return snapshot.state();
+  }
+
+  @Override
+  public @Nullable Channel getCurrentChannel() {
+    return snapshot.channel();
   }
 
   private static ChannelState toChannelState(State state) {

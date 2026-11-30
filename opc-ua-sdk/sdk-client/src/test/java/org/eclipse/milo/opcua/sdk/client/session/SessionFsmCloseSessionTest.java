@@ -39,6 +39,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
@@ -348,7 +349,12 @@ class SessionFsmCloseSessionTest {
       transport.failNextCloseWith(new UaServiceFaultException(rejectedFault));
       CompletableFuture<Unit> closeHelperFuture =
           SessionFsmFactory.closeSession(
-              "test-instance", client, new NodeId(1, "session-1"), new NodeId(1, "auth-1"), true);
+              "test-instance",
+              client,
+              new NodeId(1, "session-1"),
+              new NodeId(1, "auth-1"),
+              true,
+              null);
       assertFailedWithStatus(closeHelperFuture, StatusCodes.Bad_SessionIdInvalid);
 
       // Control: a successful CloseSessionResponse completes closeSession() normally.
@@ -359,7 +365,8 @@ class SessionFsmCloseSessionTest {
                   client,
                   new NodeId(1, "session-1"),
                   new NodeId(1, "auth-1"),
-                  true)
+                  true,
+                  null)
               .get(5, TimeUnit.SECONDS));
 
       // Caller contract: through disconnectAsync(), a rejected CloseSession is swallowed and the
@@ -1036,6 +1043,109 @@ class SessionFsmCloseSessionTest {
     }
   }
 
+  /** How the Session's SecureChannel, A, changes before the client closes the Session. */
+  enum ChannelChange {
+
+    /** A session initializer runs after activation on A, and the transport replaces A with B. */
+    REPLACED_DURING_INITIALIZER,
+
+    /** CreateSession goes out on A, and B replaces A as the first ActivateSession fails. */
+    REPLACED_BEFORE_REFUSED_SESSION_IS_CLOSED,
+
+    /** A ServiceFault moves the Session to ReactivatingWait while A stays connected (#1414). */
+    UNCHANGED_AFTER_SERVICE_FAULT
+  }
+
+  // Regression test for #2318: a Session is bound to the SecureChannel that carried its
+  // CreateSession, and then to the one that carried its last successful ActivateSession (Part 4
+  // §5.7.2.1, §5.7.3.1), and the Server rejects CloseSession on any other channel (§5.7.4.1). So
+  // CloseSession goes out on the Session's own channel or not at all. The channel has to come from
+  // the requests that carried it: when the Session becomes active, or a refused Session is closed,
+  // the transport's current channel can already be a replacement. While the Session's own channel
+  // stays connected, CloseSession still goes out on it.
+  @ParameterizedTest
+  @EnumSource(ChannelChange.class)
+  void closeSessionGoesOutOnlyOnTheSessionsOwnChannel(ChannelChange change) throws Exception {
+    var transport = new UascEmbeddedStubTransport();
+    OpcUaClient client = newClient(transport);
+
+    try {
+      Channel sessionChannel;
+
+      switch (change) {
+        case REPLACED_DURING_INITIALIZER -> {
+          var replaced = new AtomicBoolean(false);
+          client.addSessionInitializer(
+              (c, session) -> {
+                if (replaced.compareAndSet(false, true)) {
+                  transport.replaceChannel();
+                }
+                return CompletableFuture.completedFuture(Unit.VALUE);
+              });
+
+          client.connectAsync().get(5, TimeUnit.SECONDS);
+
+          sessionChannel = transport.activateSessionChannels.get(0);
+        }
+        case REPLACED_BEFORE_REFUSED_SESSION_IS_CLOSED -> {
+          transport.replaceChannelOnNextActivate();
+
+          CompletableFuture<OpcUaClient> connect = client.connectAsync();
+          assertThrows(ExecutionException.class, () -> connect.get(5, TimeUnit.SECONDS));
+
+          sessionChannel = transport.createSessionChannels.get(0);
+        }
+        case UNCHANGED_AFTER_SERVICE_FAULT -> {
+          client.connectAsync().get(5, TimeUnit.SECONDS);
+
+          var fault =
+              new ServiceFault(
+                  new ResponseHeader(
+                      DateTime.now(),
+                      uint(1),
+                      new StatusCode(StatusCodes.Bad_SessionNotActivated),
+                      DiagnosticInfo.NULL_VALUE,
+                      null,
+                      null));
+          transport.failNextReadWith(new UaServiceFaultException(fault));
+          client
+              .readValuesAsync(0.0, null, List.of())
+              .handle((values, ex) -> Unit.VALUE)
+              .get(5, TimeUnit.SECONDS);
+
+          awaitState(
+              client,
+              State.ReactivatingWait,
+              "session ServiceFault should move FSM to ReactivatingWait");
+
+          sessionChannel = transport.currentChannel();
+        }
+        default -> throw new IllegalArgumentException(change.name());
+      }
+
+      client.disconnectAsync().get(5, TimeUnit.SECONDS);
+
+      List<Channel> otherChannels =
+          transport.closeSessionChannels.stream()
+              .filter(channel -> channel != sessionChannel)
+              .toList();
+      assertEquals(
+          List.of(),
+          otherChannels,
+          "CloseSession must never go out on a channel other than the Session's");
+
+      if (change == ChannelChange.UNCHANGED_AFTER_SERVICE_FAULT) {
+        assertEquals(
+            1,
+            transport.closeSessionChannels.size(),
+            "CloseSession must still go out while the Session's own channel is connected");
+      }
+      assertEquals(State.Inactive, client.getSessionFsm().getState());
+    } finally {
+      transport.cleanup();
+    }
+  }
+
   private static OpcUaClient newClient(OpcClientTransport transport) {
     OpcUaClientConfig config =
         OpcUaClientConfig.builder()
@@ -1498,6 +1608,7 @@ class SessionFsmCloseSessionTest {
     private final List<EmbeddedChannel> createdChannels = new CopyOnWriteArrayList<>();
     final List<Channel> createSessionChannels = new CopyOnWriteArrayList<>();
     final List<Channel> activateSessionChannels = new CopyOnWriteArrayList<>();
+    final List<Channel> closeSessionChannels = new CopyOnWriteArrayList<>();
     final AtomicInteger getChannelCalls = new AtomicInteger();
     final AtomicInteger inFlightExecutorTasks;
 
@@ -1512,6 +1623,8 @@ class SessionFsmCloseSessionTest {
         new AtomicReference<>();
     private final AtomicReference<@Nullable CompletableFuture<Unit>> nextDisconnectRelease =
         new AtomicReference<>();
+    private final AtomicReference<@Nullable UaException> nextReadFailure = new AtomicReference<>();
+    private volatile boolean replaceChannelOnNextActivate = false;
 
     UascEmbeddedStubTransport() {
       this(new TrackingExecutor());
@@ -1646,6 +1759,40 @@ class SessionFsmCloseSessionTest {
       return newChannel;
     }
 
+    /** Close the current channel and connect a new one, as a transport's reconnect does. */
+    EmbeddedChannel replaceChannel() {
+      EmbeddedChannel lost = currentChannel;
+      if (lost != null && lost.isOpen()) {
+        lost.close();
+        handleChannelInactive(lost);
+      }
+      for (TransitionListener listener : listeners) {
+        listener.onStateTransition(false);
+      }
+
+      EmbeddedChannel replacement = newEmbeddedChannel();
+      currentChannel = replacement;
+      channelState = ChannelState.CONNECTED;
+      channelFuture = CompletableFuture.completedFuture(replacement);
+      for (TransitionListener listener : listeners) {
+        listener.onStateTransition(true);
+      }
+      return replacement;
+    }
+
+    /** Replace the channel when the next ActivateSession arrives, and fail that request. */
+    void replaceChannelOnNextActivate() {
+      replaceChannelOnNextActivate = true;
+    }
+
+    void failNextReadWith(UaException failure) {
+      nextReadFailure.set(failure);
+    }
+
+    @Nullable Channel currentChannel() {
+      return currentChannel;
+    }
+
     void awaitExecutorIdle() {
       awaitCondition(() -> inFlightExecutorTasks.get() == 0, "transport executor should settle");
     }
@@ -1666,14 +1813,26 @@ class SessionFsmCloseSessionTest {
                           StubSessionTransport.createSessionResponse("session-1"));
                     } else if (body instanceof ActivateSessionRequest) {
                       activateSessionChannels.add(ctx.channel());
+                      if (replaceChannelOnNextActivate) {
+                        replaceChannelOnNextActivate = false;
+                        replaceChannel();
+                        handleSendFailure(
+                            req.getRequestId(),
+                            new UaException(StatusCodes.Bad_ConnectionClosed, "channel replaced"));
+                        return;
+                      }
                       handleResponse(
                           req.getRequestId(), StubSessionTransport.activateSessionResponse());
                     } else if (body instanceof CloseSessionRequest) {
+                      closeSessionChannels.add(ctx.channel());
                       handleResponse(req.getRequestId(), new CloseSessionResponse(goodHeader()));
                     } else {
-                      handleSendFailure(
-                          req.getRequestId(),
-                          new UaException(StatusCodes.Bad_NotImplemented, "unexpected: " + body));
+                      UaException failure = nextReadFailure.getAndSet(null);
+                      if (!(body instanceof ReadRequest) || failure == null) {
+                        failure =
+                            new UaException(StatusCodes.Bad_NotImplemented, "unexpected: " + body);
+                      }
+                      handleSendFailure(req.getRequestId(), failure);
                     }
                   } else {
                     ctx.write(msg, promise);

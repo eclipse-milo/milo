@@ -156,6 +156,20 @@ interface Event {
       this.pendingResponse = pendingResponse;
     }
 
+    /**
+     * Get the Session this failed attempt left on the Server.
+     *
+     * @return the Session and the channel that carried its CreateSession, or {@code null} if
+     *     CreateSession itself failed.
+     */
+    SessionFsm.@Nullable PendingSession pendingSession() {
+      if (pendingResponse == null) {
+        return null;
+      }
+
+      return new SessionFsm.PendingSession(pendingResponse, attempt.channel());
+    }
+
     @Override
     boolean isCurrent() {
       return attempt.isActive();

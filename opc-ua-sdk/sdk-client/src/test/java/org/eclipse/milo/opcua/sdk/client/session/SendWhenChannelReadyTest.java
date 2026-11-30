@@ -96,7 +96,8 @@ class SendWhenChannelReadyTest {
               thumbprintAtBuild.set(transport.getChannelThumbprint());
               return readRequest();
             },
-            5000);
+            5000,
+            channel -> {});
 
     // The handshake has not completed, so the request must not have been built or sent yet.
     assertNull(thumbprintAtBuild.get());
@@ -118,7 +119,7 @@ class SendWhenChannelReadyTest {
     ReadRequest request = readRequest();
 
     CompletableFuture<UaResponseMessageType> responseFuture =
-        SessionFsmFactory.sendWhenChannelReady(transport, () -> request, 5000);
+        SessionFsmFactory.sendWhenChannelReady(transport, () -> request, 5000, channel -> {});
 
     responseFuture.get(5, TimeUnit.SECONDS);
 
@@ -138,7 +139,8 @@ class SendWhenChannelReadyTest {
             () -> {
               throw failure;
             },
-            5000);
+            5000,
+            channel -> {});
 
     ExecutionException e =
         assertThrows(ExecutionException.class, () -> responseFuture.get(5, TimeUnit.SECONDS));
@@ -209,7 +211,8 @@ class SendWhenChannelReadyTest {
                 original.close();
                 return readRequest();
               },
-              5000);
+              5000,
+              channel -> {});
 
       assertThrows(ExecutionException.class, () -> response.get(5, TimeUnit.SECONDS));
       assertNull(replacement.readOutbound(), "the replacement must not carry the old signature");
@@ -237,7 +240,8 @@ class SendWhenChannelReadyTest {
               built.complete(null);
               return readRequest();
             },
-            50);
+            50,
+            channel -> {});
 
     ExecutionException failure =
         assertThrows(ExecutionException.class, () -> response.get(5, TimeUnit.SECONDS));
