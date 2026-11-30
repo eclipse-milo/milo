@@ -19,14 +19,10 @@ public class OpcUaDataTypeManager extends DefaultDataTypeManager {
   }
 
   private static class InstanceHolder {
-    private static final OpcUaDataTypeManager INSTANCE;
-
-    static {
-      INSTANCE = new OpcUaDataTypeManager();
-
-      new DataTypeInitializer().initialize(new NamespaceTable(), INSTANCE);
-    }
+    private static final OpcUaDataTypeManager INSTANCE = new OpcUaDataTypeManager();
   }
 
-  private OpcUaDataTypeManager() {}
+  private OpcUaDataTypeManager() {
+    initializeBuiltInTypes(new NamespaceTable());
+  }
 }

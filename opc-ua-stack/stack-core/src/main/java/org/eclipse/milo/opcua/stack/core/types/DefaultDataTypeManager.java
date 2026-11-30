@@ -106,12 +106,17 @@ public class DefaultDataTypeManager implements DataTypeManager {
   }
 
   private void install(Registration registration) {
+    var updated = new HashMap<>(codecLookup);
+    install(registration, updated);
+    codecLookup = updated;
+  }
+
+  private void install(Registration registration, Map<NodeId, DataTypeCodec> updated) {
     types.put(registration.typeId, registration);
     putEncoding(registration, registration.binaryId, binaryEncodings);
     putEncoding(registration, registration.xmlId, xmlEncodings);
     putEncoding(registration, registration.jsonId, jsonEncodings);
 
-    var updated = new HashMap<>(codecLookup);
     refreshCodecLookup(updated, registration.typeId);
     if (registration.binaryId != null) {
       updated.put(registration.binaryId, registration.codec);
@@ -122,7 +127,6 @@ public class DefaultDataTypeManager implements DataTypeManager {
     if (registration.jsonId != null) {
       updated.put(registration.jsonId, registration.codec);
     }
-    codecLookup = updated;
   }
 
   private void putEncoding(
@@ -282,9 +286,29 @@ public class DefaultDataTypeManager implements DataTypeManager {
    */
   public static DataTypeManager createAndInitialize(NamespaceTable namespaceTable) {
     DefaultDataTypeManager dataTypeManager = new DefaultDataTypeManager();
-
-    new DataTypeInitializer().initialize(namespaceTable, dataTypeManager);
-
+    dataTypeManager.initializeBuiltInTypes(namespaceTable);
     return dataTypeManager;
+  }
+
+  /**
+   * Register built-in DataTypes during construction. The registrations become visible together and
+   * do not invoke subclass overrides of {@link #registerType}.
+   *
+   * @param namespaceTable the table used to resolve built-in type and encoding ids.
+   */
+  protected final void initializeBuiltInTypes(NamespaceTable namespaceTable) {
+    var registrations = new ArrayList<Registration>();
+    DataTypeInitializer.registerTypes(
+        namespaceTable,
+        (typeId, codec, binaryId, xmlId, jsonId) ->
+            registrations.add(new Registration(typeId, codec, binaryId, xmlId, jsonId, false)));
+
+    synchronized (this) {
+      var updated = new HashMap<>(codecLookup);
+      for (Registration registration : registrations) {
+        install(registration, updated);
+      }
+      codecLookup = updated;
+    }
   }
 }

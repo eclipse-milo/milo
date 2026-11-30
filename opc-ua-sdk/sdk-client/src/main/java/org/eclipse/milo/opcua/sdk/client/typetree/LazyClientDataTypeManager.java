@@ -60,8 +60,8 @@ import org.slf4j.LoggerFactory;
  *
  * <h2>Namespace 0 Types</h2>
  *
- * <p>Built-in types from namespace 0 are pre-initialized via {@link DataTypeInitializer} in the
- * constructor. Lazy resolution is only triggered for non-namespace-0 types.
+ * <p>Built-in types from namespace 0 are pre-initialized in the constructor. Lazy resolution is
+ * only triggered for non-namespace-0 types.
  *
  * <h2>Thread Safety</h2>
  *
@@ -253,8 +253,12 @@ public class LazyClientDataTypeManager extends DefaultDataTypeManager {
     this.dataTypeTree = dataTypeTree;
     this.codecFactory = codecFactory;
 
-    // Pre-initialize namespace 0 codecs
-    new DataTypeInitializer().initialize(namespaceTable, this);
+    if (getClass() == LazyClientDataTypeManager.class) {
+      initializeBuiltInTypes(namespaceTable);
+    } else {
+      // Preserve registration callbacks for subclasses that override registerType.
+      DataTypeInitializer.initialize(namespaceTable, this);
+    }
   }
 
   /**

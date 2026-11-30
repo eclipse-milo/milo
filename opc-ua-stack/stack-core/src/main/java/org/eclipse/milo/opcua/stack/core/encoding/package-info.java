@@ -16,6 +16,8 @@
  * server tables used to resolve identifiers. Codecs read and write fields through {@link
  * org.eclipse.milo.opcua.stack.core.encoding.UaEncoder} and {@link
  * org.eclipse.milo.opcua.stack.core.encoding.UaDecoder}; concrete encoders own the wire format.
+ * Default encoding managers have independent registries seeded with Binary and any optional XML and
+ * JSON encodings visible to the manager's class loader at first initialization.
  *
  * <p>Codecs use {@code encodeEncodingMask}/{@code decodeEncodingMask} for optional structures and
  * {@code encodeSwitchField}/{@code decodeSwitchField} for unions. Decoders receive optional-field
