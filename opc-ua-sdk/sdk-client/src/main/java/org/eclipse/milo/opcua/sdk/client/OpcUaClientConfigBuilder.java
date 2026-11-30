@@ -80,6 +80,8 @@ public class OpcUaClientConfigBuilder {
 
   private ReturnDiagnostics returnDiagnostics = ReturnDiagnostics.NONE;
 
+  private SessionRetryPolicy sessionRetryPolicy = SessionRetryPolicy.ALWAYS;
+
   public OpcUaClientConfigBuilder setApplicationName(LocalizedText applicationName) {
     this.applicationName = applicationName;
     return this;
@@ -407,6 +409,24 @@ public class OpcUaClientConfigBuilder {
     return this;
   }
 
+  /**
+   * Set the policy that decides whether the client tries again after an attempt to establish or
+   * recover its Session failed.
+   *
+   * <p>The default, {@link SessionRetryPolicy#ALWAYS}, retries every failed attempt for as long as
+   * the client stays connected. {@link SessionRetryPolicy#UNLESS_IDENTITY_REJECTED} disconnects the
+   * client instead when the Server refuses its identity, so the client does not send a refused
+   * login again.
+   *
+   * @param sessionRetryPolicy the policy to consult before each retry.
+   * @return this builder.
+   * @see SessionRetryPolicy
+   */
+  public OpcUaClientConfigBuilder setSessionRetryPolicy(SessionRetryPolicy sessionRetryPolicy) {
+    this.sessionRetryPolicy = Objects.requireNonNull(sessionRetryPolicy, "sessionRetryPolicy");
+    return this;
+  }
+
   public OpcUaClientConfig build() {
     if (sessionName == null) {
       sessionName =
@@ -460,7 +480,8 @@ public class OpcUaClientConfigBuilder {
         sessionEndpointValidationEnabled,
         securityKeysListener,
         operationLimitOverrides,
-        returnDiagnostics);
+        returnDiagnostics,
+        sessionRetryPolicy);
   }
 
   static class OpcUaClientConfigImpl implements OpcUaClientConfig {
@@ -491,6 +512,7 @@ public class OpcUaClientConfigBuilder {
     private final @Nullable SecurityKeysListener securityKeysListener;
     private final @Nullable Function<OperationLimit, Optional<UInteger>> operationLimitOverrides;
     private final ReturnDiagnostics returnDiagnostics;
+    private final SessionRetryPolicy sessionRetryPolicy;
 
     OpcUaClientConfigImpl(
         EndpointDescription endpoint,
@@ -517,7 +539,8 @@ public class OpcUaClientConfigBuilder {
         boolean sessionEndpointValidationEnabled,
         @Nullable SecurityKeysListener securityKeysListener,
         @Nullable Function<OperationLimit, Optional<UInteger>> operationLimitOverrides,
-        ReturnDiagnostics returnDiagnostics) {
+        ReturnDiagnostics returnDiagnostics,
+        SessionRetryPolicy sessionRetryPolicy) {
 
       this.endpoint = endpoint;
       this.discoveryEndpoints = discoveryEndpoints;
@@ -544,6 +567,7 @@ public class OpcUaClientConfigBuilder {
       this.securityKeysListener = securityKeysListener;
       this.operationLimitOverrides = operationLimitOverrides;
       this.returnDiagnostics = returnDiagnostics;
+      this.sessionRetryPolicy = sessionRetryPolicy;
     }
 
     @Override
@@ -669,6 +693,11 @@ public class OpcUaClientConfigBuilder {
     @Override
     public ReturnDiagnostics getReturnDiagnostics() {
       return returnDiagnostics;
+    }
+
+    @Override
+    public SessionRetryPolicy getSessionRetryPolicy() {
+      return sessionRetryPolicy;
     }
   }
 }

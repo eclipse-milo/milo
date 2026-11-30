@@ -649,7 +649,9 @@ public class OpcUaClient {
    *
    * <p>Regardless of the success or failure of the initial connect operation, the client is now in
    * a state where it will strive to remain connected and keep a session open, automatically
-   * reconnecting as necessary, and creating or transferring sessions as necessary.
+   * reconnecting as necessary, and creating or transferring sessions as necessary. It stops only
+   * when the application disconnects it, or when the configured {@link SessionRetryPolicy} declines
+   * to retry a failed attempt to open a session, in which case the client disconnects itself.
    *
    * @return this {@link OpcUaClient}
    * @throws UaException if an error occurs.
@@ -694,9 +696,11 @@ public class OpcUaClient {
    *
    * <p>Regardless of the success or failure of the initial connect operation, the client is now in
    * a state where it will strive to remain connected and keep a session open, automatically
-   * reconnecting as necessary, and creating or transferring sessions as necessary. If {@link
-   * #disconnectAsync()} takes effect while the transport connection is still pending (or before
-   * this call starts opening a session), the returned future fails with {@code
+   * reconnecting as necessary, and creating or transferring sessions as necessary. It stops only
+   * when the application disconnects it, or when the configured {@link SessionRetryPolicy} declines
+   * to retry a failed attempt to open a session, in which case the client disconnects itself. If
+   * {@link #disconnectAsync()} takes effect while the transport connection is still pending (or
+   * before this call starts opening a session), the returned future fails with {@code
    * Bad_ConnectionClosed} and no session is opened.
    *
    * @return a {@link CompletableFuture} that completes successfully with this {@link OpcUaClient},

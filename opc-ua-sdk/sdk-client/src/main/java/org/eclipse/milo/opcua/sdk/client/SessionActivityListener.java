@@ -59,16 +59,19 @@ public interface SessionActivityListener {
   default void onSessionIdentityChanged(UaSession session) {}
 
   /**
-   * An attempt to establish or recover a Session failed at {@code step}, and the client will try
-   * again.
+   * An attempt to establish or recover a Session failed at {@code step}. The client will try again,
+   * unless its {@link SessionRetryPolicy} declined, in which case it disconnects.
    *
    * <p>Once {@link OpcUaClient#connect()} has been called, the client keeps a Session open on its
    * own. It reactivates the Session after a connection loss, or creates and activates a new one,
    * and retries each failed attempt after a delay, for as long as it stays connected. This is
    * called once for every failed attempt, the first one made by {@code connect()} included, whose
-   * failure also completes {@code connect()} exceptionally. It is not called once the application
-   * has started to disconnect, or once the transport no longer connects on its own: an attempt that
-   * fails while the client is disconnecting, or over a transport that is {@link
+   * failure also completes {@code connect()} exceptionally, and the last one, which the {@link
+   * SessionRetryPolicy} declined to retry. By the time that last one is reported, the client has
+   * started to disconnect, so a {@link OpcUaClient#connectAsync()} from this callback connects
+   * again once the disconnect is done. It is not called once the application has started to
+   * disconnect, or once the transport no longer connects on its own: an attempt that fails while
+   * the client is disconnecting, or over a transport that is {@link
    * ChannelStateObservable.ChannelState#DISCONNECTED}, such as one the application disconnected, is
    * not reported.
    *
@@ -92,32 +95,13 @@ public interface SessionActivityListener {
    * client's transport reports why the SecureChannel failed.
    *
    * <p>Retrying cannot fix every failure. Rejected credentials stay rejected, and a Server that
-   * locks an account after repeated failed logins may lock the client's. To stop retrying,
-   * disconnect the client with {@link OpcUaClient#disconnectAsync()}. Don't wait for it to complete
-   * in this callback: the blocking {@link OpcUaClient#disconnect()} would hold up the executor
-   * every callback runs on.
-   *
-   * <pre>{@code
-   * client.addSessionActivityListener(new SessionActivityListener() {
-   *   @Override
-   *   public void onSessionAttemptFailed(AttemptStep step, Throwable failure) {
-   *     long status = UaException.extractStatusCode(failure)
-   *         .map(StatusCode::value)
-   *         .orElse(StatusCodes.Good);
-   *
-   *     boolean identityRejected =
-   *         status == StatusCodes.Bad_UserAccessDenied
-   *             || status == StatusCodes.Bad_IdentityTokenRejected
-   *             || status == StatusCodes.Bad_IdentityTokenInvalid;
-   *
-   *     if (identityRejected
-   *         && (step == AttemptStep.ACTIVATE_SESSION || step == AttemptStep.REACTIVATE_SESSION)) {
-   *       // Retrying with the same identity cannot succeed.
-   *       client.disconnectAsync();
-   *     }
-   *   }
-   * });
-   * }</pre>
+   * locks an account after repeated failed logins may lock the client's. To stop retrying, set a
+   * {@link SessionRetryPolicy} with {@link
+   * OpcUaClientConfigBuilder#setSessionRetryPolicy(SessionRetryPolicy)}, such as {@link
+   * SessionRetryPolicy#UNLESS_IDENTITY_REJECTED}. The client asks the policy before it schedules
+   * the next attempt. Disconnecting from this callback does not reliably stop the retries: the
+   * callback runs later, on the listeners' executor, and the next attempt may have sent the same
+   * request again by then.
    *
    * @param step the step of the attempt that failed.
    * @param failure the cause of the failed attempt.

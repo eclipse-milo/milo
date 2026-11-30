@@ -22,14 +22,28 @@
  * dispatch moves to Milo's fallback threads and keeps this lifecycle ordering; the client does not
  * shut down the caller's executor. The state machine itself runs on the same executor, and a
  * rejected step, or a rejected completion of a caller's future, moves to a fallback thread too.
- * Every failed attempt that the state machine will retry is reported in the same order, with the
- * step that failed and its cause, so an application can see why the Session is not coming back and
- * disconnect to stop the retries. The step is the state the attempt failed in: Creating,
- * Activating, Transferring, Initializing or Reactivating. A SecureChannel that cannot be
- * established fails the step whose request waits for it, Creating or Reactivating. An attempt that
- * fails after the application started to disconnect is not reported, whether it was in progress
- * then or runs over a transport that is disconnected. A listener that throws is logged and does not
- * affect the state machine or the other listeners.
+ * Every failed attempt that the state machine would retry is reported in the same order, with the
+ * step that failed and its cause, so an application can see why the Session is not coming back. The
+ * step is the state the attempt failed in: Creating, Activating, Transferring, Initializing or
+ * Reactivating. A SecureChannel that cannot be established fails the step whose request waits for
+ * it, Creating or Reactivating. An attempt that fails after the application started to disconnect
+ * is not reported, whether it was in progress then or runs over a transport that is disconnected. A
+ * listener that throws is logged and does not affect the state machine or the other listeners.
+ *
+ * <p>Because those notifications run later, a listener cannot stop the next attempt in time. The
+ * decision to retry belongs to the client's {@link
+ * org.eclipse.milo.opcua.sdk.client.SessionRetryPolicy}, which the state machine asks on its own
+ * thread, for the same failures it reports, while it picks the failure's transition. When the
+ * policy declines, the failure goes to {@code Inactive} instead of {@code CreatingWait} or {@code
+ * ReactivatingWait}, so no retry is scheduled. The failure is still reported, any Session the
+ * attempt leaves on the Server is closed best-effort without deleting its Subscriptions, and the
+ * client is disconnected as by {@code disconnectAsync()}. That disconnect starts outside the
+ * transition, but before the application can react: ahead of the failure on the listeners'
+ * executor, and ahead of failing {@code connect()} and {@code getSession()} on the client's
+ * executor, whichever runs first. An application that connects again from the listener, or as soon
+ * as {@code connect()} fails, waits for the disconnect to finish rather than being undone by it. A
+ * policy that throws is logged and treated as one that retries, since an exception while the state
+ * machine picks a transition would stop it from processing events.
  *
  * <p>Changing the user identity of an active Session transitions from {@link
  * org.eclipse.milo.opcua.sdk.client.session.State#Active} to {@link

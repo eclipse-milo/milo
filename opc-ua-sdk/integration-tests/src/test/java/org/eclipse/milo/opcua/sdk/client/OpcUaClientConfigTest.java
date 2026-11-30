@@ -123,6 +123,7 @@ public class OpcUaClientConfigTest {
             .setMaxPendingPublishRequests(uint(2))
             .setIdentityProvider(new AnonymousProvider())
             .setSessionLocaleIds(new String[] {"en", "es"})
+            .setSessionRetryPolicy(SessionRetryPolicy.UNLESS_IDENTITY_REJECTED)
             .build();
 
     OpcUaClientConfig copy = OpcUaClientConfig.copy(original).build();
@@ -145,6 +146,7 @@ public class OpcUaClientConfigTest {
     assertEquals(Optional.of(certificateTypeId), copy.getCertificateTypeId());
     assertSame(certificateValidator, copy.getCertificateValidator());
     assertEquals(original.getApplicationUri(), copy.getApplicationUri());
+    assertSame(SessionRetryPolicy.UNLESS_IDENTITY_REJECTED, copy.getSessionRetryPolicy());
   }
 
   // Copying an unset URI must preserve certificate-based derivation, while an explicitly set URI

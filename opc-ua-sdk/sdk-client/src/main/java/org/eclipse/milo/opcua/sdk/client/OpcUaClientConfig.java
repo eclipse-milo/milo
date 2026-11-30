@@ -305,6 +305,19 @@ public interface OpcUaClientConfig {
   }
 
   /**
+   * Get the policy that decides whether the client tries again after an attempt to establish or
+   * recover its Session failed.
+   *
+   * <p>When the policy declines, the client disconnects instead of retrying.
+   *
+   * @return the {@link SessionRetryPolicy}; {@link SessionRetryPolicy#ALWAYS} unless configured.
+   * @see OpcUaClientConfigBuilder#setSessionRetryPolicy(SessionRetryPolicy)
+   */
+  default SessionRetryPolicy getSessionRetryPolicy() {
+    return SessionRetryPolicy.ALWAYS;
+  }
+
+  /**
    * @return a new {@link OpcUaClientConfigBuilder}.
    */
   static OpcUaClientConfigBuilder builder() {
@@ -346,6 +359,7 @@ public interface OpcUaClientConfig {
     config.getSecurityKeysListener().ifPresent(builder::setSecurityKeysListener);
     config.getOperationLimitOverrides().ifPresent(builder::setOperationLimitOverrides);
     builder.setReturnDiagnostics(config.getReturnDiagnostics());
+    builder.setSessionRetryPolicy(config.getSessionRetryPolicy());
 
     return builder;
   }

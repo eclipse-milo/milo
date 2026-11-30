@@ -12,6 +12,8 @@ package org.eclipse.milo.opcua.sdk.client.session;
 
 import java.util.concurrent.CompletableFuture;
 import org.eclipse.milo.opcua.sdk.client.OpcUaSession;
+import org.eclipse.milo.opcua.sdk.client.SessionActivityListener.AttemptStep;
+import org.eclipse.milo.opcua.sdk.client.SessionRetryPolicy;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
@@ -113,18 +115,48 @@ interface Event {
     }
   }
 
-  class CreateSessionFailure implements Event {
-    final SessionFsm.SessionAttempt attempt;
+  /**
+   * A step of an attempt to establish or recover a Session failed.
+   *
+   * <p>The FSM retries the attempt from a wait state, unless the client's {@link
+   * SessionRetryPolicy} declines. The decision is made once, on the FSM's thread, while the event
+   * is matched to a transition, and {@link #retryDeclined} records it for the actions of that
+   * transition.
+   */
+  abstract class AttemptFailure implements Event {
+    final AttemptStep step;
     final Throwable failure;
+
+    boolean retryDeclined = false;
+
+    AttemptFailure(AttemptStep step, Throwable failure) {
+      this.step = step;
+      this.failure = failure;
+    }
+
+    /** Whether this failure belongs to the attempt in progress, and not one the FSM abandoned. */
+    boolean isCurrent() {
+      return true;
+    }
+  }
+
+  class CreateSessionFailure extends AttemptFailure {
+    final SessionFsm.SessionAttempt attempt;
     final @Nullable CreateSessionResponse pendingResponse;
 
     CreateSessionFailure(
         SessionFsm.SessionAttempt attempt,
         Throwable failure,
         @Nullable CreateSessionResponse pendingResponse) {
+      super(AttemptStep.CREATE_SESSION, failure);
+
       this.attempt = attempt;
-      this.failure = failure;
       this.pendingResponse = pendingResponse;
+    }
+
+    @Override
+    boolean isCurrent() {
+      return attempt.isActive();
     }
 
     @Override
@@ -146,11 +178,9 @@ interface Event {
     }
   }
 
-  class ActivateSessionFailure implements Event {
-    final Throwable failure;
-
+  class ActivateSessionFailure extends AttemptFailure {
     ActivateSessionFailure(Throwable failure) {
-      this.failure = failure;
+      super(AttemptStep.ACTIVATE_SESSION, failure);
     }
 
     @Override
@@ -174,13 +204,18 @@ interface Event {
     }
   }
 
-  class ReactivateSessionFailure implements Event {
+  class ReactivateSessionFailure extends AttemptFailure {
     final SessionFsm.SessionAttempt attempt;
-    final Throwable failure;
 
     ReactivateSessionFailure(SessionFsm.SessionAttempt attempt, Throwable failure) {
+      super(AttemptStep.REACTIVATE_SESSION, failure);
+
       this.attempt = attempt;
-      this.failure = failure;
+    }
+
+    @Override
+    boolean isCurrent() {
+      return attempt.isActive();
     }
 
     @Override
@@ -202,11 +237,9 @@ interface Event {
     }
   }
 
-  class TransferSubscriptionsFailure implements Event {
-    final Throwable failure;
-
+  class TransferSubscriptionsFailure extends AttemptFailure {
     TransferSubscriptionsFailure(Throwable failure) {
-      this.failure = failure;
+      super(AttemptStep.TRANSFER_SUBSCRIPTIONS, failure);
     }
 
     @Override
@@ -228,11 +261,9 @@ interface Event {
     }
   }
 
-  class InitializeFailure implements Event {
-    final Throwable failure;
-
+  class InitializeFailure extends AttemptFailure {
     InitializeFailure(Throwable failure) {
-      this.failure = failure;
+      super(AttemptStep.INITIALIZE, failure);
     }
 
     @Override
