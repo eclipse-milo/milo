@@ -867,20 +867,12 @@ public class OpcUaMonitoredItem {
     }
   }
 
-  void notifyDataValueReceived(DataValue value) {
-    DataValueListener listener = dataValueListener;
-
-    if (listener != null) {
-      listener.onDataReceived(this, value);
-    }
+  @Nullable DataValueListener getDataValueListener() {
+    return dataValueListener;
   }
 
-  void notifyEventValuesReceived(Variant[] eventValues) {
-    EventValueListener listener = eventValueListener;
-
-    if (listener != null) {
-      listener.onEventReceived(this, eventValues);
-    }
+  @Nullable EventValueListener getEventValueListener() {
+    return eventValueListener;
   }
 
   void reset() {

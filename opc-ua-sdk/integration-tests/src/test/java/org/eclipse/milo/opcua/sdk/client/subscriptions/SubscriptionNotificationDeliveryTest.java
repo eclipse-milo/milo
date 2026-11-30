@@ -326,6 +326,68 @@ public class SubscriptionNotificationDeliveryTest {
   @Nested
   class CallbackOrdering {
 
+    // Reset and recreation during the Subscription callback must not expose the old value to a
+    // MonitoredItem listener installed on the replacement Subscription (#2349).
+    @Test
+    void replacementItemListenerDoesNotReceiveOldData() throws Exception {
+      try (var fixture = new Fixture()) {
+        OpcUaSubscription subscription = fixture.createSubscription();
+
+        var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
+        subscription.addMonitoredItem(item);
+
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var delivered = new CountDownLatch(1);
+        var received = new CopyOnWriteArrayList<String>();
+        var dataLost = new AtomicInteger();
+
+        subscription.setSubscriptionListener(
+            new OpcUaSubscription.SubscriptionListener() {
+              @Override
+              public void onDataReceived(
+                  OpcUaSubscription s, List<OpcUaMonitoredItem> items, List<DataValue> values) {
+                s.reset();
+                entered.countDown();
+                awaitRelease(release);
+              }
+
+              @Override
+              public void onNotificationDataLost(OpcUaSubscription s) {
+                dataLost.incrementAndGet();
+              }
+            });
+
+        UInteger oldId = subscriptionId(subscription);
+        try {
+          fixture.scriptable.enqueueDataChange(
+              oldId, 1, List.of(new MonitoredItemNotification(clientHandle(item), VALUE_1)));
+          assertTrue(entered.await(5, TimeUnit.SECONDS), "the Subscription callback did not run");
+
+          subscription.create();
+          UInteger newId = subscriptionId(subscription);
+          assertFalse(oldId.equals(newId), "the Subscription was not recreated with a new id");
+          item.setDataValueListener(
+              (i, v) ->
+                  received.add(
+                      "subscription "
+                          + newId
+                          + " received value "
+                          + v.getValue()
+                          + " from subscription "
+                          + oldId));
+          subscription.getDeliveryQueue().execute(delivered::countDown);
+        } finally {
+          release.countDown();
+        }
+
+        assertTrue(
+            delivered.await(5, TimeUnit.SECONDS), "the notification delivery did not finish");
+        assertEquals(List.of(), received);
+        assertEquals(1, dataLost.get(), "the discarded item value must be reported once");
+      }
+    }
+
     @Test
     void keepAliveIsDeliveredBeforeTheNotificationThatFollowedIt() throws Exception {
       try (var fixture = new Fixture()) {

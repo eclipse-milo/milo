@@ -23,7 +23,9 @@
  * transport. A NotificationMessage that carries notifications under a legal sequence number is
  * acknowledged as it is received; a keep-alive is not, since its sequence number is that of the
  * next message. NotificationData is decoded one element at a time as it is delivered: an element
- * that can't be decoded is reported as lost data in its place, and the rest are still delivered.
+ * that can't be decoded is reported as lost data in its place, and the rest are still delivered. If
+ * a callback resets the Subscription during delivery, the remaining notifications for that
+ * registration are discarded and reported as lost data.
  *
  * <p>Watchdog expiries are validated again when their queued notifications reach delivery. Reset,
  * pause, and rearm invalidate older expiries; application callbacks run outside the watchdog lock.

@@ -1829,8 +1829,8 @@ public class PublishingManager {
    * a MonitoredItem of the current Subscription has a value that Subscription never reported, and,
    * for a Bad_Timeout StatusChangeNotification, would tear down a Subscription that has not timed
    * out. The entry's registration is what distinguishes the two: it is dropped the moment its
-   * Subscription is. It is checked before each NotificationData element, because the application
-   * callbacks for the elements before it can reset the Subscription too.
+   * Subscription is. It is checked before each NotificationData element and each data or event
+   * callback, because any earlier callback can reset the Subscription.
    *
    * <p>A NotificationData element that can't be decoded is skipped and reported as lost data in its
    * place; the elements after it are delivered as usual.
@@ -1854,17 +1854,7 @@ public class PublishingManager {
     } else {
       for (ExtensionObject xo : notificationData) {
         if (!details.registered) {
-          logger.debug(
-              "Discarding NotificationMessage for a Subscription that no longer exists, "
-                  + "subscriptionId={}, sequenceNumber={}",
-              details.subscriptionId,
-              notificationMessage.getSequenceNumber());
-
-          // These notifications were received — and may already have been acknowledged, letting
-          // the Server delete its only retransmission copy — but can no longer be attributed:
-          // report them as lost data rather than discarding them without a trace.
-          details.subscription.notifyNotificationDataLostDuringDelivery();
-
+          discardStaleNotifications(details, notificationMessage);
           return;
         }
 
@@ -1898,14 +1888,21 @@ public class PublishingManager {
         if (notification instanceof DataChangeNotification dataChange) {
           MonitoredItemNotification[] monitoredItems = dataChange.getMonitoredItems();
 
-          if (monitoredItems != null && monitoredItems.length > 0) {
-            details.subscription.notifyDataReceived(monitoredItems);
+          if (monitoredItems != null
+              && monitoredItems.length > 0
+              && !details.subscription.notifyDataReceived(
+                  monitoredItems, () -> details.registered)) {
+            discardStaleNotifications(details, notificationMessage);
+            return;
           }
         } else if (notification instanceof EventNotificationList eventList) {
           EventFieldList[] events = eventList.getEvents();
 
-          if (events != null && events.length > 0) {
-            details.subscription.notifyEventsReceived(events);
+          if (events != null
+              && events.length > 0
+              && !details.subscription.notifyEventsReceived(events, () -> details.registered)) {
+            discardStaleNotifications(details, notificationMessage);
+            return;
           }
         } else if (notification instanceof StatusChangeNotification scn) {
           StatusCode status = scn.getStatus();
@@ -1936,6 +1933,19 @@ public class PublishingManager {
         }
       }
     }
+  }
+
+  private void discardStaleNotifications(
+      SubscriptionDetails details, NotificationMessage notificationMessage) {
+
+    logger.debug(
+        "Discarding remaining notifications for a Subscription that no longer exists, "
+            + "subscriptionId={}, sequenceNumber={}",
+        details.subscriptionId,
+        notificationMessage.getSequenceNumber());
+
+    // The message was acknowledged on receipt, so the Server can delete its retransmission copy.
+    details.subscription.notifyNotificationDataLostDuringDelivery();
   }
 
   private long getMaxPendingPublishes() {
