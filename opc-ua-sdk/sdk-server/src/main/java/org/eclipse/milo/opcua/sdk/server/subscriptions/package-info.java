@@ -47,8 +47,11 @@
  * Republish of it (Part 4 §5.14.5.1). Its sequence number is used, and it stays available for
  * Republish until acknowledged or discarded. Part 4 §7.22.3 also applies the limit to each event
  * field: a field over it is sent as {@code Bad_EncodingLimitsExceeded}, and an event whose EventId,
- * EventType or ReceiveTime is over it is dropped, as if it could not be encoded. Data change values
- * get no such check; one over the limit makes its Publish response too large.
+ * EventType or ReceiveTime is over it is dropped, as if it could not be encoded. That check is made
+ * against the Session the event is selected for: an event queued when TransferSubscriptions moves
+ * its Subscription to a Session with a smaller limit is not checked again, and a required field
+ * over the new limit is sent as a StatusCode. Data change values get no per-value check; one over
+ * the limit makes its Publish response too large.
  *
  * <p>The publishing timer is started again whatever a cycle throws, and each Publish request the
  * cycle took is answered, with a ServiceFault if the cycle failed before it responded.

@@ -37,13 +37,19 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
   }
 
   private void dispatchServiceRequest(UascServiceRequest serviceRequest) {
+    // Looked up as the request arrives, so a request accepted by a Session is held to its limit
+    // even if the Session closes before the response is ready.
+    long maxBodySize =
+        applicationContext.getMaxResponseBodySize(
+            serviceRequest, serviceRequest.getRequestMessage());
+
     CompletableFuture<UaResponseMessageType> future =
         applicationContext.handleServiceRequest(serviceRequest, serviceRequest.getRequestMessage());
 
     if (future.isDone() && !future.isCompletedExceptionally()) {
       UaResponseMessageType response = future.join();
       if (response != null) {
-        writeResponse(serviceRequest, response);
+        writeResponse(serviceRequest, response, maxBodySize);
         return;
       }
     }
@@ -51,7 +57,7 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
     future.whenComplete(
         ((response, ex) -> {
           if (response != null) {
-            writeResponse(serviceRequest, response);
+            writeResponse(serviceRequest, response, maxBodySize);
           } else {
             StatusCode serviceResult =
                 UaException.extractStatusCode(ex)
@@ -76,15 +82,9 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
         }));
   }
 
-  /**
-   * Write a service's response, with the largest body the client accepts for it. The limit is
-   * looked up once the response is ready, so a response to the request that activates a Session is
-   * already held to that Session's limit.
-   */
-  private void writeResponse(UascServiceRequest serviceRequest, UaResponseMessageType response) {
-    long maxBodySize =
-        applicationContext.getMaxResponseBodySize(
-            serviceRequest, serviceRequest.getRequestMessage());
+  /** Write a service's response, with the largest body the client accepts for it. */
+  private static void writeResponse(
+      UascServiceRequest serviceRequest, UaResponseMessageType response, long maxBodySize) {
 
     var serviceResponse =
         new UascServiceResponse(response, serviceRequest.getRequestId(), maxBodySize);

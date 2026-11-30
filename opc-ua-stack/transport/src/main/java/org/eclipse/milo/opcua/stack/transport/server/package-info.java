@@ -48,8 +48,8 @@
  *
  * <p>A client limits the responses it receives in two places: the MaxMessageSize of the channel,
  * from its Hello, and the MaxResponseMessageSize of its Session, from CreateSession. The transport
- * knows the channel but not the Session, so once a response is ready it asks the application for
- * the Session's limit through {@link
+ * knows the channel but not the Session, so when a request arrives it asks the application for the
+ * Session's limit through {@link
  * org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext#getMaxResponseBodySize}.
  * It measures the response while encoding it and sends a Bad_ResponseTooLarge ServiceFault in place
  * of one over either limit, keeping the channel open.

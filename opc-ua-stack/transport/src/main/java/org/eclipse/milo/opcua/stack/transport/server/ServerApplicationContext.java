@@ -91,9 +91,9 @@ public interface ServerApplicationContext {
    * Get the largest response body, in bytes, the client that sent a request accepts.
    *
    * <p>A client sets this limit for its Session with the MaxResponseMessageSize it sends in
-   * CreateSession (Part 4 §5.7.2.2). The transport asks for it once the request's response is
-   * ready, measures the response as it encodes it, and sends a Bad_ResponseTooLarge ServiceFault in
-   * place of a response over it.
+   * CreateSession (Part 4 §5.7.2.2). The transport asks for it when the request arrives, before
+   * {@link #handleServiceRequest}, measures the response as it encodes it, and sends a
+   * Bad_ResponseTooLarge ServiceFault in place of a response over it.
    *
    * @param context the {@link ServiceRequestContext} the request arrived with.
    * @param requestMessage the {@link UaRequestMessageType} being answered.
