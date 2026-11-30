@@ -10,9 +10,17 @@
 
 package org.eclipse.milo.opcua.sdk.server.access;
 
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+
+import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
+import org.eclipse.milo.opcua.sdk.core.AccessLevel;
+import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
@@ -20,39 +28,57 @@ import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterChain;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Shared helpers for resolving {@code RolePermissions} and deriving session-filtered {@code
- * UserRolePermissions} across built-in namespaces and diagnostics filters.
+ * Shared helpers for resolving {@code RolePermissions}, deriving session-filtered {@code
+ * UserRolePermissions}, and reflecting the Session's Permissions in the user access attributes of
+ * every {@link UaNode} and in diagnostics filters.
  */
 public final class RolePermissionsSupport {
 
   private static final ThreadLocal<@Nullable Set<ResolutionKey>> RESOLVING_ROLE_PERMISSIONS =
       new ThreadLocal<>();
 
+  private static final ThreadLocal<@Nullable Set<ResolutionKey>> RESOLVING_USER_PERMISSIONS =
+      new ThreadLocal<>();
+
+  /** The attributes the derived filter answers for a Session. */
+  private static final Set<AttributeId> DERIVED_ATTRIBUTES =
+      EnumSet.of(
+          AttributeId.UserRolePermissions,
+          AttributeId.UserAccessLevel,
+          AttributeId.UserWriteMask,
+          AttributeId.UserExecutable);
+
+  /** The UserWriteMask bits that the WriteAttribute Permission governs (OPC 10000-3 §8.55). */
+  private static final int WRITE_ATTRIBUTE_BITS =
+      ~(WriteMask.Historizing.getValue()
+          | WriteMask.RolePermissions.getValue()
+          | WriteMask.ValueForVariableType.getValue());
+
   /**
-   * Stateless tail filter installed on loaded namespace-0 nodes so that configuring {@code
-   * RolePermissions} on any ordinary standard node automatically derives session-filtered {@code
-   * UserRolePermissions} (unless an explicit {@code UserRolePermissions} value or downstream filter
-   * supplies one) and enforces {@code ReadRolePermissions} / {@code WriteRolePermissions}
-   * consistently while keeping unconfigured nodes returning {@code Bad_AttributeIdInvalid}.
+   * Stateless filter at the front of every {@link UaNode}'s filter chain. For a Session it derives
+   * session-filtered {@code UserRolePermissions} from {@code RolePermissions} (unless an explicit
+   * {@code UserRolePermissions} value or downstream filter supplies one), and clears the bits of
+   * {@code UserAccessLevel}, {@code UserWriteMask}, and {@code UserExecutable} that the Session's
+   * Permissions withhold, so those attributes agree with {@link DefaultAccessController}. Nodes
+   * without {@code RolePermissions} or {@code UserRolePermissions} pass through unchanged, keeping
+   * {@code UserRolePermissions} at {@code Bad_AttributeIdInvalid}.
    */
   private static final AttributeFilter DERIVED_USER_ROLE_PERMISSIONS_FILTER =
       new FallbackUserRolePermissionsFilter() {
         @Override
         public @Nullable Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
-          if (attributeId == AttributeId.UserRolePermissions
-              && ctx.getSession().isPresent()
-              && !hasOtherFallbackUserRolePermissionsFilter(ctx.getNode(), this)) {
-            Object explicit = ctx.getAttribute(AttributeId.UserRolePermissions);
-            if (explicit != null) {
-              return explicit;
-            }
-            return deriveExplicitUserRolePermissions(ctx);
+          if (isDerived(ctx, attributeId, this)) {
+            return derive(ctx, attributeId, ctx.getAttribute(attributeId));
           }
 
           return ctx.getAttribute(attributeId);
@@ -61,14 +87,8 @@ public final class RolePermissionsSupport {
         @Override
         public @Nullable Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
             throws UaException {
-          if (attributeId == AttributeId.UserRolePermissions
-              && ctx.getSession().isPresent()
-              && !hasOtherFallbackUserRolePermissionsFilter(ctx.getNode(), this)) {
-            Object explicit = ctx.readAttribute(AttributeId.UserRolePermissions);
-            if (explicit != null) {
-              return explicit;
-            }
-            return deriveExplicitUserRolePermissions(ctx);
+          if (isDerived(ctx, attributeId, this)) {
+            return derive(ctx, attributeId, ctx.readAttribute(attributeId));
           }
 
           return ctx.readAttribute(attributeId);
@@ -129,10 +149,30 @@ public final class RolePermissionsSupport {
   private RolePermissionsSupport() {}
 
   /**
-   * Returns a shared stateless {@link AttributeFilter} that derives session-filtered {@code
-   * UserRolePermissions} from a node's {@code RolePermissions} when no explicit {@code
-   * UserRolePermissions} override or dedicated {@link FallbackUserRolePermissionsFilter} is
-   * present.
+   * Returns the shared stateless {@link AttributeFilter} that every {@link UaNode} starts with at
+   * the front of its filter chain.
+   *
+   * <p>For a Session, the filter answers {@code UserRolePermissions} with the entries of the Node's
+   * {@code RolePermissions} that apply to the Session, unless an explicit {@code
+   * UserRolePermissions} value or a filter further down the chain supplies one. It then removes
+   * from the user access attributes what the Session's Permissions withhold (OPC 10000-3 §8.55):
+   *
+   * <ul>
+   *   <li>{@code UserAccessLevel}: CurrentRead without Read, CurrentWrite without Write,
+   *       HistoryRead without ReadHistory, and HistoryWrite without any of InsertHistory,
+   *       ModifyHistory, and DeleteHistory;
+   *   <li>{@code UserWriteMask}: the Historizing bit without WriteHistorizing, the RolePermissions
+   *       bit without WriteRolePermissions, and the bits of other attributes without
+   *       WriteAttribute;
+   *   <li>{@code UserExecutable}: true becomes false without Call.
+   * </ul>
+   *
+   * <p>Permissions only remove bits from the value the rest of the chain answers; they never add
+   * any. Apart from the RolePermissions and Historizing bits, which {@link DefaultAccessController}
+   * checks against the implicit {@code Anonymous} Role, nothing is removed unless the server has a
+   * {@code RoleMapper}. The filter leaves a Node alone when a dedicated {@link
+   * FallbackUserRolePermissionsFilter} governs it, and a filter placed ahead of it still decides
+   * what a client reads, though not what the controller allows.
    *
    * @return the shared derived {@code UserRolePermissions} filter.
    */
@@ -289,6 +329,184 @@ public final class RolePermissionsSupport {
     } else {
       // Malformed role metadata must not grant access.
       return new RolePermissionType[0];
+    }
+  }
+
+  private static boolean isDerived(
+      AttributeFilterContext ctx, AttributeId attributeId, AttributeFilter self) {
+
+    return DERIVED_ATTRIBUTES.contains(attributeId)
+        && ctx.getSession().isPresent()
+        && !hasOtherFallbackUserRolePermissionsFilter(ctx.getNode(), self);
+  }
+
+  /** Derive {@code attributeId} for the Session from {@code value}, what the chain answered. */
+  private static @Nullable Object derive(
+      AttributeFilterContext ctx, AttributeId attributeId, @Nullable Object value) {
+
+    return switch (attributeId) {
+      case UserRolePermissions -> value != null ? value : deriveExplicitUserRolePermissions(ctx);
+      case UserAccessLevel ->
+          value instanceof UByte userAccessLevel
+              ? deriveUserAccessLevel(ctx, userAccessLevel)
+              : value;
+      case UserWriteMask ->
+          value instanceof UInteger userWriteMask ? deriveUserWriteMask(ctx, userWriteMask) : value;
+      case UserExecutable -> Boolean.TRUE.equals(value) ? deriveUserExecutable(ctx) : value;
+      default -> value;
+    };
+  }
+
+  private static UByte deriveUserAccessLevel(AttributeFilterContext ctx, UByte userAccessLevel) {
+    UserPermissions permissions = userPermissions(ctx);
+    if (permissions == null || !permissions.hasRoleMapper()) {
+      return userAccessLevel;
+    }
+
+    int bits = userAccessLevel.intValue();
+
+    if (!permissions.has(PermissionType::getRead)) {
+      bits &= ~AccessLevel.CurrentRead.getValue();
+    }
+    if (!permissions.has(PermissionType::getWrite)) {
+      bits &= ~AccessLevel.CurrentWrite.getValue();
+    }
+    if (!permissions.has(PermissionType::getReadHistory)) {
+      bits &= ~AccessLevel.HistoryRead.getValue();
+    }
+    if (!permissions.has(PermissionType::getInsertHistory)
+        && !permissions.has(PermissionType::getModifyHistory)
+        && !permissions.has(PermissionType::getDeleteHistory)) {
+      bits &= ~AccessLevel.HistoryWrite.getValue();
+    }
+
+    return ubyte(bits);
+  }
+
+  private static UInteger deriveUserWriteMask(AttributeFilterContext ctx, UInteger userWriteMask) {
+    UserPermissions permissions = userPermissions(ctx);
+    if (permissions == null) {
+      return userWriteMask;
+    }
+
+    int bits = userWriteMask.intValue();
+
+    // DefaultAccessController checks these two against the implicit Anonymous Role even without a
+    // RoleMapper, so they are derived without one too.
+    if (!permissions.has(PermissionType::getWriteRolePermissions)) {
+      bits &= ~WriteMask.RolePermissions.getValue();
+    }
+    if (!permissions.has(PermissionType::getWriteHistorizing)) {
+      bits &= ~WriteMask.Historizing.getValue();
+    }
+
+    if (permissions.hasRoleMapper() && !permissions.has(PermissionType::getWriteAttribute)) {
+      bits &= ~WRITE_ATTRIBUTE_BITS;
+    }
+
+    return uint(bits);
+  }
+
+  private static Boolean deriveUserExecutable(AttributeFilterContext ctx) {
+    UserPermissions permissions = userPermissions(ctx);
+    if (permissions == null || !permissions.hasRoleMapper()) {
+      return true;
+    }
+
+    return permissions.has(PermissionType::getCall);
+  }
+
+  /**
+   * The Session's Permissions on the Node in {@code ctx}, from its {@code UserRolePermissions} as
+   * the whole filter chain answers them, the way {@link DefaultAccessController} reads them, or
+   * {@code null} when the Node has none.
+   */
+  private static @Nullable UserPermissions userPermissions(AttributeFilterContext ctx) {
+    Session session = ctx.getSession().orElseThrow();
+    UaNode node = ctx.getNode();
+
+    RolePermissionType[] userRolePermissions = readUserRolePermissions(session, node);
+    if (userRolePermissions == null) {
+      return null;
+    }
+
+    List<NodeId> roleIds = RolePermissionsReadScope.getRoleIds(session).orElse(null);
+
+    return new UserPermissions(userRolePermissions, roleIds);
+  }
+
+  private static RolePermissionType @Nullable [] readUserRolePermissions(
+      Session session, UaNode node) {
+
+    var key = new ResolutionKey(node, session);
+    Set<ResolutionKey> active = RESOLVING_USER_PERMISSIONS.get();
+    if (active != null && active.contains(key)) {
+      // Fail closed on a cycle between a user access attribute and UserRolePermissions.
+      return new RolePermissionType[0];
+    }
+
+    boolean created = false;
+    if (active == null) {
+      active = new HashSet<>(2);
+      RESOLVING_USER_PERMISSIONS.set(active);
+      created = true;
+    }
+
+    active.add(key);
+    try {
+      Object value =
+          node.getFilterChain().readAttribute(session, node, AttributeId.UserRolePermissions);
+
+      if (value == null) {
+        return null;
+      } else if (value instanceof RolePermissionType[] userRolePermissions) {
+        return userRolePermissions;
+      } else {
+        // Malformed role metadata must not grant access.
+        return new RolePermissionType[0];
+      }
+    } catch (UaException e) {
+      if (e.getStatusCode().getValue() == StatusCodes.Bad_AttributeIdInvalid) {
+        return null;
+      }
+      // Fail closed if a filter rejects reading UserRolePermissions.
+      return new RolePermissionType[0];
+    } finally {
+      active.remove(key);
+      if (created) {
+        RESOLVING_USER_PERMISSIONS.remove();
+      }
+    }
+  }
+
+  /**
+   * A Session's {@code UserRolePermissions} on a Node, and the Roles its {@code RoleMapper}
+   * assigned, or {@code null} roleIds when the server has no {@code RoleMapper}.
+   */
+  private record UserPermissions(
+      RolePermissionType[] userRolePermissions, @Nullable List<NodeId> roleIds) {
+
+    boolean hasRoleMapper() {
+      return roleIds != null;
+    }
+
+    /**
+     * Whether an entry for one of the Session's Roles, including the implicit {@code Anonymous}
+     * Role (OPC 10000-3 §4.9.1), grants {@code permission}.
+     */
+    boolean has(Predicate<PermissionType> permission) {
+      List<NodeId> mappedRoleIds = roleIds != null ? roleIds : List.of();
+
+      for (RolePermissionType rolePermission : userRolePermissions) {
+        if (isValidRolePermission(rolePermission)
+            && (NodeIds.WellKnownRole_Anonymous.equals(rolePermission.getRoleId())
+                || mappedRoleIds.contains(rolePermission.getRoleId()))
+            && permission.test(rolePermission.getPermissions())) {
+          return true;
+        }
+      }
+
+      return false;
     }
   }
 

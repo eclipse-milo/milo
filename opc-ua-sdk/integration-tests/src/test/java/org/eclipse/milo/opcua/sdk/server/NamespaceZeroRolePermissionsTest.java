@@ -2934,6 +2934,11 @@ class NamespaceZeroRolePermissionsTest {
           new StatusCode(StatusCodes.Bad_UserAccessDenied),
           readAttribute(admin, diagnosticNodeId, AttributeId.Value).statusCode(),
           "downstream empty UserRolePermissions must deny Value read on " + diagnosticNodeId);
+
+      // The element inherits the array's UserRolePermissions, and an empty one now also denies
+      // the element's Description write (WriteAttribute), so lift the restriction before the
+      // element is checked.
+      restrictUserRolePermissions.set(false);
     }
   }
 

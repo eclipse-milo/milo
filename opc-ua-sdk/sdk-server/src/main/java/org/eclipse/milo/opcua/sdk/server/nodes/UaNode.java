@@ -37,6 +37,7 @@ import org.eclipse.milo.opcua.sdk.server.NodeManager;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter;
 import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsReadScope;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.model.variables.PropertyTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterChain;
@@ -65,7 +66,12 @@ public abstract class UaNode implements UaServerNode {
 
   private List<AttributeObserver> observers;
 
-  final AttributeFilterChain filterChain = new AttributeFilterChain();
+  /**
+   * Starts with {@link RolePermissionsSupport#derivedUserRolePermissionsFilter()}, so the Node's
+   * {@code RolePermissions} shape what a Session reads of its user access attributes.
+   */
+  final AttributeFilterChain filterChain =
+      new AttributeFilterChain(RolePermissionsSupport.derivedUserRolePermissionsFilter());
 
   private final UaNodeContext context;
 

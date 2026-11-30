@@ -616,11 +616,9 @@ class DefaultAccessControllerTest {
         new WriteValue(
             nodeId, AttributeId.BrowseName.uid(), null, DataValue.valueOnly(Variant.NULL_VALUE));
 
-    // Roles/Permissions configuration is not required; they are implied by UserWriteMask value.
+    // A Node without UserRolePermissions is decided by its UserWriteMask alone.
     attributesMap.put(
-        nodeId,
-        new AccessControlAttributes(
-            null, null, UInteger.MAX, null, null, null, new RolePermissionType[] {}));
+        nodeId, new AccessControlAttributes(null, null, UInteger.MAX, null, null, null, null));
     Mockito.when(context.getRoleIds()).thenReturn(Optional.of(List.of()));
 
     var results =
@@ -2181,9 +2179,12 @@ class DefaultAccessControllerTest {
         "displayNode must not request UserRolePermissions or AccessLevel");
     assertEquals(
         Set.of(
-            AttributeId.AccessRestrictions, AttributeId.AccessLevel, AttributeId.UserAccessLevel),
+            AttributeId.AccessRestrictions,
+            AttributeId.AccessLevel,
+            AttributeId.UserAccessLevel,
+            AttributeId.UserRolePermissions),
         captured.get(valueNodeId),
-        "valueNode must not request UserRolePermissions");
+        "valueNode must request UserRolePermissions only for its Read permission");
     assertEquals(
         Set.of(
             AttributeId.AccessRestrictions, AttributeId.WriteMask, AttributeId.UserRolePermissions),
@@ -2226,22 +2227,17 @@ class DefaultAccessControllerTest {
                     displayNodeId.equals(r.getNodeId())
                         && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())),
         "DefaultAccessControlContext must not read UserRolePermissions on displayNode");
-    assertFalse(
-        issuedReads.stream()
-            .anyMatch(
-                r ->
-                    valueNodeId.equals(r.getNodeId())
-                        && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())),
-        "DefaultAccessControlContext must not read UserRolePermissions on valueNode");
-    assertEquals(
-        1,
-        issuedReads.stream()
-            .filter(
-                r ->
-                    rolePermNodeId.equals(r.getNodeId())
-                        && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId()))
-            .count(),
-        "DefaultAccessControlContext must read UserRolePermissions only on rolePermNode");
+    for (NodeId nodeId : List.of(valueNodeId, rolePermNodeId)) {
+      assertEquals(
+          1,
+          issuedReads.stream()
+              .filter(
+                  r ->
+                      nodeId.equals(r.getNodeId())
+                          && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId()))
+              .count(),
+          "DefaultAccessControlContext must read UserRolePermissions once on " + nodeId);
+    }
   }
 
   @Test
@@ -3374,4 +3370,68 @@ class DefaultAccessControllerTest {
         AccessResult.ALLOWED,
         controller.checkWriteAccess(mockSession, List.of(writeValue)).get(writeValue));
   }
+
+  // region Read and Write permissions
+
+  /** Attributes of a Variable that allow everything except what its Permissions withhold. */
+  private static AccessControlAttributes variableAttributes(
+      RolePermissionType... userRolePermissions) {
+
+    UByte readWrite = AccessLevel.toValue(AccessLevel.READ_WRITE);
+
+    return new AccessControlAttributes(
+        NodeClass.Variable,
+        null,
+        uint(0xFFFFFFFFL),
+        null,
+        uint(0xFFFFFFFFL),
+        null,
+        readWrite,
+        null,
+        readWrite,
+        null,
+        null,
+        null,
+        userRolePermissions,
+        StatusCode.GOOD,
+        false);
+  }
+
+  private static RolePermissionType roleA(PermissionType.Field... fields) {
+    return new RolePermissionType(ROLE_A, PermissionType.of(fields));
+  }
+
+  // Part 3 §8.55: Read and Write govern the Value of a Variable. The controller checks them itself,
+  // so a UserAccessLevel that still allows the operation does not let it through.
+  @Test
+  void checkReadAndWriteAccess_ValueWithoutPermission_DeniedEvenWhenUserAccessLevelAllows() {
+    var readOnly = new NodeId(1, "readOnly");
+    var writeOnly = new NodeId(1, "writeOnly");
+
+    attributesMap.put(readOnly, variableAttributes(roleA(PermissionType.Field.Read)));
+    attributesMap.put(writeOnly, variableAttributes(roleA(PermissionType.Field.Write)));
+    Mockito.when(context.getRoleIds()).thenReturn(Optional.of(List.of(ROLE_A)));
+
+    var readReadOnly = new ReadValueId(readOnly, AttributeId.Value.uid(), null, null);
+    var readWriteOnly = new ReadValueId(writeOnly, AttributeId.Value.uid(), null, null);
+    Map<ReadValueId, AccessResult> readResults =
+        DefaultAccessController.checkReadAccess(context, List.of(readReadOnly, readWriteOnly));
+
+    assertEquals(AccessResult.ALLOWED, readResults.get(readReadOnly));
+    assertEquals(AccessResult.DENIED_USER_ACCESS, readResults.get(readWriteOnly));
+
+    var writeReadOnly =
+        new WriteValue(
+            readOnly, AttributeId.Value.uid(), null, DataValue.valueOnly(Variant.ofInt32(1)));
+    var writeWriteOnly =
+        new WriteValue(
+            writeOnly, AttributeId.Value.uid(), null, DataValue.valueOnly(Variant.ofInt32(1)));
+    Map<WriteValue, AccessResult> writeResults =
+        DefaultAccessController.checkWriteAccess(context, List.of(writeReadOnly, writeWriteOnly));
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, writeResults.get(writeReadOnly));
+    assertEquals(AccessResult.ALLOWED, writeResults.get(writeWriteOnly));
+  }
+
+  // endregion
 }
