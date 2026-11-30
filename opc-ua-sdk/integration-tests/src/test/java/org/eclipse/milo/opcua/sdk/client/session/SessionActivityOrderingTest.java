@@ -239,7 +239,9 @@ class SessionActivityOrderingTest {
       if ((boolean) suspended.invoke(pm)) throw new AssertionError("initial gate shut");
       var session = sf.getSession().join();
       // Run the FSM's inactive transition while deferring the separate listener-dispatch runnable.
-      fsm.fireEvent(new Event.ServiceFault(new StatusCode(StatusCodes.Bad_SessionIdInvalid)));
+      fsm.fireEvent(
+          Event.ServiceFault.sessionFault(
+              new StatusCode(StatusCodes.Bad_SessionIdInvalid), session.getAuthenticationToken()));
       while (sf.getState() != State.ReactivatingWait) transport.executor.q.removeFirst().run();
       if (transport.executor.q.size() != 1)
         throw new AssertionError("unexpected queued tasks " + transport.executor.q.size());

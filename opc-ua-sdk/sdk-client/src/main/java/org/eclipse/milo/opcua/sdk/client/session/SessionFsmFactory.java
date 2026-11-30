@@ -752,9 +752,10 @@ public class SessionFsmFactory {
         .on(
             e ->
                 e.getClass() == Event.KeepAliveFailure.class
-                    || e.getClass() == Event.ServiceFault.class
                     || e.getClass() == Event.ConnectionLost.class)
         .transitionTo(State.ReactivatingWait);
+
+    fb.addTransition(new SessionFault(State.Active));
 
     /* External Transition Actions */
 
@@ -1013,9 +1014,10 @@ public class SessionFsmFactory {
         .on(
             e ->
                 e.getClass() == Event.KeepAliveFailure.class
-                    || e.getClass() == Event.ServiceFault.class
                     || e.getClass() == Event.ConnectionLost.class)
         .transitionTo(State.ReactivatingWait);
+
+    fb.addTransition(new SessionFault(State.ChangingIdentity));
 
     /* External Transition Actions */
 
@@ -2030,6 +2032,32 @@ public class SessionFsmFactory {
       failure.retryDeclined = !shouldRetry(client, ctx, failure);
 
       return failure.retryDeclined;
+    }
+  }
+
+  /**
+   * The edge an {@link Event.ServiceFault} takes from {@code from} to {@link
+   * State#ReactivatingWait} when it concerns the current Session.
+   *
+   * <p>A session fault answers the Session that the faulted request's authentication token named
+   * (Part 4 §7.32). A request bound to an earlier Session, such as one sent by {@code
+   * BrowseHelper.browse(client, session, ...)} after a reconnect, gets a fault that says nothing
+   * about the current Session, so it matches no edge and the current Session stays as it is. The
+   * decision needs the event and the Session in the context, which the DSL's predicates see one at
+   * a time.
+   */
+  private record SessionFault(State from) implements Transition<State, Event> {
+
+    @Override
+    public State target() {
+      return State.ReactivatingWait;
+    }
+
+    @Override
+    public boolean matches(FsmContext<State, Event> ctx, State state, Event event) {
+      return state == from
+          && event instanceof Event.ServiceFault fault
+          && fault.concerns(KEY_SESSION.get(ctx));
     }
   }
 
@@ -3901,12 +3929,25 @@ public class SessionFsmFactory {
 
     @Override
     public void onServiceFault(ServiceFault serviceFault) {
+      // OpcUaClient reports faults through the overload that carries the request. Without the
+      // request there is no telling which Session a session fault is about.
+    }
+
+    @Override
+    public void onServiceFault(UaRequestMessageType request, ServiceFault serviceFault) {
       StatusCode serviceResult = serviceFault.getResponseHeader().getServiceResult();
 
-      if (SESSION_ERROR.or(SECURE_CHANNEL_ERROR).test(serviceResult)) {
+      if (SECURE_CHANNEL_ERROR.test(serviceResult)) {
         logger.debug("ServiceFault: {}", serviceResult);
 
-        fsm.fireEvent(new Event.ServiceFault(serviceResult));
+        // The request went out on the current SecureChannel, whichever Session it named.
+        fsm.fireEvent(Event.ServiceFault.channelFault(serviceResult));
+      } else if (SESSION_ERROR.test(serviceResult)) {
+        logger.debug("ServiceFault: {}", serviceResult);
+
+        NodeId authenticationToken = request.getRequestHeader().getAuthenticationToken();
+
+        fsm.fireEvent(Event.ServiceFault.sessionFault(serviceResult, authenticationToken));
       }
     }
   }

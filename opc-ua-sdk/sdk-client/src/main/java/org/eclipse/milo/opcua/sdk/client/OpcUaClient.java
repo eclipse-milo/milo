@@ -3594,10 +3594,12 @@ public class OpcUaClient {
    *     completes exceptionally if there is an error invoking the service.
    */
   public CompletableFuture<UaResponseMessageType> sendRequestAsync(UaRequestMessageType request) {
-    return transport.sendRequestMessage(request).whenComplete(this::notifyFaultListeners);
+    return transport
+        .sendRequestMessage(request)
+        .whenComplete((response, ex) -> notifyFaultListeners(request, ex));
   }
 
-  private void notifyFaultListeners(UaResponseMessageType response, Throwable ex) {
+  private void notifyFaultListeners(UaRequestMessageType request, @Nullable Throwable ex) {
     if (ex == null || faultListeners.isEmpty()) {
       return;
     }
@@ -3616,7 +3618,7 @@ public class OpcUaClient {
       logger.debug("Notifying {} ServiceFaultListeners", faultListeners.size());
 
       faultNotificationQueue.submit(
-          () -> faultListeners.forEach(h -> h.onServiceFault(serviceFault)));
+          () -> faultListeners.forEach(h -> h.onServiceFault(request, serviceFault)));
     }
   }
 

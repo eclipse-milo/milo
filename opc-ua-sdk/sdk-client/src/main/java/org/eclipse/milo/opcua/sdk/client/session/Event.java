@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.client.session;
 
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import org.eclipse.milo.opcua.sdk.client.OpcUaSession;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener.AttemptStep;
@@ -17,6 +18,7 @@ import org.eclipse.milo.opcua.sdk.client.SessionRetryPolicy;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
@@ -292,11 +294,43 @@ interface Event {
     }
   }
 
+  /**
+   * A ServiceFault saying that a Session, or the SecureChannel it runs on, is no longer usable.
+   *
+   * <p>A session fault concerns only the Session whose authentication token the faulted request
+   * carried. A SecureChannel fault concerns every Session on the channel.
+   */
   class ServiceFault implements Event {
     final StatusCode statusCode;
+    final boolean channelFault;
+    final @Nullable NodeId authenticationToken;
 
-    ServiceFault(StatusCode statusCode) {
+    private ServiceFault(
+        StatusCode statusCode, boolean channelFault, @Nullable NodeId authenticationToken) {
+
       this.statusCode = statusCode;
+      this.channelFault = channelFault;
+      this.authenticationToken = authenticationToken;
+    }
+
+    static ServiceFault channelFault(StatusCode statusCode) {
+      return new ServiceFault(statusCode, true, null);
+    }
+
+    static ServiceFault sessionFault(
+        StatusCode statusCode, @Nullable NodeId requestAuthenticationToken) {
+
+      return new ServiceFault(statusCode, false, requestAuthenticationToken);
+    }
+
+    /** Return {@code true} if this fault says {@code session} is no longer usable. */
+    boolean concerns(@Nullable OpcUaSession session) {
+      if (channelFault) {
+        return true;
+      }
+
+      return session != null
+          && Objects.equals(session.getAuthenticationToken(), authenticationToken);
     }
 
     @Override
