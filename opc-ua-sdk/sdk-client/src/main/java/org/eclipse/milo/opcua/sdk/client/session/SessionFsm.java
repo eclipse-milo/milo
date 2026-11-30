@@ -263,17 +263,61 @@ public class SessionFsm {
    */
   record PendingSession(CreateSessionResponse response, @Nullable Channel channel) {}
 
-  static final class SessionAttempt {
-    private volatile boolean active = true;
-    private volatile @Nullable Channel channel;
+  /**
+   * One attempt at a Session operation that the state machine can abandon. Once deactivated, the
+   * attempt's completions are ignored, and the request it has in flight is withdrawn if the
+   * transport has not written it yet.
+   */
+  abstract static class Attempt {
+    private final AtomicBoolean active = new AtomicBoolean(true);
+    private volatile @Nullable CompletableFuture<?> request;
 
     boolean isActive() {
-      return active;
+      return active.get();
     }
 
-    void deactivate() {
-      active = false;
+    /**
+     * Abandon this attempt and cancel the response future of its request in flight, if any.
+     *
+     * @return {@code true} if this call abandoned the attempt, {@code false} if it was already
+     *     inactive.
+     */
+    boolean deactivate() {
+      if (!active.compareAndSet(true, false)) {
+        return false;
+      }
+
+      CompletableFuture<?> inFlight = request;
+      if (inFlight != null) {
+        inFlight.cancel(false);
+      }
+
+      return true;
     }
+
+    /**
+     * Record {@code response} as the response future of this attempt's request in flight, so {@link
+     * #deactivate()} can withdraw the request. If the attempt is already inactive, cancel {@code
+     * response} now.
+     *
+     * @param response the response future the transport returned for the request.
+     * @return {@code response}.
+     */
+    <T> CompletableFuture<T> track(CompletableFuture<T> response) {
+      // deactivate() writes active before it reads request, and this writes request before it
+      // reads active, so at least one of them sees the other's write and cancels.
+      request = response;
+
+      if (!active.get()) {
+        response.cancel(false);
+      }
+
+      return response;
+    }
+  }
+
+  static final class SessionAttempt extends Attempt {
+    private volatile @Nullable Channel channel;
 
     /**
      * Get the SecureChannel this attempt's request was built for and written to.
@@ -290,20 +334,11 @@ public class SessionFsm {
     }
   }
 
-  static final class ChangeIdentityAttempt {
+  static final class ChangeIdentityAttempt extends Attempt {
     final Event.ChangeIdentity event;
-    private final AtomicBoolean active = new AtomicBoolean(true);
 
     ChangeIdentityAttempt(Event.ChangeIdentity event) {
       this.event = event;
-    }
-
-    boolean isActive() {
-      return active.get();
-    }
-
-    boolean deactivate() {
-      return active.compareAndSet(true, false);
     }
   }
 

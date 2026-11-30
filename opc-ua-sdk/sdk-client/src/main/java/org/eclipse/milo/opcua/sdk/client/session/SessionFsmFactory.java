@@ -2358,23 +2358,31 @@ public class SessionFsmFactory {
     var pendingResponse = new AtomicReference<CreateSessionResponse>();
     IdentityProvider identityProvider = getIdentityProvider(ctx, client);
 
+    Callable<UaRequestMessageType> requestSupplier =
+        () -> {
+          if (!attempt.isActive()) {
+            throw new UaException(StatusCodes.Bad_SessionClosed);
+          }
+          CreateSessionAttempt built =
+              buildCreateSession(ctx, client, endpoints.get(), identityProvider);
+          if (!attempt.isActive()) {
+            throw new UaException(StatusCodes.Bad_SessionClosed);
+          }
+          created.set(built);
+          return built.request();
+        };
+
     try {
-      return sendWhenChannelReady(
-              client.getTransport(),
-              () -> {
-                if (!attempt.isActive()) {
-                  throw new UaException(StatusCodes.Bad_SessionClosed);
-                }
-                CreateSessionAttempt built =
-                    buildCreateSession(ctx, client, endpoints.get(), identityProvider);
-                if (!attempt.isActive()) {
-                  throw new UaException(StatusCodes.Bad_SessionClosed);
-                }
-                created.set(built);
-                return built.request();
-              },
-              client.getConfig().getRequestTimeout().longValue(),
-              attempt::setChannel)
+      // Tracked so that abandoning the attempt withdraws a CreateSession not yet written.
+      CompletableFuture<UaResponseMessageType> responseFuture =
+          attempt.track(
+              sendWhenChannelReady(
+                  client.getTransport(),
+                  requestSupplier,
+                  client.getConfig().getRequestTimeout().longValue(),
+                  attempt::setChannel));
+
+      return responseFuture
           .thenApply(CreateSessionResponse.class::cast)
           .thenCompose(
               response -> {
@@ -3144,11 +3152,17 @@ public class SessionFsmFactory {
         LOGGER.debug("Sending ActivateSessionRequest...");
       }
 
-      return sendWhenChannelReady(
-              client.getTransport(),
-              requestSupplier,
-              client.getConfig().getRequestTimeout().longValue(),
-              attempt::setChannel)
+      // Tracked so that abandoning the attempt, as disconnectAsync() does, withdraws an
+      // ActivateSession not yet written.
+      CompletableFuture<UaResponseMessageType> responseFuture =
+          attempt.track(
+              sendWhenChannelReady(
+                  client.getTransport(),
+                  requestSupplier,
+                  client.getConfig().getRequestTimeout().longValue(),
+                  attempt::setChannel));
+
+      return responseFuture
           .thenApply(ActivateSessionResponse.class::cast)
           .thenCompose(
               asr -> {
@@ -3334,9 +3348,11 @@ public class SessionFsmFactory {
 
     final boolean burnedCurrentEnhancedKey = currentEnhancedPolicy.isPresent();
 
+    // Tracked so that aborting the change withdraws an ActivateSession not yet written, such as
+    // one waiting for the next channel after the Session's own was lost.
     CompletableFuture<UaResponseMessageType> responseFuture;
     try {
-      responseFuture = client.getTransport().sendRequestMessage(request);
+      responseFuture = attempt.track(client.getTransport().sendRequestMessage(request));
     } catch (Exception ex) {
       fireChangeIdentityFailure(ctx, session, attempt, ex, true);
       return;
@@ -3456,9 +3472,11 @@ public class SessionFsmFactory {
       LOGGER.debug("Sending identity-change ActivateSessionRequest...");
     }
 
+    // Tracked so that aborting the change withdraws an ActivateSession not yet written, such as
+    // one waiting for the next channel after the Session's own was lost.
     CompletableFuture<UaResponseMessageType> responseFuture;
     try {
-      responseFuture = client.getTransport().sendRequestMessage(request);
+      responseFuture = attempt.track(client.getTransport().sendRequestMessage(request));
     } catch (Exception ex) {
       fireChangeIdentityFailure(ctx, session, attempt, ex, true);
       return;

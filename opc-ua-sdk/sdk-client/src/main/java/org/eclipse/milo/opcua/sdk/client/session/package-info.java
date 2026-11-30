@@ -114,5 +114,12 @@
  * still the one it had when the Session became active. A transport implementing neither capability
  * always attempts {@code CloseSession}, and a channel change can carry it to a channel the Server
  * rejects it on.
+ *
+ * <p>An attempt the state machine abandons gives up its request as well as its completions. Leaving
+ * {@code Creating} or {@code Reactivating}, or aborting an identity change, cancels the response
+ * future of the attempt's request in flight. A UASC transport then withdraws that request if it has
+ * not written it yet, so a CreateSession, a reactivation after {@code disconnectAsync()}, or an
+ * identity change the caller was told had failed does not reach the Server later, for example on
+ * the next channel. A request already written stays written; the attempt ignores its response.
  */
 package org.eclipse.milo.opcua.sdk.client.session;
