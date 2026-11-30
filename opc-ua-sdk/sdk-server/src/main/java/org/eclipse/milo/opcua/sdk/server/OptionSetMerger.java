@@ -49,7 +49,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>OptionSet subtypes add no fields, so every OptionSet is read and rebuilt as its {@code Value}
  * and {@code ValidBits}, in the written value's own encoding, whether or not the server has a codec
- * for its DataType. A missing current value, or one the server can't read, counts as all zeros.
+ * for its DataType. A missing current value, or one the server can't read, counts as all zeros. A
+ * written value shorter than the current one selects none of the current value's further bytes, so
+ * they are kept.
  */
 @NullMarked
 final class OptionSetMerger {
@@ -65,8 +67,9 @@ final class OptionSetMerger {
    * @param dataTypeId the Variable's DataType, an OptionSet subtype.
    * @param written the value being written: a scalar, an array, or a Matrix of OptionSets.
    * @param current the Variable's current value. Array and Matrix elements are merged with the
-   *     current element in the same position; an element identical to it is kept as it is, so an
-   *     IndexRange write merges only the elements it supplies.
+   *     current element at the same index or coordinates, or with zero where there is none; an
+   *     element identical to it is kept as it is, so an IndexRange write merges only the elements
+   *     it supplies.
    * @return the value to store.
    * @throws UaException with {@code Bad_OutOfRange} if a written element's {@code ValidBits} are
    *     invalid, or {@code Bad_TypeMismatch} if an element can't be read as an OptionSet.
@@ -86,18 +89,51 @@ final class OptionSetMerger {
     } else if (written instanceof Matrix matrix
         && matrix.getElements() instanceof ExtensionObject[] elements) {
 
-      Object[] currentElements = new Object[0];
-      if (current instanceof Matrix c
-          && Arrays.equals(c.getDimensions(), matrix.getDimensions())
-          && c.getElements() instanceof Object[] ce) {
-        currentElements = ce;
-      }
+      int[] dimensions = matrix.getDimensions();
+      Object[] currentElements = currentAtSameCoordinates(dimensions, current);
 
-      return new Matrix(
-          mergeElements(server, dataTypeId, elements, currentElements), matrix.getDimensions());
+      return new Matrix(mergeElements(server, dataTypeId, elements, currentElements), dimensions);
     } else {
       return written;
     }
+  }
+
+  /**
+   * Get, for each position of a Matrix with {@code dimensions}, the element of {@code current} at
+   * the same coordinates, or {@code null} where {@code current} has none.
+   */
+  private static Object[] currentAtSameCoordinates(int[] dimensions, @Nullable Object current) {
+    if (!(current instanceof Matrix matrix)
+        || !(matrix.getElements() instanceof Object[] elements)
+        || matrix.getDimensions().length != dimensions.length) {
+      return new Object[0];
+    }
+
+    int[] currentDimensions = matrix.getDimensions();
+    Object[] aligned = new Object[Arrays.stream(dimensions).reduce(1, (a, b) -> a * b)];
+
+    for (int i = 0; i < aligned.length; i++) {
+      // Elements are flattened row-major: the last coordinate varies fastest.
+      int remainder = i;
+      int currentIndex = 0;
+      int stride = 1;
+      boolean inside = true;
+
+      for (int d = dimensions.length - 1; d >= 0 && inside; d--) {
+        int coordinate = remainder % dimensions[d];
+        remainder /= dimensions[d];
+
+        inside = coordinate < currentDimensions[d];
+        currentIndex += coordinate * stride;
+        stride *= currentDimensions[d];
+      }
+
+      if (inside) {
+        aligned[i] = elements[currentIndex];
+      }
+    }
+
+    return aligned;
   }
 
   private static ExtensionObject[] mergeElements(
@@ -155,8 +191,13 @@ final class OptionSetMerger {
       valueTypeId = dataTypeId;
     }
 
-    BitSet defined =
-        ValueContentValidator.definedOptionSetBits(server, valueTypeId, value.length * 8);
+    OptionSetFields currentFields = current != null ? decodeOrNull(server, current) : null;
+    byte[] currentValue =
+        currentFields != null ? currentFields.value().bytesOrEmpty() : new byte[0];
+
+    int length = Math.max(value.length, currentValue.length);
+
+    BitSet defined = ValueContentValidator.definedOptionSetBits(server, valueTypeId, length * 8);
 
     // Table 32: "A Server shall return the StatusCode BadOutOfRange if it receives validBits with
     // a bit set to 1 which it does not consider a valid bit and shall not apply any bit changes."
@@ -169,27 +210,26 @@ final class OptionSetMerger {
       }
     }
 
-    OptionSetFields currentFields = current != null ? decodeOrNull(server, current) : null;
-    byte[] currentValue =
-        currentFields != null ? currentFields.value().bytesOrEmpty() : new byte[0];
+    // Bytes past the end of the written value or the current one count as zeros.
+    byte[] selected = Arrays.copyOf(validBits, length);
+    byte[] requested = Arrays.copyOf(value, length);
+    byte[] previous = Arrays.copyOf(currentValue, length);
 
-    byte[] mergedValue = new byte[value.length];
-    for (int i = 0; i < value.length; i++) {
-      byte currentByte = i < currentValue.length ? currentValue[i] : 0;
-
-      mergedValue[i] = (byte) ((value[i] & validBits[i]) | (currentByte & ~validBits[i]));
+    byte[] mergedValue = new byte[length];
+    for (int i = 0; i < length; i++) {
+      mergedValue[i] = (byte) ((requested[i] & selected[i]) | (previous[i] & ~selected[i]));
     }
 
     byte[] meaningfulBits;
     if (defined != null) {
-      meaningfulBits = Arrays.copyOf(defined.toByteArray(), value.length);
+      meaningfulBits = Arrays.copyOf(defined.toByteArray(), length);
     } else {
       byte[] currentValidBits =
           currentFields != null ? currentFields.validBits().bytesOrEmpty() : new byte[0];
 
-      meaningfulBits = validBits.clone();
-      for (int i = 0; i < Math.min(meaningfulBits.length, currentValidBits.length); i++) {
-        meaningfulBits[i] |= currentValidBits[i];
+      meaningfulBits = Arrays.copyOf(currentValidBits, length);
+      for (int i = 0; i < validBits.length; i++) {
+        meaningfulBits[i] |= validBits[i];
       }
     }
 

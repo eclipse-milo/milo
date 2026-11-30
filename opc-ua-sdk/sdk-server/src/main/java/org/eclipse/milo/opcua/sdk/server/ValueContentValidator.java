@@ -445,21 +445,23 @@ final class ValueContentValidator {
    * Get the bits an OptionSet DataType defines, below {@code bitCount}, from the nearest {@code
    * EnumDefinition} or {@code OptionSetValues} Property at or above {@code dataTypeId} (OPC 10000-3
    * §5.8.3, §8.40). An {@code EnumField} value is a bit index, and an {@code OptionSetValues} entry
-   * defines its bit unless its text is null or empty.
+   * defines its bit unless its text is null or empty. A DataType missing from the {@link
+   * DataTypeTree}, such as one an {@link AddressSpaceFragment} serves, is read live and its
+   * supertype found through its inverse {@code HasSubtype} Reference.
    *
    * @return the defined bits, or {@code null} if no definition was found.
    */
   static @Nullable BitSet definedOptionSetBits(
       OpcUaServer server, NodeId dataTypeId, int bitCount) {
-    Tree<DataType> start = server.getDataTypeTree().getTreeNode(dataTypeId);
 
-    for (Tree<DataType> node = start; node != null; node = node.getParent()) {
-      DataType dataType = node.getValue();
-      NodeId currentId = dataType.getNodeId();
-      if (NodeIds.OptionSet.equals(currentId)) {
-        return null;
-      }
+    DataTypeTree tree = server.getDataTypeTree();
+    Set<NodeId> visited = new HashSet<>();
 
+    for (NodeId currentId = dataTypeId;
+        currentId != null && !NodeIds.OptionSet.equals(currentId) && visited.add(currentId);
+        currentId = supertypeOf(server, tree, currentId)) {
+
+      DataType dataType = tree.getDataType(currentId);
       EnumDefinition enumDefinition = readEnumDefinition(server, dataType, currentId);
       EnumField[] fields = enumDefinition != null ? enumDefinition.getFields() : null;
       if (fields != null && fields.length > 0) {
@@ -488,6 +490,17 @@ final class ValueContentValidator {
       }
     }
     return null;
+  }
+
+  private static @Nullable NodeId supertypeOf(OpcUaServer server, DataTypeTree tree, NodeId id) {
+    Tree<DataType> node = tree.getTreeNode(id);
+    if (node != null) {
+      Tree<DataType> parent = node.getParent();
+      return parent != null ? parent.getValue().getNodeId() : null;
+    }
+
+    List<NodeId> supertypes = referenceTargets(server, id, NodeIds.HasSubtype, false);
+    return supertypes.isEmpty() ? null : supertypes.get(0);
   }
 
   /**
@@ -525,13 +538,15 @@ final class ValueContentValidator {
   }
 
   private static @Nullable EnumDefinition readEnumDefinition(
-      OpcUaServer server, DataType dataType, NodeId nodeId) {
+      OpcUaServer server, @Nullable DataType dataType, NodeId nodeId) {
 
-    if (dataType.getDataTypeDefinition() instanceof EnumDefinition enumDefinition) {
-      return enumDefinition;
-    }
-    if (managedNode(server, nodeId) != null) {
-      return null;
+    if (dataType != null) {
+      if (dataType.getDataTypeDefinition() instanceof EnumDefinition enumDefinition) {
+        return enumDefinition;
+      }
+      if (managedNode(server, nodeId) != null) {
+        return null;
+      }
     }
     Object raw = goodValue(readAttributes(server, nodeId, AttributeId.DataTypeDefinition), 0);
     if (raw instanceof EnumDefinition enumDefinition) {
