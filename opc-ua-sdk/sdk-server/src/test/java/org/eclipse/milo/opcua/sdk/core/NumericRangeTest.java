@@ -267,6 +267,39 @@ public class NumericRangeTest {
     assertArrayEquals(new int[] {0, 2, 4, 3}, (int[]) updated);
   }
 
+  // Part 4 §7.27: "When writing a value, the size of the array shall match the size specified by
+  // the NumericRange." Data longer than the range was cut silently and shorter data was refused
+  // with Bad_IndexRangeNoData; both are Bad_IndexRangeDataMismatch, in every dimension.
+  @Test
+  void writeRefusesDataThatDoesNotMatchTheRange() throws UaException {
+    int[] array = {1, 2, 3, 4, 5};
+    String string = "abcdef";
+    int[][] matrix = {{1, 2}, {3, 4}};
+
+    assertWriteStatus(array, "0", new int[] {9, 8}, StatusCodes.Bad_IndexRangeDataMismatch);
+    assertWriteStatus(array, "1:2", new int[] {9}, StatusCodes.Bad_IndexRangeDataMismatch);
+    assertWriteStatus(string, "1:2", "XYZ", StatusCodes.Bad_IndexRangeDataMismatch);
+    assertWriteStatus(
+        matrix, "0,0:1", new int[][] {{9, 8, 7}}, StatusCodes.Bad_IndexRangeDataMismatch);
+    assertWriteStatus(
+        matrix, "0,0:1", new int[][] {{9, 8}, {7, 6}}, StatusCodes.Bad_IndexRangeDataMismatch);
+
+    // Its own refusal is not replaced by the catch-all's Bad_IndexRangeNoData.
+    assertWriteStatus(array, "1:2", new String[] {"a", "b"}, StatusCodes.Bad_TypeMismatch);
+  }
+
+  private static void assertWriteStatus(
+      Object current, String range, Object update, long expectedStatus) throws UaException {
+
+    NumericRange nr = NumericRange.parse(range);
+
+    UaException e =
+        assertThrows(
+            UaException.class, () -> NumericRange.writeToValueAtRange(current, update, nr));
+
+    assertEquals(expectedStatus, e.getStatusCode().getValue(), "range " + range);
+  }
+
   private static Object[][] getInvalidRanges() {
     return new Object[][] {
       {"0:0"}, {"1:1"}, {"-4:0"}, {"0:-4"}, {"3:1"}, {"abc,def"}, {"1:2,3:1"},

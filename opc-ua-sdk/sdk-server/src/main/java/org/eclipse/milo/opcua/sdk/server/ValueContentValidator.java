@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
@@ -88,6 +89,8 @@ final class ValueContentValidator {
 
   private static final QualifiedName ENUM_VALUES_NAME = new QualifiedName(0, "EnumValues");
   private static final QualifiedName ENUM_STRINGS_NAME = new QualifiedName(0, "EnumStrings");
+  private static final QualifiedName OPTION_SET_VALUES_NAME =
+      new QualifiedName(0, "OptionSetValues");
   private static final ViewDescription EMPTY_VIEW =
       new ViewDescription(NodeId.NULL_VALUE, DateTime.MIN_VALUE, UInteger.MIN);
 
@@ -419,7 +422,8 @@ final class ValueContentValidator {
         }
       }
 
-      @Nullable NodeId[] properties = findEnumProperties(server, currentId);
+      @Nullable NodeId[] properties =
+          findProperties(server, currentId, ENUM_VALUES_NAME, ENUM_STRINGS_NAME);
       if (properties[0] != null) {
         Object rawValues = readNodeValue(server, properties[0]);
         if (rawValues instanceof Object[] entries && entries.length > 0) {
@@ -437,14 +441,112 @@ final class ValueContentValidator {
     return null;
   }
 
-  private static @Nullable EnumDefinition readEnumDefinition(
-      OpcUaServer server, DataType dataType, NodeId nodeId) {
+  /**
+   * Get the bits an OptionSet DataType defines, below {@code bitCount}, from the nearest {@code
+   * EnumDefinition} or {@code OptionSetValues} Property at or above {@code dataTypeId} (OPC 10000-3
+   * §5.8.3, §8.40). An {@code EnumField} value is a bit index, and an {@code OptionSetValues} entry
+   * defines its bit unless its text is null or empty. A DataType missing from the {@link
+   * DataTypeTree}, such as one an {@link AddressSpaceFragment} serves, is read live and its
+   * supertype found through its inverse {@code HasSubtype} Reference.
+   *
+   * @return the defined bits, or {@code null} if no definition was found.
+   */
+  static @Nullable BitSet definedOptionSetBits(
+      OpcUaServer server, NodeId dataTypeId, int bitCount) {
 
-    if (dataType.getDataTypeDefinition() instanceof EnumDefinition enumDefinition) {
-      return enumDefinition;
+    DataTypeTree tree = server.getDataTypeTree();
+    Set<NodeId> visited = new HashSet<>();
+
+    for (NodeId currentId = dataTypeId;
+        currentId != null && !NodeIds.OptionSet.equals(currentId) && visited.add(currentId);
+        currentId = supertypeOf(server, tree, currentId)) {
+
+      DataType dataType = tree.getDataType(currentId);
+      EnumDefinition enumDefinition = readEnumDefinition(server, dataType, currentId);
+      EnumField[] fields = enumDefinition != null ? enumDefinition.getFields() : null;
+      if (fields != null && fields.length > 0) {
+        var bits = new BitSet();
+        for (EnumField field : fields) {
+          Long bit = field.getValue();
+          if (bit != null && bit >= 0 && bit < bitCount) {
+            bits.set(bit.intValue());
+          }
+        }
+        return bits;
+      }
+
+      NodeId property = findProperties(server, currentId, OPTION_SET_VALUES_NAME)[0];
+      if (property != null
+          && readNodeValue(server, property) instanceof LocalizedText[] names
+          && names.length > 0) {
+        var bits = new BitSet();
+        for (int bit = 0; bit < Math.min(names.length, bitCount); bit++) {
+          LocalizedText name = names[bit];
+          if (name != null && name.text() != null && !name.text().isEmpty()) {
+            bits.set(bit);
+          }
+        }
+        return bits;
+      }
     }
-    if (managedNode(server, nodeId) != null) {
-      return null;
+    return null;
+  }
+
+  private static @Nullable NodeId supertypeOf(OpcUaServer server, DataTypeTree tree, NodeId id) {
+    Tree<DataType> node = tree.getTreeNode(id);
+    if (node != null) {
+      Tree<DataType> parent = node.getParent();
+      return parent != null ? parent.getValue().getNodeId() : null;
+    }
+
+    List<NodeId> supertypes = referenceTargets(server, id, NodeIds.HasSubtype, false);
+    return supertypes.isEmpty() ? null : supertypes.get(0);
+  }
+
+  /**
+   * Get the DataType a structure value is encoded as: the DataType its TypeId names, the DataType
+   * of the encoding Object it names, or the DataType a registered codec maps it to.
+   *
+   * @return the DataType's NodeId, or {@code null} if none was found.
+   */
+  static @Nullable NodeId dataTypeOf(OpcUaServer server, ExtensionObject xo) {
+    NodeId id = xo.getEncodingOrTypeId();
+    NodeInfo node = lookupNode(server, id);
+    if (node != null && node.nodeClass() == NodeClass.DataType) {
+      return id;
+    }
+
+    NodeId dataTypeId = inverseHasEncoding(server, node, id);
+    if (dataTypeId != null) {
+      return dataTypeId;
+    }
+    return server.getEncodingContext().getDataTypeManager().getDataTypeId(id);
+  }
+
+  /**
+   * Get the {@link DataTypeEncoding} that reads {@code xo}: a registered provider its encoding
+   * Object names, or the standard encoding for its container.
+   *
+   * @throws UaException with {@code Bad_DataEncodingUnsupported} if the server has no encoding for
+   *     the container.
+   */
+  static DataTypeEncoding encodingOf(OpcUaServer server, ExtensionObject xo) throws UaException {
+    DataTypeEncoding customProvider =
+        findCustomProvider(server, lookupNode(server, xo.getEncodingOrTypeId()));
+
+    return customProvider != null ? customProvider : standardEncoding(server, xo);
+  }
+
+  private static @Nullable EnumDefinition readEnumDefinition(
+      OpcUaServer server, @Nullable DataType dataType, NodeId nodeId) {
+
+    if (dataType != null) {
+      if (dataType.getDataTypeDefinition() instanceof EnumDefinition enumDefinition) {
+        return enumDefinition;
+      }
+      if (managedNode(server, nodeId) != null) {
+        return null;
+      }
     }
     Object raw = goodValue(readAttributes(server, nodeId, AttributeId.DataTypeDefinition), 0);
     if (raw instanceof EnumDefinition enumDefinition) {
@@ -457,19 +559,25 @@ final class ValueContentValidator {
     return null;
   }
 
-  private static @Nullable NodeId[] findEnumProperties(OpcUaServer server, NodeId dataTypeId) {
-    @Nullable NodeId[] found = new NodeId[2];
+  private static @Nullable NodeId[] findProperties(
+      OpcUaServer server, NodeId dataTypeId, QualifiedName... names) {
+
+    @Nullable NodeId[] found = new NodeId[names.length];
     List<NodeId> managed = collectTargets(server, dataTypeId, NodeIds.HasProperty, true, false);
-    scanEnumProperties(server, managed, Set.of(), found);
-    if (found[0] == null && found[1] == null) {
+    scanProperties(server, managed, Set.of(), names, found);
+    if (Arrays.stream(found).allMatch(id -> id == null)) {
       List<NodeId> browsed = collectTargets(server, dataTypeId, NodeIds.HasProperty, true, true);
-      scanEnumProperties(server, browsed, Set.copyOf(managed), found);
+      scanProperties(server, browsed, Set.copyOf(managed), names, found);
     }
     return found;
   }
 
-  private static void scanEnumProperties(
-      OpcUaServer server, List<NodeId> targets, Set<NodeId> seen, @Nullable NodeId[] found) {
+  private static void scanProperties(
+      OpcUaServer server,
+      List<NodeId> targets,
+      Set<NodeId> seen,
+      QualifiedName[] names,
+      @Nullable NodeId[] found) {
 
     for (NodeId targetId : targets) {
       if (seen.contains(targetId)) {
@@ -479,10 +587,10 @@ final class ValueContentValidator {
       if (info == null || info.nodeClass() != NodeClass.Variable) {
         continue;
       }
-      if (ENUM_VALUES_NAME.equals(info.browseName()) && found[0] == null) {
-        found[0] = targetId;
-      } else if (ENUM_STRINGS_NAME.equals(info.browseName()) && found[1] == null) {
-        found[1] = targetId;
+      for (int i = 0; i < names.length; i++) {
+        if (names[i].equals(info.browseName()) && found[i] == null) {
+          found[i] = targetId;
+        }
       }
     }
   }
