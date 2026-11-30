@@ -214,7 +214,8 @@ public class RepublishRecoveryTest {
     @Test
     void republishIsNotRequestedForNotificationMessagesTheServerIsNotHolding() throws Exception {
       try (var fixture = new Fixture(cachedThreadPool())) {
-        Sub sub = fixture.createSubscription(1);
+        // Park both Publish requests so the count already includes the refill for message 1.
+        Sub sub = fixture.createSubscription(2);
         fixture.useRetransmissionQueueResponder(Set.of(3L, 4L, 5L));
 
         int publishRequestsBefore = fixture.scriptable.getPublishRequestCount();
