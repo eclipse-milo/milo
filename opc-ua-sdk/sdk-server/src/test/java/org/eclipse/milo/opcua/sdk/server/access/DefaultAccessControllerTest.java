@@ -3373,6 +3373,61 @@ class DefaultAccessControllerTest {
 
   // region Read and Write permissions
 
+  // Part 3 §8.60: VariableTypes have no AccessLevel, so their WriteMask must govern Value writes.
+  @Test
+  void variableTypeValueWriteRequiresNodeWriteMaskBit() {
+    UInteger valueBit = uint(WriteMask.ValueForVariableType.getValue());
+
+    assertEquals(
+        AccessResult.DENIED_NOT_WRITABLE, checkVariableTypeValueWrite(UInteger.MIN, valueBit));
+  }
+
+  // Part 3 §5.2.8: a Session can be denied even when the VariableType itself is writable.
+  @Test
+  void variableTypeValueWriteRequiresUserWriteMaskBit() {
+    UInteger valueBit = uint(WriteMask.ValueForVariableType.getValue());
+
+    assertEquals(
+        AccessResult.DENIED_USER_ACCESS, checkVariableTypeValueWrite(valueBit, UInteger.MIN));
+    assertEquals(AccessResult.ALLOWED, checkVariableTypeValueWrite(valueBit, valueBit));
+  }
+
+  private static AccessResult checkVariableTypeValueWrite(
+      UInteger writeMask, UInteger userWriteMask) {
+    var nodeId = new NodeId(1, "variableType");
+    var writeValue =
+        new WriteValue(
+            nodeId, AttributeId.Value.uid(), null, DataValue.valueOnly(Variant.ofInt32(1)));
+
+    OpcUaServer server = Mockito.mock(OpcUaServer.class);
+    AddressSpaceManager addressSpace = Mockito.mock(AddressSpaceManager.class);
+    Session session = Mockito.mock(Session.class);
+    EndpointDescription endpoint = Mockito.mock(EndpointDescription.class);
+    Mockito.when(server.getAddressSpaceManager()).thenReturn(addressSpace);
+    Mockito.when(session.getEndpoint()).thenReturn(endpoint);
+
+    Map<UInteger, DataValue> attributes =
+        Map.of(
+            AttributeId.NodeClass.uid(), DataValue.valueOnly(new Variant(NodeClass.VariableType)),
+            AttributeId.WriteMask.uid(), DataValue.valueOnly(new Variant(writeMask)),
+            AttributeId.UserWriteMask.uid(), DataValue.valueOnly(new Variant(userWriteMask)));
+    var absent = new DataValue(StatusCodes.Bad_AttributeIdInvalid);
+
+    Mockito.when(
+            addressSpace.read(Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
+        .thenAnswer(
+            invocation -> {
+              List<ReadValueId> reads = invocation.getArgument(3);
+              return reads.stream()
+                  .map(read -> attributes.getOrDefault(read.getAttributeId(), absent))
+                  .toList();
+            });
+
+    return new DefaultAccessController(server)
+        .checkWriteAccess(session, List.of(writeValue))
+        .get(writeValue);
+  }
+
   /** Attributes of a Variable that allow everything except what its Permissions withhold. */
   private static AccessControlAttributes variableAttributes(
       RolePermissionType... userRolePermissions) {

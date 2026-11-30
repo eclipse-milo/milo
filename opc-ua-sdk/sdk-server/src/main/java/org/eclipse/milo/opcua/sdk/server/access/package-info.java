@@ -56,6 +56,9 @@
  * the implicit {@code Anonymous} Role even without a {@code RoleMapper}. A client therefore reads
  * user access attributes that agree with the controller's decisions.
  *
+ * <p>For a VariableType's Value write, the controller checks the ValueForVariableType bit of {@code
+ * WriteMask} and {@code UserWriteMask} when those attributes are present.
+ *
  * <p>Permissions only take rights away. A filter further down the chain supplies the value they are
  * removed from, and a filter ahead of the derived one changes what clients read but not what the
  * controller allows. A Node without {@code RolePermissions} or {@code UserRolePermissions} is
