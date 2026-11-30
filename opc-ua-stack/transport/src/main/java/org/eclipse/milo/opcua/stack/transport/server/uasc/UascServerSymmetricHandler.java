@@ -469,7 +469,8 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     List<ByteBuf> chunksToWrite;
     try {
       chunksToWrite =
-          encodeResponseToChunks(response.getRequestId(), response.getResponseMessage());
+          encodeResponseToChunks(
+              response.getRequestId(), response.getResponseMessage(), response.getMaxBodySize());
     } catch (MessageEncodeException e) {
       LOGGER.error("Error encoding {}: {}", response, e.getMessage(), e);
       sendServiceFault(ctx, response, promise, e);
@@ -525,7 +526,10 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
                 null));
 
     try {
-      List<ByteBuf> chunksToWrite = encodeResponseToChunks(response.getRequestId(), serviceFault);
+      // The Session's limit is not applied: this bare ServiceFault is the smallest answer there is,
+      // and the client must get one.
+      List<ByteBuf> chunksToWrite =
+          encodeResponseToChunks(response.getRequestId(), serviceFault, 0L);
       writeChunks(ctx, chunksToWrite, promise);
     } catch (MessageEncodeException | UaSerializationException e) {
       // The ServiceFault could not be framed either. This happens when the outbound stream itself
@@ -547,7 +551,17 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     }
   }
 
-  private List<ByteBuf> encodeResponseToChunks(long requestId, UaResponseMessageType message)
+  /**
+   * Encode a response and split it into chunks.
+   *
+   * @param requestId the id of the request the response answers.
+   * @param message the response.
+   * @param maxBodySize the largest body the client's Session accepts, or 0 if only the channel's
+   *     limits apply.
+   * @throws UaSerializationException with Bad_ResponseTooLarge if the body is over either limit.
+   */
+  private List<ByteBuf> encodeResponseToChunks(
+      long requestId, UaResponseMessageType message, long maxBodySize)
       throws MessageEncodeException, UaSerializationException {
     ByteBuf buffer = BufferUtil.pooledBuffer();
     boolean ownershipTransferred = false;
@@ -559,7 +573,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
       binaryEncoder.encodeMessage(null, message);
 
       int bodySize = buffer.writerIndex() - ChunkEncoder.SYMMETRIC_HEADER_SIZE;
-      checkMessageSize(bodySize);
+      checkMessageSize(bodySize, maxBodySize);
 
       int maxSingleChunkBodySize = chunkEncoder.getMaxSymmetricSingleChunkBodySize(secureChannel);
       if (bodySize > 0 && bodySize <= maxSingleChunkBodySize) {
@@ -618,7 +632,11 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     }
   }
 
-  private void checkMessageSize(int messageSize) throws UaSerializationException {
+  /**
+   * Check a response body against the client's limits: the MaxMessageSize from its Hello (Part 6
+   * §7.1.2.3), and the MaxResponseMessageSize of its Session (Part 4 §5.7.2.2).
+   */
+  private void checkMessageSize(int messageSize, long maxBodySize) throws UaSerializationException {
     int remoteMaxMessageSize = channelParameters.getRemoteMaxMessageSize();
 
     if (remoteMaxMessageSize > 0 && messageSize > remoteMaxMessageSize) {
@@ -628,6 +646,15 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
               + messageSize
               + " > "
               + remoteMaxMessageSize);
+    }
+
+    if (maxBodySize > 0 && messageSize > maxBodySize) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_ResponseTooLarge,
+          "response exceeds session max response message size: "
+              + messageSize
+              + " > "
+              + maxBodySize);
     }
   }
 }

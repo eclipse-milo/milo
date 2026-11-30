@@ -88,6 +88,25 @@ public interface ServerApplicationContext {
       ServiceRequestContext context, UaRequestMessageType requestMessage);
 
   /**
+   * Get the largest response body, in bytes, the client that sent a request accepts.
+   *
+   * <p>A client sets this limit for its Session with the MaxResponseMessageSize it sends in
+   * CreateSession (Part 4 §5.7.2.2). The transport asks for it when the request arrives, before
+   * {@link #handleServiceRequest}, measures the response as it encodes it, and sends a
+   * Bad_ResponseTooLarge ServiceFault in place of a response over it.
+   *
+   * @param context the {@link ServiceRequestContext} the request arrived with.
+   * @param requestMessage the {@link UaRequestMessageType} being answered.
+   * @return the largest response body the client accepts, or 0 if there is no limit beyond the
+   *     channel's.
+   */
+  default long getMaxResponseBodySize(
+      ServiceRequestContext context, UaRequestMessageType requestMessage) {
+
+    return 0L;
+  }
+
+  /**
    * Get the {@link SecurityKeysListener}, if configured.
    *
    * <p>When non-null, the listener is invoked after symmetric keys are derived during an

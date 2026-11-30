@@ -44,6 +44,7 @@ import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPubli
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaExceptionStatus;
+import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
@@ -652,7 +653,7 @@ public class Subscription {
       return ExtensionObject.encode(
           encodingContext, new DataChangeNotification(notifications, EMPTY_DIAGNOSTIC_INFOS));
     } catch (RuntimeException | StackOverflowError e) {
-      try (var writer = new ValueByValueWriter()) {
+      try (var writer = new ValueByValueWriter(0L)) {
         // A DataChangeNotification (Part 4 §7.25.2) in the Default Binary encoding (Part 6 §5.2.5,
         // §5.2.6): its MonitoredItems, each a ClientHandle and a Value, then its DiagnosticInfos,
         // of
@@ -690,51 +691,71 @@ public class Subscription {
   /**
    * Encode a cycle's events as one EventNotificationList.
    *
-   * <p>If the server can't encode them, the list is written again one event field at a time, and
-   * each field that fails is sent as a StatusCode in its place (Part 4 §7.22.3). One such field
-   * costs only itself. An event whose EventId, EventType or ReceiveTime can't be encoded never gets
-   * here: its item drops it when it selects its fields, since those can't hold a StatusCode.
+   * <p>If the server can't encode them, or the list is larger than the Session's
+   * MaxResponseMessageSize, the list is written again one event field at a time. Each field that
+   * fails to encode, or is itself larger than that limit, is sent as a StatusCode in its place
+   * (Part 4 §7.22.3). One such field costs only itself. An event whose EventId, EventType or
+   * ReceiveTime can't be sent never gets here: its item drops it when it selects its fields, since
+   * those can't hold a StatusCode.
    */
   private ExtensionObject encodeEvents(EventFieldList[] events) {
+    long maxFieldSize = maxResponseMessageSize();
+
     try {
-      return ExtensionObject.encode(encodingContext, new EventNotificationList(events));
+      ExtensionObject list =
+          ExtensionObject.encode(encodingContext, new EventNotificationList(events));
+
+      // No field can be larger than the Session's limit when the whole list isn't.
+      if (maxFieldSize == 0 || ((ByteString) list.getBody()).length() <= maxFieldSize) {
+        return list;
+      }
     } catch (RuntimeException | StackOverflowError e) {
-      try (var writer = new ValueByValueWriter()) {
-        // An EventNotificationList (Part 4 §7.25.3) in the Default Binary encoding (Part 6 §5.2.5,
-        // §5.2.6): its Events, each a ClientHandle and EventFields.
-        writer.encoder.encodeInt32(events.length);
+      // Written again below, one field at a time.
+    }
 
-        for (EventFieldList event : events) {
-          Variant[] fields = event.getEventFields();
+    try (var writer = new ValueByValueWriter(maxFieldSize)) {
+      // An EventNotificationList (Part 4 §7.25.3) in the Default Binary encoding (Part 6 §5.2.5,
+      // §5.2.6): its Events, each a ClientHandle and EventFields.
+      writer.encoder.encodeInt32(events.length);
 
-          writer.encoder.encodeUInt32(event.getClientHandle());
-          writer.encoder.encodeInt32(fields != null ? fields.length : -1);
+      for (EventFieldList event : events) {
+        Variant[] fields = event.getEventFields();
 
-          for (int i = 0; fields != null && i < fields.length; i++) {
-            Variant field = fields[i];
+        writer.encoder.encodeUInt32(event.getClientHandle());
+        writer.encoder.encodeInt32(fields != null ? fields.length : -1);
 
-            Throwable failure = writer.write(encoder -> encoder.encodeVariant(field));
+        for (int i = 0; fields != null && i < fields.length; i++) {
+          Variant field = fields[i];
 
-            if (failure != null) {
-              StatusCode status = encodingFailureStatus(failure);
+          Throwable failure = writer.write(encoder -> encoder.encodeVariant(field));
 
-              LOGGER.warn(
-                  "[id={}] clientHandle={}: event field {} can't be encoded, sending {} in its"
-                      + " place: {}",
-                  subscriptionId,
-                  event.getClientHandle(),
-                  i,
-                  status,
-                  failure.toString());
+          if (failure != null) {
+            StatusCode status = encodingFailureStatus(failure);
 
-              writer.encoder.encodeVariant(new Variant(status));
-            }
+            LOGGER.warn(
+                "[id={}] clientHandle={}: event field {} can't be sent, sending {} in its"
+                    + " place: {}",
+                subscriptionId,
+                event.getClientHandle(),
+                i,
+                status,
+                failure.toString());
+
+            writer.encoder.encodeVariant(new Variant(status));
           }
         }
-
-        return writer.toExtensionObject(EventNotificationList.BINARY_ENCODING_ID);
       }
+
+      return writer.toExtensionObject(EventNotificationList.BINARY_ENCODING_ID);
     }
+  }
+
+  /** The Session's MaxResponseMessageSize, or 0 if it sets no limit. */
+  private long maxResponseMessageSize() {
+    Session session = getSession();
+    UInteger limit = session != null ? session.getMaxResponseMessageSize() : null;
+
+    return limit != null ? limit.longValue() : 0L;
   }
 
   /**
@@ -772,14 +793,26 @@ public class Subscription {
     private final ByteBuf message = BufferUtil.pooledBuffer();
     private final ByteBuf scratch = BufferUtil.pooledBuffer();
 
+    private final long maxValueSize;
+
     /** Writes the parts of the notification around its values. */
     final OpcUaBinaryEncoder encoder = new OpcUaBinaryEncoder(encodingContext).setBuffer(message);
 
     /**
-     * Encode one value with an encoder of its own, and add its bytes if it encodes.
+     * @param maxValueSize the largest encoded value to add, or 0 for no limit beyond the encoder's.
+     */
+    ValueByValueWriter(long maxValueSize) {
+      this.maxValueSize = maxValueSize;
+    }
+
+    /**
+     * Encode one value with an encoder of its own, and add its bytes if it encodes within the
+     * writer's limit.
      *
      * @param value writes the value with the encoder it is given.
-     * @return what the encoder threw, in which case nothing was added, or {@code null}.
+     * @return what the encoder threw, or a Bad_EncodingLimitsExceeded {@link
+     *     UaSerializationException} if the value is over the writer's limit, in which case nothing
+     *     was added; or {@code null}.
      */
     @Nullable Throwable write(Consumer<OpcUaBinaryEncoder> value) {
       scratch.clear();
@@ -788,6 +821,15 @@ public class Subscription {
         value.accept(new OpcUaBinaryEncoder(encodingContext).setBuffer(scratch));
       } catch (RuntimeException | StackOverflowError e) {
         return e;
+      }
+
+      if (maxValueSize > 0 && scratch.readableBytes() > maxValueSize) {
+        return new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            "encoded size "
+                + scratch.readableBytes()
+                + " exceeds the Session's MaxResponseMessageSize "
+                + maxValueSize);
       }
 
       message.writeBytes(scratch);

@@ -1592,6 +1592,22 @@ public class OpcUaServer extends AbstractServiceHandler {
       return future;
     }
 
+    /**
+     * The MaxResponseMessageSize of the activated Session the request belongs to, or 0 for a
+     * request outside an activated Session.
+     */
+    @Override
+    public long getMaxResponseBodySize(
+        ServiceRequestContext context, UaRequestMessageType requestMessage) {
+
+      Session session =
+          sessionManager.findActivatedSession(context, requestMessage.getRequestHeader());
+
+      UInteger limit = session != null ? session.getMaxResponseMessageSize() : null;
+
+      return limit != null ? limit.longValue() : 0L;
+    }
+
     private void handleServiceRequest(
         ServiceRequestContext context,
         UaRequestMessageType requestMessage,

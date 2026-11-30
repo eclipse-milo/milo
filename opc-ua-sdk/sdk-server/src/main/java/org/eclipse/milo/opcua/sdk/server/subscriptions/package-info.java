@@ -40,9 +40,21 @@
  * StatusCode, so a MonitoredEventItem encodes each of them it selects as it selects an event's
  * fields, which costs a few dozen bytes of encoding per event. An event with one the server can't
  * encode is dropped there, before it is queued, and never reaches a NotificationMessage; the other
- * events and items are sent. The publishing timer is started again whatever a cycle throws, and
- * each Publish request the cycle took is answered, with a ServiceFault if the cycle failed before
- * it responded.
+ * events and items are sent.
+ *
+ * <p>The Session's MaxResponseMessageSize is a limit on whole responses, which the transport
+ * enforces: a NotificationMessage over it is answered with Bad_ResponseTooLarge, and so is a
+ * Republish of it (Part 4 §5.14.5.1). Its sequence number is used, and it stays available for
+ * Republish until acknowledged or discarded. Part 4 §7.22.3 also applies the limit to each event
+ * field: a field over it is sent as {@code Bad_EncodingLimitsExceeded}, and an event whose EventId,
+ * EventType or ReceiveTime is over it is dropped, as if it could not be encoded. That check is made
+ * against the Session the event is selected for: an event queued when TransferSubscriptions moves
+ * its Subscription to a Session with a smaller limit is not checked again, and a required field
+ * over the new limit is sent as a StatusCode. Data change values get no per-value check; one over
+ * the limit makes its Publish response too large.
+ *
+ * <p>The publishing timer is started again whatever a cycle throws, and each Publish request the
+ * cycle took is answered, with a ServiceFault if the cycle failed before it responded.
  *
  * <p>The PublishQueue holds a bounded number of Publish requests per Session. The bound is {@link
  * org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits#getMaxPublishRequestsPerSession}, or
