@@ -14,11 +14,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.EnumSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.eclipse.milo.opcua.sdk.client.AddressSpace.BrowseOptions;
 import org.eclipse.milo.opcua.sdk.client.model.objects.ServerTypeNode;
 import org.eclipse.milo.opcua.sdk.client.model.variables.ServerStatusTypeNode;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -157,6 +161,39 @@ public class AddressSpaceTest extends AbstractClientServerTest {
       }
     } finally {
       addressSpace.setBrowseOptions(originalOptions);
+    }
+  }
+
+  @Test
+  public void browseNodesDoesNotReadNamespaceArray() throws UaException {
+    // toNodeIdAsync() passed its fallback to Optional.orElse(), so every call sent a Read of the
+    // NamespaceArray even when the client's namespace table already had the namespace.
+    // browseNodes() calls it twice for each Object and Variable it returns.
+    var namespaceArrayReads = new AtomicInteger();
+
+    AttributeFilter countReads =
+        new AttributeFilter() {
+          @Override
+          public Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
+            if (attributeId == AttributeId.Value && ctx.getSession().isPresent()) {
+              namespaceArrayReads.incrementAndGet();
+            }
+            return ctx.getAttribute(attributeId);
+          }
+        };
+
+    var namespaceArrayNode =
+        server.getAddressSpaceManager().getManagedNode(NodeIds.Server_NamespaceArray).orElseThrow();
+
+    namespaceArrayNode.getFilterChain().addFirst(countReads);
+    try {
+      List<? extends UaNode> nodes =
+          client.getAddressSpace().browseNodes(NodeIds.Server_ServerCapabilities);
+
+      assertFalse(nodes.isEmpty());
+      assertEquals(0, namespaceArrayReads.get());
+    } finally {
+      namespaceArrayNode.getFilterChain().remove(countReads);
     }
   }
 
