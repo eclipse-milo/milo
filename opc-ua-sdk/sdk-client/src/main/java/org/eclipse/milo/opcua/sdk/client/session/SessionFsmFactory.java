@@ -35,6 +35,7 @@ import com.digitalpetri.fsm.Fsm;
 import com.digitalpetri.fsm.FsmContext;
 import com.digitalpetri.fsm.dsl.ActionContext;
 import com.digitalpetri.fsm.dsl.FsmBuilder;
+import com.digitalpetri.fsm.dsl.Transition;
 import com.google.common.collect.Streams;
 import io.netty.channel.Channel;
 import java.security.KeyPair;
@@ -204,6 +205,7 @@ public class SessionFsmFactory {
       Supplier<EndpointConfiguration> endpoints,
       AtomicReference<CompletableFuture<OpcUaSession>> activeSessionFutureRef) {
     configureInactiveState(fb, client);
+    configureRetryDeclined(fb, client);
     configureCreatingWaitState(fb, client);
     configureCreatingState(fb, client, endpoints);
     configureActivatingState(fb, client);
@@ -271,6 +273,18 @@ public class SessionFsmFactory {
             ctx ->
                 failChangeIdentity(
                     client, ctx, StatusCodes.Bad_SessionClosed, "session is closed"));
+  }
+
+  /**
+   * Configure what happens when the client's {@link SessionRetryPolicy} declines to retry a failed
+   * attempt: the {@link RetryDeclined} edge each failure state adds takes the attempt to {@link
+   * State#Inactive}, and this action ends it there and disconnects the client.
+   */
+  private static void configureRetryDeclined(FsmBuilder<State, Event> fb, OpcUaClient client) {
+    fb.onTransitionTo(State.Inactive)
+        .fromAny()
+        .via(e -> e instanceof Event.AttemptFailure f && f.retryDeclined)
+        .executeFirst(ctx -> handleRetryDeclined(client, ctx));
   }
 
   private static void configureCreatingWaitState(
@@ -366,6 +380,8 @@ public class SessionFsmFactory {
         .on(e -> e instanceof Event.CreateSessionSuccess s && s.attempt.isActive())
         .transitionTo(State.Activating);
 
+    fb.addTransition(new RetryDeclined(client, State.Creating, Event.CreateSessionFailure.class));
+
     fb.when(State.Creating)
         .on(e -> e instanceof Event.CreateSessionFailure f && f.attempt.isActive())
         .transitionTo(State.CreatingWait)
@@ -454,6 +470,9 @@ public class SessionFsmFactory {
         .on(Event.ActivateSessionSuccess.class)
         .transitionTo(State.Transferring);
 
+    fb.addTransition(
+        new RetryDeclined(client, State.Activating, Event.ActivateSessionFailure.class));
+
     fb.when(State.Activating)
         .on(Event.ActivateSessionFailure.class)
         .transitionTo(State.CreatingWait)
@@ -537,6 +556,9 @@ public class SessionFsmFactory {
         .on(Event.TransferSubscriptionsSuccess.class)
         .transitionTo(State.Initializing);
 
+    fb.addTransition(
+        new RetryDeclined(client, State.Transferring, Event.TransferSubscriptionsFailure.class));
+
     fb.when(State.Transferring)
         .on(Event.TransferSubscriptionsFailure.class)
         .transitionTo(State.CreatingWait)
@@ -608,6 +630,8 @@ public class SessionFsmFactory {
     /* Transitions */
 
     fb.when(State.Initializing).on(Event.InitializeSuccess.class).transitionTo(State.Active);
+
+    fb.addTransition(new RetryDeclined(client, State.Initializing, Event.InitializeFailure.class));
 
     fb.when(State.Initializing)
         .on(Event.InitializeFailure.class)
@@ -1416,9 +1440,12 @@ public class SessionFsmFactory {
 
     // Neither retrying the reactivation nor creating a new Session can succeed while the transport
     // is disconnected for good, and both routes retry indefinitely, so this has to be evaluated
-    // before the escalation to CreatingWait below.
+    // before the escalation to CreatingWait below. A failure the SessionRetryPolicy declined takes
+    // its own edge to Inactive, and is excluded so this edge's actions can't also run on it.
     Predicate<Event> isReactivateSessionFailureTerminal =
-        isReactivateSessionFailure.and(e -> isTransportDisconnectedForGood(client));
+        isReactivateSessionFailure
+            .and(e -> !((Event.ReactivateSessionFailure) e).retryDeclined)
+            .and(e -> isTransportDisconnectedForGood(client));
 
     fb.when(State.Reactivating)
         .on(isReactivateSessionFailureTerminal)
@@ -1445,6 +1472,9 @@ public class SessionFsmFactory {
               // Not reported to onSessionAttemptFailed(): no attempt follows, and only the
               // application disconnecting the transport gets the FSM here.
             });
+
+    fb.addTransition(
+        new RetryDeclined(client, State.Reactivating, Event.ReactivateSessionFailure.class));
 
     fb.when(State.Reactivating)
         .on(isReactivateSessionFailureFatal)
@@ -1838,17 +1868,138 @@ public class SessionFsmFactory {
   private static void notifySessionAttemptFailed(
       OpcUaClient client, FsmContext<State, Event> ctx, AttemptStep step, Throwable failure) {
 
-    // Once the application has started to disconnect, a failed attempt is its own doing, and no
-    // retry follows that could succeed: a shelved CloseSession is processed as soon as the FSM
-    // reaches the wait state, and over a transport disconnected for good every attempt fails until
-    // the application connects again.
-    if (KEY_SHELVED_CLOSE_SESSION.get(ctx) != null || isTransportDisconnectedForGood(client)) {
+    // Once the application has started to disconnect, a failed attempt is its own doing.
+    if (isDisconnecting(client, ctx)) {
       return;
     }
 
     Throwable cause = unwrapCompletionException(failure);
 
     notifySessionActivityListeners(ctx, listener -> listener.onSessionAttemptFailed(step, cause));
+  }
+
+  /**
+   * Check whether the application has started to disconnect, so no retry that could succeed follows
+   * a failed attempt: a shelved CloseSession is processed as soon as the FSM reaches the wait
+   * state, and over a transport disconnected for good every attempt fails until the application
+   * connects again.
+   */
+  private static boolean isDisconnecting(OpcUaClient client, FsmContext<State, Event> ctx) {
+    return KEY_SHELVED_CLOSE_SESSION.get(ctx) != null || isTransportDisconnectedForGood(client);
+  }
+
+  /**
+   * Ask the client's {@link SessionRetryPolicy} whether to retry after {@code failure}.
+   *
+   * <p>A policy that throws is logged and treated as one that retries. It runs while the FSM
+   * matches the failure to a transition, where an exception would stop the FSM from processing any
+   * further event.
+   */
+  private static boolean shouldRetry(
+      OpcUaClient client, FsmContext<State, Event> ctx, Event.AttemptFailure failure) {
+
+    try {
+      SessionRetryPolicy policy = client.getConfig().getSessionRetryPolicy();
+
+      return policy.shouldRetry(failure.step, unwrapCompletionException(failure.failure));
+    } catch (Throwable t) {
+      try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
+        LOGGER.warn("SessionRetryPolicy failed after {} failed; retrying", failure.step, t);
+      }
+
+      return true;
+    }
+  }
+
+  /**
+   * End the attempts after the client's {@link SessionRetryPolicy} declined to retry a failed one,
+   * and disconnect the client, as {@link OpcUaClient#disconnectAsync()} would.
+   */
+  private static void handleRetryDeclined(OpcUaClient client, ActionContext<State, Event> ctx) {
+    Event.AttemptFailure e = (Event.AttemptFailure) ctx.event();
+
+    try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
+      LOGGER.info(
+          "SessionRetryPolicy declined to retry after {} failed; disconnecting: {}",
+          e.step,
+          unwrapCompletionException(e.failure).getMessage());
+    }
+
+    KEY_WAIT_TIME.remove(ctx);
+
+    notifySessionAttemptFailed(client, ctx, e.step, e.failure);
+
+    // Close any Session the attempt leaves on the Server best-effort, before the transport is
+    // disconnected, and without deleting its Subscriptions, so the Session the application creates
+    // when it connects again can transfer them.
+    if (e instanceof Event.CreateSessionFailure f && f.pendingResponse != null) {
+      KEY_PENDING_SESSION.set(ctx, f.pendingResponse);
+    }
+
+    CreateSessionResponse pendingSession = KEY_PENDING_SESSION.remove(ctx);
+
+    if (pendingSession != null) {
+      abandonSession(ctx, client, pendingSession);
+    }
+
+    OpcUaSession session = KEY_SESSION.remove(ctx);
+
+    if (session != null) {
+      abandonSession(ctx, client, session);
+    }
+
+    // Disconnect from the executor, not from this transition: disconnectAsync() sends the FSM a
+    // CloseSession, and takes the client's lifecycle locks. It starts before connect() and
+    // getSession() fail, so an application that connects again as soon as connect() fails waits for
+    // this disconnect to finish, instead of having its new connection closed by it.
+    SessionFuture sessionFuture = KEY_SESSION_FUTURE.remove(ctx);
+
+    completeOnExecutor(
+        client,
+        () -> {
+          client.disconnectAsync();
+
+          if (sessionFuture != null) {
+            sessionFuture.future.completeExceptionally(e.failure);
+          }
+        });
+  }
+
+  /**
+   * The edge a failed attempt in {@code from} takes to {@link State#Inactive}, instead of to a wait
+   * state, when the client's {@link SessionRetryPolicy} declines to retry it.
+   *
+   * <p>The policy is asked while the FSM matches the failure to a transition, because its answer
+   * picks the target state. The decision needs the event and the context, which the DSL's
+   * predicates see one at a time, and it is recorded on the event for {@link #handleRetryDeclined}.
+   * The policy is not asked once the application has started to disconnect, when no retry follows
+   * anyway. Add this edge before the failure's retry edges.
+   */
+  private record RetryDeclined(
+      OpcUaClient client, State from, Class<? extends Event.AttemptFailure> failureType)
+      implements Transition<State, Event> {
+
+    @Override
+    public State target() {
+      return State.Inactive;
+    }
+
+    @Override
+    public boolean matches(FsmContext<State, Event> ctx, State state, Event event) {
+      if (state != from || !failureType.isInstance(event)) {
+        return false;
+      }
+
+      Event.AttemptFailure failure = failureType.cast(event);
+
+      if (!failure.isCurrent() || isDisconnecting(client, ctx)) {
+        return false;
+      }
+
+      failure.retryDeclined = !shouldRetry(client, ctx, failure);
+
+      return failure.retryDeclined;
+    }
   }
 
   /**
