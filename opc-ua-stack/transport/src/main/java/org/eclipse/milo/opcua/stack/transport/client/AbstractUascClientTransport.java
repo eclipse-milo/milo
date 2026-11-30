@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.stack.transport.client;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.EventLoop;
 import io.netty.util.Timeout;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -66,19 +67,25 @@ public abstract class AbstractUascClientTransport
     return null;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Completing or cancelling the returned future before the request is written withdraws it: the
+   * request never reaches the server. A request waiting for a channel is written once one arrives,
+   * unless it has been withdrawn by then.
+   */
   @Override
   public CompletableFuture<UaResponseMessageType> sendRequestMessage(
       UaRequestMessageType requestMessage) {
 
+    var result = new CompletableFuture<UaResponseMessageType>();
     var request = new UascRequest(requestId.getAndIncrement(), requestMessage);
-    PendingRequest pending = addPendingRequest(request);
+    PendingRequest pending = addPendingRequest(request, result);
 
     Channel activeChannel = getChannelOrNull();
     if (activeChannel != null) {
-      if (pending.markWritten(activeChannel)) {
-        writeRequest(request, pending, activeChannel);
-      }
-      return pending.future;
+      writeRequest(request, pending, activeChannel);
+      return result;
     }
 
     getChannel()
@@ -89,10 +96,10 @@ public abstract class AbstractUascClientTransport
                 return;
               }
 
-              writeRequestIfPending(request, channel);
+              writeRequest(request, pending, channel);
             });
 
-    return pending.future;
+    return result;
   }
 
   /**
@@ -116,10 +123,13 @@ public abstract class AbstractUascClientTransport
    * <p>The request is built on {@link OpcClientTransportConfig#getExecutor()}, or on one of Milo's
    * fallback threads if that executor rejects it, only after {@link #getChannel()} completes, and
    * is written directly to that channel via {@link #sendRequestMessage(UaRequestMessageType,
-   * Channel)} so a channel that closes during construction never redirects to a replacement. An
-   * executor that runs rejected work on the submitting thread (such as {@link
+   * Channel, CompletableFuture)} so a channel that closes during construction never redirects to a
+   * replacement. An executor that runs rejected work on the submitting thread (such as {@link
    * java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy}) may run the builder on a Netty event
    * loop; Milo does not guard against that.
+   *
+   * <p>Completing or cancelling the returned future withdraws the request if it has not been
+   * written yet: while waiting for the channel, {@code builder} is not called at all.
    */
   @Override
   public CompletableFuture<UaResponseMessageType> sendRequestMessage(
@@ -136,22 +146,34 @@ public abstract class AbstractUascClientTransport
       channelReady.orTimeout(channelTimeoutMillis, TimeUnit.MILLISECONDS);
     }
 
-    return channelReady
-        .exceptionallyCompose(
-            error ->
-                CompletableFuture.failedFuture(
-                    error instanceof TimeoutException
-                        ? new UaException(StatusCodes.Bad_Timeout, "timed out waiting for channel")
-                        : error))
-        .thenComposeAsync(
-            channel -> {
-              try {
-                return sendRequestMessage(builder.build(channel), channel);
-              } catch (Throwable t) {
-                return CompletableFuture.failedFuture(t);
-              }
-            },
-            this::execute);
+    var result = new CompletableFuture<UaResponseMessageType>();
+
+    channelReady.whenCompleteAsync(
+        (channel, error) -> {
+          if (result.isDone()) {
+            // The caller gave up while waiting for the channel.
+            return;
+          }
+
+          if (error != null) {
+            result.completeExceptionally(
+                error instanceof TimeoutException
+                    ? new UaException(StatusCodes.Bad_Timeout, "timed out waiting for channel")
+                    : error);
+            return;
+          }
+
+          try {
+            UaRequestMessageType requestMessage = builder.build(channel);
+
+            sendRequestMessage(requestMessage, channel, result);
+          } catch (Throwable t) {
+            result.completeExceptionally(t);
+          }
+        },
+        this::execute);
+
+    return result;
   }
 
   /**
@@ -165,40 +187,86 @@ public abstract class AbstractUascClientTransport
   public CompletableFuture<UaResponseMessageType> sendRequestMessageOn(
       Channel channel, UaRequestMessageType request) {
 
-    if (!channel.isActive()) {
-      var notSent = new CompletableFuture<UaResponseMessageType>();
+    var result = new CompletableFuture<UaResponseMessageType>();
 
+    if (!channel.isActive()) {
       execute(
           () ->
-              notSent.completeExceptionally(
+              result.completeExceptionally(
                   new UaException(StatusCodes.Bad_ServerNotConnected, "channel is not active")));
 
-      return notSent;
+      return result;
     }
 
-    return sendRequestMessage(request, channel);
+    sendRequestMessage(request, channel, result);
+
+    return result;
   }
 
-  protected CompletableFuture<UaResponseMessageType> sendRequestMessage(
+  /**
+   * Send {@code requestMessage} on {@code channel} only.
+   *
+   * <p>Equivalent to {@link #sendRequestMessage(UaRequestMessageType, Channel, CompletableFuture)}
+   * with a new response future, which this method returns. Subclasses that observe, defer, or
+   * answer channel-bound requests override that method instead.
+   *
+   * @param requestMessage the request to send.
+   * @param channel the channel to write the request to.
+   * @return a future that completes with the response.
+   */
+  protected final CompletableFuture<UaResponseMessageType> sendRequestMessage(
       UaRequestMessageType requestMessage, Channel channel) {
 
-    var request = new UascRequest(requestId.getAndIncrement(), requestMessage);
-    PendingRequest pending = addPendingRequest(request);
+    var result = new CompletableFuture<UaResponseMessageType>();
 
-    if (pending.markWritten(channel)) {
-      writeRequest(request, pending, channel);
-    }
+    sendRequestMessage(requestMessage, channel, result);
 
-    return pending.future;
+    return result;
   }
 
-  private PendingRequest addPendingRequest(UascRequest request) {
+  /**
+   * Send {@code requestMessage} on {@code channel} only, completing {@code result} with its
+   * response.
+   *
+   * <p>{@code result} belongs to the caller. If it is completed or cancelled before the request is
+   * written, the request is withdrawn: it is never written, and no response is awaited. Once the
+   * request is written, cancelling {@code result} only stops the wait; the server may still act on
+   * the request.
+   *
+   * <p>Subclasses override this method to observe, defer, or answer requests sent on a specific
+   * channel. An override that sends the request calls {@code super} with the same {@code result},
+   * even after handing the call to another thread, so a caller that gives up still withdraws it. An
+   * override that answers the request itself completes {@code result}. Either way, the override
+   * must eventually complete {@code result}, or pass it to {@code super}, which does.
+   *
+   * @param requestMessage the request to send.
+   * @param channel the channel to write the request to; the request is never written to another.
+   * @param result the future to complete with the response.
+   */
+  protected void sendRequestMessage(
+      UaRequestMessageType requestMessage,
+      Channel channel,
+      CompletableFuture<UaResponseMessageType> result) {
+
+    if (result.isDone()) {
+      return;
+    }
+
+    var request = new UascRequest(requestId.getAndIncrement(), requestMessage);
+    PendingRequest pending = addPendingRequest(request, result);
+
+    writeRequest(request, pending, channel);
+  }
+
+  private PendingRequest addPendingRequest(
+      UascRequest request, CompletableFuture<UaResponseMessageType> result) {
+
     long timeoutHint = getTimeoutHint(request);
 
     long reqId = request.getRequestId();
     var pending =
         new PendingRequest(
-            reqId, request.getRequestMessage().getClass().getSimpleName(), timeoutHint > 0);
+            reqId, request.getRequestMessage().getClass().getSimpleName(), result, timeoutHint > 0);
 
     pendingRequests.put(reqId, pending);
     // Schedule the request timeout up front, so the future fails when the timeout hint elapses
@@ -214,20 +282,42 @@ public abstract class AbstractUascClientTransport
     return requestHeader.getTimeoutHint() != null ? requestHeader.getTimeoutHint().longValue() : 0L;
   }
 
-  private void writeRequestIfPending(UascRequest request, Channel channel) {
-    PendingRequest pending = pendingRequests.get(request.getRequestId());
+  /**
+   * Write {@code request} to {@code channel} on the channel's event loop, unless it has completed
+   * or its caller has given up on it by then.
+   *
+   * <p>The check and the write run in one event-loop task, and the write encodes the request before
+   * that task ends, so a caller that gives up before the task runs never has its request reach the
+   * wire. Once the task has passed the check, the request is committed.
+   */
+  private void writeRequest(UascRequest request, PendingRequest pending, Channel channel) {
+    EventLoop eventLoop = channel.eventLoop();
+
+    if (eventLoop.inEventLoop()) {
+      writeRequestOnEventLoop(request, pending, channel);
+    } else {
+      try {
+        eventLoop.execute(() -> writeRequestOnEventLoop(request, pending, channel));
+      } catch (Throwable t) {
+        // The event loop is shutting down; the request can't be written.
+        failPendingRequest(request.getRequestId(), t);
+      }
+    }
+  }
+
+  private void writeRequestOnEventLoop(
+      UascRequest request, PendingRequest pending, Channel channel) {
 
     // Record the carrying channel before the write. A concurrent failPendingOn can observe the
     // request before markWritten and skip it, but the request still terminates: every error path
     // closes the channel, so a write that raced the failure either fails its write promise or is
     // failed by the channel's later channelInactive.
-    if (pending != null && pending.markWritten(channel)) {
-      writeRequest(request, pending, channel);
+    if (pending.markWritten(channel)) {
+      channel.writeAndFlush(request).addListener(pending);
+    } else {
+      // Already terminated, or withdrawn by its caller: drop the entry and its timeout.
+      removePendingRequest(request.getRequestId());
     }
-  }
-
-  private void writeRequest(UascRequest request, PendingRequest pending, Channel channel) {
-    channel.writeAndFlush(request).addListener(pending);
   }
 
   private @Nullable PendingRequest removePendingRequest(long requestId) {
@@ -351,8 +441,8 @@ public abstract class AbstractUascClientTransport
   }
 
   /**
-   * State for one in-flight request: the future returned to the caller, the timeout backing it, and
-   * the channel it was written to, if any. The record guards its own state transitions with
+   * State for one in-flight request: the caller's response future, the timeout backing it, and the
+   * channel it was written to, if any. The record guards its own state transitions with
    * synchronized methods; the containing map is only an index, cleaned up by whichever thread wins
    * {@link #tryComplete()}.
    */
@@ -360,7 +450,7 @@ public abstract class AbstractUascClientTransport
 
     final long requestId;
     final String requestTypeName;
-    final CompletableFuture<UaResponseMessageType> future = new CompletableFuture<>();
+    final CompletableFuture<UaResponseMessageType> future;
 
     private final boolean hasTimeout;
 
@@ -373,13 +463,21 @@ public abstract class AbstractUascClientTransport
     @Nullable Throwable failure;
 
     /**
+     * @param future the caller's response future; completing or cancelling it before the write
+     *     withdraws the request.
      * @param hasTimeout {@code true} if the request has a timeout hint, i.e. a timeout is or will
      *     shortly be scheduled for it. Recorded at construction so {@link #shouldFailOn} does not
      *     depend on when {@link #attachTimeout} runs.
      */
-    PendingRequest(long requestId, String requestTypeName, boolean hasTimeout) {
+    PendingRequest(
+        long requestId,
+        String requestTypeName,
+        CompletableFuture<UaResponseMessageType> future,
+        boolean hasTimeout) {
+
       this.requestId = requestId;
       this.requestTypeName = requestTypeName;
+      this.future = future;
       this.hasTimeout = hasTimeout;
     }
 
@@ -387,10 +485,11 @@ public abstract class AbstractUascClientTransport
      * Record {@code channel} as the request's carrying channel.
      *
      * @param channel the {@link Channel} the request is about to be written to.
-     * @return {@code true} if the request is still pending and the caller should write it.
+     * @return {@code true} if the request is still pending and its caller still wants it, so the
+     *     caller of this method should write it.
      */
     synchronized boolean markWritten(Channel channel) {
-      if (completed) {
+      if (completed || future.isDone()) {
         return false;
       }
       this.channel = channel;

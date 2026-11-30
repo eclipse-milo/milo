@@ -52,6 +52,17 @@
  * completed exceptionally when the transport reaches a terminal or disconnected state rather than
  * left forever pending.
  *
+ * <p>A caller can also give a request up. The transport writes each request on its channel's event
+ * loop, and checks the caller's response future in the same task, just before the write. If the
+ * caller has completed or cancelled that future by then, the request is withdrawn: it is never
+ * written, and its bookkeeping is dropped. That task is the commit point. Once it has run, the
+ * request is on its way to the server, and cancelling the future only stops the wait for a
+ * response; whether the server acted on the request is then unknown. The SDK's session layer uses
+ * this to withdraw the requests of attempts it abandons. A subclass that intercepts channel-bound
+ * sends overrides {@code AbstractUascClientTransport.sendRequestMessage(UaRequestMessageType,
+ * Channel, CompletableFuture)} and passes the caller's future along, so the commit point still sees
+ * it.
+ *
  * <h2>Threading</h2>
  *
  * <p>Request futures complete on the transport config's executor. If that executor rejects work,

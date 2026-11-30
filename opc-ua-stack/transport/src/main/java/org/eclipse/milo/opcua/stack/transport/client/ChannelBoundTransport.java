@@ -49,6 +49,9 @@ public interface ChannelBoundTransport {
    * written to. The request is written to that channel only: if the channel closes before the
    * write, the request fails rather than moving to a replacement channel.
    *
+   * <p>Completing or cancelling the returned future before the request is written withdraws it. If
+   * that happens while the transport waits for a channel, {@code builder} does not run.
+   *
    * @param builder builds the request for the channel it receives; an exception it throws fails the
    *     returned future and nothing is sent.
    * @param channelTimeoutMillis the maximum wait for a channel, or zero for no deadline. Once the
@@ -75,8 +78,9 @@ public interface ChannelBoundTransport {
    * <p>Only {@link StatusCodes#Bad_ServerNotConnected} means the request was certainly not sent.
    * After any other failure, it may have reached the Server.
    *
-   * <p>A request that this method writes is handed to {@code channel} before it returns. Cancelling
-   * the returned future does not withdraw it.
+   * <p>Completing or cancelling the returned future before the request is written withdraws it.
+   * Once the request is written, cancelling only stops the wait for the response, and the request
+   * may still reach the Server.
    *
    * @param channel a channel this transport reported, to {@link #sendRequestMessage(
    *     ChannelRequestBuilder, long)} or through {@link CurrentChannelProvider}.

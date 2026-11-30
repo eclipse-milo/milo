@@ -390,10 +390,25 @@ class LegacyClientSignatureTest {
     }
 
     @Override
-    protected CompletableFuture<UaResponseMessageType> sendRequestMessage(
-        UaRequestMessageType request, Channel channel) {
+    protected void sendRequestMessage(
+        UaRequestMessageType request,
+        Channel channel,
+        CompletableFuture<UaResponseMessageType> result) {
 
-      return record(request, super.sendRequestMessage(request, channel));
+      // record() can replace the response, so the transport completes a future of its own and
+      // result receives what record() returns.
+      var response = new CompletableFuture<UaResponseMessageType>();
+      super.sendRequestMessage(request, channel, response);
+
+      record(request, response)
+          .whenComplete(
+              (message, failure) -> {
+                if (failure != null) {
+                  result.completeExceptionally(failure);
+                } else {
+                  result.complete(message);
+                }
+              });
     }
 
     private CompletableFuture<UaResponseMessageType> record(
