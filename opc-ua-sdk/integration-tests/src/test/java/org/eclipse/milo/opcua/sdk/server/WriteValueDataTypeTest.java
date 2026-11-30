@@ -134,6 +134,8 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
   private NodeId outerEnvelopeVarId;
   private NodeId dynamicInnerEncodingId;
   private NodeId uintOptionSetVarId;
+  private NodeId structuredOptionSetVarId;
+  private NodeId structuredOptionSetEncodingId;
   private NodeId serverStateId;
   private NodeId serverStateArrayId;
   private NodeId serverStateMatrixId;
@@ -188,6 +190,8 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     NodeId dynamicInnerTypeId = newNodeId("DataType.DynamicInnerStruct");
     dynamicInnerEncodingId = newNodeId("DataType.DynamicInnerStruct.BinaryEncoding");
     NodeId uintOptionSetTypeId = newNodeId("DataType.CustomUInt32OptionSet");
+    NodeId structuredOptionSetTypeId = newNodeId("DataType.CustomStructuredOptionSet");
+    structuredOptionSetEncodingId = newNodeId("DataType.CustomStructuredOptionSet.BinaryEncoding");
     NodeId enumStringsTypeId = newNodeId("DataType.EnumStringsOnly");
     NodeId enumValuesTypeId = newNodeId("DataType.EnumValuesOnly");
     mutableEnumValuesTypeId = newNodeId("DataType.MutableEnumValues");
@@ -345,6 +349,24 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
               "CustomUInt32OptionSet",
               NodeIds.UInt32,
               uintOptionSetDefinition);
+
+          // OptionSet structure subtype defining bits 0 to 2, with no registered codec.
+          var structuredOptionSetDefinition =
+              new EnumDefinition(
+                  new EnumField[] {
+                    new EnumField(0L, LocalizedText.english("A"), LocalizedText.NULL_VALUE, "A"),
+                    new EnumField(1L, LocalizedText.english("B"), LocalizedText.NULL_VALUE, "B"),
+                    new EnumField(2L, LocalizedText.english("C"), LocalizedText.NULL_VALUE, "C")
+                  });
+          addCustomDataType(
+              context,
+              nodeManager,
+              structuredOptionSetTypeId,
+              "CustomStructuredOptionSet",
+              NodeIds.OptionSet,
+              structuredOptionSetDefinition);
+          addBinaryEncodingNode(
+              context, nodeManager, structuredOptionSetTypeId, structuredOptionSetEncodingId);
 
           // Enumeration defined only through EnumStrings (no DataTypeDefinition).
           UaDataTypeNode enumStringsType =
@@ -542,6 +564,9 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         addVariable(namespace, "OuterEnvelopeStruct", outerEnvelopeTypeId, ValueRanks.Scalar);
     uintOptionSetVarId =
         addVariable(namespace, "CustomUInt32OptionSet", uintOptionSetTypeId, ValueRanks.Scalar);
+    structuredOptionSetVarId =
+        addVariable(
+            namespace, "CustomStructuredOptionSet", structuredOptionSetTypeId, ValueRanks.Scalar);
     enumStringsOnlyVarId =
         addVariable(namespace, "EnumStringsOnly", enumStringsTypeId, ValueRanks.Scalar);
     enumValuesOnlyVarId =
@@ -1071,6 +1096,23 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
   void uintegerOptionSetAcceptsBitmaskCombination() throws Exception {
     // Bits 0 and 1 combined (0b11 = 3), not a single EnumField value.
     assertEquals(StatusCode.GOOD, write(uintOptionSetVarId, Variant.ofUInt32(uint(0b11))));
+  }
+
+  // Part 3 §8.40, Table 32: the server applies "new value = (value & validBits) | (current value &
+  // ~validBits)", refuses a ValidBits bit the DataType doesn't define with Bad_OutOfRange, and
+  // returns the defined bits as ValidBits. The written value used to be stored as it was, so
+  // clearing one bit cleared the others too.
+  @Test
+  void structuredOptionSetWriteChangesOnlyTheBitsValidBitsSelect() throws Exception {
+    assertEquals(StatusCode.GOOD, write(structuredOptionSetVarId, optionSet(0x05, 0x07)));
+
+    assertEquals(StatusCode.GOOD, write(structuredOptionSetVarId, optionSet(0x00, 0x01)));
+    assertEquals(optionSet(0x04, 0x07).getBody(), readOptionSet(structuredOptionSetVarId));
+
+    assertEquals(
+        StatusCodes.Bad_OutOfRange,
+        write(structuredOptionSetVarId, optionSet(0x08, 0x08)).getValue());
+    assertEquals(optionSet(0x04, 0x07).getBody(), readOptionSet(structuredOptionSetVarId));
   }
 
   // Control: a defined enumeration value must be accepted.
@@ -1606,6 +1648,23 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     } finally {
       asm.unregister(fragment);
     }
+  }
+
+  private ExtensionObject optionSet(int value, int validBits) {
+    // Value and ValidBits, each a one-byte ByteString with its Int32 length.
+    byte[] body = {1, 0, 0, 0, (byte) value, 1, 0, 0, 0, (byte) validBits};
+
+    return ExtensionObject.of(ByteString.of(body), structuredOptionSetEncodingId);
+  }
+
+  private StatusCode write(NodeId nodeId, ExtensionObject value) throws Exception {
+    return write(nodeId, Variant.ofExtensionObject(value));
+  }
+
+  private Object readOptionSet(NodeId nodeId) throws Exception {
+    DataValue value = client.readValue(0.0, TimestampsToReturn.Neither, nodeId);
+
+    return ((ExtensionObject) value.value().value()).getBody();
   }
 
   private StatusCode write(NodeId nodeId, Variant value) throws Exception {

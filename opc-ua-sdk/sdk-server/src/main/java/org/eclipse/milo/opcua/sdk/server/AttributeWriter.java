@@ -162,15 +162,14 @@ public class AttributeWriter {
 
     Object suppliedContent = updateVariant.value();
     boolean hasIndexRange = indexRange != null && !indexRange.isEmpty();
+    Object rangeCurrentValue = null;
 
     if (hasIndexRange) {
       try {
         NumericRange range = NumericRange.parse(indexRange);
 
-        Object currentValue = node.getAttribute(AccessContext.INTERNAL, attributeId);
-        if (currentValue instanceof DataValue dataValue) {
-          currentValue = dataValue.value().value();
-        }
+        Object currentValue = readCurrentValue(node, attributeId);
+        rangeCurrentValue = currentValue;
         if (currentValue instanceof Matrix matrix) {
           currentValue = matrix.isNull() ? null : matrix.nestedArrayValue();
         }
@@ -261,6 +260,21 @@ public class AttributeWriter {
           // §5.11.4.2).
           ValueContentValidator.validate(
               server, dataTypeId, hasIndexRange ? suppliedContent : value.value().value());
+
+          if (isOptionSet(server, dataTypeId)) {
+            // OPC 10000-3 §8.40: an OptionSet Write changes only the bits its ValidBits select.
+            Object current =
+                hasIndexRange ? rangeCurrentValue : readCurrentValue(node, attributeId);
+            Object merged =
+                OptionSetMerger.merge(server, dataTypeId, value.value().value(), current);
+
+            value =
+                new DataValue(
+                    new Variant(merged),
+                    value.statusCode(),
+                    value.sourceTime(),
+                    value.serverTime());
+          }
         }
       } catch (UaException e) {
         e.getDiagnostic().ifPresent(diagnostics);
@@ -291,6 +305,17 @@ public class AttributeWriter {
     } catch (ClassCastException e) {
       return new StatusCode(StatusCodes.Bad_TypeMismatch);
     }
+  }
+
+  private static @Nullable Object readCurrentValue(UaServerNode node, AttributeId attributeId) {
+    Object currentValue = node.getAttribute(AccessContext.INTERNAL, attributeId);
+
+    return currentValue instanceof DataValue dataValue ? dataValue.value().value() : currentValue;
+  }
+
+  private static boolean isOptionSet(OpcUaServer server, NodeId dataTypeId) {
+    return dataTypeId.equals(NodeIds.OptionSet)
+        || server.getDataTypeTree().isSubtypeOf(dataTypeId, NodeIds.OptionSet);
   }
 
   private static UInteger readWriteMask(AccessContext context, UaServerNode node)
