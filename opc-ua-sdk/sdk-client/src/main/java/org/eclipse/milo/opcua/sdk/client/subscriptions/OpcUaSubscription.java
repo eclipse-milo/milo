@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -2853,7 +2854,8 @@ public class OpcUaSubscription {
         .toString();
   }
 
-  void notifyDataReceived(MonitoredItemNotification[] notifications) {
+  boolean notifyDataReceived(
+      MonitoredItemNotification[] notifications, BooleanSupplier isRegistered) {
     var items = new ArrayList<OpcUaMonitoredItem>(notifications.length);
     var values = new ArrayList<DataValue>(notifications.length);
 
@@ -2873,6 +2875,10 @@ public class OpcUaSubscription {
     }
 
     SubscriptionListener listener = this.listener;
+    if (!isRegistered.getAsBoolean()) {
+      return false;
+    }
+
     if (listener != null) {
       // Unmodifiable views: the Lists below are the ones the fan-out iterates.
       List<OpcUaMonitoredItem> itemsView = Collections.unmodifiableList(items);
@@ -2884,12 +2890,24 @@ public class OpcUaSubscription {
 
     for (int i = 0; i < items.size(); i++) {
       OpcUaMonitoredItem item = items.get(i);
+      OpcUaMonitoredItem.DataValueListener itemListener = item.getDataValueListener();
+
+      // Read the listener first so a concurrent reset can't substitute a replacement listener
+      // after the registration check.
+      if (!isRegistered.getAsBoolean()) {
+        return false;
+      }
+
       DataValue value = values.get(i);
-      deliverToListener("DataValueListener", () -> item.notifyDataValueReceived(value));
+      if (itemListener != null) {
+        deliverToListener("DataValueListener", () -> itemListener.onDataReceived(item, value));
+      }
     }
+
+    return true;
   }
 
-  void notifyEventsReceived(EventFieldList[] events) {
+  boolean notifyEventsReceived(EventFieldList[] events, BooleanSupplier isRegistered) {
     var items = new ArrayList<OpcUaMonitoredItem>(events.length);
     var eventValuesList = new ArrayList<Variant[]>(events.length);
 
@@ -2909,6 +2927,10 @@ public class OpcUaSubscription {
     }
 
     SubscriptionListener listener = this.listener;
+    if (!isRegistered.getAsBoolean()) {
+      return false;
+    }
+
     if (listener != null) {
       // Unmodifiable views: the Lists below are the ones the fan-out iterates.
       List<OpcUaMonitoredItem> itemsView = Collections.unmodifiableList(items);
@@ -2920,9 +2942,20 @@ public class OpcUaSubscription {
 
     for (int i = 0; i < items.size(); i++) {
       OpcUaMonitoredItem item = items.get(i);
+      OpcUaMonitoredItem.EventValueListener itemListener = item.getEventValueListener();
+
+      if (!isRegistered.getAsBoolean()) {
+        return false;
+      }
+
       Variant[] eventValues = eventValuesList.get(i);
-      deliverToListener("EventValueListener", () -> item.notifyEventValuesReceived(eventValues));
+      if (itemListener != null) {
+        deliverToListener(
+            "EventValueListener", () -> itemListener.onEventReceived(item, eventValues));
+      }
     }
+
+    return true;
   }
 
   /**
@@ -2966,9 +2999,9 @@ public class OpcUaSubscription {
 
   /**
    * Called from {@link PublishingManager} while already executing on {@link #deliveryQueue}, when
-   * the NotificationMessage being delivered, or an element of it, can't be delivered. The listener
-   * is invoked inline, so the loss is reported in order with the callbacks around it, and a
-   * listener that throws does not abort delivery of the rest of the message.
+   * all or part of the NotificationMessage can't be delivered. The listener is invoked inline, so
+   * the loss is reported in order with the callbacks around it, and a listener that throws does not
+   * abort delivery of the rest of the message.
    */
   void notifyNotificationDataLostDuringDelivery() {
     SubscriptionListener listener = this.listener;
