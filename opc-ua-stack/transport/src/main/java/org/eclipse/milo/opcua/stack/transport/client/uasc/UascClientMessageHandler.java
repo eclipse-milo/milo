@@ -834,9 +834,12 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
           secureChannel.getChannelId(),
           currentTokenId,
           previousTokenId);
-    } catch (MessageEncodeException e) {
+    } catch (MessageEncodeException | UaSerializationException e) {
+      // The request was never sent. Fail the handshake with the encoder's status; the close that
+      // follows would otherwise fail it with Bad_ConnectionClosed.
       LOGGER.error("Error encoding {}: {}", request, e.getMessage(), e);
 
+      failHandshake(e);
       ctx.close();
     } catch (UaException e) {
       LOGGER.error("Error preparing OpenSecureChannelRequest: {}", e.getStatusCode(), e);
