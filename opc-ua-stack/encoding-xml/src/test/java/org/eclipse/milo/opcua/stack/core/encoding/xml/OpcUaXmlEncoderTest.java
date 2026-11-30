@@ -89,12 +89,15 @@ class OpcUaXmlEncoderTest {
   /**
    * Creates a nested DiagnosticInfo structure with the specified recursion depth.
    *
+   * <p>The innermost DiagnosticInfo has no InnerDiagnosticInfo. {@link DiagnosticInfo#NULL_VALUE}
+   * there would be written, and counted, as one more level.
+   *
    * @param depth the recursion depth for nesting DiagnosticInfo objects.
    * @return a DiagnosticInfo object with nested innerDiagnosticInfo up to the specified depth.
    */
   private static DiagnosticInfo createNestedDiagnosticInfo(int depth) {
     if (depth <= 0) {
-      return DiagnosticInfo.NULL_VALUE;
+      return null;
     }
 
     return new DiagnosticInfo(

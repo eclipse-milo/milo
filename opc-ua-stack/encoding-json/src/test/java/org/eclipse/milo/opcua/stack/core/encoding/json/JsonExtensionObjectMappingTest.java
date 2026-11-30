@@ -484,7 +484,9 @@ class JsonExtensionObjectMappingTest {
         assertThrows(UaSerializationException.class, () -> tooLong.decodeExtensionObject(null))
             .getStatusCode()
             .getValue());
-    var tooDeep = new OpcUaJsonDecoder(limitedContext(json.length(), 1), json);
+    // A MaxRecursionDepth of 1 allows buffered values four nested JSON objects and arrays.
+    String deep = "{\"UaTypeId\":\"i=70000\",\"Nested\":{\"A\":{\"B\":{\"C\":{}}}}}";
+    var tooDeep = new OpcUaJsonDecoder(limitedContext(deep.length(), 1), deep);
     assertEquals(
         StatusCodes.Bad_EncodingLimitsExceeded,
         assertThrows(UaSerializationException.class, () -> tooDeep.decodeExtensionObject(null))

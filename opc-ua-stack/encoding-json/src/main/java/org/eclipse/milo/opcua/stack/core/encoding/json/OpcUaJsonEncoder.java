@@ -856,8 +856,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   private JsonObject readNativeBody(String body) throws IOException {
     try (JsonReader reader =
         JsonValueBuffer.newReader(new StringReader(body), encodingContext.getEncodingLimits())) {
-      JsonElement value =
-          JsonValueBuffer.read(reader, encodingContext.getEncodingLimits().getMaxRecursionDepth());
+      JsonElement value = JsonValueBuffer.read(reader, encodingContext.getEncodingLimits());
       if (!value.isJsonObject() || reader.peek() != JsonToken.END_DOCUMENT) {
         throw new UaSerializationException(
             StatusCodes.Bad_EncodingError, "ExtensionObject JSON body must be one object");

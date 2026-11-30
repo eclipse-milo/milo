@@ -50,9 +50,11 @@
  *
  * <p>Buffered structures, ExtensionObject envelopes, and Variant bodies preserve numeric tokens and
  * reject duplicate names before a JSON tree could discard them. Built-in value decoders retain
- * their own unknown-field policies. Input character and buffered-container depth limits come from
- * the encoding context; size or depth violations report {@code Bad_EncodingLimitsExceeded}, while
- * malformed values report {@code Bad_DecodingError}.
+ * their own unknown-field policies. Limits come from the encoding context: input is bounded in
+ * characters, Variants and DiagnosticInfos nest at most MaxRecursionDepth levels, counted as the
+ * binary decoder counts them, and buffered values nest at most four JSON objects and arrays per
+ * level. Size or depth violations report {@code Bad_EncodingLimitsExceeded}, while malformed values
+ * report {@code Bad_DecodingError}.
  *
  * <p>A DataValue writes its Variant's {@code UaType}, {@code Value}, and {@code Dimensions} fields
  * beside its status and timestamp fields in one object, and the decoder accepts them in any order.
