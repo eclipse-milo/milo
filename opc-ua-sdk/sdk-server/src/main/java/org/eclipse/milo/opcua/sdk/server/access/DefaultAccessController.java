@@ -125,6 +125,11 @@ public class DefaultAccessController implements AccessController {
   /**
    * {@inheritDoc}
    *
+   * <p>A Value read needs CurrentRead in the Node's {@code AccessLevel}, or the check denies with
+   * {@code Bad_NotReadable}, and then in the Session's {@code UserAccessLevel}, or it denies with
+   * {@code Bad_UserAccessDenied}. When the Session has roles, a Variable also needs the Read
+   * permission in its {@code UserRolePermissions}.
+   *
    * <p>A Node the AddressSpace does not know gets {@link AccessResult#NODE_UNKNOWN}, which is no
    * decision rather than a denial: Read proceeds and the AddressSpace answers {@code
    * Bad_NodeIdUnknown} as before, and a caller that re-checks items whose Node may since have been
@@ -149,7 +154,7 @@ public class DefaultAccessController implements AccessController {
     }
 
     Map<NodeId, AccessControlAttributes> attributes =
-        context.readAccessControlAttributes(readAccessAttributesByNode(readValueIds));
+        context.readAccessControlAttributes(readAccessAttributesByNode(context, readValueIds));
 
     for (PendingResult<ReadValueId> p : pending) {
       if (!AttributeId.isValid(p.value.getAttributeId())) {
@@ -186,6 +191,9 @@ public class DefaultAccessController implements AccessController {
         } else if (userAccessLevel != null
             && !AccessLevel.isSet(userAccessLevel, AccessLevel.CurrentRead)) {
           p.result = AccessResult.DENIED_USER_ACCESS;
+        } else {
+          p.result =
+              checkVariablePermission(context, nodeAttributes, nodeId, PermissionType::getRead);
         }
       } else if (AttributeId.RolePermissions.uid().equals(attributeId)) {
         AccessControlAttributes nodeAttributes = attributes.get(nodeId);
@@ -247,12 +255,12 @@ public class DefaultAccessController implements AccessController {
   /**
    * The attributes a read check decides from for each distinct Node in {@code readValueIds}:
    * AccessRestrictions always, AccessLevel and UserAccessLevel only for Nodes whose Value is being
-   * read, and WriteMask and UserRolePermissions only for Nodes whose RolePermissions is being read.
-   * Requesting per-Node attributes avoids reading UserRolePermissions on unrelated Nodes in mixed
-   * batches.
+   * read, plus UserRolePermissions when the Session has roles, and WriteMask and
+   * UserRolePermissions only for Nodes whose RolePermissions is being read. Requesting per-Node
+   * attributes avoids reading UserRolePermissions on unrelated Nodes in mixed batches.
    */
   private static Map<NodeId, Set<AttributeId>> readAccessAttributesByNode(
-      List<ReadValueId> readValueIds) {
+      AccessControlContext context, List<ReadValueId> readValueIds) {
 
     var attributesByNode = new LinkedHashMap<NodeId, Set<AttributeId>>(readValueIds.size());
 
@@ -266,6 +274,10 @@ public class DefaultAccessController implements AccessController {
       if (AttributeId.Value.uid().equals(attributeId)) {
         attributeIds.add(AttributeId.AccessLevel);
         attributeIds.add(AttributeId.UserAccessLevel);
+
+        if (context.getRoleIds().isPresent()) {
+          attributeIds.add(AttributeId.UserRolePermissions);
+        }
       } else if (AttributeId.RolePermissions.uid().equals(attributeId)) {
         attributeIds.add(AttributeId.WriteMask);
         attributeIds.add(AttributeId.UserRolePermissions);
@@ -399,9 +411,12 @@ public class DefaultAccessController implements AccessController {
    * {@inheritDoc}
    *
    * <p>A Value write is checked the way a Value read is: the Node's {@code AccessLevel} first,
-   * which denies with {@code Bad_NotWritable} when it lacks CurrentWrite, and then the Session's
-   * {@code UserAccessLevel}, which denies with {@code Bad_UserAccessDenied}. Other attributes are
-   * checked against {@code UserWriteMask}.
+   * which denies with {@code Bad_NotWritable} when it lacks CurrentWrite, then the Session's {@code
+   * UserAccessLevel}, which denies with {@code Bad_UserAccessDenied}, and, when the Session has
+   * roles, the Write permission of a Variable. Other attributes are checked against {@code
+   * UserWriteMask} and then against the permission that governs them (OPC 10000-3 §8.55):
+   * WriteRolePermissions for {@code RolePermissions}, WriteHistorizing for {@code Historizing},
+   * and, when the Session has roles, WriteAttribute for every other attribute.
    *
    * <p>The returned Map compares WriteValues by identity, so look up each result with the same
    * WriteValue instance that was passed in. Equal WriteValues each get their own entry.
@@ -457,6 +472,9 @@ public class DefaultAccessController implements AccessController {
         } else if (userAccessLevel != null
             && !AccessLevel.isSet(userAccessLevel, AccessLevel.CurrentWrite)) {
           p.result = AccessResult.DENIED_USER_ACCESS;
+        } else {
+          p.result =
+              checkVariablePermission(context, nodeAttributes, nodeId, PermissionType::getWrite);
         }
       } else {
         AccessControlAttributes nodeAttributes = attributes.get(nodeId);
@@ -465,9 +483,8 @@ public class DefaultAccessController implements AccessController {
         } else {
           UInteger userWriteMask = nodeAttributes.userWriteMask();
           if (userWriteMask != null) {
-            // The value of the UserWriteMask attribute implicitly accounts for whether Roles and
-            // Permission are configured and if the current Session is assigned a role that includes
-            // the WriteAttribute PermissionType bit.
+            // The permission that governs the attribute is checked below, whatever UserWriteMask
+            // says about it.
             AttributeId aid = AttributeId.fromOrNull(attributeId);
             boolean hasAccess =
                 aid != null
@@ -490,6 +507,14 @@ public class DefaultAccessController implements AccessController {
         } else if (AttributeId.Historizing.uid().equals(attributeId)) {
           checkAttributeWriteRolePermission(
               context, p, attributes.get(nodeId), nodeId, PermissionType::getWriteHistorizing);
+        } else {
+          List<NodeId> roleIds = context.getRoleIds().orElse(null);
+
+          if (roleIds != null) {
+            p.result =
+                checkPermission(
+                    context, nodeAttributes, nodeId, roleIds, PermissionType::getWriteAttribute);
+          }
         }
       }
     }
@@ -1194,6 +1219,49 @@ public class DefaultAccessController implements AccessController {
   }
 
   // endregion
+
+  /**
+   * Check Read or Write of the Value, permissions that apply only to Variables (OPC 10000-3 §8.55),
+   * when the Session has roles.
+   */
+  private static AccessResult checkVariablePermission(
+      AccessControlContext context,
+      AccessControlAttributes nodeAttributes,
+      NodeId nodeId,
+      Predicate<PermissionType> permission) {
+
+    List<NodeId> roleIds = context.getRoleIds().orElse(null);
+    NodeClass nodeClass = nodeAttributes.nodeClass();
+
+    // A NodeClass that could not be read is checked as a Variable rather than let through.
+    if (roleIds == null || (nodeClass != null && nodeClass != NodeClass.Variable)) {
+      return AccessResult.ALLOWED;
+    }
+
+    return checkPermission(context, nodeAttributes, nodeId, roleIds, permission);
+  }
+
+  /** Check {@code permission} against the Node's effective {@code UserRolePermissions}. */
+  private static AccessResult checkPermission(
+      AccessControlContext context,
+      AccessControlAttributes nodeAttributes,
+      NodeId nodeId,
+      List<NodeId> roleIds,
+      Predicate<PermissionType> permission) {
+
+    if (hasFailedUserRolePermissionsLookup(nodeAttributes)) {
+      return failedUserRolePermissionsAccessResult(nodeAttributes);
+    }
+
+    RolePermissionType[] userRolePermissions =
+        effectiveUserRolePermissions(context, nodeAttributes, nodeId);
+
+    if (userRolePermissions != null && !hasPermission(roleIds, userRolePermissions, permission)) {
+      return AccessResult.DENIED_USER_ACCESS;
+    }
+
+    return AccessResult.ALLOWED;
+  }
 
   private static RolePermissionType @Nullable [] effectiveUserRolePermissions(
       AccessControlContext context, AccessControlAttributes nodeAttributes, NodeId nodeId) {

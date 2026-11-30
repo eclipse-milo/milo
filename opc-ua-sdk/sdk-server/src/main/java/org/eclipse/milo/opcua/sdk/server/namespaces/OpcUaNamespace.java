@@ -21,7 +21,6 @@ import org.eclipse.milo.opcua.sdk.server.ManagedNamespaceWithLifecycle;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
-import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.sdk.server.methods.AbstractMethodInvocationHandler;
@@ -231,18 +230,11 @@ public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
   private void clearRolePermissions() {
     // Namespace 0 does not publish role permissions by default (OPC 10000-3 §5.2.9, §5.2.10).
     // Clear nodeset-loaded values so RolePermissions and UserRolePermissions both answer
-    // Bad_AttributeIdInvalid unless an application explicitly configures them, and attach the
-    // shared derived UserRolePermissions filter so opting into RolePermissions on any standard
-    // node derives session-filtered UserRolePermissions and enforces ReadRolePermissions
-    // automatically unless overridden.
-    var derivedFilter = RolePermissionsSupport.derivedUserRolePermissionsFilter();
-    getNodeManager()
-        .getNodes()
-        .forEach(
-            n -> {
-              n.setRolePermissions(null);
-              n.getFilterChain().addLast(derivedFilter);
-            });
+    // Bad_AttributeIdInvalid unless an application explicitly configures them. Every UaNode
+    // carries RolePermissionsSupport.derivedUserRolePermissionsFilter(), so opting into
+    // RolePermissions on any standard node derives session-filtered UserRolePermissions and the
+    // user access attributes automatically unless overridden.
+    getNodeManager().getNodes().forEach(n -> n.setRolePermissions(null));
   }
 
   private void configureNamespaceMetadata() {

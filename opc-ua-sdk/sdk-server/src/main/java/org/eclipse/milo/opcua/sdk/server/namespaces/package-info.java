@@ -18,12 +18,11 @@
  * http://opcfoundation.org/UA/}). At startup it loads the standard OPC UA nodeset, wires live
  * server status and standard Methods, removes optional nodes that the SDK does not implement by
  * default (such as {@code RoleSet} and {@code OPCUANamespaceMetadata.DefaultRolePermissions} /
- * {@code DefaultUserRolePermissions}), and clears nodeset-loaded {@code RolePermissions} while
- * attaching a shared derived {@code UserRolePermissions} filter so both {@code RolePermissions} and
- * {@code UserRolePermissions} report {@code Bad_AttributeIdInvalid} by default, yet explicitly
- * configuring {@code RolePermissions} on any standard node derives session-filtered {@code
- * UserRolePermissions} and enforces {@code ReadRolePermissions} automatically (OPC 10000-3 §5.2.9,
- * §5.2.10).
+ * {@code DefaultUserRolePermissions}), and clears nodeset-loaded {@code RolePermissions} so both
+ * {@code RolePermissions} and {@code UserRolePermissions} report {@code Bad_AttributeIdInvalid} by
+ * default (OPC 10000-3 §5.2.9, §5.2.10). Like every {@code UaNode}, a standard node that is then
+ * given {@code RolePermissions} derives session-filtered {@code UserRolePermissions} and user
+ * access attributes from them, and access control enforces them.
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.namespaces.ServerNamespace} owns namespace 1 (the
  * server's application URI) and hosts server-managed fragments such as server diagnostics, shutting

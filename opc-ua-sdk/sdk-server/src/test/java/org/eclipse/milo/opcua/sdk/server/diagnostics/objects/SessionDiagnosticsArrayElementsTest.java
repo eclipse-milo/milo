@@ -40,6 +40,7 @@ import org.eclipse.milo.opcua.sdk.server.UaNodeManager;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
 import org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ServerDiagnosticsTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.SessionDiagnosticsObjectTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.SessionsDiagnosticsSummaryTypeNode;
@@ -651,6 +652,7 @@ class SessionDiagnosticsArrayElementsTest {
           "default fallback must allow Browse to SecurityAdmin before startup()");
 
       // Starting SessionDiagnosticsObject afterwards must not install duplicate fallback filters.
+      // The derived filter every UaNode carries steps aside for them and is not counted.
       SessionDiagnosticsObject sdo =
           new SessionDiagnosticsObject(sdoNode, session("PreStartupSession"), target);
       sdo.startup();
@@ -659,6 +661,7 @@ class SessionDiagnosticsArrayElementsTest {
           long fallbackFilterCount =
               node.getFilterChain().getFilters().stream()
                   .filter(FallbackUserRolePermissionsFilter.class::isInstance)
+                  .filter(f -> f != RolePermissionsSupport.derivedUserRolePermissionsFilter())
                   .count();
           assertEquals(
               1L,

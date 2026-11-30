@@ -24,10 +24,11 @@
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController} decides from the
  * Node's access attributes as read for the requesting Session, so an application shapes its answers
- * through attribute filters that supply {@code UserAccessLevel}, {@code UserWriteMask}, {@code
- * UserExecutable}, and {@code UserRolePermissions}, and through the server's {@code RoleMapper}.
- * Role permission checks always include the implicit {@code Anonymous} Role alongside the Session's
- * mapped Roles (OPC 10000-3 §4.9.1), and non-{@code Read(RolePermissions)} checks consult {@link
+ * through {@code RolePermissions}, through attribute filters that supply {@code UserAccessLevel},
+ * {@code UserWriteMask}, {@code UserExecutable}, and {@code UserRolePermissions}, and through the
+ * server's {@code RoleMapper}. Role permission checks always include the implicit {@code Anonymous}
+ * Role alongside the Session's mapped Roles (OPC 10000-3 §4.9.1), and non-{@code
+ * Read(RolePermissions)} checks consult {@link
  * org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter} when a Node omits
  * public {@code RolePermissions} and {@code UserRolePermissions} attributes. When a Node carries a
  * {@link org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter}, {@code
@@ -40,6 +41,26 @@
  * access control and attribute reads do not invoke filters or {@code RoleMapper} twice. An
  * application whose rules go beyond attributes supplies its own controller through {@link
  * org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigBuilder#setAccessControllerFactory}.
+ *
+ * <h2>Role permissions</h2>
+ *
+ * <p>Every {@code UaNode} starts with {@link
+ * org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport#derivedUserRolePermissionsFilter()}
+ * at the front of its filter chain, so setting a Node's {@code RolePermissions} is enough for them
+ * to apply. For a Session, the filter answers {@code UserRolePermissions} with the entries for the
+ * Session's Roles and removes from {@code UserAccessLevel}, {@code UserWriteMask}, and {@code
+ * UserExecutable} what those Permissions withhold (OPC 10000-3 §8.55). The controller checks the
+ * same Permissions itself. When the Session has roles, it checks Browse, Read and Write of a
+ * Variable's Value, WriteAttribute, Call, the history Permissions, and the node management
+ * Permissions. ReadRolePermissions, WriteRolePermissions, and WriteHistorizing are checked against
+ * the implicit {@code Anonymous} Role even without a {@code RoleMapper}. A client therefore reads
+ * user access attributes that agree with the controller's decisions.
+ *
+ * <p>Permissions only take rights away. A filter further down the chain supplies the value they are
+ * removed from, and a filter ahead of the derived one changes what clients read but not what the
+ * controller allows. A Node without {@code RolePermissions} or {@code UserRolePermissions} is
+ * decided from its access attributes alone, and its {@code UserRolePermissions} answers {@code
+ * Bad_AttributeIdInvalid}.
  *
  * <h2>Read access for MonitoredItems</h2>
  *
