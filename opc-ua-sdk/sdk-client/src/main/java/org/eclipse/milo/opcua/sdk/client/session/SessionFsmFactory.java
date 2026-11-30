@@ -3348,11 +3348,9 @@ public class SessionFsmFactory {
 
     final boolean burnedCurrentEnhancedKey = currentEnhancedPolicy.isPresent();
 
-    // Tracked so that aborting the change withdraws an ActivateSession not yet written, such as
-    // one waiting for the next channel after the Session's own was lost.
     CompletableFuture<UaResponseMessageType> responseFuture;
     try {
-      responseFuture = attempt.track(client.getTransport().sendRequestMessage(request));
+      responseFuture = sendIdentityChangeRequest(ctx, client, attempt, request);
     } catch (Exception ex) {
       fireChangeIdentityFailure(ctx, session, attempt, ex, true);
       return;
@@ -3369,7 +3367,7 @@ public class SessionFsmFactory {
               if (ex != null) {
                 Throwable cause = unwrapCompletionException(ex);
                 boolean recoverSession =
-                    !isDefinitiveIdentityChangeRefusal(cause) || burnedCurrentEnhancedKey;
+                    !isIdentityChangeNotApplied(cause) || burnedCurrentEnhancedKey;
                 fireChangeIdentityFailure(ctx, session, attempt, cause, recoverSession);
                 return;
               }
@@ -3472,11 +3470,9 @@ public class SessionFsmFactory {
       LOGGER.debug("Sending identity-change ActivateSessionRequest...");
     }
 
-    // Tracked so that aborting the change withdraws an ActivateSession not yet written, such as
-    // one waiting for the next channel after the Session's own was lost.
     CompletableFuture<UaResponseMessageType> responseFuture;
     try {
-      responseFuture = attempt.track(client.getTransport().sendRequestMessage(request));
+      responseFuture = sendIdentityChangeRequest(ctx, client, attempt, request);
     } catch (Exception ex) {
       fireChangeIdentityFailure(ctx, session, attempt, ex, true);
       return;
@@ -3493,16 +3489,17 @@ public class SessionFsmFactory {
               if (ex != null) {
                 Throwable cause = unwrapCompletionException(ex);
                 boolean recoverSession;
-                if (!isDefinitiveIdentityChangeRefusal(cause)) {
+                if (!isIdentityChangeNotApplied(cause)) {
                   // Ambiguous outcome (for example, a transport timeout or post-commit response
                   // encoding fault like Bad_ResponseTooLarge) or a session-level fault: recover
                   // the Session under the retained provider before exposing it as Active again.
                   recoverSession = true;
                 } else {
-                  // Definitive pre-commit refusal: the Server retained currentProvider. Recover to
-                  // a fresh Session only if currentProvider itself requires an enhanced
-                  // EphemeralKey that was just consumed, since this Session can no longer
-                  // reactivate or pre-negotiate under currentProvider.
+                  // Definitive pre-commit refusal, or never sent because the Session's channel was
+                  // already gone: the Server retained currentProvider. Recover to a fresh Session
+                  // only if currentProvider itself requires an enhanced EphemeralKey that was just
+                  // consumed, since this Session can no longer reactivate or pre-negotiate under
+                  // currentProvider.
                   recoverSession =
                       retainedEnhancedPolicy.isPresent()
                           && resolveReceiverEphemeralPublicKey(session, retainedEnhancedPolicy)
@@ -3548,6 +3545,47 @@ public class SessionFsmFactory {
                 fireChangeIdentityFailure(ctx, session, attempt, verifyEx, true);
               }
             });
+  }
+
+  /**
+   * Send an identity-change ActivateSession on the Session's own SecureChannel, tracked by {@code
+   * attempt}.
+   *
+   * <p>Over a {@link ChannelBoundTransport}, the request never waits for or moves to another
+   * channel: when the Session's channel is gone, it is not sent, and the returned future fails with
+   * {@code Bad_ServerNotConnected}. Aborting the change cancels the returned future, which
+   * withdraws the request if the transport has not written it yet.
+   */
+  private static CompletableFuture<UaResponseMessageType> sendIdentityChangeRequest(
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      SessionFsm.ChangeIdentityAttempt attempt,
+      ActivateSessionRequest request) {
+
+    Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
+
+    return attempt.track(sendOnSessionChannel(client.getTransport(), sessionChannel, request));
+  }
+
+  /**
+   * Return {@code true} when {@code failure} shows the Server did not apply an identity change:
+   * either it refused the change before replacing the Session's identity, or the request was never
+   * sent.
+   */
+  private static boolean isIdentityChangeNotApplied(Throwable failure) {
+    return isDefinitiveIdentityChangeRefusal(failure) || wasNotSent(failure);
+  }
+
+  /**
+   * Return {@code true} when {@code failure} is a {@link ChannelBoundTransport}'s refusal to send a
+   * request because its channel is no longer active: a {@code Bad_ServerNotConnected} raised by the
+   * client, not a fault the Server returned.
+   */
+  private static boolean wasNotSent(Throwable failure) {
+    return UaException.extract(failure)
+        .filter(ex -> !(ex instanceof UaServiceFaultException))
+        .map(ex -> ex.getStatusCode().value() == StatusCodes.Bad_ServerNotConnected)
+        .orElse(false);
   }
 
   /**

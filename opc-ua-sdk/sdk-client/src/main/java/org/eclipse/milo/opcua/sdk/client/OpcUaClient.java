@@ -971,10 +971,12 @@ public class OpcUaClient {
    * Session stays active without reconnecting; when the outcome is ambiguous (for example, a
    * transport timeout or post-commit response fault) or the retained enhanced provider's single-use
    * ephemeral key was consumed, the client abandons the Session and establishes a replacement
-   * Session under the retained provider. Calls made while the Session is not active fail
-   * immediately with {@code Bad_SessionClosed} (disconnected or closing), {@code
-   * Bad_SessionNotActivated} (connecting or reconnecting), or {@code Bad_InvalidState} (another
-   * identity change is already in progress).
+   * Session under the retained provider. When the Session's SecureChannel has already been lost,
+   * the identity change is not sent: it fails with {@code Bad_ServerNotConnected} and is handled
+   * like a definitive refusal. Calls made while the Session is not active fail immediately with
+   * {@code Bad_SessionClosed} (disconnected or closing), {@code Bad_SessionNotActivated}
+   * (connecting or reconnecting), or {@code Bad_InvalidState} (another identity change is already
+   * in progress).
    *
    * @param identityProvider the new {@link IdentityProvider} to authenticate with.
    * @return the active {@link OpcUaSession} after the identity change succeeds.
@@ -1011,10 +1013,12 @@ public class OpcUaClient {
    * Session stays active without reconnecting; when the outcome is ambiguous (for example, a
    * transport timeout or post-commit response fault) or the retained enhanced provider's single-use
    * ephemeral key was consumed, the client abandons the Session and establishes a replacement
-   * Session under the retained provider. Calls made while the Session is not active fail
-   * immediately with {@code Bad_SessionClosed} (disconnected or closing), {@code
-   * Bad_SessionNotActivated} (connecting or reconnecting), or {@code Bad_InvalidState} (another
-   * identity change is already in progress).
+   * Session under the retained provider. When the Session's SecureChannel has already been lost,
+   * the identity change is not sent: it fails with {@code Bad_ServerNotConnected} and is handled
+   * like a definitive refusal. Calls made while the Session is not active fail immediately with
+   * {@code Bad_SessionClosed} (disconnected or closing), {@code Bad_SessionNotActivated}
+   * (connecting or reconnecting), or {@code Bad_InvalidState} (another identity change is already
+   * in progress).
    *
    * @param identityProvider the new {@link IdentityProvider} to authenticate with.
    * @return a {@link CompletableFuture} that completes with the active {@link OpcUaSession} on
