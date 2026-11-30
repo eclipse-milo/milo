@@ -46,11 +46,10 @@
  * <p>Every pending request must eventually terminate; indefinite hangs are never acceptable. Each
  * request reaches exactly one terminal state through one of these paths: a response arrives; its
  * write fails; the channel that carried it fails; its request timeout (from the header's timeout
- * hint) elapses; or channel acquisition fails. Two rules close the remaining gaps: a parked request
- * may only survive a channel failure if it has a timeout hint (otherwise nothing else could ever
- * complete it, and it fails with the channel), and a subclass's {@code getChannel()} future must be
- * completed exceptionally when the transport reaches a terminal or disconnected state rather than
- * left forever pending.
+ * hint) elapses; or timeout scheduling or channel acquisition fails. Two rules close the remaining
+ * gaps: a parked request may only survive a channel failure if it has a scheduled timeout, and a
+ * subclass's {@code getChannel()} future must be completed exceptionally when the transport reaches
+ * a terminal or disconnected state rather than left forever pending.
  *
  * <p>A caller can also give a request up. The transport writes each request on its channel's event
  * loop, and checks the caller's response future in the same task, just before the write. If the

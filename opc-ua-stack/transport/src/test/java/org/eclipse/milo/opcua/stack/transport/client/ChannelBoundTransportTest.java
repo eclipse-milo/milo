@@ -15,9 +15,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.channel.Channel;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.HashedWheelTimer;
+import java.lang.reflect.Field;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -65,6 +69,35 @@ class ChannelBoundTransportTest {
     }
   }
 
+  // A timer that refuses a timeout leaves no way to expire an unwritten request with a timeout
+  // hint. The send must fail and remove the pending entry before any write.
+  @Test
+  void stoppedWheelTimerFailsTheSendAndRemovesThePendingRequest() throws Exception {
+    var timer = new HashedWheelTimer();
+    timer.newTimeout(t -> {}, 1, TimeUnit.HOURS);
+    timer.stop();
+
+    var channel = new EmbeddedChannel();
+    var config = OpcTcpClientTransportConfig.newBuilder().setWheelTimer(timer).build();
+    var transport = new Transport(channel, config);
+
+    try {
+      CompletableFuture<UaResponseMessageType> response =
+          transport.sendRequestMessage(readRequest());
+
+      ExecutionException e =
+          assertThrows(ExecutionException.class, () -> response.get(5, TimeUnit.SECONDS));
+
+      assertInstanceOf(IllegalStateException.class, e.getCause());
+      Field pendingRequests = AbstractUascClientTransport.class.getDeclaredField("pendingRequests");
+      pendingRequests.setAccessible(true);
+      assertTrue(((Map<?, ?>) pendingRequests.get(transport)).isEmpty());
+      assertNull(channel.readOutbound());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
   private static ReadRequest readRequest() {
     var header =
         new RequestHeader(
@@ -79,7 +112,11 @@ class ChannelBoundTransportTest {
     private final Channel channel;
 
     Transport(Channel channel) {
-      super(OpcTcpClientTransportConfig.newBuilder().build());
+      this(channel, OpcTcpClientTransportConfig.newBuilder().build());
+    }
+
+    Transport(Channel channel, OpcClientTransportConfig config) {
+      super(config);
 
       this.channel = channel;
     }

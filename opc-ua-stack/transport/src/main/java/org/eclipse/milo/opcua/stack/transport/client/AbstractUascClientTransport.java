@@ -82,22 +82,30 @@ public abstract class AbstractUascClientTransport
     var request = new UascRequest(requestId.getAndIncrement(), requestMessage);
     PendingRequest pending = addPendingRequest(request, result);
 
-    Channel activeChannel = getChannelOrNull();
-    if (activeChannel != null) {
-      writeRequest(request, pending, activeChannel);
+    if (pending == null) {
       return result;
     }
 
-    getChannel()
-        .whenComplete(
-            (channel, ex) -> {
-              if (ex != null) {
-                failPendingRequest(request.getRequestId(), ex);
-                return;
-              }
+    try {
+      Channel activeChannel = getChannelOrNull();
+      if (activeChannel != null) {
+        writeRequest(request, pending, activeChannel);
+        return result;
+      }
 
-              writeRequest(request, pending, channel);
-            });
+      getChannel()
+          .whenComplete(
+              (channel, ex) -> {
+                if (ex != null) {
+                  failPendingRequest(request.getRequestId(), ex);
+                  return;
+                }
+
+                writeRequest(request, pending, channel);
+              });
+    } catch (Throwable t) {
+      failPendingRequest(request.getRequestId(), t);
+    }
 
     return result;
   }
@@ -255,10 +263,12 @@ public abstract class AbstractUascClientTransport
     var request = new UascRequest(requestId.getAndIncrement(), requestMessage);
     PendingRequest pending = addPendingRequest(request, result);
 
-    writeRequest(request, pending, channel);
+    if (pending != null) {
+      writeRequest(request, pending, channel);
+    }
   }
 
-  private PendingRequest addPendingRequest(
+  private @Nullable PendingRequest addPendingRequest(
       UascRequest request, CompletableFuture<UaResponseMessageType> result) {
 
     long timeoutHint = getTimeoutHint(request);
@@ -269,9 +279,15 @@ public abstract class AbstractUascClientTransport
             reqId, request.getRequestMessage().getClass().getSimpleName(), result, timeoutHint > 0);
 
     pendingRequests.put(reqId, pending);
+
     // Schedule the request timeout up front, so the future fails when the timeout hint elapses
     // even if no channel ever arrives.
-    scheduleRequestTimeout(pending, reqId, timeoutHint);
+    try {
+      scheduleRequestTimeout(pending, reqId, timeoutHint);
+    } catch (Throwable t) {
+      failPendingRequest(reqId, t);
+      return null;
+    }
 
     return pending;
   }
