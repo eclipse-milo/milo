@@ -86,6 +86,18 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
   private byte @Nullable [] arrayBlockBytes;
 
+  /**
+   * Nesting level of the encode in progress, used to bound recursion.
+   *
+   * <p>Counted the same way {@link OpcUaBinaryDecoder} counts it, a level for each Variant and each
+   * DiagnosticInfo, so the encoder refuses a value nested deeper than a decoder with the same
+   * limits would accept.
+   *
+   * <p>Not synchronized: an encoder instance is confined to one thread at a time, the same way the
+   * mutable {@link #buffer} field is.
+   */
+  private int depth = 0;
+
   private final EncodingContext context;
 
   public OpcUaBinaryEncoder(EncodingContext context) {
@@ -282,6 +294,14 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
       assert (bytes != null);
 
+      if (bytes.length > context.getEncodingLimits().getMaxMessageSize()) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            String.format(
+                "ByteString length exceeds max message size (length=%s, max=%s)",
+                bytes.length, context.getEncodingLimits().getMaxMessageSize()));
+      }
+
       buffer.writeIntLE(bytes.length);
       buffer.writeBytes(bytes);
     }
@@ -380,6 +400,15 @@ public class OpcUaBinaryEncoder implements UaEncoder {
   }
 
   public void encodeDiagnosticInfo(DiagnosticInfo value) throws UaSerializationException {
+    enterNestedValue();
+    try {
+      writeDiagnosticInfo(value);
+    } finally {
+      depth--;
+    }
+  }
+
+  private void writeDiagnosticInfo(DiagnosticInfo value) throws UaSerializationException {
     if (value == null) {
       buffer.writeByte(0);
     } else {
@@ -610,6 +639,15 @@ public class OpcUaBinaryEncoder implements UaEncoder {
   }
 
   public void encodeVariant(Variant variant) throws UaSerializationException {
+    enterNestedValue();
+    try {
+      writeVariant(variant);
+    } finally {
+      depth--;
+    }
+  }
+
+  private void writeVariant(Variant variant) throws UaSerializationException {
     Object value = variant.value();
 
     if (value == null) {
@@ -690,9 +728,10 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
       if (value.getClass().isArray() || value instanceof Matrix) {
         if (value.getClass().isArray()) {
-          buffer.writeByte(typeId | 0x80);
-
           int length = Array.getLength(value);
+          checkArrayLength(length);
+
+          buffer.writeByte(typeId | 0x80);
           buffer.writeIntLE(length);
 
           if (isPlainBuiltinArray(typeId, value)) {
@@ -708,6 +747,7 @@ public class OpcUaBinaryEncoder implements UaEncoder {
           int[] dimensions = ((Matrix) value).getDimensions();
           Object elements = ((Matrix) value).getElements();
           int length = Array.getLength(elements);
+          checkArrayLength(length);
 
           // OPC 10000-6, 5.2.2.16: ArrayDimensions is only present when there are at least two
           // dimensions and every dimension is greater than 0, and ArrayLength is 0 when any
@@ -832,6 +872,24 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     return !buffer.isReadOnly()
         && buffer.nioBufferCount() == 1
         && (buffer.hasArray() || buffer.hasMemoryAddress());
+  }
+
+  /**
+   * Count one more level of nesting, refusing it past the context's MaxRecursionDepth, the same
+   * limit {@link OpcUaBinaryDecoder} applies.
+   *
+   * <p>The caller must decrement {@link #depth} when the nested value is written, in a {@code
+   * finally} block.
+   */
+  private void enterNestedValue() throws UaSerializationException {
+    int maxDepth = context.getEncodingLimits().getMaxRecursionDepth();
+
+    if (depth >= maxDepth) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded, "max recursion depth exceeded: " + maxDepth);
+    }
+
+    depth++;
   }
 
   private void checkArrayLength(int length) throws UaSerializationException {

@@ -33,5 +33,12 @@
  * rather than being allocated at their declared length, so memory use follows the data actually
  * present. Structure arrays skip the remaining-bytes check, because a structure with no fields
  * encodes as zero bytes.
+ *
+ * <p>The encoder applies the decoder's limits to what it writes. A String, ByteString, XmlElement,
+ * or array longer than MaxMessageSize, and a value nested deeper than MaxRecursionDepth, fail with
+ * Bad_EncodingLimitsExceeded. Both count a nesting level for each Variant and each DiagnosticInfo,
+ * so a value the encoder writes is one a decoder with the same limits reads. A caller can then
+ * replace the one value that failed, with a status for example, rather than send a message its peer
+ * refuses whole.
  */
 package org.eclipse.milo.opcua.stack.core.encoding.binary;
