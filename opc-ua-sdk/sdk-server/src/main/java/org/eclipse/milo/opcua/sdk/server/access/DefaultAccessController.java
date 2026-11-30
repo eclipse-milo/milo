@@ -410,13 +410,16 @@ public class DefaultAccessController implements AccessController {
   /**
    * {@inheritDoc}
    *
-   * <p>A Value write is checked the way a Value read is: the Node's {@code AccessLevel} first,
-   * which denies with {@code Bad_NotWritable} when it lacks CurrentWrite, then the Session's {@code
-   * UserAccessLevel}, which denies with {@code Bad_UserAccessDenied}, and, when the Session has
-   * roles, the Write permission of a Variable. Other attributes are checked against {@code
-   * UserWriteMask} and then against the permission that governs them (OPC 10000-3 §8.55):
-   * WriteRolePermissions for {@code RolePermissions}, WriteHistorizing for {@code Historizing},
-   * and, when the Session has roles, WriteAttribute for every other attribute.
+   * <p>A Variable's Value write needs CurrentWrite in {@code AccessLevel} and {@code
+   * UserAccessLevel}, and the Write permission when the Session has roles. A VariableType's Value
+   * write is checked against ValueForVariableType in {@code WriteMask} and {@code UserWriteMask}
+   * when those attributes are present (OPC 10000-3 §8.60). A Node-level denial returns {@code
+   * Bad_NotWritable} and a Session-level denial returns {@code Bad_UserAccessDenied}.
+   *
+   * <p>Other attributes are checked against {@code UserWriteMask} and then against the permission
+   * that governs them (OPC 10000-3 §8.55): WriteRolePermissions for {@code RolePermissions},
+   * WriteHistorizing for {@code Historizing}, and, when the Session has roles, WriteAttribute for
+   * every other attribute.
    *
    * <p>The returned Map compares WriteValues by identity, so look up each result with the same
    * WriteValue instance that was passed in. Equal WriteValues each get their own entry.
@@ -434,10 +437,8 @@ public class DefaultAccessController implements AccessController {
 
     List<PendingResult<WriteValue>> pending = writeValues.stream().map(PendingResult::new).toList();
 
-    List<NodeId> nodeIds = writeValues.stream().map(WriteValue::getNodeId).toList();
-
     Map<NodeId, AccessControlAttributes> attributes =
-        context.readAccessControlAttributes(nodeIds, ACCESS_ATTRIBUTES);
+        context.readAccessControlAttributes(writeAccessAttributesByNode(writeValues));
 
     for (PendingResult<WriteValue> p : pending) {
       if (!AttributeId.isValid(p.value.getAttributeId())) {
@@ -454,9 +455,14 @@ public class DefaultAccessController implements AccessController {
 
       NodeId nodeId = p.value.getNodeId();
       UInteger attributeId = p.value.getAttributeId();
+      AccessControlAttributes nodeAttributes = attributes.get(nodeId);
 
       if (AttributeId.Value.uid().equals(attributeId)) {
-        AccessControlAttributes nodeAttributes = attributes.get(nodeId);
+        if (nodeAttributes.nodeClass() == NodeClass.VariableType) {
+          p.result = checkVariableTypeValueWriteAccess(nodeAttributes);
+          continue;
+        }
+
         UByte accessLevel = nodeAttributes.accessLevel();
         UByte userAccessLevel = nodeAttributes.userAccessLevel();
 
@@ -477,7 +483,6 @@ public class DefaultAccessController implements AccessController {
               checkVariablePermission(context, nodeAttributes, nodeId, PermissionType::getWrite);
         }
       } else {
-        AccessControlAttributes nodeAttributes = attributes.get(nodeId);
         if (hasFailedOptionalLookup(nodeAttributes, nodeAttributes.userWriteMaskStatus())) {
           p.result = failedLookupAccessResult(nodeAttributes.userWriteMaskStatus());
         } else {
@@ -526,6 +531,45 @@ public class DefaultAccessController implements AccessController {
       results.put(p.value, p.result);
     }
     return results;
+  }
+
+  private static Map<NodeId, Set<AttributeId>> writeAccessAttributesByNode(
+      List<WriteValue> writeValues) {
+
+    Set<AttributeId> valueWriteAttributes = EnumSet.copyOf(ACCESS_ATTRIBUTES);
+    valueWriteAttributes.add(AttributeId.WriteMask);
+
+    var attributesByNode = new LinkedHashMap<NodeId, Set<AttributeId>>(writeValues.size());
+    for (WriteValue writeValue : writeValues) {
+      NodeId nodeId = writeValue.getNodeId();
+
+      // NodeClass is part of the same read, so request WriteMask for each Value write target.
+      if (AttributeId.Value.uid().equals(writeValue.getAttributeId())) {
+        attributesByNode.put(nodeId, valueWriteAttributes);
+      } else {
+        attributesByNode.putIfAbsent(nodeId, ACCESS_ATTRIBUTES);
+      }
+    }
+    return attributesByNode;
+  }
+
+  private static AccessResult checkVariableTypeValueWriteAccess(
+      AccessControlAttributes attributes) {
+    UInteger writeMask = attributes.writeMask();
+    UInteger userWriteMask = attributes.userWriteMask();
+
+    if (hasFailedWriteMaskLookup(attributes)) {
+      return failedLookupAccessResult(attributes.writeMaskStatus());
+    } else if (writeMask != null && !WriteMask.isSet(writeMask, WriteMask.ValueForVariableType)) {
+      return AccessResult.DENIED_NOT_WRITABLE;
+    } else if (hasFailedOptionalLookup(attributes, attributes.userWriteMaskStatus())) {
+      return failedLookupAccessResult(attributes.userWriteMaskStatus());
+    } else if (userWriteMask != null
+        && !WriteMask.isSet(userWriteMask, WriteMask.ValueForVariableType)) {
+      return AccessResult.DENIED_USER_ACCESS;
+    }
+
+    return AccessResult.ALLOWED;
   }
 
   private static void checkAttributeWriteRolePermission(
