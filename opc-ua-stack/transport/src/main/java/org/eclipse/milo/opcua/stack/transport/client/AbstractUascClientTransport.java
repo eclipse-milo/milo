@@ -36,7 +36,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public abstract class AbstractUascClientTransport
-    implements OpcClientTransport, UascResponseHandler {
+    implements OpcClientTransport, ChannelBoundTransport, UascResponseHandler {
 
   protected final Logger logger = LoggerFactory.getLogger(getClass());
 
@@ -98,17 +98,32 @@ public abstract class AbstractUascClientTransport
   /**
    * {@inheritDoc}
    *
+   * <p>Builds and sends the request as {@link #sendRequestMessage(ChannelRequestBuilder, long)}
+   * does.
+   */
+  @Override
+  public CompletableFuture<UaResponseMessageType> sendRequestMessage(
+      Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
+
+    ChannelRequestBuilder builder = channel -> requestSupplier.call();
+
+    return sendRequestMessage(builder, channelTimeoutMillis);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
    * <p>The request is built on {@link OpcClientTransportConfig#getExecutor()}, or on one of Milo's
    * fallback threads if that executor rejects it, only after {@link #getChannel()} completes, and
    * is written directly to that channel via {@link #sendRequestMessage(UaRequestMessageType,
    * Channel)} so a channel that closes during construction never redirects to a replacement. An
    * executor that runs rejected work on the submitting thread (such as {@link
-   * java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy}) may run the supplier on a Netty
-   * event loop; Milo does not guard against that.
+   * java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy}) may run the builder on a Netty event
+   * loop; Milo does not guard against that.
    */
   @Override
   public CompletableFuture<UaResponseMessageType> sendRequestMessage(
-      Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
+      ChannelRequestBuilder builder, long channelTimeoutMillis) {
 
     CompletableFuture<Channel> channelReady;
     try {
@@ -131,12 +146,37 @@ public abstract class AbstractUascClientTransport
         .thenComposeAsync(
             channel -> {
               try {
-                return sendRequestMessage(requestSupplier.call(), channel);
+                return sendRequestMessage(builder.build(channel), channel);
               } catch (Throwable t) {
                 return CompletableFuture.failedFuture(t);
               }
             },
             this::execute);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Like every request future, the returned future completes on {@link
+   * OpcClientTransportConfig#getExecutor()}, or on one of Milo's fallback threads if that executor
+   * rejects it, including when {@code channel} is not active.
+   */
+  @Override
+  public CompletableFuture<UaResponseMessageType> sendRequestMessageOn(
+      Channel channel, UaRequestMessageType request) {
+
+    if (!channel.isActive()) {
+      var notSent = new CompletableFuture<UaResponseMessageType>();
+
+      execute(
+          () ->
+              notSent.completeExceptionally(
+                  new UaException(StatusCodes.Bad_ServerNotConnected, "channel is not active")));
+
+      return notSent;
+    }
+
+    return sendRequestMessage(request, channel);
   }
 
   protected CompletableFuture<UaResponseMessageType> sendRequestMessage(

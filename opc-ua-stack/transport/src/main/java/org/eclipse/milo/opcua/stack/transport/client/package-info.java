@@ -31,6 +31,16 @@
  * and a reconnecting transport learns of the loss from one of those listeners, so requests parked
  * for the replacement channel can already exist when the dead channel's requests are failed.
  *
+ * <h2>Channel-bound requests</h2>
+ *
+ * <p>That parking suits most requests, but not those that belong to one SecureChannel. A Session's
+ * requests do: the Server accepts them only on the channel the Session is bound to. UASC transports
+ * implement {@link org.eclipse.milo.opcua.stack.transport.client.ChannelBoundTransport} for them.
+ * Its builder send tells the caller which channel carries a request, and {@code
+ * sendRequestMessageOn} sends on a channel the caller names, or fails at once with {@code
+ * Bad_ServerNotConnected} when that channel is no longer active. Neither waits for or moves to a
+ * replacement channel once the request has its channel.
+ *
  * <h2>Request lifecycle</h2>
  *
  * <p>Every pending request must eventually terminate; indefinite hangs are never acceptable. Each
