@@ -1990,24 +1990,22 @@ class OpcTcpTransportTest extends SecurityFixture {
     }
   }
 
+  /**
+   * Assert that the server refused an OpenSecureChannel request. A server that issues a token keeps
+   * the connection open. One that refuses the request closes it, with no reply, after an Error, or,
+   * once the request's security is verified, after an OpenSecureChannel message that carries a
+   * ServiceFault (Part 6 §6.7.4).
+   */
   private static void assertRawOpenSecureChannelRejected(Socket socket) throws Exception {
-    byte[] responseBytes;
-
     try {
-      responseBytes = readRawMessage(socket);
+      readRawMessage(socket);
+      readRawMessage(socket);
+
+      fail("server sent a second message instead of closing the connection");
     } catch (EOFException e) {
-      return;
+      // The server closed the connection.
     } catch (SocketTimeoutException e) {
-      fail("server did not reject the OpenSecureChannel request");
-      return;
-    }
-
-    ByteBuf responseBuffer = Unpooled.wrappedBuffer(responseBytes);
-    try {
-      assertNotEquals(
-          MessageType.OpenSecureChannel, MessageType.fromMediumInt(responseBuffer.getMediumLE(0)));
-    } finally {
-      responseBuffer.release();
+      fail("server kept the connection open after the OpenSecureChannel request");
     }
   }
 

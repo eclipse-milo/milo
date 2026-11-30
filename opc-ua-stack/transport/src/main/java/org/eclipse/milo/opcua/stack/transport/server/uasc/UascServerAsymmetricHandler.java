@@ -58,15 +58,18 @@ import org.eclipse.milo.opcua.stack.core.security.CertificateValidator;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
+import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.SecurityTokenRequestType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ChannelSecurityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.OpenSecureChannelRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.OpenSecureChannelResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
 import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
 import org.eclipse.milo.opcua.stack.core.util.DigestUtil;
 import org.eclipse.milo.opcua.stack.core.util.EndpointUtil;
@@ -404,9 +407,10 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         return;
       }
 
+      OpenSecureChannelRequest request = null;
+
       try {
-        OpenSecureChannelRequest request =
-            (OpenSecureChannelRequest) binaryDecoder.setBuffer(message).decodeMessage(null);
+        request = decodeOpenSecureChannelRequest(message);
 
         LOGGER.debug(
             "Received OpenSecureChannelRequest ({}, id={}).",
@@ -432,14 +436,119 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         }
 
         sendOpenSecureChannelResponse(ctx, requestId, header, request, requestSignature);
+      } catch (UaException e) {
+        UInteger requestHandle =
+            request != null ? request.getRequestHeader().getRequestHandle() : uint(0);
+
+        sendOpenSecureChannelFault(ctx, requestId, requestHandle, requestSignature, e);
       } catch (Throwable t) {
-        LOGGER.error("Error decoding OpenSecureChannelRequest", t);
+        LOGGER.error("Error handling OpenSecureChannelRequest", t);
 
         ctx.close();
       } finally {
         message.release();
         buffersToDecode.clear();
       }
+    }
+  }
+
+  /**
+   * Decode the body of an OpenSecureChannel message whose chunks passed their security checks.
+   *
+   * @param message the decoded message body.
+   * @return the OpenSecureChannelRequest it holds.
+   * @throws UaException with the decoder's status, or {@code Bad_DecodingError}, if the body does
+   *     not decode to an OpenSecureChannelRequest.
+   */
+  private OpenSecureChannelRequest decodeOpenSecureChannelRequest(ByteBuf message)
+      throws UaException {
+
+    UaMessageType decoded;
+    try {
+      decoded = binaryDecoder.setBuffer(message).decodeMessage(null);
+    } catch (UaSerializationException e) {
+      throw new UaException(e);
+    } catch (RuntimeException e) {
+      // A truncated body fails in a primitive read, with an IndexOutOfBoundsException.
+      throw new UaException(StatusCodes.Bad_DecodingError, e);
+    }
+
+    if (decoded instanceof OpenSecureChannelRequest request) {
+      return request;
+    } else {
+      throw new UaException(
+          StatusCodes.Bad_DecodingError,
+          "expected OpenSecureChannelRequest: " + decoded.getClass().getSimpleName());
+    }
+  }
+
+  /**
+   * Answer an OpenSecureChannel request refused after its security was verified, then close the
+   * channel.
+   *
+   * <p>Part 6 §6.7.4: "If an error occurs after the Server has verified Message security it shall
+   * return a ServiceFault instead of a OpenSecureChannel response." The fault is secured as the
+   * response would have been, so the client can verify it and report its status. The channel closes
+   * after a refused Renew too, since a refusal from {@link #openSecureChannel} may come after the
+   * channel's nonces were replaced.
+   */
+  private void sendOpenSecureChannelFault(
+      ChannelHandlerContext ctx,
+      long requestId,
+      UInteger requestHandle,
+      byte @Nullable [] requestSignature,
+      UaException refusal) {
+
+    LOGGER.debug(
+        "[remote={}] OpenSecureChannelRequest refused: {}",
+        ctx.channel().remoteAddress(),
+        refusal.getStatusCode(),
+        refusal);
+
+    var serviceFault =
+        new ServiceFault(
+            new ResponseHeader(
+                DateTime.now(), requestHandle, refusal.getStatusCode(), null, null, null));
+
+    // Part 6 §6.7.5: the signature of the first OpenSecureChannel response also covers the
+    // signature of the first request. A fault that answers the first request is that response.
+    // Its type may be unknown, so the channel's own state says whether it is the first.
+    byte @Nullable [] additionalSignedBytes =
+        secureChannel.getChannelSecurity() == null
+                && secureChannel.getSecurityPolicyProfile().secureChannelEnhancements()
+            ? requestSignature
+            : null;
+
+    ByteBuf messageBuffer = BufferUtil.pooledBuffer();
+
+    try {
+      binaryEncoder.setBuffer(messageBuffer);
+      binaryEncoder.encodeMessage(null, serviceFault);
+
+      checkMessageSize(messageBuffer);
+
+      EncodedMessage encodedMessage =
+          chunkEncoder.encodeAsymmetric(
+              secureChannel,
+              requestId,
+              messageBuffer,
+              MessageType.OpenSecureChannel,
+              additionalSignedBytes);
+
+      ctx.writeAndFlush(composite(encodedMessage)).addListener(future -> ctx.close());
+
+      // As after an Error, don't wait on a client that isn't reading.
+      ctx.executor().schedule(() -> ctx.close(), 2, TimeUnit.SECONDS);
+    } catch (MessageEncodeException | UaSerializationException e) {
+      LOGGER.error("Error encoding OpenSecureChannel ServiceFault: {}", e.getMessage(), e);
+
+      try {
+        ExceptionHandler.sendErrorMessage(ctx, refusal);
+      } catch (Exception ex) {
+        ctx.close();
+      }
+    } finally {
+      messageBuffer.release();
     }
   }
 
@@ -497,14 +606,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         symmetricHandlerAdded = true;
       }
 
-      CompositeByteBuf chunkComposite = BufferUtil.compositeBuffer();
-
-      for (ByteBuf chunk : encodedMessage.getMessageChunks()) {
-        chunkComposite.addComponent(chunk);
-        chunkComposite.writerIndex(chunkComposite.writerIndex() + chunk.readableBytes());
-      }
-
-      ctx.writeAndFlush(chunkComposite, ctx.voidPromise());
+      ctx.writeAndFlush(composite(encodedMessage), ctx.voidPromise());
 
       LOGGER.debug("Sent OpenSecureChannelResponse.");
     } catch (MessageEncodeException e) {
@@ -515,12 +617,20 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     } catch (UaSerializationException e) {
       LOGGER.error("Error serializing OpenSecureChannelResponse: {}", e.getMessage(), e);
       exceptionCaught(ctx, e);
-    } catch (UaException e) {
-      LOGGER.error("Error installing security token: {}", e.getStatusCode(), e);
-      ctx.close();
     } finally {
       messageBuffer.release();
     }
+  }
+
+  private static CompositeByteBuf composite(EncodedMessage encodedMessage) {
+    CompositeByteBuf chunkComposite = BufferUtil.compositeBuffer();
+
+    for (ByteBuf chunk : encodedMessage.getMessageChunks()) {
+      chunkComposite.addComponent(chunk);
+      chunkComposite.writerIndex(chunkComposite.writerIndex() + chunk.readableBytes());
+    }
+
+    return chunkComposite;
   }
 
   private byte @Nullable [] getAdditionalSignedBytes(
