@@ -679,18 +679,30 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     }
   }
 
+  /**
+   * Count one more level of nesting, refusing it once the count reaches the context's
+   * MaxRecursionDepth, the limit the decoders apply.
+   *
+   * <p>The level is counted even when it is refused, so the caller must decrement {@link #depth} in
+   * a {@code finally} block that also covers this call.
+   */
+  private void enterNestedValue() throws UaSerializationException {
+    int maxDepth = context.getEncodingLimits().getMaxRecursionDepth();
+
+    if (depth.getAndIncrement() >= maxDepth) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError, "max recursion depth exceeded: " + maxDepth);
+    }
+  }
+
   @Override
   public void encodeVariant(String field, Variant value) throws UaSerializationException {
     if (beginField(field)) {
       namespaceStack.push(Namespaces.OPC_UA_XSD);
 
-      if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-        throw new UaSerializationException(
-            StatusCodes.Bad_EncodingError,
-            "max recursion depth exceeded: " + context.getEncodingLimits().getMaxRecursionDepth());
-      }
-
       try {
+        enterNestedValue();
+
         if (value.isNull()) {
           xmlStreamWriter.writeEmptyElement(Namespaces.OPC_UA_XSD, "Value");
           xmlStreamWriter.writeAttribute("xsi:nil", "true");
@@ -1039,12 +1051,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
       try {
         namespaceStack.push(Namespaces.OPC_UA_XSD);
 
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
+        enterNestedValue();
 
         if (value != null) {
           encodeInt32("SymbolicId", value.symbolicId());
@@ -1073,12 +1080,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
   public void encodeMessage(String field, UaMessageType message) throws UaSerializationException {
     if (beginField(field)) {
       try {
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
+        enterNestedValue();
 
         if (message != null) {
           NodeId encodingId =
@@ -1146,12 +1148,8 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
     if (beginField(field)) {
       try {
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
+        enterNestedValue();
+
         String namespaceUri = getNamespaceUri(context, dataTypeId.expanded());
 
         DataTypeCodec codec = context.getDataTypeManager().getCodec(dataTypeId);
@@ -1190,12 +1188,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
           false,
           declaredNamespaceUri != null ? declaredNamespaceUri : namespaceUri)) {
         try {
-          if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-            throw new UaSerializationException(
-                StatusCodes.Bad_EncodingError,
-                "max recursion depth exceeded: "
-                    + context.getEncodingLimits().getMaxRecursionDepth());
-          }
+          enterNestedValue();
           codec.encode(context, this, value);
         } finally {
           depth.decrementAndGet();
@@ -1754,12 +1747,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
       try {
         namespaceStack.push(Namespaces.OPC_UA_XSD);
 
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
+        enterNestedValue();
 
         if (!isNull) {
           Integer[] dimensions = new Integer[value.getDimensions().length];
@@ -1845,12 +1833,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
       try {
         namespaceStack.push(Namespaces.OPC_UA_XSD);
 
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
+        enterNestedValue();
 
         Integer[] dimensions = new Integer[value.getDimensions().length];
         for (int i = 0; i < dimensions.length; i++) {

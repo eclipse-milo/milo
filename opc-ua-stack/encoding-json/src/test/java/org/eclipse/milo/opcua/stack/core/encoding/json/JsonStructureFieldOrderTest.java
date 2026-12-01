@@ -288,20 +288,22 @@ class JsonStructureFieldOrderTest {
     assertEquals(new XVType(1.0, 2.0f), decoder.decodeStruct(null, new XVType.Codec()));
   }
 
-  // Resource limits must apply before allocating a whole tree, including ignored fields.
+  // Resource limits must apply before allocating a whole tree, including ignored fields. A
+  // MaxRecursionDepth of 1 allows buffered values four nested JSON objects and arrays; these nest
+  // five.
   @ParameterizedTest
   @ValueSource(
       strings = {
         "{\"Unused\":\"123456789012345678901234567890\"}",
-        "{\"Unused\":[[[0]]]}",
-        "{\"Unused\":{\"Child\":{}}}"
+        "{\"Unused\":[[[[0]]]]}",
+        "{\"Unused\":{\"A\":{\"B\":{\"C\":{}}}}}"
       })
   void boundsBufferedSizeAndNesting(String json) {
     var limitedContext =
         new DefaultEncodingContext() {
           @Override
           public EncodingLimits getEncodingLimits() {
-            return new EncodingLimits(8196, 1, 40, 2);
+            return new EncodingLimits(8196, 1, 40, 1);
           }
         };
     var decoder = new OpcUaJsonDecoder(limitedContext, json);
