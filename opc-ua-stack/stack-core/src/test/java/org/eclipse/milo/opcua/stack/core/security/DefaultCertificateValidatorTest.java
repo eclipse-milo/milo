@@ -25,6 +25,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.cert.CertPathBuilderException;
+import java.security.cert.PKIXCertPathBuilderResult;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
@@ -35,12 +36,15 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.CertIOException;
+import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -363,6 +367,35 @@ class DefaultCertificateValidatorTest {
 
     assertDoesNotThrow(() -> validator.validateCertificateChain(List.of(certificate), null, null));
     assertEquals(1, trustListManager.snapshotReads.get());
+  }
+
+  // A CA renewal shares the original's name and key, so path building can complete the same chain
+  // with either. A path built again after validation can therefore name an anchor that validation
+  // never checked; here the trust list swaps in the renewal right after validation reads it. The
+  // result must be the path that was validated.
+  @Test
+  void defaultClientValidatorReturnsTheValidatedTrustAnchor() throws Exception {
+    var trustListManager = new RootRenewedAfterFirstSnapshot(renewRoot());
+    var validator =
+        new DefaultClientCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+
+    PKIXCertPathBuilderResult result =
+        validator.validateCertificateChainAndGetPath(List.of(caSignedLeaf), null, null, null);
+
+    assertEquals(caRoot, result.getTrustAnchor().getTrustedCert(), "validated trust anchor");
+  }
+
+  // Servers return the validated path the same way.
+  @Test
+  void defaultServerValidatorReturnsTheValidatedTrustAnchor() throws Exception {
+    var trustListManager = new RootRenewedAfterFirstSnapshot(renewRoot());
+    var validator =
+        new DefaultServerCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+
+    PKIXCertPathBuilderResult result =
+        validator.validateCertificateChainAndGetPath(List.of(caSignedLeaf), null, null, null);
+
+    assertEquals(caRoot, result.getTrustAnchor().getTrustedCert(), "validated trust anchor");
   }
 
   // The convenience constructors select NO_OPTIONAL_CHECKS. Part 4 §6.1.3 lets the missing-CRL
@@ -764,6 +797,54 @@ class DefaultCertificateValidatorTest {
     public List<X509Certificate> getTrustedCertificates() {
       throw new AssertionError("validator must use getSnapshot()");
     }
+  }
+
+  /**
+   * Trusts the test root CA for the first snapshot, then replaces it with its renewal, as if the
+   * trust list were updated right after validation read it.
+   */
+  private static final class RootRenewedAfterFirstSnapshot extends MemoryTrustListManager {
+
+    private final X509Certificate renewedRoot;
+
+    RootRenewedAfterFirstSnapshot(X509Certificate renewedRoot) {
+      this.renewedRoot = renewedRoot;
+
+      addTrustedCertificate(caRoot);
+      addIssuerCertificate(caIntermediate);
+    }
+
+    @Override
+    public TrustListSnapshot getSnapshot() {
+      TrustListSnapshot snapshot = super.getSnapshot();
+
+      setTrustedCertificates(List.of(renewedRoot));
+
+      return snapshot;
+    }
+  }
+
+  /** A renewal of the test root CA: same name, key, and extensions, with a new serial number. */
+  private static X509Certificate renewRoot() throws Exception {
+    X509CertificateHolder root = new JcaX509CertificateHolder(caRoot);
+    Instant now = Instant.now();
+
+    var builder =
+        new JcaX509v3CertificateBuilder(
+            caRoot.getSubjectX500Principal(),
+            caRoot.getSerialNumber().add(BigInteger.ONE),
+            Date.from(now.minus(1, ChronoUnit.DAYS)),
+            Date.from(now.plus(730, ChronoUnit.DAYS)),
+            caRoot.getSubjectX500Principal(),
+            caRoot.getPublicKey());
+
+    for (ASN1ObjectIdentifier oid : root.getExtensions().getExtensionOIDs()) {
+      builder.copyAndAddExtension(oid, root.getExtension(oid).isCritical(), root);
+    }
+
+    return new JcaX509CertificateConverter()
+        .getCertificate(
+            builder.build(new JcaContentSignerBuilder("SHA256withRSA").build(caRootKey)));
   }
 
   private record CertificateChain(X509Certificate certificate, X509Certificate issuerCertificate) {}
