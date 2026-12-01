@@ -17,12 +17,17 @@ import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.stream.Stream;
+import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.structured.KeyValuePair;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -57,6 +62,30 @@ class OpcUaJsonEncoderNestingDepthTest {
 
     var decoder = new OpcUaJsonDecoder(DefaultEncodingContext.INSTANCE, encoder.getOutputString());
     assertEquals(deepest, decode.apply(decoder));
+  }
+
+  // A refusal must reach callers as Bad_EncodingLimitsExceeded from every entry point. Closing a
+  // Matrix's JSON object in a finally block threw IllegalStateException over it, and the Default
+  // JSON encoding rewrapped it as Bad_EncodingError.
+  @Test
+  void refusalKeepsItsStatusThroughMatrixAndDefaultJsonEncoding() {
+    Variant tooDeep = nestedVariant(EncodingLimits.DEFAULT_MAX_RECURSION_DEPTH + 1);
+
+    var encoder = new OpcUaJsonEncoder(DefaultEncodingContext.INSTANCE);
+    var matrix = new Matrix(new Variant[] {tooDeep}, new int[] {1, 1}, OpcUaDataType.Variant);
+    UaSerializationException fromMatrix =
+        assertThrows(UaSerializationException.class, () -> encoder.encodeMatrix(null, matrix));
+    assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, fromMatrix.getStatusCode().value());
+
+    var keyValuePair = new KeyValuePair(new QualifiedName(0, "Key"), tooDeep);
+    UaSerializationException fromDefaultEncoding =
+        assertThrows(
+            UaSerializationException.class,
+            () ->
+                OpcUaDefaultJsonEncoding.getInstance()
+                    .encode(DefaultEncodingContext.INSTANCE, keyValuePair));
+    assertEquals(
+        StatusCodes.Bad_EncodingLimitsExceeded, fromDefaultEncoding.getStatusCode().value());
   }
 
   static Stream<Arguments> nestedValues() {

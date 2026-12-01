@@ -1691,26 +1691,23 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           int[] dimensions = value.getDimensions();
 
           jsonWriter.beginObject();
-          try {
-            // "Array" member
-            jsonWriter.name("Array");
-            jsonWriter.beginArray();
-            for (int i = 0; i < Array.getLength(flatArray); i++) {
-              Object e = Array.get(flatArray, i);
-              encodeBuiltinTypeArrayElement(dataType.getTypeId(), e);
-            }
-            jsonWriter.endArray();
-
-            // "Dimensions" member
-            jsonWriter.name("Dimensions");
-            jsonWriter.beginArray();
-            for (int dimension : dimensions) {
-              jsonWriter.value(dimension);
-            }
-            jsonWriter.endArray();
-          } finally {
-            jsonWriter.endObject();
+          // "Array" member
+          jsonWriter.name("Array");
+          jsonWriter.beginArray();
+          for (int i = 0; i < Array.getLength(flatArray); i++) {
+            Object e = Array.get(flatArray, i);
+            encodeBuiltinTypeArrayElement(dataType.getTypeId(), e);
           }
+          jsonWriter.endArray();
+
+          // "Dimensions" member
+          jsonWriter.name("Dimensions");
+          jsonWriter.beginArray();
+          for (int dimension : dimensions) {
+            jsonWriter.value(dimension);
+          }
+          jsonWriter.endArray();
+          jsonWriter.endObject();
         }
       }
     } catch (IOException e) {
@@ -1742,31 +1739,28 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           int[] dimensions = value.getDimensions();
 
           jsonWriter.beginObject();
+          // "Array" member
+          jsonWriter.name("Array");
+          jsonWriter.beginArray();
+          contextPush(EncoderContext.BUILTIN);
           try {
-            // "Array" member
-            jsonWriter.name("Array");
-            jsonWriter.beginArray();
-            contextPush(EncoderContext.BUILTIN);
-            try {
-              for (int i = 0; i < Array.getLength(flatArray); i++) {
-                Object e = Array.get(flatArray, i);
-                encodeEnum(null, (UaEnumeratedType) e);
-              }
-            } finally {
-              contextPop();
+            for (int i = 0; i < Array.getLength(flatArray); i++) {
+              Object e = Array.get(flatArray, i);
+              encodeEnum(null, (UaEnumeratedType) e);
             }
-            jsonWriter.endArray();
-
-            // "Dimensions" member
-            jsonWriter.name("Dimensions");
-            jsonWriter.beginArray();
-            for (int dimension : dimensions) {
-              jsonWriter.value(dimension);
-            }
-            jsonWriter.endArray();
           } finally {
-            jsonWriter.endObject();
+            contextPop();
           }
+          jsonWriter.endArray();
+
+          // "Dimensions" member
+          jsonWriter.name("Dimensions");
+          jsonWriter.beginArray();
+          for (int dimension : dimensions) {
+            jsonWriter.value(dimension);
+          }
+          jsonWriter.endArray();
+          jsonWriter.endObject();
         }
       }
     } catch (IOException e) {
@@ -1799,26 +1793,23 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           int[] dimensions = value.getDimensions();
 
           jsonWriter.beginObject();
-          try {
-            // "Array" member
-            jsonWriter.name("Array");
-            jsonWriter.beginArray();
-            for (int i = 0; i < Array.getLength(flatArray); i++) {
-              UaStructuredType e = (UaStructuredType) Array.get(flatArray, i);
-              encodeStruct(null, e, dataTypeId);
-            }
-            jsonWriter.endArray();
-
-            // "Dimensions" member
-            jsonWriter.name("Dimensions");
-            jsonWriter.beginArray();
-            for (int dimension : dimensions) {
-              jsonWriter.value(dimension);
-            }
-            jsonWriter.endArray();
-          } finally {
-            jsonWriter.endObject();
+          // "Array" member
+          jsonWriter.name("Array");
+          jsonWriter.beginArray();
+          for (int i = 0; i < Array.getLength(flatArray); i++) {
+            UaStructuredType e = (UaStructuredType) Array.get(flatArray, i);
+            encodeStruct(null, e, dataTypeId);
           }
+          jsonWriter.endArray();
+
+          // "Dimensions" member
+          jsonWriter.name("Dimensions");
+          jsonWriter.beginArray();
+          for (int dimension : dimensions) {
+            jsonWriter.value(dimension);
+          }
+          jsonWriter.endArray();
+          jsonWriter.endObject();
         }
       }
     } catch (IOException e) {
