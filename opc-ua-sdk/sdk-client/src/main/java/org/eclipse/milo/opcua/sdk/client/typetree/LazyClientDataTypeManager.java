@@ -664,33 +664,51 @@ public class LazyClientDataTypeManager extends DefaultDataTypeManager {
     return new LazyClientDataTypeTree.LookupResult(dataTypeTree.getDataType(id), false, false);
   }
 
+  private CodecResolution tryResolveCodecByDataTypeId(
+      NodeId id,
+      LazyClientDataTypeTree.RetryScope treeRetryScope,
+      ManagerRetryScope managerRetryScope) {
+    LazyClientDataTypeTree.LookupResult lookup = lookupDataType(id);
+    if (lookup.aborted() || isAborted(treeRetryScope, managerRetryScope)) {
+      return CodecResolution.RETRYABLE;
+    }
+    if (lookup.retryable()) {
+      return CodecResolution.REENTRANT;
+    }
+
+    DataType dataType = lookup.dataType();
+    if (dataType != null) {
+      return createAndRegisterCodec(id, dataType, false, null);
+    }
+    return isRetryable(treeRetryScope, managerRetryScope)
+        ? CodecResolution.REENTRANT
+        : CodecResolution.NO_DEFINITION;
+  }
+
   private CodecResolution resolveAndRegisterCodec(NodeId id) {
     LazyClientDataTypeTree.RetryScope treeRetryScope = LazyClientDataTypeTree.openRetryScope();
     ManagerRetryScope managerRetryScope = openManagerRetryScope();
     boolean succeeded = false;
     try {
-      // First, try to treat `id` as a DataType NodeId
-      LazyClientDataTypeTree.LookupResult lookup = lookupDataType(id);
-      if (lookup.aborted() || isAborted(treeRetryScope, managerRetryScope)) {
-        return CodecResolution.RETRYABLE;
-      }
-      if (lookup.retryable()) {
-        return CodecResolution.REENTRANT;
-      }
-
-      DataType dataType = lookup.dataType();
-      if (dataType == null && isRetryable(treeRetryScope, managerRetryScope)) {
-        return CodecResolution.REENTRANT;
-      }
-      if (dataType != null) {
-        CodecResolution direct = createAndRegisterCodec(id, dataType, false, null);
+      // A subclass can supply types through getDataType() that isResolved() cannot see.
+      // During a tree callback, let the lookup's reentrancy checks run before any browse.
+      boolean browseEncodingFirst =
+          dataTypeTree instanceof LazyClientDataTypeTree lazyTree
+              && lazyTree.getClass() == LazyClientDataTypeTree.class
+              && !LazyClientDataTypeTree.isCurrentThreadHoldingLock()
+              && !lazyTree.isResolved(id);
+      if (!browseEncodingFirst) {
+        CodecResolution direct = tryResolveCodecByDataTypeId(id, treeRetryScope, managerRetryScope);
         if (!direct.missingDefinition()) {
           succeeded = direct.codec() != null;
           return direct;
         }
       }
 
-      // Otherwise, treat `id` as an encoding NodeId and discover its DataType
+      if (isAborted(treeRetryScope, managerRetryScope)) {
+        return CodecResolution.RETRYABLE;
+      }
+
       NodeId dataTypeId = browseDataTypeIdForEncoding(id);
       if (isAborted(treeRetryScope, managerRetryScope)) {
         return CodecResolution.RETRYABLE;
@@ -698,6 +716,12 @@ public class LazyClientDataTypeManager extends DefaultDataTypeManager {
       if (dataTypeId == null) {
         if (isRetryable(treeRetryScope, managerRetryScope)) {
           return CodecResolution.REENTRANT;
+        }
+        if (browseEncodingFirst) {
+          CodecResolution direct =
+              tryResolveCodecByDataTypeId(id, treeRetryScope, managerRetryScope);
+          succeeded = direct.codec() != null;
+          return direct.missingDefinition() ? CodecResolution.FAILED : direct;
         }
         LOGGER.debug("No DataType found for encoding {}", id);
         return CodecResolution.FAILED;
@@ -723,7 +747,7 @@ public class LazyClientDataTypeManager extends DefaultDataTypeManager {
           return CodecResolution.REENTRANT;
         }
 
-        dataType = resolvedLookup.dataType();
+        DataType dataType = resolvedLookup.dataType();
         if (dataType == null) {
           if (isRetryable(treeRetryScope, managerRetryScope)) {
             return CodecResolution.REENTRANT;
