@@ -66,6 +66,9 @@ public class OpcUaDefaultXmlEncoding implements DataTypeEncoding {
       encoder.encodeStruct(xmlName, struct, codec);
 
       return ExtensionObject.of(XmlElement.of(encoder.getOutputString()), encodingId);
+    } catch (UaSerializationException e) {
+      // Keep the encoder's status, such as Bad_EncodingLimitsExceeded.
+      throw e;
     } catch (Exception e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }

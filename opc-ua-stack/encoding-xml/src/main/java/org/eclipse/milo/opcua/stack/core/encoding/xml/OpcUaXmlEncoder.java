@@ -691,7 +691,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
     if (depth.getAndIncrement() >= maxDepth) {
       throw new UaSerializationException(
-          StatusCodes.Bad_EncodingError, "max recursion depth exceeded: " + maxDepth);
+          StatusCodes.Bad_EncodingLimitsExceeded, "max recursion depth exceeded: " + maxDepth);
     }
   }
 
