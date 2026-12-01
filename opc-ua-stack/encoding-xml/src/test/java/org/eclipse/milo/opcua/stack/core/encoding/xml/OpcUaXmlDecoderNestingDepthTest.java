@@ -23,7 +23,10 @@ import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.structured.KeyValuePair;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -66,10 +69,24 @@ class OpcUaXmlDecoderNestingDepthTest {
     decode.accept(new OpcUaXmlDecoder(defaults, deepest));
 
     Object tooDeep = nested.apply(maxDepth + 1);
-    assertStatus(StatusCodes.Bad_EncodingError, () -> encode(defaults, encode, tooDeep));
+    assertStatus(StatusCodes.Bad_EncodingLimitsExceeded, () -> encode(defaults, encode, tooDeep));
 
     var decoder = new OpcUaXmlDecoder(defaults, encode(UNLIMITED, encode, tooDeep));
     assertStatus(StatusCodes.Bad_EncodingLimitsExceeded, () -> decode.accept(decoder));
+  }
+
+  // The Default XML encoding wrapped every exception in Bad_EncodingError, so a structure with a
+  // field nested past MaxRecursionDepth lost the encoder's Bad_EncodingLimitsExceeded.
+  @Test
+  void defaultXmlEncodingKeepsTheLimitStatus() {
+    Variant tooDeep = nestedVariant(EncodingLimits.DEFAULT_MAX_RECURSION_DEPTH + 1);
+    var keyValuePair = new KeyValuePair(new QualifiedName(0, "Key"), tooDeep);
+
+    assertStatus(
+        StatusCodes.Bad_EncodingLimitsExceeded,
+        () ->
+            OpcUaDefaultXmlEncoding.getInstance()
+                .encode(DefaultEncodingContext.INSTANCE, keyValuePair));
   }
 
   static Stream<Arguments> nestedValues() {
