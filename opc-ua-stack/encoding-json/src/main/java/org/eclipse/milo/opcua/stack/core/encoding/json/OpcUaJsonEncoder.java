@@ -80,6 +80,15 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
   private final Stack<EncoderContext> contextStack = new Stack<>();
 
+  /**
+   * Nesting level of the encode in progress, used to bound recursion.
+   *
+   * <p>Counted the same way {@link OpcUaJsonDecoder} counts it, a level for each Variant and each
+   * DiagnosticInfo, so the encoder refuses a value nested deeper than a decoder with the same
+   * limits would accept.
+   */
+  private int depth = 0;
+
   Encoding encoding = Encoding.COMPACT;
 
   Writer output;
@@ -123,6 +132,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
     jsonWriter = new JsonWriter(output);
     jsonWriter.setHtmlSafe(false);
+
+    contextStack.clear();
+    depth = 0;
   }
 
   /**
@@ -905,7 +917,13 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         // Part 6, 5.4.2.18: the Variant fields share the DataValue object.
         Variant v = value.value();
         if (v.isNotNull()) {
-          encodeVariantFields(v.value());
+          // The decoders count a DataValue's Variant only when it has one.
+          enterNestedValue();
+          try {
+            encodeVariantFields(v.value());
+          } finally {
+            depth--;
+          }
         }
         StatusCode s = value.statusCode();
         if (s.value() != 0L) {
@@ -964,6 +982,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
   @Override
   public void encodeVariant(String field, Variant value) throws UaSerializationException {
+    enterNestedValue();
     try {
       if (value == null || value.isNull()) {
         EncoderContext context = contextPeek();
@@ -984,6 +1003,8 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       encodeVariantValue(value.value());
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+    } finally {
+      depth--;
     }
   }
 
@@ -1132,87 +1153,90 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   private void encodeBuiltinTypeValue(String field, int typeId, Object value)
       throws UaSerializationException {
     contextPush(EncoderContext.BUILTIN);
-    switch (typeId) {
-      case 1:
-        encodeBoolean(field, (Boolean) value);
-        break;
-      case 2:
-        encodeSByte(field, (Byte) value);
-        break;
-      case 3:
-        encodeByte(field, (UByte) value);
-        break;
-      case 4:
-        encodeInt16(field, (Short) value);
-        break;
-      case 5:
-        encodeUInt16(field, (UShort) value);
-        break;
-      case 6:
-        encodeInt32(field, (Integer) value);
-        break;
-      case 7:
-        encodeUInt32(field, (UInteger) value);
-        break;
-      case 8:
-        encodeInt64(field, (Long) value);
-        break;
-      case 9:
-        encodeUInt64(field, (ULong) value);
-        break;
-      case 10:
-        encodeFloat(field, (Float) value);
-        break;
-      case 11:
-        encodeDouble(field, (Double) value);
-        break;
-      case 12:
-        encodeString(field, (String) value);
-        break;
-      case 13:
-        encodeDateTime(field, (DateTime) value);
-        break;
-      case 14:
-        encodeGuid(field, (UUID) value);
-        break;
-      case 15:
-        encodeByteString(field, (ByteString) value);
-        break;
-      case 16:
-        encodeXmlElement(field, (XmlElement) value);
-        break;
-      case 17:
-        encodeNodeId(field, (NodeId) value);
-        break;
-      case 18:
-        encodeExpandedNodeId(field, (ExpandedNodeId) value);
-        break;
-      case 19:
-        encodeStatusCode(field, (StatusCode) value);
-        break;
-      case 20:
-        encodeQualifiedName(field, (QualifiedName) value);
-        break;
-      case 21:
-        encodeLocalizedText(field, (LocalizedText) value);
-        break;
-      case 22:
-        encodeExtensionObject(field, (ExtensionObject) value);
-        break;
-      case 23:
-        encodeDataValue(field, (DataValue) value);
-        break;
-      case 24:
-        encodeVariant(field, (Variant) value);
-        break;
-      case 25:
-        encodeDiagnosticInfo(field, (DiagnosticInfo) value);
-        break;
-      default:
-        throw new UaSerializationException(
-            StatusCodes.Bad_EncodingError, "not a built-in type: " + value.getClass());
+    try {
+      switch (typeId) {
+        case 1:
+          encodeBoolean(field, (Boolean) value);
+          break;
+        case 2:
+          encodeSByte(field, (Byte) value);
+          break;
+        case 3:
+          encodeByte(field, (UByte) value);
+          break;
+        case 4:
+          encodeInt16(field, (Short) value);
+          break;
+        case 5:
+          encodeUInt16(field, (UShort) value);
+          break;
+        case 6:
+          encodeInt32(field, (Integer) value);
+          break;
+        case 7:
+          encodeUInt32(field, (UInteger) value);
+          break;
+        case 8:
+          encodeInt64(field, (Long) value);
+          break;
+        case 9:
+          encodeUInt64(field, (ULong) value);
+          break;
+        case 10:
+          encodeFloat(field, (Float) value);
+          break;
+        case 11:
+          encodeDouble(field, (Double) value);
+          break;
+        case 12:
+          encodeString(field, (String) value);
+          break;
+        case 13:
+          encodeDateTime(field, (DateTime) value);
+          break;
+        case 14:
+          encodeGuid(field, (UUID) value);
+          break;
+        case 15:
+          encodeByteString(field, (ByteString) value);
+          break;
+        case 16:
+          encodeXmlElement(field, (XmlElement) value);
+          break;
+        case 17:
+          encodeNodeId(field, (NodeId) value);
+          break;
+        case 18:
+          encodeExpandedNodeId(field, (ExpandedNodeId) value);
+          break;
+        case 19:
+          encodeStatusCode(field, (StatusCode) value);
+          break;
+        case 20:
+          encodeQualifiedName(field, (QualifiedName) value);
+          break;
+        case 21:
+          encodeLocalizedText(field, (LocalizedText) value);
+          break;
+        case 22:
+          encodeExtensionObject(field, (ExtensionObject) value);
+          break;
+        case 23:
+          encodeDataValue(field, (DataValue) value);
+          break;
+        case 24:
+          encodeVariant(field, (Variant) value);
+          break;
+        case 25:
+          encodeDiagnosticInfo(field, (DiagnosticInfo) value);
+          break;
+        default:
+          throw new UaSerializationException(
+              StatusCodes.Bad_EncodingError, "not a built-in type: " + value.getClass());
+      }
+    } finally {
+      contextPop();
     }
-    contextPop();
   }
 
   private static Class<?> getClass(@NonNull Object o) {
@@ -1236,6 +1260,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   @Override
   public void encodeDiagnosticInfo(String field, DiagnosticInfo value)
       throws UaSerializationException {
+    enterNestedValue();
     try {
       EncoderContext context = contextPeek();
       if (encoding == Encoding.VERBOSE || context == EncoderContext.BUILTIN || value != null) {
@@ -1273,7 +1298,27 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       }
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+    } finally {
+      depth--;
     }
+  }
+
+  /**
+   * Count one more level of nesting, refusing it past the context's MaxRecursionDepth, the same
+   * limit {@link OpcUaJsonDecoder} and {@code OpcUaBinaryEncoder} apply.
+   *
+   * <p>The caller must decrement {@link #depth} when the nested value is written, in a {@code
+   * finally} block.
+   */
+  private void enterNestedValue() throws UaSerializationException {
+    int maxDepth = encodingContext.getEncodingLimits().getMaxRecursionDepth();
+
+    if (depth >= maxDepth) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded, "max recursion depth exceeded: " + maxDepth);
+    }
+
+    depth++;
   }
 
   /**
@@ -1362,10 +1407,13 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       }
 
       contextPush(EncoderContext.STRUCT);
-      jsonWriter.beginObject();
-      codec.encode(encodingContext, this, value);
-      jsonWriter.endObject();
-      contextPop();
+      try {
+        jsonWriter.beginObject();
+        codec.encode(encodingContext, this, value);
+        jsonWriter.endObject();
+      } finally {
+        contextPop();
+      }
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
@@ -1386,10 +1434,13 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       }
 
       contextPush(EncoderContext.STRUCT);
-      jsonWriter.beginObject();
-      codec.encode(encodingContext, this, value);
-      jsonWriter.endObject();
-      contextPop();
+      try {
+        jsonWriter.beginObject();
+        codec.encode(encodingContext, this, value);
+        jsonWriter.endObject();
+      } finally {
+        contextPop();
+      }
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }

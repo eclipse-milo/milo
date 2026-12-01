@@ -54,7 +54,8 @@
  * characters, Variants and DiagnosticInfos nest at most MaxRecursionDepth levels, counted as the
  * binary decoder counts them, and buffered values nest at most four JSON objects and arrays per
  * level. Size or depth violations report {@code Bad_EncodingLimitsExceeded}, while malformed values
- * report {@code Bad_DecodingError}.
+ * report {@code Bad_DecodingError}. The encoder counts levels the same way and refuses a value
+ * nested deeper than the decoder accepts, also with {@code Bad_EncodingLimitsExceeded}.
  *
  * <p>A DataValue writes its Variant's {@code UaType}, {@code Value}, and {@code Dimensions} fields
  * beside its status and timestamp fields in one object, and the decoder accepts them in any order.
