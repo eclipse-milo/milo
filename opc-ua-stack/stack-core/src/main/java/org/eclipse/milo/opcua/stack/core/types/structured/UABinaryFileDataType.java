@@ -239,7 +239,7 @@ public class UABinaryFileDataType extends DataTypeSchemaHeader implements UaStru
           "SimpleDataTypes", value.getSimpleDataTypes(), SimpleTypeDescription.TYPE_ID);
       encoder.encodeString("SchemaLocation", value.getSchemaLocation());
       encoder.encodeStructArray("FileHeader", value.getFileHeader(), KeyValuePair.TYPE_ID);
-      encoder.encodeVariant("Body", value.getBody());
+      encoder.encodeVariant("Body", value.getBody() == null ? Variant.NULL_VALUE : value.getBody());
     }
   }
 }

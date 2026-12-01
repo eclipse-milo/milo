@@ -291,13 +291,14 @@ public class PubSubConnectionDataType extends Structure implements UaStructuredT
       transportProfileUri = decoder.decodeString("TransportProfileUri");
       {
         ExtensionObject xo = decoder.decodeExtensionObject("Address");
-        address = (NetworkAddressDataType) xo.decode(context);
+        address = xo == null || xo.isNull() ? null : (NetworkAddressDataType) xo.decode(context);
       }
       connectionProperties =
           (KeyValuePair[]) decoder.decodeStructArray("ConnectionProperties", KeyValuePair.TYPE_ID);
       {
         ExtensionObject xo = decoder.decodeExtensionObject("TransportSettings");
-        transportSettings = (ConnectionTransportDataType) xo.decode(context);
+        transportSettings =
+            xo == null || xo.isNull() ? null : (ConnectionTransportDataType) xo.decode(context);
       }
       writerGroups =
           (WriterGroupDataType[])
@@ -322,16 +323,22 @@ public class PubSubConnectionDataType extends Structure implements UaStructuredT
         EncodingContext context, UaEncoder encoder, PubSubConnectionDataType value) {
       encoder.encodeString("Name", value.getName());
       encoder.encodeBoolean("Enabled", value.getEnabled());
-      encoder.encodeVariant("PublisherId", value.getPublisherId());
+      encoder.encodeVariant(
+          "PublisherId",
+          value.getPublisherId() == null ? Variant.NULL_VALUE : value.getPublisherId());
       encoder.encodeString("TransportProfileUri", value.getTransportProfileUri());
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getAddress());
+        NetworkAddressDataType fieldValue = value.getAddress();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("Address", xo);
       }
       encoder.encodeStructArray(
           "ConnectionProperties", value.getConnectionProperties(), KeyValuePair.TYPE_ID);
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getTransportSettings());
+        ConnectionTransportDataType fieldValue = value.getTransportSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("TransportSettings", xo);
       }
       encoder.encodeStructArray(

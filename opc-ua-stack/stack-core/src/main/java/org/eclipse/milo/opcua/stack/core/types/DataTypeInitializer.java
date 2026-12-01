@@ -365,12 +365,6 @@ public class DataTypeInitializer {
     }
   }
 
-  @FunctionalInterface
-  interface TypeRegistrar {
-    void registerType(
-        NodeId typeId, DataTypeCodec codec, NodeId binaryId, NodeId xmlId, NodeId jsonId);
-  }
-
   private static void registerStructCodecs(
       NamespaceTable namespaceTable, TypeRegistrar dataTypeManager) throws Exception {
     dataTypeManager.registerType(
@@ -2402,5 +2396,11 @@ public class DataTypeInitializer {
         DeleteSubscriptionsResponse.BINARY_ENCODING_ID.toNodeIdOrThrow(namespaceTable),
         DeleteSubscriptionsResponse.XML_ENCODING_ID.toNodeIdOrThrow(namespaceTable),
         DeleteSubscriptionsResponse.JSON_ENCODING_ID.toNodeIdOrThrow(namespaceTable));
+  }
+
+  @FunctionalInterface
+  interface TypeRegistrar {
+    void registerType(
+        NodeId typeId, DataTypeCodec codec, NodeId binaryId, NodeId xmlId, NodeId jsonId);
   }
 }

@@ -37,11 +37,11 @@ public class DecimalDataType extends Structure implements UaStructuredType {
 
   private final Short scale;
 
-  private final ByteString value;
+  private final ByteString value2;
 
-  public DecimalDataType(Short scale, ByteString value) {
+  public DecimalDataType(Short scale, ByteString value2) {
     this.scale = scale;
-    this.value = value;
+    this.value2 = value2;
   }
 
   @Override
@@ -69,7 +69,7 @@ public class DecimalDataType extends Structure implements UaStructuredType {
   }
 
   public ByteString getValue() {
-    return value;
+    return value2;
   }
 
   @Override
@@ -136,10 +136,10 @@ public class DecimalDataType extends Structure implements UaStructuredType {
     @Override
     public DecimalDataType decodeType(EncodingContext context, UaDecoder decoder) {
       final Short scale;
-      final ByteString value;
+      final ByteString value2;
       scale = decoder.decodeInt16("Scale");
-      value = decoder.decodeByteString("Value");
-      return new DecimalDataType(scale, value);
+      value2 = decoder.decodeByteString("Value");
+      return new DecimalDataType(scale, value2);
     }
 
     @Override

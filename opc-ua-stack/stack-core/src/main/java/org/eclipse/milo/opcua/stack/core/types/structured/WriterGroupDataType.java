@@ -385,11 +385,13 @@ public class WriterGroupDataType extends PubSubGroupDataType implements UaStruct
       headerLayoutUri = decoder.decodeString("HeaderLayoutUri");
       {
         ExtensionObject xo = decoder.decodeExtensionObject("TransportSettings");
-        transportSettings = (WriterGroupTransportDataType) xo.decode(context);
+        transportSettings =
+            xo == null || xo.isNull() ? null : (WriterGroupTransportDataType) xo.decode(context);
       }
       {
         ExtensionObject xo = decoder.decodeExtensionObject("MessageSettings");
-        messageSettings = (WriterGroupMessageDataType) xo.decode(context);
+        messageSettings =
+            xo == null || xo.isNull() ? null : (WriterGroupMessageDataType) xo.decode(context);
       }
       dataSetWriters =
           (DataSetWriterDataType[])
@@ -431,11 +433,15 @@ public class WriterGroupDataType extends PubSubGroupDataType implements UaStruct
       encoder.encodeStringArray("LocaleIds", value.getLocaleIds());
       encoder.encodeString("HeaderLayoutUri", value.getHeaderLayoutUri());
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getTransportSettings());
+        WriterGroupTransportDataType fieldValue = value.getTransportSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("TransportSettings", xo);
       }
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getMessageSettings());
+        WriterGroupMessageDataType fieldValue = value.getMessageSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("MessageSettings", xo);
       }
       encoder.encodeStructArray(

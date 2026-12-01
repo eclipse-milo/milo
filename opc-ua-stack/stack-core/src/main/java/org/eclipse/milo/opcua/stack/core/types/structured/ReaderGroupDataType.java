@@ -257,11 +257,13 @@ public class ReaderGroupDataType extends PubSubGroupDataType implements UaStruct
           (KeyValuePair[]) decoder.decodeStructArray("GroupProperties", KeyValuePair.TYPE_ID);
       {
         ExtensionObject xo = decoder.decodeExtensionObject("TransportSettings");
-        transportSettings = (ReaderGroupTransportDataType) xo.decode(context);
+        transportSettings =
+            xo == null || xo.isNull() ? null : (ReaderGroupTransportDataType) xo.decode(context);
       }
       {
         ExtensionObject xo = decoder.decodeExtensionObject("MessageSettings");
-        messageSettings = (ReaderGroupMessageDataType) xo.decode(context);
+        messageSettings =
+            xo == null || xo.isNull() ? null : (ReaderGroupMessageDataType) xo.decode(context);
       }
       dataSetReaders =
           (DataSetReaderDataType[])
@@ -291,11 +293,15 @@ public class ReaderGroupDataType extends PubSubGroupDataType implements UaStruct
       encoder.encodeStructArray(
           "GroupProperties", value.getGroupProperties(), KeyValuePair.TYPE_ID);
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getTransportSettings());
+        ReaderGroupTransportDataType fieldValue = value.getTransportSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("TransportSettings", xo);
       }
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getMessageSettings());
+        ReaderGroupMessageDataType fieldValue = value.getMessageSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("MessageSettings", xo);
       }
       encoder.encodeStructArray(

@@ -42,8 +42,8 @@ public class EnumField extends EnumValueType implements UaStructuredType {
   private final @Nullable String name;
 
   public EnumField(
-      Long value, LocalizedText displayName, LocalizedText description, @Nullable String name) {
-    super(value, displayName, description);
+      Long value2, LocalizedText displayName, LocalizedText description, @Nullable String name) {
+    super(value2, displayName, description);
     this.name = name;
   }
 
@@ -149,15 +149,15 @@ public class EnumField extends EnumValueType implements UaStructuredType {
 
     @Override
     public EnumField decodeType(EncodingContext context, UaDecoder decoder) {
-      final Long value;
+      final Long value2;
       final LocalizedText displayName;
       final LocalizedText description;
       final String name;
-      value = decoder.decodeInt64("Value");
+      value2 = decoder.decodeInt64("Value");
       displayName = decoder.decodeLocalizedText("DisplayName");
       description = decoder.decodeLocalizedText("Description");
       name = decoder.decodeString("Name");
-      return new EnumField(value, displayName, description, name);
+      return new EnumField(value2, displayName, description, name);
     }
 
     @Override
