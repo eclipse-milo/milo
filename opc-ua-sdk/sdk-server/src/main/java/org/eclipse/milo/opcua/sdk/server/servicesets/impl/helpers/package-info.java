@@ -27,6 +27,9 @@
  *
  * <h2>Continuation point ownership</h2>
  *
+ * <p>Browse uses the smaller of the nonzero client and server limits on references per node.
+ * BrowseNext keeps the page size recorded in the continuation point for that Browse operation.
+ *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowseHelper} commits all
  * continuation points required by a single Browse request to the {@link
  * org.eclipse.milo.opcua.sdk.server.Session} in one atomic call so prior-request reclamation,

@@ -25,7 +25,7 @@ import org.jspecify.annotations.Nullable;
  *
  * @param id a unique identifier for this continuation point.
  * @param references the references that were not returned in the initial Browse service call.
- * @param max the maximum number of references specified in the original Browse service call.
+ * @param max the effective page size from the original Browse service call.
  */
 public record ContinuationPoint(ByteString id, List<ReferenceDescription> references, int max) {
 

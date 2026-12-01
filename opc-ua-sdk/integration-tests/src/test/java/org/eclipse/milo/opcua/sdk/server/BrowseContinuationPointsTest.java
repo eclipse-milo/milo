@@ -85,6 +85,11 @@ class BrowseContinuationPointsTest {
       OpcUaServerConfigLimits limits =
           new OpcUaServerConfigLimits() {
             @Override
+            public UInteger getMaxReferencesPerNode() {
+              return uint(1);
+            }
+
+            @Override
             public UShort getMaxBrowseContinuationPoints() {
               return ushort(MAX_CONTINUATION_POINTS);
             }
@@ -126,6 +131,24 @@ class BrowseContinuationPointsTest {
     @AfterEach
     void clearContinuationPoints() {
       server.getSessionManager().getAllSessions().forEach(Session::clearBrowseContinuationPoints);
+    }
+
+    // A zero client limit must still use the server's page size through the final BrowseNext.
+    @Test
+    void serverReferenceLimitAppliesWhenClientRequestsNoLimit() throws Exception {
+      BrowseResult first = browseSingle(multiChildFolderA, 0);
+      assertHasContinuationPoint(first);
+
+      BrowseResult second = browseNextSingle(first.getContinuationPoint(), false);
+      assertHasContinuationPoint(second);
+
+      BrowseResult third = browseNextSingle(second.getContinuationPoint(), false);
+      assertHasContinuationPoint(third);
+
+      BrowseResult last = browseNextSingle(third.getContinuationPoint(), false);
+      assertTrue(last.getStatusCode().isGood());
+      assertEquals(1, Lists.ofNullable(last.getReferences()).size());
+      assertTrue(last.getContinuationPoint() == null || last.getContinuationPoint().isNull());
     }
 
     /**

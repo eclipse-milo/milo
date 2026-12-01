@@ -171,10 +171,13 @@ public class BrowseHelper {
     List<ReferenceDescriptionResult> allReferenceDescriptionResults =
         pending.stream().map(pb -> pb.referenceDescriptionResult).toList();
 
+    long clientLimit = browseRequest.getRequestedMaxReferencesPerNode().longValue();
+    long serverLimit = server.getConfig().getLimits().getMaxReferencesPerNode().longValue();
     int max =
-        browseRequest.getRequestedMaxReferencesPerNode().longValue() == 0
-            ? Integer.MAX_VALUE
-            : Ints.saturatedCast(browseRequest.getRequestedMaxReferencesPerNode().longValue());
+        Ints.saturatedCast(
+            Math.min(
+                clientLimit == 0 ? UInteger.MAX_VALUE : clientLimit,
+                serverLimit == 0 ? UInteger.MAX_VALUE : serverLimit));
 
     return createBrowseResults(server, session, max, allReferenceDescriptionResults);
   }
