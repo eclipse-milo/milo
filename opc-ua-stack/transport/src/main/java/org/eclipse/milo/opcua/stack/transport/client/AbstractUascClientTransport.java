@@ -42,6 +42,7 @@ public abstract class AbstractUascClientTransport
 
   protected final Logger logger = LoggerFactory.getLogger(getClass());
 
+  /** Source of RequestIds; take them with {@link #nextRequestId()}, which wraps the sequence. */
   protected final AtomicLong requestId = new AtomicLong(1L);
 
   // Every in-flight request, from submission until a response, failure, or timeout completes it.
@@ -270,11 +271,13 @@ public abstract class AbstractUascClientTransport
   }
 
   /**
-   * Take the next RequestId. Part 6 6.7.2.4 makes RequestId a UInt32 and the Server echoes back
-   * only those 32 bits, so the sequence wraps from UInt32.MaxValue to 1 instead of growing past
-   * what a response can carry.
+   * Take the next RequestId, for a service request or a channel message such as OpenSecureChannel.
+   * Part 6 6.7.2.4 makes RequestId a UInt32 and the Server echoes back only those 32 bits, so the
+   * sequence wraps from UInt32.MaxValue to 1 instead of growing past what a response can carry.
+   *
+   * @return the next RequestId.
    */
-  private long nextRequestId() {
+  protected long nextRequestId() {
     return requestId.getAndUpdate(id -> id >= UInteger.MAX_VALUE ? 1L : id + 1L);
   }
 

@@ -369,7 +369,10 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
                 protected void initChannel(SocketChannel ch) {
                   var acknowledgeHandler =
                       new UascClientAcknowledgeHandler(
-                          config, application, requestId::getAndIncrement, handshakeFuture);
+                          config,
+                          application,
+                          OpcTcpClientTransport.this::nextRequestId,
+                          handshakeFuture);
 
                   ch.pipeline()
                       .addLast(new DelegatingUascResponseHandler(OpcTcpClientTransport.this));
