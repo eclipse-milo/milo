@@ -58,7 +58,9 @@ class OpcUaDefaultBinaryEncodingTest {
     int maxRecursionDepth = 4;
     EncodingContext context = limitedContext(maxRecursionDepth);
 
-    ExtensionObject recursive = recursiveDataSetWriter(context, maxRecursionDepth + 1);
+    // The innermost TransportSettings is a null ExtensionObject, which the generated codec returns
+    // as null without decoding, so the chain needs two levels more than the limit to exceed it.
+    ExtensionObject recursive = recursiveDataSetWriter(context, maxRecursionDepth + 2);
 
     UaSerializationException exception =
         assertThrows(UaSerializationException.class, () -> recursive.decode(context));
