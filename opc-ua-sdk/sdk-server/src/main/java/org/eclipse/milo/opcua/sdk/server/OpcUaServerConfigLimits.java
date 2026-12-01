@@ -173,6 +173,16 @@ public interface OpcUaServerConfigLimits {
     return uint(Integer.MAX_VALUE);
   }
 
+  /**
+   * Get the maximum number of references the server returns for one node in a Browse or BrowseNext
+   * result. The default of {@code 0} means no server limit.
+   *
+   * @return the maximum number of references per node per result, or {@code 0} for no server limit.
+   */
+  default UInteger getMaxReferencesPerNode() {
+    return uint(0);
+  }
+
   // region ServerCapabilities
 
   default Double getMinSupportedSampleRate() {
