@@ -41,7 +41,7 @@ public class VariableAttributes extends NodeAttributes implements UaStructuredTy
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=15153");
 
-  private final Variant value;
+  private final Variant value2;
 
   private final NodeId dataType;
 
@@ -63,7 +63,7 @@ public class VariableAttributes extends NodeAttributes implements UaStructuredTy
       LocalizedText description,
       UInteger writeMask,
       UInteger userWriteMask,
-      Variant value,
+      Variant value2,
       NodeId dataType,
       Integer valueRank,
       UInteger @Nullable [] arrayDimensions,
@@ -72,7 +72,7 @@ public class VariableAttributes extends NodeAttributes implements UaStructuredTy
       Double minimumSamplingInterval,
       Boolean historizing) {
     super(specifiedAttributes, displayName, description, writeMask, userWriteMask);
-    this.value = value;
+    this.value2 = value2;
     this.dataType = dataType;
     this.valueRank = valueRank;
     this.arrayDimensions = arrayDimensions;
@@ -103,7 +103,7 @@ public class VariableAttributes extends NodeAttributes implements UaStructuredTy
   }
 
   public Variant getValue() {
-    return value;
+    return value2;
   }
 
   public NodeId getDataType() {
@@ -310,7 +310,7 @@ public class VariableAttributes extends NodeAttributes implements UaStructuredTy
       final LocalizedText description;
       final UInteger writeMask;
       final UInteger userWriteMask;
-      final Variant value;
+      final Variant value2;
       final NodeId dataType;
       final Integer valueRank;
       final UInteger[] arrayDimensions;
@@ -323,7 +323,7 @@ public class VariableAttributes extends NodeAttributes implements UaStructuredTy
       description = decoder.decodeLocalizedText("Description");
       writeMask = decoder.decodeUInt32("WriteMask");
       userWriteMask = decoder.decodeUInt32("UserWriteMask");
-      value = decoder.decodeVariant("Value");
+      value2 = decoder.decodeVariant("Value");
       dataType = decoder.decodeNodeId("DataType");
       valueRank = decoder.decodeInt32("ValueRank");
       arrayDimensions = decoder.decodeUInt32Array("ArrayDimensions");
@@ -337,7 +337,7 @@ public class VariableAttributes extends NodeAttributes implements UaStructuredTy
           description,
           writeMask,
           userWriteMask,
-          value,
+          value2,
           dataType,
           valueRank,
           arrayDimensions,
@@ -354,7 +354,8 @@ public class VariableAttributes extends NodeAttributes implements UaStructuredTy
       encoder.encodeLocalizedText("Description", value.getDescription());
       encoder.encodeUInt32("WriteMask", value.getWriteMask());
       encoder.encodeUInt32("UserWriteMask", value.getUserWriteMask());
-      encoder.encodeVariant("Value", value.getValue());
+      encoder.encodeVariant(
+          "Value", value.getValue() == null ? Variant.NULL_VALUE : value.getValue());
       encoder.encodeNodeId("DataType", value.getDataType());
       encoder.encodeInt32("ValueRank", value.getValueRank());
       encoder.encodeUInt32Array("ArrayDimensions", value.getArrayDimensions());

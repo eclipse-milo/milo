@@ -293,7 +293,9 @@ public class PublishedVariableDataType extends Structure implements UaStructured
       encoder.encodeUInt32("DeadbandType", value.getDeadbandType());
       encoder.encodeDouble("DeadbandValue", value.getDeadbandValue());
       encoder.encodeString("IndexRange", value.getIndexRange());
-      encoder.encodeVariant("SubstituteValue", value.getSubstituteValue());
+      encoder.encodeVariant(
+          "SubstituteValue",
+          value.getSubstituteValue() == null ? Variant.NULL_VALUE : value.getSubstituteValue());
       encoder.encodeQualifiedNameArray("MetaDataProperties", value.getMetaDataProperties());
     }
   }

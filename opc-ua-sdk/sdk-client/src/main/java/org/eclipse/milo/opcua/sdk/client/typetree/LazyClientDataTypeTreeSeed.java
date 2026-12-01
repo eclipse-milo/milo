@@ -411,7 +411,23 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "CurrentRead"),
+                      new EnumField(
+                          1L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "CurrentWrite"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "HistoryRead"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "HistoryWrite"),
+                      new EnumField(
+                          4L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "SemanticChange"),
+                      new EnumField(
+                          5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "StatusWrite"),
+                      new EnumField(
+                          6L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "TimestampWrite")
+                    }),
                 false));
     Tree<DataType> eventNotifierType =
         byteType.addChild(
@@ -421,7 +437,18 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "SubscribeToEvents"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "HistoryRead"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "HistoryWrite")
+                    }),
                 false));
     Tree<DataType> uInt16 =
         uInteger.addChild(
@@ -435,7 +462,29 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "SigningRequired"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "EncryptionRequired"),
+                      new EnumField(
+                          2L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "SessionRequired"),
+                      new EnumField(
+                          3L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ApplyRestrictionsToBrowse")
+                    }),
                 false));
     Tree<DataType> dataSetFieldFlags =
         uInt16.addChild(
@@ -445,7 +494,11 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "PromotedField")
+                    }),
                 false));
     Tree<DataType> alarmMask =
         uInt16.addChild(
@@ -455,7 +508,15 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Active"),
+                      new EnumField(
+                          1L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Unacknowledged"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Unconfirmed")
+                    }),
                 false));
     Tree<DataType> uInt32 =
         uInteger.addChild(
@@ -469,7 +530,54 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Browse"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReadRolePermissions"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "WriteAttribute"),
+                      new EnumField(
+                          3L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "WriteRolePermissions"),
+                      new EnumField(
+                          4L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "WriteHistorizing"),
+                      new EnumField(5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Read"),
+                      new EnumField(
+                          6L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Write"),
+                      new EnumField(
+                          7L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ReadHistory"),
+                      new EnumField(
+                          8L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "InsertHistory"),
+                      new EnumField(
+                          9L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ModifyHistory"),
+                      new EnumField(
+                          10L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "DeleteHistory"),
+                      new EnumField(
+                          11L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ReceiveEvents"),
+                      new EnumField(
+                          12L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Call"),
+                      new EnumField(
+                          13L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "AddReference"),
+                      new EnumField(
+                          14L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "RemoveReference"),
+                      new EnumField(
+                          15L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "DeleteNode"),
+                      new EnumField(
+                          16L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "AddNode")
+                    }),
                 false));
     Tree<DataType> integerId =
         uInt32.addChild(
@@ -493,7 +601,88 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "AccessLevel"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ArrayDimensions"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "BrowseName"),
+                      new EnumField(
+                          3L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ContainsNoLoops"),
+                      new EnumField(
+                          4L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "DataType"),
+                      new EnumField(
+                          5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Description"),
+                      new EnumField(
+                          6L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "DisplayName"),
+                      new EnumField(
+                          7L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "EventNotifier"),
+                      new EnumField(
+                          8L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Executable"),
+                      new EnumField(
+                          9L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Historizing"),
+                      new EnumField(
+                          10L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "InverseName"),
+                      new EnumField(
+                          11L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "IsAbstract"),
+                      new EnumField(
+                          12L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "MinimumSamplingInterval"),
+                      new EnumField(
+                          13L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "NodeClass"),
+                      new EnumField(
+                          14L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "NodeId"),
+                      new EnumField(
+                          15L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Symmetric"),
+                      new EnumField(
+                          16L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "UserAccessLevel"),
+                      new EnumField(
+                          17L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "UserExecutable"),
+                      new EnumField(
+                          18L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "UserWriteMask"),
+                      new EnumField(
+                          19L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ValueRank"),
+                      new EnumField(
+                          20L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "WriteMask"),
+                      new EnumField(
+                          21L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ValueForVariableType"),
+                      new EnumField(
+                          22L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "DataTypeDefinition"),
+                      new EnumField(
+                          23L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "RolePermissions"),
+                      new EnumField(
+                          24L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "AccessRestrictions"),
+                      new EnumField(
+                          25L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "AccessLevelEx")
+                    }),
                 false));
     Tree<DataType> accessLevelExType =
         uInt32.addChild(
@@ -503,7 +692,41 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "CurrentRead"),
+                      new EnumField(
+                          1L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "CurrentWrite"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "HistoryRead"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "HistoryWrite"),
+                      new EnumField(
+                          4L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "SemanticChange"),
+                      new EnumField(
+                          5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "StatusWrite"),
+                      new EnumField(
+                          6L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "TimestampWrite"),
+                      new EnumField(
+                          8L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "NonatomicRead"),
+                      new EnumField(
+                          9L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "NonatomicWrite"),
+                      new EnumField(
+                          10L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "WriteFullArrayOnly"),
+                      new EnumField(
+                          11L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "NoSubDataTypes"),
+                      new EnumField(
+                          12L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "NonVolatile"),
+                      new EnumField(
+                          13L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Constant")
+                    }),
                 false));
     Tree<DataType> dataSetFieldContentMask =
         uInt32.addChild(
@@ -513,7 +736,33 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "StatusCode"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "SourceTimestamp"),
+                      new EnumField(
+                          2L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ServerTimestamp"),
+                      new EnumField(
+                          3L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "SourcePicoSeconds"),
+                      new EnumField(
+                          4L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ServerPicoSeconds"),
+                      new EnumField(
+                          5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "RawData")
+                    }),
                 false));
     Tree<DataType> uadpNetworkMessageContentMask =
         uInt32.addChild(
@@ -523,7 +772,34 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "PublisherId"),
+                      new EnumField(
+                          1L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "GroupHeader"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "WriterGroupId"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "GroupVersion"),
+                      new EnumField(
+                          4L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "NetworkMessageNumber"),
+                      new EnumField(
+                          5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "SequenceNumber"),
+                      new EnumField(
+                          6L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "PayloadHeader"),
+                      new EnumField(
+                          7L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Timestamp"),
+                      new EnumField(
+                          8L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "PicoSeconds"),
+                      new EnumField(
+                          9L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "DataSetClassId"),
+                      new EnumField(
+                          10L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "PromotedFields")
+                    }),
                 false));
     Tree<DataType> uadpDataSetMessageContentMask =
         uInt32.addChild(
@@ -533,7 +809,21 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Timestamp"),
+                      new EnumField(
+                          1L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "PicoSeconds"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Status"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "MajorVersion"),
+                      new EnumField(
+                          4L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "MinorVersion"),
+                      new EnumField(
+                          5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "SequenceNumber")
+                    }),
                 false));
     Tree<DataType> jsonNetworkMessageContentMask =
         uInt32.addChild(
@@ -543,7 +833,32 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "NetworkMessageHeader"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "DataSetMessageHeader"),
+                      new EnumField(
+                          2L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "SingleDataSetMessage"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "PublisherId"),
+                      new EnumField(
+                          4L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "DataSetClassId"),
+                      new EnumField(
+                          5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ReplyTo"),
+                      new EnumField(
+                          6L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "WriterGroupName")
+                    }),
                 false));
     Tree<DataType> jsonDataSetMessageContentMask =
         uInt32.addChild(
@@ -553,7 +868,45 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "DataSetWriterId"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "MetaDataVersion"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "SequenceNumber"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Timestamp"),
+                      new EnumField(
+                          4L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "Status"),
+                      new EnumField(
+                          5L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "MessageType"),
+                      new EnumField(
+                          6L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "DataSetWriterName"),
+                      new EnumField(
+                          7L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "FieldEncoding1"),
+                      new EnumField(
+                          8L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "PublisherId"),
+                      new EnumField(
+                          9L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "WriterGroupName"),
+                      new EnumField(
+                          10L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "MinorVersion"),
+                      new EnumField(
+                          11L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "FieldEncoding2")
+                    }),
                 false));
     Tree<DataType> index =
         uInt32.addChild(
@@ -567,7 +920,67 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "", "System has capabilities other than those listed below"),
+                          "Other"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "System has repeater capability"),
+                          "Repeater"),
+                      new EnumField(
+                          2L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "System has bridge capability"),
+                          "Bridge"),
+                      new EnumField(
+                          3L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "System has WLAN access point capability"),
+                          "WlanAccessPoint"),
+                      new EnumField(
+                          4L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "System has router capability"),
+                          "Router"),
+                      new EnumField(
+                          5L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "System has telephone capability"),
+                          "Telephone"),
+                      new EnumField(
+                          6L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "", "System has DOCSIS cable device capability (IETF RFC 4639)"),
+                          "DocsisCableDevice"),
+                      new EnumField(
+                          7L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "System has only station capability"),
+                          "StationOnly"),
+                      new EnumField(
+                          8L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "System has C-VLAN component functionality"),
+                          "CvlanComponent"),
+                      new EnumField(
+                          9L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "System has S-VLAN component functionality"),
+                          "SvlanComponent"),
+                      new EnumField(
+                          10L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "", "System has Two-port MAC Relay (TPMR) functionality."),
+                          "TwoPortMacRelay")
+                    }),
                 false));
     Tree<DataType> logRecordMask =
         uInt32.addChild(
@@ -577,7 +990,19 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "EventType"),
+                      new EnumField(
+                          1L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "SourceNode"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "SourceName"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "TraceContext"),
+                      new EnumField(
+                          4L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "AdditionalData")
+                    }),
                 false));
     Tree<DataType> versionTime =
         uInt32.addChild(
@@ -597,7 +1022,53 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "", "Ignore errors related to the validity time of the Certificate."),
+                          "SuppressCertificateExpired"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "", "Ignore mismatches between the host name or ApplicationUri."),
+                          "SuppressHostNameInvalid"),
+                      new EnumField(
+                          2L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Ignore errors if the revocation list cannot be found for the issuer"
+                                  + " of the Certificate."),
+                          "SuppressRevocationStatusUnknown"),
+                      new EnumField(
+                          3L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "", "Ignore errors if an issuer has an expired Certificate."),
+                          "SuppressIssuerCertificateExpired"),
+                      new EnumField(
+                          4L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Ignore errors if the revocation list cannot be found for any issuer"
+                                  + " of issuer Certificates."),
+                          "SuppressIssuerRevocationStatusUnknown"),
+                      new EnumField(
+                          5L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "Check the revocation status online."),
+                          "CheckRevocationStatusOnline"),
+                      new EnumField(
+                          6L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "Check the revocation status offline."),
+                          "CheckRevocationStatusOffline")
+                    }),
                 false));
     Tree<DataType> passwordOptionsMask =
         uInt32.addChild(
@@ -607,7 +1078,76 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Indicates if the server supports the feature to require a password"
+                                  + " change after the creation of the user."),
+                          "SupportInitialPasswordChange"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "", "Indicates if the server supports to disable a user."),
+                          "SupportDisableUser"),
+                      new EnumField(
+                          2L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Indicates if the server supports the configuration NoDelete for a"
+                                  + " user."),
+                          "SupportDisableDeleteForUser"),
+                      new EnumField(
+                          3L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Indicates if the server supports the configuration NoChangeByUser"
+                                  + " for a user."),
+                          "SupportNoChangeForUser"),
+                      new EnumField(
+                          4L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Indicates if the server supports to management of a description for"
+                                  + " the user."),
+                          "SupportDescriptionForUser"),
+                      new EnumField(
+                          5L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Indicates if a upper case ASCII character is required in a"
+                                  + " password."),
+                          "RequiresUpperCaseCharacters"),
+                      new EnumField(
+                          6L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Indicates if a lower case ASCII character is required in a"
+                                  + " password."),
+                          "RequiresLowerCaseCharacters"),
+                      new EnumField(
+                          7L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "Indicates if a digit ASCII character is required in a password."),
+                          "RequiresDigitCharacters"),
+                      new EnumField(
+                          8L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "", "Indicates if a special character is required in a password."),
+                          "RequiresSpecialCharacters")
+                    }),
                 false));
     Tree<DataType> userConfigurationMask =
         uInt32.addChild(
@@ -617,7 +1157,33 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "The user cannot be deleted."),
+                          "NoDelete"),
+                      new EnumField(
+                          1L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "The user is disabled."),
+                          "Disabled"),
+                      new EnumField(
+                          2L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText("", "The user cannot change the password."),
+                          "NoChangeByUser"),
+                      new EnumField(
+                          3L,
+                          LocalizedText.NULL_VALUE,
+                          new LocalizedText(
+                              "",
+                              "The user must change the password to get the assigned roles. If the"
+                                  + " password is not changed, the user has only the Role"
+                                  + " Anonymous."),
+                          "MustChangePassword")
+                    }),
                 false));
     Tree<DataType> pubSubConfigurationRefMask =
         uInt32.addChild(
@@ -627,7 +1193,62 @@ public final class LazyClientDataTypeTreeSeed {
                 null,
                 null,
                 null,
-                null,
+                new EnumDefinition(
+                    new EnumField[] {
+                      new EnumField(
+                          0L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ElementAdd"),
+                      new EnumField(
+                          1L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ElementMatch"),
+                      new EnumField(
+                          2L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ElementModify"),
+                      new EnumField(
+                          3L, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE, "ElementRemove"),
+                      new EnumField(
+                          4L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferenceWriter"),
+                      new EnumField(
+                          5L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferenceReader"),
+                      new EnumField(
+                          6L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferenceWriterGroup"),
+                      new EnumField(
+                          7L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferenceReaderGroup"),
+                      new EnumField(
+                          8L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferenceConnection"),
+                      new EnumField(
+                          9L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferencePubDataset"),
+                      new EnumField(
+                          10L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferenceSubDataset"),
+                      new EnumField(
+                          11L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferenceSecurityGroup"),
+                      new EnumField(
+                          12L,
+                          LocalizedText.NULL_VALUE,
+                          LocalizedText.NULL_VALUE,
+                          "ReferencePushTarget")
+                    }),
                 false));
     Tree<DataType> handle =
         uInt32.addChild(

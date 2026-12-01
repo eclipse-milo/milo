@@ -237,7 +237,7 @@ public class DatagramWriterGroupTransport2DataType extends DatagramWriterGroupTr
       messageRepeatDelay = decoder.decodeDouble("MessageRepeatDelay");
       {
         ExtensionObject xo = decoder.decodeExtensionObject("Address");
-        address = (NetworkAddressDataType) xo.decode(context);
+        address = xo == null || xo.isNull() ? null : (NetworkAddressDataType) xo.decode(context);
       }
       qosCategory = decoder.decodeString("QosCategory");
       {
@@ -245,7 +245,9 @@ public class DatagramWriterGroupTransport2DataType extends DatagramWriterGroupTr
         if (xos != null) {
           datagramQos = new TransmitQosDataType[xos.length];
           for (int i = 0; i < xos.length; i++) {
-            datagramQos[i] = (TransmitQosDataType) xos[i].decode(context);
+            ExtensionObject xo = xos[i];
+            datagramQos[i] =
+                xo == null || xo.isNull() ? null : (TransmitQosDataType) xo.decode(context);
           }
         } else {
           datagramQos = null;
@@ -269,17 +271,19 @@ public class DatagramWriterGroupTransport2DataType extends DatagramWriterGroupTr
       encoder.encodeByte("MessageRepeatCount", value.getMessageRepeatCount());
       encoder.encodeDouble("MessageRepeatDelay", value.getMessageRepeatDelay());
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getAddress());
+        NetworkAddressDataType fieldValue = value.getAddress();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("Address", xo);
       }
       encoder.encodeString("QosCategory", value.getQosCategory());
       {
         ExtensionObject[] xos = null;
-        TransmitQosDataType[] datagramQos = value.getDatagramQos();
-        if (datagramQos != null) {
-          xos = new ExtensionObject[datagramQos.length];
+        TransmitQosDataType[] elements = value.getDatagramQos();
+        if (elements != null) {
+          xos = new ExtensionObject[elements.length];
           for (int i = 0; i < xos.length; i++) {
-            xos[i] = ExtensionObject.encode(context, datagramQos[i]);
+            xos[i] = elements[i] == null ? null : ExtensionObject.encode(context, elements[i]);
           }
         }
         encoder.encodeExtensionObjectArray("DatagramQos", xos);

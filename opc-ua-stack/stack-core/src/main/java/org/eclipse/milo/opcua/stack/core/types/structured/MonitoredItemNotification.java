@@ -41,11 +41,11 @@ public class MonitoredItemNotification extends Structure implements UaStructured
 
   private final UInteger clientHandle;
 
-  private final DataValue value;
+  private final DataValue value2;
 
-  public MonitoredItemNotification(UInteger clientHandle, DataValue value) {
+  public MonitoredItemNotification(UInteger clientHandle, DataValue value2) {
     this.clientHandle = clientHandle;
-    this.value = value;
+    this.value2 = value2;
   }
 
   @Override
@@ -73,7 +73,7 @@ public class MonitoredItemNotification extends Structure implements UaStructured
   }
 
   public DataValue getValue() {
-    return value;
+    return value2;
   }
 
   @Override
@@ -140,10 +140,10 @@ public class MonitoredItemNotification extends Structure implements UaStructured
     @Override
     public MonitoredItemNotification decodeType(EncodingContext context, UaDecoder decoder) {
       final UInteger clientHandle;
-      final DataValue value;
+      final DataValue value2;
       clientHandle = decoder.decodeUInt32("ClientHandle");
-      value = decoder.decodeDataValue("Value");
-      return new MonitoredItemNotification(clientHandle, value);
+      value2 = decoder.decodeDataValue("Value");
+      return new MonitoredItemNotification(clientHandle, value2);
     }
 
     @Override

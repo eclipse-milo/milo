@@ -14,7 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.types.structured.StructureDefinition;
@@ -52,6 +54,53 @@ class LazyClientDataTypeTreeSeedTest {
 
       if (!expected.equals(dataType.getDataTypeDefinition())) {
         mismatched.add(dataType.getBrowseName().name());
+      }
+    }
+
+    assertEquals(List.of(), mismatched);
+  }
+
+  /**
+   * Integer OptionSet DataTypes carry an EnumDefinition, as OPC 10000-3, 5.8.3 requires (issue
+   * #2346). A seeded type is never read from the server, so the seed must report the definition of
+   * the generated OptionSet class.
+   */
+  @Test
+  void seededIntegerOptionSetDefinitionsMatchGeneratedDefinitions() throws Exception {
+    List<String> optionSets =
+        List.of(
+            "PermissionType",
+            "AccessRestrictionType",
+            "AttributeWriteMask",
+            "AccessLevelType",
+            "EventNotifierType",
+            "AccessLevelExType",
+            "DataSetFieldContentMask",
+            "UadpNetworkMessageContentMask",
+            "UadpDataSetMessageContentMask",
+            "JsonNetworkMessageContentMask",
+            "JsonDataSetMessageContentMask",
+            "DataSetFieldFlags",
+            "LldpSystemCapabilitiesMap",
+            "LogRecordMask",
+            "TrustListValidationOptions",
+            "PasswordOptionsMask",
+            "UserConfigurationMask",
+            "PubSubConfigurationRefMask",
+            "AlarmMask");
+
+    Map<String, DataType> seeded = new HashMap<>();
+    LazyClientDataTypeTreeSeed.createSeedTree()
+        .traverse(dataType -> seeded.put(dataType.getBrowseName().name(), dataType));
+
+    List<String> mismatched = new ArrayList<>();
+
+    for (String name : optionSets) {
+      Object expected =
+          Class.forName(STRUCTURED_PACKAGE + "." + name).getMethod("definition").invoke(null);
+
+      if (!expected.equals(seeded.get(name).getDataTypeDefinition())) {
+        mismatched.add(name);
       }
     }
 

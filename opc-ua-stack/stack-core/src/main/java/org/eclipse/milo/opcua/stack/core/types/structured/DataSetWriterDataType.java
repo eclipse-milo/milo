@@ -298,11 +298,13 @@ public class DataSetWriterDataType extends Structure implements UaStructuredType
               decoder.decodeStructArray("DataSetWriterProperties", KeyValuePair.TYPE_ID);
       {
         ExtensionObject xo = decoder.decodeExtensionObject("TransportSettings");
-        transportSettings = (DataSetWriterTransportDataType) xo.decode(context);
+        transportSettings =
+            xo == null || xo.isNull() ? null : (DataSetWriterTransportDataType) xo.decode(context);
       }
       {
         ExtensionObject xo = decoder.decodeExtensionObject("MessageSettings");
-        messageSettings = (DataSetWriterMessageDataType) xo.decode(context);
+        messageSettings =
+            xo == null || xo.isNull() ? null : (DataSetWriterMessageDataType) xo.decode(context);
       }
       return new DataSetWriterDataType(
           name,
@@ -329,11 +331,15 @@ public class DataSetWriterDataType extends Structure implements UaStructuredType
       encoder.encodeStructArray(
           "DataSetWriterProperties", value.getDataSetWriterProperties(), KeyValuePair.TYPE_ID);
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getTransportSettings());
+        DataSetWriterTransportDataType fieldValue = value.getTransportSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("TransportSettings", xo);
       }
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getMessageSettings());
+        DataSetWriterMessageDataType fieldValue = value.getMessageSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("MessageSettings", xo);
       }
     }

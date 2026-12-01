@@ -39,7 +39,7 @@ public class VariableTypeNode extends TypeNode implements UaStructuredType {
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=15075");
 
-  private final Variant value;
+  private final Variant value2;
 
   private final NodeId dataType;
 
@@ -61,7 +61,7 @@ public class VariableTypeNode extends TypeNode implements UaStructuredType {
       RolePermissionType @Nullable [] userRolePermissions,
       UShort accessRestrictions,
       ReferenceNode @Nullable [] references,
-      Variant value,
+      Variant value2,
       NodeId dataType,
       Integer valueRank,
       UInteger @Nullable [] arrayDimensions,
@@ -78,7 +78,7 @@ public class VariableTypeNode extends TypeNode implements UaStructuredType {
         userRolePermissions,
         accessRestrictions,
         references);
-    this.value = value;
+    this.value2 = value2;
     this.dataType = dataType;
     this.valueRank = valueRank;
     this.arrayDimensions = arrayDimensions;
@@ -106,7 +106,7 @@ public class VariableTypeNode extends TypeNode implements UaStructuredType {
   }
 
   public Variant getValue() {
-    return value;
+    return value2;
   }
 
   public NodeId getDataType() {
@@ -322,7 +322,7 @@ public class VariableTypeNode extends TypeNode implements UaStructuredType {
       final RolePermissionType[] userRolePermissions;
       final UShort accessRestrictions;
       final ReferenceNode[] references;
-      final Variant value;
+      final Variant value2;
       final NodeId dataType;
       final Integer valueRank;
       final UInteger[] arrayDimensions;
@@ -342,7 +342,7 @@ public class VariableTypeNode extends TypeNode implements UaStructuredType {
               decoder.decodeStructArray("UserRolePermissions", RolePermissionType.TYPE_ID);
       accessRestrictions = decoder.decodeUInt16("AccessRestrictions");
       references = (ReferenceNode[]) decoder.decodeStructArray("References", ReferenceNode.TYPE_ID);
-      value = decoder.decodeVariant("Value");
+      value2 = decoder.decodeVariant("Value");
       dataType = decoder.decodeNodeId("DataType");
       valueRank = decoder.decodeInt32("ValueRank");
       arrayDimensions = decoder.decodeUInt32Array("ArrayDimensions");
@@ -359,7 +359,7 @@ public class VariableTypeNode extends TypeNode implements UaStructuredType {
           userRolePermissions,
           accessRestrictions,
           references,
-          value,
+          value2,
           dataType,
           valueRank,
           arrayDimensions,
@@ -381,7 +381,8 @@ public class VariableTypeNode extends TypeNode implements UaStructuredType {
           "UserRolePermissions", value.getUserRolePermissions(), RolePermissionType.TYPE_ID);
       encoder.encodeUInt16("AccessRestrictions", value.getAccessRestrictions());
       encoder.encodeStructArray("References", value.getReferences(), ReferenceNode.TYPE_ID);
-      encoder.encodeVariant("Value", value.getValue());
+      encoder.encodeVariant(
+          "Value", value.getValue() == null ? Variant.NULL_VALUE : value.getValue());
       encoder.encodeNodeId("DataType", value.getDataType());
       encoder.encodeInt32("ValueRank", value.getValueRank());
       encoder.encodeUInt32Array("ArrayDimensions", value.getArrayDimensions());

@@ -471,15 +471,18 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
               decoder.decodeStructArray("DataSetReaderProperties", KeyValuePair.TYPE_ID);
       {
         ExtensionObject xo = decoder.decodeExtensionObject("TransportSettings");
-        transportSettings = (DataSetReaderTransportDataType) xo.decode(context);
+        transportSettings =
+            xo == null || xo.isNull() ? null : (DataSetReaderTransportDataType) xo.decode(context);
       }
       {
         ExtensionObject xo = decoder.decodeExtensionObject("MessageSettings");
-        messageSettings = (DataSetReaderMessageDataType) xo.decode(context);
+        messageSettings =
+            xo == null || xo.isNull() ? null : (DataSetReaderMessageDataType) xo.decode(context);
       }
       {
         ExtensionObject xo = decoder.decodeExtensionObject("SubscribedDataSet");
-        subscribedDataSet = (SubscribedDataSetDataType) xo.decode(context);
+        subscribedDataSet =
+            xo == null || xo.isNull() ? null : (SubscribedDataSetDataType) xo.decode(context);
       }
       return new DataSetReaderDataType(
           name,
@@ -506,7 +509,9 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
         EncodingContext context, UaEncoder encoder, DataSetReaderDataType value) {
       encoder.encodeString("Name", value.getName());
       encoder.encodeBoolean("Enabled", value.getEnabled());
-      encoder.encodeVariant("PublisherId", value.getPublisherId());
+      encoder.encodeVariant(
+          "PublisherId",
+          value.getPublisherId() == null ? Variant.NULL_VALUE : value.getPublisherId());
       encoder.encodeUInt16("WriterGroupId", value.getWriterGroupId());
       encoder.encodeUInt16("DataSetWriterId", value.getDataSetWriterId());
       encoder.encodeStruct(
@@ -523,15 +528,21 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
       encoder.encodeStructArray(
           "DataSetReaderProperties", value.getDataSetReaderProperties(), KeyValuePair.TYPE_ID);
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getTransportSettings());
+        DataSetReaderTransportDataType fieldValue = value.getTransportSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("TransportSettings", xo);
       }
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getMessageSettings());
+        DataSetReaderMessageDataType fieldValue = value.getMessageSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("MessageSettings", xo);
       }
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getSubscribedDataSet());
+        SubscribedDataSetDataType fieldValue = value.getSubscribedDataSet();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("SubscribedDataSet", xo);
       }
     }

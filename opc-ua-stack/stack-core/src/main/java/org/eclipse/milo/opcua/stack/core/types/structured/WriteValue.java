@@ -45,13 +45,13 @@ public class WriteValue extends Structure implements UaStructuredType {
 
   private final String indexRange;
 
-  private final DataValue value;
+  private final DataValue value2;
 
-  public WriteValue(NodeId nodeId, UInteger attributeId, String indexRange, DataValue value) {
+  public WriteValue(NodeId nodeId, UInteger attributeId, String indexRange, DataValue value2) {
     this.nodeId = nodeId;
     this.attributeId = attributeId;
     this.indexRange = indexRange;
-    this.value = value;
+    this.value2 = value2;
   }
 
   @Override
@@ -87,7 +87,7 @@ public class WriteValue extends Structure implements UaStructuredType {
   }
 
   public DataValue getValue() {
-    return value;
+    return value2;
   }
 
   @Override
@@ -178,12 +178,12 @@ public class WriteValue extends Structure implements UaStructuredType {
       final NodeId nodeId;
       final UInteger attributeId;
       final String indexRange;
-      final DataValue value;
+      final DataValue value2;
       nodeId = decoder.decodeNodeId("NodeId");
       attributeId = decoder.decodeUInt32("AttributeId");
       indexRange = decoder.decodeString("IndexRange");
-      value = decoder.decodeDataValue("Value");
-      return new WriteValue(nodeId, attributeId, indexRange, value);
+      value2 = decoder.decodeDataValue("Value");
+      return new WriteValue(nodeId, attributeId, indexRange, value2);
     }
 
     @Override

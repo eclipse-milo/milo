@@ -271,7 +271,9 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
       encoder.encodeUInt32("AttributeId", value.getAttributeId());
       encoder.encodeString("WriteIndexRange", value.getWriteIndexRange());
       encoder.encodeEnum("OverrideValueHandling", value.getOverrideValueHandling());
-      encoder.encodeVariant("OverrideValue", value.getOverrideValue());
+      encoder.encodeVariant(
+          "OverrideValue",
+          value.getOverrideValue() == null ? Variant.NULL_VALUE : value.getOverrideValue());
     }
   }
 }
