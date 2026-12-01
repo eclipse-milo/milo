@@ -118,6 +118,9 @@ public class LogRecord extends Structure implements UaStructuredType {
     if ((presenceMask.longValue() & 8L) == 0 && traceContext != null) {
       throw new IllegalArgumentException("Absent optional field has a value: TraceContext");
     }
+    if ((presenceMask.longValue() & 8L) != 0 && traceContext == null) {
+      throw new IllegalArgumentException("Present optional field has no value: TraceContext");
+    }
     if ((presenceMask.longValue() & 16L) == 0 && additionalData != null) {
       throw new IllegalArgumentException("Absent optional field has a value: AdditionalData");
     }
