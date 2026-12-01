@@ -13,10 +13,13 @@ package org.eclipse.milo.opcua.stack.core.security;
 import static org.eclipse.milo.opcua.stack.core.util.validation.CertificateValidationUtil.buildTrustedCertPath;
 import static org.eclipse.milo.opcua.stack.core.util.validation.CertificateValidationUtil.validateTrustedCertPath;
 
+import java.security.cert.CertPath;
 import java.security.cert.PKIXCertPathBuilderResult;
+import java.security.cert.TrustAnchor;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -78,6 +81,42 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
 
   @Override
   public void validateCertificateChain(
+      List<X509Certificate> certificateChain,
+      @Nullable String applicationUri,
+      String @Nullable [] validHostnames,
+      @Nullable SecurityPolicyProfile securityPolicyProfile)
+      throws UaException {
+
+    validateCertificateChainAndGetPath(
+        certificateChain, applicationUri, validHostnames, securityPolicyProfile);
+  }
+
+  /**
+   * Validate {@code certificateChain} exactly as {@link #validateCertificateChain(List, String,
+   * String[], SecurityPolicyProfile)} does, and return the certificate path and trust anchor that
+   * validation accepted.
+   *
+   * <p>Use the result instead of building the path again with {@link
+   * CertificateValidationUtil#buildTrustedCertPath(List, Collection, Collection)}. When more than
+   * one trusted certificate can anchor the chain, such as a CA certificate and its renewal under
+   * the same name and key, a second build may choose a different anchor than the one validated
+   * here.
+   *
+   * <p>As with {@code validateCertificateChain}, a chain for which no trusted path can be built is
+   * added to this validator's {@link CertificateQuarantine}, and failures are reported with the
+   * same status codes.
+   *
+   * @param certificateChain the certificate chain to validate, beginning with the end-entity
+   *     certificate.
+   * @param applicationUri the applicationUri of the remote endpoint. Ignored if {@code null}.
+   * @param validHostnames the valid hostnames for the remote endpoint. Ignored if {@code null}.
+   * @param securityPolicyProfile the policy profile the certificate will be used with, or {@code
+   *     null} for legacy validation rules.
+   * @return the {@link PKIXCertPathBuilderResult} whose {@link CertPath} and {@link TrustAnchor}
+   *     passed validation.
+   * @throws UaException if {@code certificateChain} is not trusted or validation fails.
+   */
+  public PKIXCertPathBuilderResult validateCertificateChainAndGetPath(
       List<X509Certificate> certificateChain,
       @Nullable String applicationUri,
       String @Nullable [] validHostnames,
@@ -157,5 +196,7 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
         }
       }
     }
+
+    return certPathResult;
   }
 }

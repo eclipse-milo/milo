@@ -18,6 +18,12 @@
  * signature chaining; the usage checker and the JDK's PKIX revocation checker enforce the remaining
  * certificate rules.
  *
+ * <p>The default validators run both steps on one trust-list snapshot, and their {@code
+ * validateCertificateChainAndGetPath} methods return the path and trust anchor that passed. A
+ * caller that needs the accepted anchor should use that result rather than build the path again: a
+ * second build can choose a different anchor when more than one trusted certificate can complete
+ * the chain.
+ *
  * <p><b>Revocation.</b> CRL evaluation is delegated to the JDK's PKIX revocation checker,
  * configured to use CRLs only. Milo supplies the trust list's CRLs and never uses OCSP; the checker
  * is isolated from the JVM-wide {@code ocsp.*} security properties that other components may set.
