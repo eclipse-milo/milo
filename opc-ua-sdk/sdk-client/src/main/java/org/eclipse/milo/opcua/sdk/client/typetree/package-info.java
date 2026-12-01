@@ -20,9 +20,11 @@
  * interruption.
  *
  * <p>DataType managers start with built-in codecs and register dynamic codecs from the resolved
- * metadata. A structure's DefaultEncodingId supplies its binary encoding ID when the server omits
- * HasEncoding references. The effective ID belongs to the metadata as well as the registration,
- * allowing decoded dynamic values to be encoded again. Definitions and codec registrations must
- * describe the same type-tree generation.
+ * metadata. With the standard lazy tree, a codec lookup for a NodeId absent from the tree browses
+ * inverse HasEncoding first. If that browse finds no DataType, the manager tries the supplied
+ * NodeId as a DataType. A structure's DefaultEncodingId supplies its binary encoding ID when the
+ * server omits HasEncoding references. The effective ID belongs to the metadata as well as the
+ * registration, allowing decoded dynamic values to be encoded again. Definitions and codec
+ * registrations must describe the same type-tree generation.
  */
 package org.eclipse.milo.opcua.sdk.client.typetree;

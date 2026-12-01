@@ -1480,6 +1480,24 @@ class LazyClientDataTypeInterruptTest {
   @Nested
   class LazyManagerWithLazyTree {
 
+    // Decoding an unseen encoding ID used to browse that node's supertypes before looking up
+    // its DataType. Keep the encoding lookup to one request and preserve direct DataType lookup.
+    @Test
+    void coldEncodingLookupSkipsDataTypeProbe() throws UaException {
+      var fixture = new MockClientFixture();
+      var tree = new LazyClientDataTypeTree(fixture.client);
+      var manager = new LazyClientDataTypeManager(fixture.client, fixture.namespaceTable, tree);
+
+      DataTypeCodec codec = manager.getCodec(CUSTOM_STRUCT_BINARY_ENCODING_ID);
+
+      assertInstanceOf(DynamicStructCodec.class, codec);
+      assertEquals(1, fixture.inverseEncodingCallsFor(CUSTOM_STRUCT_BINARY_ENCODING_ID));
+      assertEquals(0, fixture.inverseSubtypeCallsFor(CUSTOM_STRUCT_BINARY_ENCODING_ID));
+
+      assertInstanceOf(DynamicStructCodec.class, manager.getCodec(OTHER_STRUCT_ID));
+      assertEquals(1, fixture.inverseSubtypeCallsFor(OTHER_STRUCT_ID));
+    }
+
     // When LazyClientDataTypeManager is paired with LazyClientDataTypeTree, an interrupt during
     // getCodec(dataTypeId) must not poison either cache and must not fall through to an extra
     // inverse HasEncoding browse on the already-interrupted thread.
@@ -1503,9 +1521,9 @@ class LazyClientDataTypeInterruptTest {
       assertTrue(outcome.interrupted(), "interrupted thread's interrupt flag must stay set");
       assertFalse(tree.isResolved(CUSTOM_STRUCT_ID));
       assertEquals(
-          0,
+          1,
           fixture.inverseEncodingCallsFor(CUSTOM_STRUCT_ID),
-          "manager must not send inverse HasEncoding browse after tree interrupt");
+          "only the initial inverse HasEncoding browse should be sent");
 
       DataTypeCodec codec = manager.getCodec(CUSTOM_STRUCT_ID);
       assertNotNull(codec, "healthy lookup must succeed without calling clearFailedResolutions()");
@@ -1514,8 +1532,8 @@ class LazyClientDataTypeInterruptTest {
       assertEquals(CUSTOM_STRUCT_BINARY_ENCODING_ID, manager.getBinaryEncodingId(CUSTOM_STRUCT_ID));
     }
 
-    // getCodec(encodingId) with a lazy tree has two network steps after confirming the id is not a
-    // DataType: inverse HasEncoding browse and lazy tree resolution of the discovered DataType.
+    // getCodec(encodingId) with a lazy tree browses inverse HasEncoding and then resolves the
+    // discovered DataType.
     // An interrupt in either step must leave both caches clean.
     @ParameterizedTest(name = "interrupt during {0}")
     @MethodSource("encodingCodecInterruptStages")
