@@ -41,6 +41,12 @@ import org.slf4j.LoggerFactory;
 /**
  * Builds an {@link ObjectTypeTree} by recursively browsing the ObjectType hierarchy starting at
  * {@link NodeIds#BaseObjectType}.
+ *
+ * <p>The builder browses forward {@code HasSubtype} References from each supertype, so the tree
+ * holds only the ObjectTypes reachable that way. OPC 10000-3 §5.5.2 requires only the subtype's
+ * inverse {@code HasSubtype} Reference to its supertype. An ObjectType the server links only that
+ * way is missing from the tree. There is no lazy ObjectType tree; browse the type's inverse {@code
+ * HasSubtype} Reference to find its supertype.
  */
 public class ObjectTypeTreeBuilder {
 

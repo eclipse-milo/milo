@@ -19,6 +19,13 @@
  * and managers cache failed resolutions until cleared, except when an attempt is aborted by thread
  * interruption.
  *
+ * <p>Eager builders browse forward HasSubtype References from the root type, so they find only the
+ * types reachable that way. A server may link a subtype to its supertype only by the subtype's
+ * inverse HasSubtype Reference (OPC 10000-3 §5.5.2, §5.6.5, §5.8.3), and a client cannot list such
+ * types without something that names them, such as a Variable's DataType Attribute. The lazy
+ * DataType tree starts from the type in hand and browses inverse HasSubtype References toward a
+ * known supertype, so it finds them. ObjectType and VariableType trees are eager only.
+ *
  * <p>DataType managers start with built-in codecs and register dynamic codecs from the resolved
  * metadata. With the standard lazy tree, a codec lookup for a NodeId absent from the tree browses
  * inverse HasEncoding first. If that browse finds no DataType, the manager tries the supplied
