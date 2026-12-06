@@ -60,6 +60,7 @@ class RolePermissionsUserAccessTest extends AbstractClientServerTest {
 
   private NodeId noWrite;
   private NodeId noRead;
+  private NodeId noBrowse;
   private NodeId onlyNarrowed;
   private NodeId call;
   private NodeId noCall;
@@ -73,6 +74,7 @@ class RolePermissionsUserAccessTest extends AbstractClientServerTest {
   protected void configureTestNamespace(TestNamespace namespace) {
     noWrite = newNodeId("RolePermissions.NoWrite");
     noRead = newNodeId("RolePermissions.NoRead");
+    noBrowse = newNodeId("RolePermissions.NoBrowse");
     onlyNarrowed = newNodeId("RolePermissions.OnlyNarrowed");
     call = newNodeId("RolePermissions.Call()");
     noCall = newNodeId("RolePermissions.NoCall()");
@@ -94,6 +96,14 @@ class RolePermissionsUserAccessTest extends AbstractClientServerTest {
               EnumSet.of(AccessLevel.CurrentRead, AccessLevel.CurrentWrite),
               PermissionType.Field.Browse,
               PermissionType.Field.Write);
+
+          addVariable(
+              context,
+              nodeManager,
+              noBrowse,
+              EnumSet.of(AccessLevel.CurrentRead),
+              PermissionType.Field.Read,
+              PermissionType.Field.ReadRolePermissions);
 
           addVariable(
               context,
@@ -128,6 +138,33 @@ class RolePermissionsUserAccessTest extends AbstractClientServerTest {
     UInteger userWriteMask = (UInteger) read(noWrite, AttributeId.UserWriteMask).value().value();
     assertEquals(WriteMask.NONE, WriteMask.fromMask(userWriteMask));
     assertEquals(USER_ACCESS_DENIED, writeDisplayName(noWrite));
+  }
+
+  // #2356: Part 3 §8.55 says Browse "implies that the Client is able to Read to Attributes other
+  // than the Value or the RolePermissions Attribute", so without Browse a Session reads only the
+  // Value (with Read), RolePermissions (with ReadRolePermissions), and its own
+  // UserRolePermissions. NodeId and NodeClass are denied too: leaving them readable so that the
+  // client's AddressSpace.getNode() can load a Node the Session can't browse would break the rule.
+  @Test
+  void attributesOtherThanValueNeedBrowse() throws Exception {
+    assertEquals(StatusCode.GOOD, read(noBrowse, AttributeId.Value).statusCode());
+    assertEquals(StatusCode.GOOD, read(noBrowse, AttributeId.RolePermissions).statusCode());
+    assertEquals(StatusCode.GOOD, read(noBrowse, AttributeId.UserRolePermissions).statusCode());
+
+    List<AttributeId> needBrowse =
+        List.of(
+            AttributeId.NodeId,
+            AttributeId.NodeClass,
+            AttributeId.BrowseName,
+            AttributeId.DisplayName,
+            AttributeId.Description,
+            AttributeId.DataType,
+            AttributeId.UserAccessLevel);
+
+    for (AttributeId attributeId : needBrowse) {
+      assertEquals(
+          USER_ACCESS_DENIED, read(noBrowse, attributeId).statusCode(), attributeId.toString());
+    }
   }
 
   // Part 3 §8.55: Call affects UserExecutable, so a client is not told it may call a Method that

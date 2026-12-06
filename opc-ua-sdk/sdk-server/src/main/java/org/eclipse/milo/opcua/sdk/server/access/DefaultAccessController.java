@@ -130,6 +130,11 @@ public class DefaultAccessController implements AccessController {
    * {@code Bad_UserAccessDenied}. When the Session has roles, a Variable also needs the Read
    * permission in its {@code UserRolePermissions}.
    *
+   * <p>When the Session has roles, a read of any attribute other than Value, RolePermissions, and
+   * UserRolePermissions needs the Browse permission, for every NodeClass (OPC 10000-3 §8.55), or it
+   * denies with {@code Bad_UserAccessDenied}. That includes NodeId and NodeClass, and the
+   * EventNotifier that an event MonitoredItem names.
+   *
    * <p>A Node the AddressSpace does not know gets {@link AccessResult#NODE_UNKNOWN}, which is no
    * decision rather than a denial: Read proceeds and the AddressSpace answers {@code
    * Bad_NodeIdUnknown} as before, and a caller that re-checks items whose Node may since have been
@@ -239,6 +244,14 @@ public class DefaultAccessController implements AccessController {
             }
           }
         }
+      } else if (readNeedsBrowse(attributeId)) {
+        List<NodeId> roleIds = context.getRoleIds().orElse(null);
+
+        if (roleIds != null) {
+          p.result =
+              checkPermission(
+                  context, attributes.get(nodeId), nodeId, roleIds, PermissionType::getBrowse);
+        }
       }
     }
 
@@ -253,11 +266,25 @@ public class DefaultAccessController implements AccessController {
   }
 
   /**
+   * Whether a read of {@code attributeId} needs the Browse permission: every valid attribute other
+   * than Value, RolePermissions, and UserRolePermissions (OPC 10000-3 §8.55). Value needs Read and
+   * RolePermissions needs ReadRolePermissions instead, and UserRolePermissions lists only the
+   * Session's own permissions.
+   */
+  private static boolean readNeedsBrowse(UInteger attributeId) {
+    return AttributeId.isValid(attributeId)
+        && !AttributeId.Value.uid().equals(attributeId)
+        && !AttributeId.RolePermissions.uid().equals(attributeId)
+        && !AttributeId.UserRolePermissions.uid().equals(attributeId);
+  }
+
+  /**
    * The attributes a read check decides from for each distinct Node in {@code readValueIds}:
    * AccessRestrictions always, AccessLevel and UserAccessLevel only for Nodes whose Value is being
-   * read, plus UserRolePermissions when the Session has roles, and WriteMask and
-   * UserRolePermissions only for Nodes whose RolePermissions is being read. Requesting per-Node
-   * attributes avoids reading UserRolePermissions on unrelated Nodes in mixed batches.
+   * read, plus UserRolePermissions when the Session has roles, WriteMask and UserRolePermissions
+   * only for Nodes whose RolePermissions is being read, and UserRolePermissions for Nodes with an
+   * attribute that needs Browse when the Session has roles. Requesting per-Node attributes avoids
+   * reading UserRolePermissions on unrelated Nodes in mixed batches.
    */
   private static Map<NodeId, Set<AttributeId>> readAccessAttributesByNode(
       AccessControlContext context, List<ReadValueId> readValueIds) {
@@ -280,6 +307,8 @@ public class DefaultAccessController implements AccessController {
         }
       } else if (AttributeId.RolePermissions.uid().equals(attributeId)) {
         attributeIds.add(AttributeId.WriteMask);
+        attributeIds.add(AttributeId.UserRolePermissions);
+      } else if (readNeedsBrowse(attributeId) && context.getRoleIds().isPresent()) {
         attributeIds.add(AttributeId.UserRolePermissions);
       }
     }

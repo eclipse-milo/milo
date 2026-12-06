@@ -1732,7 +1732,7 @@ class NamespaceZeroRolePermissionsTest {
 
   // A mixed wire Read batch containing a fallback-protected node and an ordinary node must request
   // access attributes per node and evaluate the protected node's front filter and RoleMapper at
-  // most once (or zero times when only non-permission attributes of the protected node are read).
+  // most once (or zero times when nothing read on the protected node needs its permissions).
   @Test
   void mixedReadBatchEvaluatesProtectedPolicyAndRoleMapperOnce() throws Exception {
     var ownerRole = new NodeId(1, "MixedBatchOwner");
@@ -1822,26 +1822,29 @@ class NamespaceZeroRolePermissionsTest {
         NodeIds.Server_ServerDiagnostics_SessionsDiagnosticsSummary_SessionSecurityDiagnosticsArray;
     NodeId ordinaryNodeId = NodeIds.Server;
 
-    // Batch 1: only DisplayName on protectedNode + RolePermissions on ordinaryNode must NOT read
-    // protectedNode's UserRolePermissions or invoke protectedNode's front filter.
+    // Batch 1: an invalid attribute id on protectedNode + RolePermissions on ordinaryNode must NOT
+    // read protectedNode's UserRolePermissions or invoke protectedNode's front filter. A Session
+    // with roles needs protectedNode's permissions to read any other attribute but
+    // UserRolePermissions (OPC 10000-3 §8.55), and reading that one runs the filter itself.
     filterCalls.set(0);
     roleMapperCalls.set(0);
-    DataValue[] displayOnlyBatch =
+    DataValue[] noPermissionBatch =
         user1
             .read(
                 0.0,
                 TimestampsToReturn.Neither,
                 List.of(
-                    readId(protectedNodeId, AttributeId.DisplayName),
+                    new ReadValueId(protectedNodeId, uint(99), null, QualifiedName.NULL_VALUE),
                     readId(ordinaryNodeId, AttributeId.RolePermissions)))
             .getResults();
-    assertEquals(StatusCode.GOOD, displayOnlyBatch[0].statusCode());
     assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied), displayOnlyBatch[1].statusCode());
+        new StatusCode(StatusCodes.Bad_AttributeIdInvalid), noPermissionBatch[0].statusCode());
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_UserAccessDenied), noPermissionBatch[1].statusCode());
     assertEquals(
         0,
         filterCalls.get(),
-        "protectedNode front filter must not run when only DisplayName is read on protectedNode");
+        "protectedNode front filter must not run when nothing read on protectedNode needs it");
 
     // Batch 2 (unauthorized): (protectedNode, RolePermissions), (protectedNode, DisplayName),
     // (ordinaryNode, RolePermissions) must evaluate protectedNode's front filter once.
@@ -1855,7 +1858,7 @@ class NamespaceZeroRolePermissionsTest {
     DataValue[] deniedResults =
         user1.read(0.0, TimestampsToReturn.Neither, mixedBatch).getResults();
     assertEquals(new StatusCode(StatusCodes.Bad_UserAccessDenied), deniedResults[0].statusCode());
-    assertEquals(StatusCode.GOOD, deniedResults[1].statusCode());
+    assertEquals(new StatusCode(StatusCodes.Bad_UserAccessDenied), deniedResults[1].statusCode());
     assertEquals(new StatusCode(StatusCodes.Bad_UserAccessDenied), deniedResults[2].statusCode());
     assertEquals(1, filterCalls.get(), "protectedNode front filter must run once in mixed batch");
 
@@ -1901,7 +1904,8 @@ class NamespaceZeroRolePermissionsTest {
         user1.read(0.0, TimestampsToReturn.Neither, staticMixedBatch).getResults();
     assertEquals(
         new StatusCode(StatusCodes.Bad_UserAccessDenied), staticDeniedResults[0].statusCode());
-    assertEquals(StatusCode.GOOD, staticDeniedResults[1].statusCode());
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_UserAccessDenied), staticDeniedResults[1].statusCode());
     assertEquals(
         new StatusCode(StatusCodes.Bad_UserAccessDenied), staticDeniedResults[2].statusCode());
     assertEquals(1, filterCalls.get(), "protectedNode front filter must run once");
@@ -2712,14 +2716,18 @@ class NamespaceZeroRolePermissionsTest {
 
     // 3. A managed-node filter returning raw null for WriteMask translates to
     // Bad_AttributeIdInvalid consistently for WriteMask and RolePermissions reads over the wire
-    // (not Bad_TypeMismatch) and Bad_NotWritable on Write.
+    // (not Bad_TypeMismatch) and Bad_NotWritable on Write. The unprivileged Session may not browse
+    // the node, so its WriteMask read is denied instead (OPC 10000-3 §8.55).
     securityArrayNode.setWriteMask(writableMask);
     securityArrayNode.setUserWriteMask(writableMask);
     filterMode.set("return-null");
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_AttributeIdInvalid),
+        readAttribute(admin, securityArrayId, AttributeId.WriteMask).statusCode());
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_UserAccessDenied),
+        readAttribute(unprivileged, securityArrayId, AttributeId.WriteMask).statusCode());
     for (OpcUaClient client : List.of(admin, unprivileged)) {
-      assertEquals(
-          new StatusCode(StatusCodes.Bad_AttributeIdInvalid),
-          readAttribute(client, securityArrayId, AttributeId.WriteMask).statusCode());
       assertEquals(
           new StatusCode(StatusCodes.Bad_AttributeIdInvalid),
           readAttribute(client, securityArrayId, AttributeId.RolePermissions).statusCode());
@@ -3026,7 +3034,9 @@ class NamespaceZeroRolePermissionsTest {
   // Setting an explicit empty UserRolePermissions array on ServerDiagnostics.EnabledFlag (with a
   // RoleMapper configured and RolePermissions left null) must be honored by Util's diagnostics
   // filters so Browse is denied, UserAccessLevel drops CurrentRead/CurrentWrite even for
-  // SecurityAdmin, and SecurityAdmin Value writes are rejected with Bad_UserAccessDenied.
+  // SecurityAdmin, and SecurityAdmin Value writes are rejected with Bad_UserAccessDenied. Without
+  // Browse, SecurityAdmin can't read UserAccessLevel over the wire (OPC 10000-3 §8.55), so the
+  // derived value is read through the node for SecurityAdmin's Session.
   @Test
   void explicitEmptyUserRolePermissionsOnEnabledFlagDeniesBrowse() throws Exception {
     RoleMapper roleMapper =
@@ -3066,12 +3076,17 @@ class NamespaceZeroRolePermissionsTest {
           readDecodedRolePermissions(client, enabledFlagId, AttributeId.UserRolePermissions));
     }
 
-    DataValue adminUserAccessLevel =
-        readAttribute(admin, enabledFlagId, AttributeId.UserAccessLevel);
-    assertEquals(StatusCode.GOOD, adminUserAccessLevel.statusCode());
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_UserAccessDenied),
+        readAttribute(admin, enabledFlagId, AttributeId.UserAccessLevel).statusCode(),
+        "SecurityAdmin may not read UserAccessLevel of an EnabledFlag it can't browse");
+
+    Session adminSession = findSession(server, admin);
+    AccessContext adminContext = () -> Optional.of(adminSession);
     assertEquals(
         AccessLevel.NONE,
-        AccessLevel.fromValue((UByte) adminUserAccessLevel.value().value()),
+        AccessLevel.fromValue(
+            (UByte) enabledFlagNode.readAttribute(adminContext, AttributeId.UserAccessLevel)),
         "explicit empty UserRolePermissions must remove CurrentRead/CurrentWrite from"
             + " UserAccessLevel even for SecurityAdmin");
     assertEquals(
@@ -3109,7 +3124,9 @@ class NamespaceZeroRolePermissionsTest {
   // SessionSecurityDiagnosticsArray (leaving RolePermissions null everywhere and leaving dynamic
   // elements/fields untouched) must immediately remove CurrentRead and deny Value reads, Browse,
   // and UserRolePermissions on already-created dynamic SessionSecurityDiagnostics elements and
-  // their child fields (such as ClientCertificate) even for SecurityAdmin.
+  // their child fields (such as ClientCertificate) even for SecurityAdmin. Without Browse,
+  // SecurityAdmin can't read UserAccessLevel over the wire (OPC 10000-3 §8.55), so the derived
+  // value is read through each node for SecurityAdmin's Session.
   @Test
   void explicitEmptyUserRolePermissionsOnSecurityArrayRestrictsExistingElementsAndFields()
       throws Exception {
@@ -3160,12 +3177,20 @@ class NamespaceZeroRolePermissionsTest {
             server.getAddressSpaceManager().getManagedNode(securityArrayId).orElseThrow();
     securityArrayNode.setUserRolePermissions(new RolePermissionType[0]);
 
+    Session adminSession = findSession(server, admin);
+    AccessContext adminContext = () -> Optional.of(adminSession);
+
     for (NodeId nodeId : restrictedNodes) {
-      DataValue ual = readAttribute(admin, nodeId, AttributeId.UserAccessLevel);
-      assertEquals(StatusCode.GOOD, ual.statusCode());
+      assertEquals(
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          readAttribute(admin, nodeId, AttributeId.UserAccessLevel).statusCode(),
+          "SecurityAdmin may not read UserAccessLevel of a node it can't browse: " + nodeId);
+
+      UaNode node = server.getAddressSpaceManager().getManagedNode(nodeId).orElseThrow();
       assertEquals(
           AccessLevel.NONE,
-          AccessLevel.fromValue((UByte) ual.value().value()),
+          AccessLevel.fromValue(
+              (UByte) node.readAttribute(adminContext, AttributeId.UserAccessLevel)),
           "array-only explicit empty UserRolePermissions must remove CurrentRead on " + nodeId);
       assertEquals(
           new StatusCode(StatusCodes.Bad_UserAccessDenied),

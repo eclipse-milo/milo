@@ -56,6 +56,14 @@
  * the implicit {@code Anonymous} Role even without a {@code RoleMapper}. A client therefore reads
  * user access attributes that agree with the controller's decisions.
  *
+ * <p>Browse governs more than Browse and TranslateBrowsePathsToNodeIds. When the Session has roles,
+ * a Read of any attribute other than Value, {@code RolePermissions}, and {@code
+ * UserRolePermissions} needs it too (OPC 10000-3 §8.55), NodeId and NodeClass included, and is
+ * otherwise denied with {@code Bad_UserAccessDenied}. A data MonitoredItem on such an attribute is
+ * still created and reports that status as its value. An event MonitoredItem names its notifier's
+ * EventNotifier attribute, so it fails at creation when the Session can't browse the notifier. The
+ * controller does not check ReceiveEvents, which governs which Events a Session receives.
+ *
  * <p>For a VariableType's Value write, the controller checks the ValueForVariableType bit of {@code
  * WriteMask} and {@code UserWriteMask} when those attributes are present.
  *
