@@ -69,8 +69,8 @@ import org.jspecify.annotations.Nullable;
  * <p>Structure members and buffered Variant/ExtensionObject bodies reject duplicate names. Unread
  * structure members are rejected; built-in value decoders retain their unknown-field rules. Input
  * is bounded in UTF-16 code units by the context's maximum message size (or the default message
- * size when unlimited). Variants and DiagnosticInfos may nest as deep as the maximum recursion
- * depth, counted as {@code OpcUaBinaryDecoder} counts them.
+ * size when unlimited). Structures, Variants, and DiagnosticInfos may nest as deep as the maximum
+ * recursion depth, counted as {@code OpcUaBinaryDecoder} counts them.
  */
 public class OpcUaJsonDecoder implements UaDecoder {
 

@@ -79,8 +79,8 @@ import org.jspecify.annotations.Nullable;
  * known only by {@code StructureDefinition.defaultEncodingId} with no encoding Object and no codec
  * is therefore refused with {@code Bad_TypeMismatch}.
  *
- * <p>A structure that fails to decode is refused with {@code Bad_TypeMismatch}, except one nested
- * past the context's MaxRecursionDepth, which keeps the decoder's {@code
+ * <p>A structure that fails to decode is refused with {@code Bad_TypeMismatch}, except one that
+ * exceeds an encoding limit, such as MaxRecursionDepth, which keeps the decoder's {@code
  * Bad_EncodingLimitsExceeded} so the client can tell a limit from a wrong type.
  *
  * <p>Enumerations are checked against live {@code EnumDefinition}, {@code EnumValues}, or {@code

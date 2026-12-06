@@ -1024,9 +1024,9 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
       currentNode = firstElementChild(node);
       return codec.decode(context, this);
     } finally {
+      NestingLevels.DECODED_STRUCTURES.exit(previous);
       structureDepth--;
       currentNode = nextElementSibling(node);
-      NestingLevels.DECODED_STRUCTURES.exit(previous);
     }
   }
 
