@@ -23,9 +23,8 @@ final class GuidConversions {
 
   @NonNull
   static ByteString guidToByteString(@NonNull UUID uuid) {
-    // the ByteString is the 16-byte OPC UA Part 6 §5.1.3 binary encoding of the
-    // GUID: Data1, Data2 and Data3 are little-endian, Data4 is a raw byte array.
-    // This matches what OpcUaBinaryEncoder.encodeGuid writes for the same value.
+    // write the Part 6 §5.2.2.6 binary encoding, as OpcUaBinaryEncoder.encodeGuid does:
+    // Data1, Data2 and Data3 are little-endian, and Data4 is copied in order.
     ByteBuffer bb = ByteBuffer.allocate(16);
     long msb = uuid.getMostSignificantBits();
     long lsb = uuid.getLeastSignificantBits();

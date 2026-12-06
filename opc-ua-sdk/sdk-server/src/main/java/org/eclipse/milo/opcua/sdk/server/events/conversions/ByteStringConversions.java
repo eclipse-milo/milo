@@ -27,9 +27,8 @@ final class ByteStringConversions {
     if (bs.length() != 16) {
       return null;
     } else {
-      // mirror the OPC UA Part 6 §5.1.3 binary encoding: Data1, Data2 and Data3
-      // are little-endian, Data4 is a raw byte array. This matches what
-      // OpcUaBinaryDecoder.decodeGuid reads for the same bytes.
+      // read the Part 6 §5.2.2.6 binary encoding, as OpcUaBinaryDecoder.decodeGuid does:
+      // Data1, Data2 and Data3 are little-endian, and Data4 is copied in order.
       ByteBuffer byteBuffer = ByteBuffer.wrap(bs.bytesOrEmpty());
       int data1 = Integer.reverseBytes(byteBuffer.getInt());
       short data2 = Short.reverseBytes(byteBuffer.getShort());

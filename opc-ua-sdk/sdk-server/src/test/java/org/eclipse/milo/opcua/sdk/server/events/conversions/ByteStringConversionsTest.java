@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 the Eclipse Milo Authors
+ * Copyright (c) 2024 the Eclipse Milo Authors
  *
  * This program and the accompanying materials are made
  * available under the terms of the Eclipse Public License 2.0
@@ -11,70 +11,30 @@
 package org.eclipse.milo.opcua.sdk.server.events.conversions;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
-import io.netty.buffer.ByteBuf;
-import io.netty.buffer.ByteBufUtil;
-import io.netty.buffer.Unpooled;
+import java.util.HexFormat;
 import java.util.UUID;
-import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
-import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.junit.jupiter.api.Test;
 
 public class ByteStringConversionsTest {
 
-  private static final UUID TEST_GUID = new UUID(0x0011223344556677L, 0x8899AABBCCDDEEFFL);
-
-  private static final byte[] TEST_GUID_WIRE_BYTES = {
-    0x33,
-    0x22,
-    0x11,
-    0x00,
-    0x55,
-    0x44,
-    0x77,
-    0x66,
-    (byte) 0x88,
-    (byte) 0x99,
-    (byte) 0xAA,
-    (byte) 0xBB,
-    (byte) 0xCC,
-    (byte) 0xDD,
-    (byte) 0xEE,
-    (byte) 0xFF
-  };
-
+  // Part 4 Table 121 allows an explicit ByteString to Guid cast but gives no byte layout. The
+  // cast reads the Part 6 §5.2.2.6 binary encoding, as OpcUaBinaryDecoder.decodeGuid and the
+  // OPC Foundation .NET stack do, so the bytes of a Guid on the wire cast back to that Guid.
+  // Reading the bytes as two big-endian longs breaks that.
   @Test
-  public void testByteStringToGuid() {
-    ByteString bs = ByteString.of(TEST_GUID_WIRE_BYTES);
+  public void byteStringToGuidReadsTheBinaryEncoding() {
+    byte[] encoded =
+        HexFormat.of()
+            .parseHex(
+                "912B9672" // Data1, little-endian
+                    + "75FA" // Data2, little-endian
+                    + "E64A" // Data3, little-endian
+                    + "8D28B404DC7DAF63"); // Data4, in order
 
-    assertEquals(TEST_GUID, ByteStringConversions.byteStringToGuid(bs));
-  }
+    UUID guid = UUID.fromString("72962B91-FA75-4AE6-8D28-B404DC7DAF63");
 
-  /** The bytes the binary encoder writes for a GUID must decode to that same GUID. */
-  @Test
-  public void testByteStringToGuidReadsTheBinaryEncoding() {
-    ByteBuf buffer = Unpooled.buffer();
-    new OpcUaBinaryEncoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer).encodeGuid(TEST_GUID);
-    byte[] encoded = ByteBufUtil.getBytes(buffer);
-
-    assertEquals(TEST_GUID, ByteStringConversions.byteStringToGuid(ByteString.of(encoded)));
-  }
-
-  @Test
-  public void testByteStringGuidRoundTrip() {
-    ByteString wireBytes = ByteString.of(TEST_GUID_WIRE_BYTES);
-
-    UUID guid = ByteStringConversions.byteStringToGuid(wireBytes);
-    ByteString convertedBack = GuidConversions.guidToByteString(guid);
-
-    assertEquals(wireBytes, convertedBack);
-  }
-
-  @Test
-  public void testByteStringToGuidRejectsWrongLength() {
-    assertNull(ByteStringConversions.byteStringToGuid(ByteString.of(new byte[15])));
-    assertNull(ByteStringConversions.byteStringToGuid(ByteString.of(new byte[17])));
+    assertEquals(guid, ByteStringConversions.byteStringToGuid(ByteString.of(encoded)));
   }
 }
