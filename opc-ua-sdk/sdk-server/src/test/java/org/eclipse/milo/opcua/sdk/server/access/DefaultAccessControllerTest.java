@@ -2116,22 +2116,30 @@ class DefaultAccessControllerTest {
   }
 
   // Mixed Read batches request access-control attributes per NodeId rather than taking a union
-  // across the whole batch, so reading RolePermissions on one node does not read
-  // UserRolePermissions on unrelated nodes in the same batch.
+  // across the whole batch, so the attributes one node's check needs are not read on unrelated
+  // nodes in the same batch. A read of UserRolePermissions or of an invalid attribute id needs no
+  // permission, so its node requests no UserRolePermissions.
   @Test
   void checkReadAccess_RequestsAccessAttributesPerNode() {
     var displayNodeId = new NodeId(1, "displayNode");
     var valueNodeId = new NodeId(1, "valueNode");
     var rolePermNodeId = new NodeId(1, "rolePermNode");
+    var userRolePermNodeId = new NodeId(1, "userRolePermNode");
+    var invalidNodeId = new NodeId(1, "invalidNode");
 
     var displayRead = new ReadValueId(displayNodeId, AttributeId.DisplayName.uid(), null, null);
     var browseNameRead = new ReadValueId(displayNodeId, AttributeId.BrowseName.uid(), null, null);
     var valueRead = new ReadValueId(valueNodeId, AttributeId.Value.uid(), null, null);
     var rolePermRead =
         new ReadValueId(rolePermNodeId, AttributeId.RolePermissions.uid(), null, null);
+    var userRolePermRead =
+        new ReadValueId(userRolePermNodeId, AttributeId.UserRolePermissions.uid(), null, null);
+    var invalidRead = new ReadValueId(invalidNodeId, uint(99), null, null);
 
     attributesMap.put(
         displayNodeId, new AccessControlAttributes(null, null, null, null, null, null, null));
+    attributesMap.put(
+        userRolePermNodeId, new AccessControlAttributes(null, null, null, null, null, null, null));
     attributesMap.put(
         valueNodeId,
         new AccessControlAttributes(
@@ -2166,17 +2174,35 @@ class DefaultAccessControllerTest {
 
     Map<ReadValueId, AccessResult> results =
         DefaultAccessController.checkReadAccess(
-            context, List.of(displayRead, valueRead, rolePermRead, browseNameRead));
+            context,
+            List.of(
+                displayRead,
+                valueRead,
+                rolePermRead,
+                browseNameRead,
+                userRolePermRead,
+                invalidRead));
 
     assertEquals(AccessResult.ALLOWED, results.get(displayRead));
     assertEquals(AccessResult.ALLOWED, results.get(browseNameRead));
     assertEquals(AccessResult.ALLOWED, results.get(valueRead));
     assertEquals(AccessResult.DENIED_USER_ACCESS, results.get(rolePermRead));
+    assertEquals(AccessResult.ALLOWED, results.get(userRolePermRead));
+    assertEquals(AccessResult.DENIED_ATTRIBUTE_ID_INVALID, results.get(invalidRead));
 
     assertEquals(
-        Set.of(AttributeId.AccessRestrictions),
+        Set.of(AttributeId.AccessRestrictions, AttributeId.UserRolePermissions),
         captured.get(displayNodeId),
-        "displayNode must not request UserRolePermissions or AccessLevel");
+        "displayNode must request UserRolePermissions for its Browse permission, and no AccessLevel"
+            + " or WriteMask");
+    assertEquals(
+        Set.of(AttributeId.AccessRestrictions),
+        captured.get(userRolePermNodeId),
+        "userRolePermNode must not request UserRolePermissions");
+    assertEquals(
+        Set.of(AttributeId.AccessRestrictions),
+        captured.get(invalidNodeId),
+        "invalidNode must not request UserRolePermissions");
     assertEquals(
         Set.of(
             AttributeId.AccessRestrictions,
@@ -2220,14 +2246,26 @@ class DefaultAccessControllerTest {
         new DefaultAccessController.DefaultAccessControlContext(mockServer, mockSession);
     defaultContext.readAccessControlAttributes(captured);
 
-    assertFalse(
-        issuedReads.stream()
-            .anyMatch(
-                r ->
-                    displayNodeId.equals(r.getNodeId())
-                        && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())),
-        "DefaultAccessControlContext must not read UserRolePermissions on displayNode");
-    for (NodeId nodeId : List.of(valueNodeId, rolePermNodeId)) {
+    for (NodeId nodeId : List.of(userRolePermNodeId, invalidNodeId)) {
+      assertFalse(
+          issuedReads.stream()
+              .anyMatch(
+                  r ->
+                      nodeId.equals(r.getNodeId())
+                          && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())),
+          "DefaultAccessControlContext must not read UserRolePermissions on " + nodeId);
+    }
+    for (AttributeId attributeId :
+        List.of(AttributeId.AccessLevel, AttributeId.UserAccessLevel, AttributeId.WriteMask)) {
+      assertFalse(
+          issuedReads.stream()
+              .anyMatch(
+                  r ->
+                      displayNodeId.equals(r.getNodeId())
+                          && attributeId.uid().equals(r.getAttributeId())),
+          "DefaultAccessControlContext must not read " + attributeId + " on displayNode");
+    }
+    for (NodeId nodeId : List.of(displayNodeId, valueNodeId, rolePermNodeId)) {
       assertEquals(
           1,
           issuedReads.stream()
