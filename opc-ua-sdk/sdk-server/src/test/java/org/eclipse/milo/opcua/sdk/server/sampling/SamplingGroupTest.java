@@ -58,7 +58,11 @@ import org.junit.jupiter.api.Test;
 /** The cycle {@link SamplingGroup} runs on behalf of a subclass. */
 class SamplingGroupTest {
 
-  private static final long INTERVAL = 1000;
+  // SamplingGroup times every cycle after the first from System.nanoTime(), so the delay this test
+  // sees is an interval less however long the test took since the last cycle started. An hour
+  // keeps that delay far inside the bounds isCycle checks, whatever a slow runner adds, and far
+  // from the initial sample delays, the handoffs, and the watchdog.
+  private static final long INTERVAL = TimeUnit.HOURS.toMillis(1);
 
   private final ManualScheduler scheduler = new ManualScheduler();
   private final OpcUaServer server = mock(OpcUaServer.class);
@@ -125,6 +129,12 @@ class SamplingGroupTest {
   // New items arriving within the debounce window are sampled together, once.
   @Test
   void aBurstOfNewItemsGetsOneInitialSample() {
+    // The default window caps the debounce at 500 ms from the first add. A window longer than the
+    // test keeps the second add inside it however slowly the runner gets there.
+    group.configure(
+        SamplingManagerConfig.defaults()
+            .withReadAccessPolicy(policy)
+            .withInitialSampleMaxWindowMillis(TimeUnit.HOURS.toMillis(1)));
     group.startup();
     group.addItems(List.of(a));
     group.addItems(List.of(b));
@@ -868,7 +878,7 @@ class SamplingGroupTest {
   }
 
   private void runCycle() {
-    scheduler.run(delay -> delay > 500 && delay <= INTERVAL);
+    scheduler.run(SamplingGroupTest::isCycle);
   }
 
   private void runInitialSample() {
@@ -888,12 +898,20 @@ class SamplingGroupTest {
     runHandoffs();
   }
 
+  /**
+   * The first cycle is due one interval after startup, and each later one after what is left of the
+   * interval since the last one started.
+   */
+  private static boolean isCycle(long delay) {
+    return delay > INTERVAL / 2 && delay <= INTERVAL;
+  }
+
   private static boolean isInitialSample(long delay) {
     return delay > 0 && delay <= 100;
   }
 
   private int pendingCycles() {
-    return (int) scheduler.pendingDelays().stream().filter(d -> d > 500 && d <= INTERVAL).count();
+    return (int) scheduler.pendingDelays().stream().filter(SamplingGroupTest::isCycle).count();
   }
 
   private int pendingInitialSamples() {
