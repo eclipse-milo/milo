@@ -356,7 +356,10 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
                   // upgrade is done.
                   var codec =
                       new OpcClientWebSocketBinaryFrameCodec(
-                          config, application, requestId::getAndIncrement, handshakeFuture);
+                          config,
+                          application,
+                          OpcWebSocketClientTransport.this::nextRequestId,
+                          handshakeFuture);
                   channel.pipeline().addLast(codec);
                 }
               });
