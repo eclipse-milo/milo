@@ -10,15 +10,11 @@
 
 package org.eclipse.milo.opcua.sdk.server.typetree;
 
-import java.util.List;
-import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.typetree.VariableType;
 import org.eclipse.milo.opcua.sdk.core.typetree.VariableTypeTree;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableTypeNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
-import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
@@ -28,48 +24,22 @@ import org.eclipse.milo.opcua.stack.core.util.Tree;
 public class VariableTypeTreeBuilder {
 
   /**
-   * Build a {@link VariableTypeTree} by recursively traversing the {@link UaVariableTypeNode}
-   * hierarchy starting at {@link NodeIds#BaseVariableType}.
+   * Build a {@link VariableTypeTree} from the {@link UaVariableTypeNode}s held by the server's
+   * NodeManagers, following HasSubtype References in both directions from {@link
+   * NodeIds#BaseVariableType}.
    *
    * @param server the {@link OpcUaServer} to build the tree for.
    * @return the {@link VariableTypeTree}.
    */
   public static VariableTypeTree build(OpcUaServer server) {
-    UaNode rootNode =
-        server.getAddressSpaceManager().getManagedNode(NodeIds.BaseVariableType).orElseThrow();
-
-    var tree = new Tree<VariableType>(null, new ServerVariableType((UaVariableTypeNode) rootNode));
-
-    addChildren(tree, server);
+    Tree<VariableType> tree =
+        SubtypeHierarchy.build(
+            server,
+            NodeIds.BaseVariableType,
+            UaVariableTypeNode.class,
+            (node, supertypeId) -> new ServerVariableType(node));
 
     return new VariableTypeTree(tree);
-  }
-
-  private static void addChildren(Tree<VariableType> tree, OpcUaServer server) {
-    NodeId nodeId = tree.getValue().getNodeId();
-
-    List<Reference> references =
-        server
-            .getAddressSpaceManager()
-            .getManagedReferences(
-                nodeId,
-                r -> r.isForward() && r.getReferenceTypeId().equals(ReferenceTypes.HasSubtype));
-
-    List<UaNode> childNodes =
-        references.stream()
-            .flatMap(
-                r -> server.getAddressSpaceManager().getManagedNode(r.getTargetNodeId()).stream())
-            .toList();
-
-    for (UaNode childNode : childNodes) {
-      UaVariableTypeNode variableTypeNode = (UaVariableTypeNode) childNode;
-
-      tree.addChild(new ServerVariableType(variableTypeNode));
-    }
-
-    for (Tree<VariableType> child : tree.getChildren()) {
-      addChildren(child, server);
-    }
   }
 
   private static class ServerVariableType implements VariableType {

@@ -146,6 +146,32 @@ public interface NodeManager<T extends Node> {
   List<Reference> getReferences(NodeId nodeId, Predicate<Reference> filter);
 
   /**
+   * Find every {@link Reference} stored in this {@link NodeManager} that passes {@code filter},
+   * whatever its source Node.
+   *
+   * <p>{@link #getReferences(NodeId)} answers for one source Node. This method answers for all of
+   * them, so it can find References by type or target alone, such as each subtype's inverse {@code
+   * HasSubtype} Reference. Its cost grows with the number of References stored. Use it for
+   * infrequent work over the whole address space, not on a per-request path.
+   *
+   * <p>Implementations test {@code filter} without holding their own lock, so {@code filter} may
+   * read Nodes and other NodeManagers. The result is therefore not a single snapshot: a Reference
+   * added or removed during the call may or may not be in it.
+   *
+   * <p>The default implementation returns an empty list, for NodeManagers that cannot list their
+   * References. The server builds its type trees with this method: a type that this NodeManager
+   * links to its supertype only by the subtype's inverse {@code HasSubtype} Reference appears in
+   * those trees only if this method returns that Reference, or if the supertype's forward {@code
+   * HasSubtype} Reference is stored as well.
+   *
+   * @param filter the test a Reference must pass to be returned.
+   * @return the stored References that pass {@code filter}, in no particular order.
+   */
+  default List<Reference> findReferences(Predicate<Reference> filter) {
+    return List.of();
+  }
+
+  /**
    * Return {@code true} if this {@link NodeManager} contains {@code node}.
    *
    * @param node the {@link Node} to check.

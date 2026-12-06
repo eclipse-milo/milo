@@ -10,17 +10,12 @@
 
 package org.eclipse.milo.opcua.sdk.server.typetree;
 
-import java.util.List;
 import java.util.Optional;
-import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.nodes.ReferenceTypeNode;
 import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceType;
 import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceTypeTree;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaReferenceTypeNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
-import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.util.Tree;
@@ -28,44 +23,25 @@ import org.jspecify.annotations.Nullable;
 
 public class ReferenceTypeTreeBuilder {
 
+  /**
+   * Build a {@link ReferenceTypeTree} from the {@link ReferenceTypeNode}s held by the server's
+   * NodeManagers, following HasSubtype References in both directions from {@link
+   * NodeIds#References}.
+   *
+   * @param server the {@link OpcUaServer} to build the tree for.
+   * @return the {@link ReferenceTypeTree}.
+   */
   public static ReferenceTypeTree build(OpcUaServer server) {
-    UaNode rootNode =
-        server.getAddressSpaceManager().getManagedNode(NodeIds.References).orElseThrow();
-
-    var tree =
-        new Tree<ReferenceType>(
-            null, new ServerReferenceType(null, (UaReferenceTypeNode) rootNode));
-
-    addChildren(tree, server);
+    Tree<ReferenceType> tree =
+        SubtypeHierarchy.build(
+            server,
+            NodeIds.References,
+            // The interface, not UaReferenceTypeNode: a NodeManager may hold its own UaNode
+            // class that implements ReferenceTypeNode.
+            ReferenceTypeNode.class,
+            (node, supertypeId) -> new ServerReferenceType(supertypeId, node));
 
     return new ReferenceTypeTree(tree);
-  }
-
-  private static void addChildren(Tree<ReferenceType> tree, OpcUaServer server) {
-    NodeId nodeId = tree.getValue().getNodeId();
-
-    List<Reference> references =
-        server
-            .getAddressSpaceManager()
-            .getManagedReferences(
-                nodeId,
-                r -> r.isForward() && r.getReferenceTypeId().equals(ReferenceTypes.HasSubtype));
-
-    List<UaNode> childNodes =
-        references.stream()
-            .flatMap(
-                r -> server.getAddressSpaceManager().getManagedNode(r.getTargetNodeId()).stream())
-            .toList();
-
-    childNodes.forEach(
-        node -> {
-          if (node instanceof ReferenceTypeNode) {
-            Tree<ReferenceType> childTree =
-                tree.addChild(new ServerReferenceType(nodeId, (ReferenceTypeNode) node));
-
-            addChildren(childTree, server);
-          }
-        });
   }
 
   private static class ServerReferenceType implements ReferenceType {

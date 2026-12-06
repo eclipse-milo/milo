@@ -20,6 +20,7 @@ import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableNode;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableTypeNode;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataTypeTree;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaServerNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
@@ -493,6 +494,13 @@ public class AttributeWriter {
     return rawClass;
   }
 
+  private static boolean isManagedDataTypeNode(OpcUaServer server, NodeId dataTypeId) {
+    AddressSpaceManager addressSpaceManager = server.getAddressSpaceManager();
+
+    return addressSpaceManager != null
+        && addressSpaceManager.getManagedNode(dataTypeId).orElse(null) instanceof UaDataTypeNode;
+  }
+
   private static DataValue validateDataType(
       OpcUaServer server, NodeId dataType, DataValue value, boolean allowNulls) throws UaException {
 
@@ -512,7 +520,10 @@ public class AttributeWriter {
     DataTypeTree dataTypeTree = server.getDataTypeTree();
 
     if (!dataTypeTree.containsType(dataType)) {
-      dataTypeTree = server.updateDataTypeTree();
+      // A rebuilt tree can only gain a DataType Node that a NodeManager holds.
+      if (isManagedDataTypeNode(server, dataType)) {
+        dataTypeTree = server.updateDataTypeTree();
+      }
 
       if (!dataTypeTree.containsType(dataType)) {
         throw new UaException(StatusCodes.Bad_TypeMismatch);
