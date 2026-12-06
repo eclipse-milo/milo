@@ -139,6 +139,24 @@ public class AddressSpaceManager extends AddressSpaceComposite {
   }
 
   /**
+   * Find every {@link Reference} that passes {@code filter} in every registered {@link
+   * NodeManager}, whatever its source Node.
+   *
+   * <p>Each NodeManager answers through {@link NodeManager#findReferences(Predicate)}, so one that
+   * keeps the default contributes nothing. The NodeManagers are asked one after another, so the
+   * result is not a single snapshot across them.
+   *
+   * @param filter the test a Reference must pass to be returned.
+   * @return the References that pass {@code filter}, in no particular order.
+   */
+  public List<Reference> findManagedReferences(Predicate<Reference> filter) {
+    return nodeManagers.stream()
+        .map(n -> n.findReferences(filter))
+        .flatMap(Collection::stream)
+        .collect(Collectors.toList());
+  }
+
+  /**
    * Remove {@code reference} and its inverse from every registered {@link NodeManager}.
    *
    * <p>References may be stored by either endpoint's manager, or by another registered manager. Use
