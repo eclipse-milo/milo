@@ -32,8 +32,11 @@
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.OpcUaServer} builds each tree on first use and keeps
  * it. A type added later appears after the matching {@code update...Tree()} call. Write rebuilds
- * the DataTypeTree by itself when a Variable's DataType is a DataType Node a NodeManager holds but
- * the tree does not.
+ * the DataTypeTree by itself when a Variable's DataType, or the DataType of a written structure, is
+ * a DataType Node a NodeManager holds but the tree does not. A held DataType Node the builder
+ * cannot place, such as one whose supertype is served by an AddressSpaceFragment or one held by a
+ * NodeManager that keeps the default {@code findReferences}, stays out of the rebuilt tree, so each
+ * Write that names it rebuilds the tree again before failing with {@code Bad_TypeMismatch}.
  *
  * <h2>Runtime boundaries</h2>
  *

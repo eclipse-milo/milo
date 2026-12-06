@@ -68,7 +68,7 @@ import org.jspecify.annotations.Nullable;
  * filling the stored object's cache. The decoded {@link UaStructuredType#getTypeId()} must name a
  * concrete type matching or subtyping the Attribute's DataType (OPC 10000-4 §5.11.4.2; OPC 10000-3
  * §5.8.3), checking inverse {@code HasSubtype} ancestry when a modeled DataType is absent from the
- * forward-built {@link DataTypeTree}.
+ * cached {@link DataTypeTree}.
  *
  * <p>Opaque structures with no server decoder resolve their DataType from the encoding Object's
  * inverse {@code HasEncoding} reference (falling back to {@link AddressSpaceManager} {@code read}
