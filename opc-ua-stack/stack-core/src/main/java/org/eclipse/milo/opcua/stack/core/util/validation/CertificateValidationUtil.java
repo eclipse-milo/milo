@@ -109,6 +109,15 @@ public class CertificateValidationUtil {
 
   private static final String BC_PROVIDER_NAME = "BC";
 
+  /**
+   * Shared fallback Bouncy Castle provider used when BC is not registered with {@link Security}.
+   *
+   * <p>A {@link BouncyCastleProvider} is fully populated at construction, which is expensive, and
+   * signature checks can fall back to it once per certificate in a chain the peer sends. A single
+   * instance is safe to share for verification and for registration with {@link Security}.
+   */
+  private static final BouncyCastleProvider BC_FALLBACK = new BouncyCastleProvider();
+
   private static final HexFormat HEX = HexFormat.of().withUpperCase();
 
   // Brainpool curves are not verifiable by the JDK's default JCA providers (SunEC parses the SPKI
@@ -357,9 +366,10 @@ public class CertificateValidationUtil {
    * Returns whether {@code certificate} is a root, which ends the search for issuers.
    *
    * <p>A self-issued certificate, whose subject and issuer names are equal, is a root unless its
-   * authority key identifier names a key other than its own and its signature does not verify with
-   * its own key. That exception is a CA key rollover certificate (RFC 5280 §6.1): the CA's new key
-   * signed by its previous key, which is the issuer to look for.
+   * authority key identifier names a key other than its own and its own key rejects its signature.
+   * That exception is a CA key rollover certificate (RFC 5280 §6.1): the CA's new key signed by its
+   * previous key, which is the issuer to look for. A certificate whose signature cannot be checked
+   * at all counts as a root.
    */
   private static boolean isRoot(X509Certificate certificate) {
     if (!certificate.getSubjectX500Principal().equals(certificate.getIssuerX500Principal())) {
@@ -378,11 +388,34 @@ public class CertificateValidationUtil {
     // Path building never checks a trust anchor's authority key identifier, so a self-signed root
     // whose identifiers disagree can still be in use. Only its signature tells it apart from a
     // rollover certificate.
+    return !isSignedByAnotherKey(certificate);
+  }
+
+  /**
+   * Returns whether {@code certificate}'s own public key rejects its signature under both the
+   * default providers and Bouncy Castle, which shows that another key signed it.
+   *
+   * <p>Returns {@code false} when the signature cannot be checked at all, such as for an algorithm
+   * no provider supports, because that shows nothing about the signer.
+   */
+  private static boolean isSignedByAnotherKey(X509Certificate certificate) {
     try {
-      return certificateIsSelfSigned(certificate);
-    } catch (UaException e) {
-      // The signature could not be checked, so the certificate is not shown to need an issuer.
+      PublicKey key = certificate.getPublicKey();
+
+      try {
+        certificate.verify(key);
+      } catch (SignatureException | InvalidKeyException e) {
+        // The default providers cannot verify some curves, such as Brainpool, so Bouncy Castle
+        // makes the final check.
+        certificate.verify(key, bouncyCastleProvider());
+      }
+
+      return false;
+    } catch (SignatureException | InvalidKeyException e) {
+      // Only Bouncy Castle's rejection reaches here; the default providers' is caught above.
       return true;
+    } catch (GeneralSecurityException | RuntimeException e) {
+      return false;
     }
   }
 
@@ -1462,14 +1495,14 @@ public class CertificateValidationUtil {
 
   /**
    * Resolve the Bouncy Castle {@link Provider}, preferring an already-registered instance and
-   * falling back to a new instance otherwise. Mirrors the resolution used elsewhere in the stack
-   * (e.g. {@code SecurityProviderResolver}).
+   * falling back to a shared instance otherwise. Mirrors the resolution used elsewhere in the stack
+   * (e.g. {@code SecurityProviderSupport}).
    *
    * @return the resolved Bouncy Castle {@link Provider}.
    */
   private static Provider bouncyCastleProvider() {
     Provider provider = Security.getProvider(BC_PROVIDER_NAME);
 
-    return provider != null ? provider : new BouncyCastleProvider();
+    return provider != null ? provider : BC_FALLBACK;
   }
 }
