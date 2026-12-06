@@ -52,17 +52,28 @@
  * validation checks are consulted. Relaxing that would require a Milo-owned path validator, which
  * this package deliberately does not provide.
  *
- * <p>When a path cannot be anchored in the trust or issuer list, path construction checks whether
- * the presented chain forms a complete, validly signed chain anchored by its own self-signed root
- * (the certificate itself when self-signed, or the last CA certificate in a multi-certificate
- * chain). If so, {@code buildTrustedCertPath} reports {@code Bad_CertificateUntrusted}; all other
- * path-building failures (such as a missing issuer, invalid signature, or expired intermediate CA)
- * report {@code Bad_SecurityChecksFailed} and retain the original security exception as their
- * cause. {@link org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator}
- * continues to mask every path-building failure, including {@code Bad_CertificateUntrusted}, to
- * {@code Bad_SecurityChecksFailed}. The presented chain contains candidates, so an expired or
- * not-yet-valid certificate in that list does not establish why path construction failed. Specific
- * validity errors are reported only when checking certificates in an established trusted path.
+ * <p>When a path cannot be anchored in the trust or issuer list, {@code buildTrustedCertPath}
+ * classifies the failure before it reports it. If the presented chain forms a complete, validly
+ * signed chain anchored by its own self-signed root (the certificate itself when self-signed, or
+ * the last CA certificate in a multi-certificate chain), it reports {@code
+ * Bad_CertificateUntrusted}. Otherwise it looks for each certificate's issuer, starting at the end
+ * entity, among the presented chain, the trusted certificates, and the issuer certificates. A
+ * certificate counts as the issuer when its subject name equals the issuer name and, when both
+ * certificates carry key identifiers, its subject key identifier equals the authority key
+ * identifier. Validity and CA flags play no part in this search. A self-issued certificate, whose
+ * subject and issuer names are equal, ends it, unless it is a CA key rollover certificate: one
+ * whose authority key identifier names another key and whose own key rejects its signature. A
+ * rollover certificate's issuer is looked up like any other. When no root can be reached because an
+ * issuer is available nowhere, it reports {@code Bad_CertificateChainIncomplete} and names that
+ * issuer in the message. All other path-building failures, such as an invalid signature, an expired
+ * intermediate CA, or a root that arrives only in the presented chain while a certificate in it is
+ * trusted, report {@code Bad_SecurityChecksFailed}. Both keep the original security exception as
+ * their cause. {@link org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator}
+ * masks every path-building failure, including {@code Bad_CertificateUntrusted} and {@code
+ * Bad_CertificateChainIncomplete}, to {@code Bad_SecurityChecksFailed}. The presented chain
+ * contains candidates, so an expired or not-yet-valid certificate in that list does not establish
+ * why path construction failed. Specific validity errors are reported only when checking
+ * certificates in an established trusted path.
  *
  * <p>Signature verification uses Bouncy Castle for Brainpool keys that the default JCA providers
  * cannot handle. CRL selection and path validation must use compatible providers so a provider
