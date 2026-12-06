@@ -1732,8 +1732,7 @@ class NamespaceZeroRolePermissionsTest {
 
   // A mixed wire Read batch containing a fallback-protected node and an ordinary node must request
   // access attributes per node and evaluate the protected node's front filter and RoleMapper at
-  // most once. Reading only the protected node's DisplayName evaluates it too, because a Session
-  // with roles needs the Browse permission to read DisplayName (OPC 10000-3 §8.55).
+  // most once (or zero times when nothing read on the protected node needs its permissions).
   @Test
   void mixedReadBatchEvaluatesProtectedPolicyAndRoleMapperOnce() throws Exception {
     var ownerRole = new NodeId(1, "MixedBatchOwner");
@@ -1823,27 +1822,29 @@ class NamespaceZeroRolePermissionsTest {
         NodeIds.Server_ServerDiagnostics_SessionsDiagnosticsSummary_SessionSecurityDiagnosticsArray;
     NodeId ordinaryNodeId = NodeIds.Server;
 
-    // Batch 1: DisplayName on protectedNode, which user1 may not browse, + RolePermissions on
-    // ordinaryNode must evaluate protectedNode's front filter once, for the Browse check.
+    // Batch 1: an invalid attribute id on protectedNode + RolePermissions on ordinaryNode must NOT
+    // read protectedNode's UserRolePermissions or invoke protectedNode's front filter. A Session
+    // with roles needs protectedNode's permissions to read any other attribute but
+    // UserRolePermissions (OPC 10000-3 §8.55), and reading that one runs the filter itself.
     filterCalls.set(0);
     roleMapperCalls.set(0);
-    DataValue[] displayOnlyBatch =
+    DataValue[] noPermissionBatch =
         user1
             .read(
                 0.0,
                 TimestampsToReturn.Neither,
                 List.of(
-                    readId(protectedNodeId, AttributeId.DisplayName),
+                    new ReadValueId(protectedNodeId, uint(99), null, QualifiedName.NULL_VALUE),
                     readId(ordinaryNodeId, AttributeId.RolePermissions)))
             .getResults();
     assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied), displayOnlyBatch[0].statusCode());
+        new StatusCode(StatusCodes.Bad_AttributeIdInvalid), noPermissionBatch[0].statusCode());
     assertEquals(
-        new StatusCode(StatusCodes.Bad_UserAccessDenied), displayOnlyBatch[1].statusCode());
+        new StatusCode(StatusCodes.Bad_UserAccessDenied), noPermissionBatch[1].statusCode());
     assertEquals(
-        1,
+        0,
         filterCalls.get(),
-        "protectedNode front filter must run once when only DisplayName is read on protectedNode");
+        "protectedNode front filter must not run when nothing read on protectedNode needs it");
 
     // Batch 2 (unauthorized): (protectedNode, RolePermissions), (protectedNode, DisplayName),
     // (ordinaryNode, RolePermissions) must evaluate protectedNode's front filter once.
