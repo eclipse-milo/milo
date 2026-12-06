@@ -38,6 +38,7 @@ import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonEncoder.Encoding;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -79,7 +80,11 @@ public class OpcUaJsonDecoder implements UaDecoder {
   private JsonObject structureFields;
   private boolean structureFieldSelected;
 
-  /** The Variants and DiagnosticInfos being decoded, each nested in the one before it. */
+  /**
+   * The Variants and DiagnosticInfos being decoded, each nested in the one before it. Structures
+   * are counted per thread by {@link NestingLevels#DECODED_STRUCTURES}, because each
+   * ExtensionObject body is decoded by a new decoder.
+   */
   private int depth = 0;
 
   JsonReader jsonReader;
@@ -1443,7 +1448,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
         structureFieldSelected = false;
         peekedNextName = null;
 
-        UaStructuredType decoded = codec.decode(context, this);
+        UaStructuredType decoded = decodeNested(codec);
         requireFieldConsumed();
         if (!structureFields.isEmpty()) {
           throw new UaSerializationException(
@@ -1459,6 +1464,21 @@ public class OpcUaJsonDecoder implements UaDecoder {
       }
     } catch (IOException | IllegalStateException | IllegalArgumentException e) {
       throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
+    }
+  }
+
+  /**
+   * Decode a structure one nesting level deeper, refusing it past MaxRecursionDepth.
+   *
+   * <p>The level is counted per thread, so nesting through ExtensionObject bodies, each decoded by
+   * a new decoder, adds up.
+   */
+  private UaStructuredType decodeNested(DataTypeCodec codec) throws UaSerializationException {
+    int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
+    try {
+      return codec.decode(context, this);
+    } finally {
+      NestingLevels.DECODED_STRUCTURES.exit(previous);
     }
   }
 

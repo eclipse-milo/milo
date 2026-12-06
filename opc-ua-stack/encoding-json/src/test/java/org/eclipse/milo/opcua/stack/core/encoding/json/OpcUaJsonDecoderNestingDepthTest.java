@@ -43,9 +43,10 @@ class OpcUaJsonDecoderNestingDepthTest {
       };
 
   // OPC 10000-6 5.1.8 and 5.1.9 require decoders to read at least 100 nesting levels and to refuse
-  // more than they support. The JSON decoder counts levels as OpcUaBinaryDecoder does, a Variant
-  // or DiagnosticInfo each, so MaxRecursionDepth levels read and one more doesn't. Counting JSON
-  // objects and arrays instead let only 65 Variants through, since each takes two.
+  // more than they support. The JSON decoder counts levels as OpcUaBinaryDecoder does, a Variant,
+  // DiagnosticInfo, or structure each, so MaxRecursionDepth levels read and one more doesn't.
+  // Counting JSON objects and arrays instead let only 65 Variants through, since each takes two,
+  // and let 511 structures through, since each takes one.
   @ParameterizedTest(name = "{0}")
   @MethodSource("nestedValues")
   void nestedToMaxRecursionDepthIsReadAndOneMoreIsNot(
@@ -76,7 +77,13 @@ class OpcUaJsonDecoderNestingDepthTest {
             (IntFunction<Object>) OpcUaJsonDecoderNestingDepthTest::nestedDiagnosticInfo,
             (BiConsumer<OpcUaJsonEncoder, Object>)
                 (e, v) -> e.encodeDiagnosticInfo(null, (DiagnosticInfo) v),
-            (Consumer<OpcUaJsonDecoder>) d -> d.decodeDiagnosticInfo(null)));
+            (Consumer<OpcUaJsonDecoder>) d -> d.decodeDiagnosticInfo(null)),
+        Arguments.of(
+            "Structure",
+            (IntFunction<Object>) NestedStructure::levels,
+            (BiConsumer<OpcUaJsonEncoder, Object>)
+                (e, v) -> e.encodeStruct(null, (NestedStructure) v, NestedStructure.CODEC),
+            (Consumer<OpcUaJsonDecoder>) d -> d.decodeStruct(null, NestedStructure.CODEC)));
   }
 
   private static OpcUaJsonDecoder decoder(

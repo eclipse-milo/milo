@@ -782,7 +782,10 @@ class DynamicTypeSerializationTest {
     DynamicStructType decoded = (DynamicStructType) encoded1.decode(limitedEncodingContext);
     Object value = decoded.getMembers().get("Struct1");
 
-    for (int i = 0; i < limitedEncodingContext.getEncodingLimits().getMaxRecursionDepth(); i++) {
+    // The outermost structure is the first of MaxRecursionDepth structure levels, so one fewer
+    // nested level is decoded eagerly and the next stays an ExtensionObject.
+    int maxDepth = limitedEncodingContext.getEncodingLimits().getMaxRecursionDepth();
+    for (int i = 0; i < maxDepth - 1; i++) {
       DynamicStructType nested = assertInstanceOf(DynamicStructType.class, value);
       value = nested.getMembers().get("Struct1");
     }

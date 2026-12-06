@@ -71,15 +71,17 @@ class OpcUaDefaultBinaryEncodingTest {
     assertEquals(value, ExtensionObject.encode(context, value).decode(context));
   }
 
+  // decodeChain(n) nests n + 1 ExtensionObject bodies. MaxRecursionDepth bodies decode and one more
+  // is refused, the rule every other nesting count follows; this count allowed one body more.
   @Test
   void extensionObjectRecursionLimitBoundary() {
     int maxRecursionDepth = 4;
     EncodingContext context = limitedContext(maxRecursionDepth);
 
-    DecodeChain atLimit = decodeChain(maxRecursionDepth);
+    DecodeChain atLimit = decodeChain(maxRecursionDepth - 1);
     assertInstanceOf(XVType.class, atLimit.root.decode(context, atLimit.encoding));
 
-    DecodeChain overLimit = decodeChain(maxRecursionDepth + 1);
+    DecodeChain overLimit = decodeChain(maxRecursionDepth);
     UaSerializationException exception =
         assertThrows(
             UaSerializationException.class,

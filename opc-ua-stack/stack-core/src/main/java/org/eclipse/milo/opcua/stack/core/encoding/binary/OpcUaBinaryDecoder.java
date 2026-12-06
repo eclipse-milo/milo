@@ -33,6 +33,7 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
@@ -127,7 +128,10 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   private int bitsRemaining = 0;
 
   /**
-   * Nesting level of the decode in progress, used to bound recursion.
+   * Variant and DiagnosticInfo nesting level of the decode in progress, used to bound recursion.
+   *
+   * <p>Structures are counted by {@link NestingLevels#DECODED_STRUCTURES} instead, per thread,
+   * because each ExtensionObject body is decoded by a new decoder.
    *
    * <p>Not synchronized, and does not need to be: a decoder instance is confined to one thread at a
    * time, the same way the mutable {@link #buffer} field is. {@code SerializationQueue} shares an
@@ -1305,7 +1309,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     DataTypeCodec codec = context.getDataTypeManager().getCodec(encodingId);
 
     if (codec != null) {
-      return (UaMessageType) codec.decode(context, this);
+      return (UaMessageType) decodeNested(codec);
     } else {
       throw new UaSerializationException(
           StatusCodes.Bad_DecodingError, "no codec registered: " + encodingId);
@@ -1324,7 +1328,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     DataTypeCodec codec = context.getDataTypeManager().getCodec(dataTypeId);
 
     if (codec != null) {
-      return codec.decode(context, this);
+      return decodeNested(codec);
     } else {
       throw new UaSerializationException(
           StatusCodes.Bad_DecodingError, "no codec registered: " + dataTypeId);
@@ -1350,7 +1354,22 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   public UaStructuredType decodeStruct(String field, DataTypeCodec codec)
       throws UaSerializationException {
 
-    return codec.decode(context, this);
+    return decodeNested(codec);
+  }
+
+  /**
+   * Decode a structure one nesting level deeper, refusing it past MaxRecursionDepth.
+   *
+   * <p>The level is counted per thread, so nesting through ExtensionObject bodies, each decoded by
+   * a new decoder, adds up.
+   */
+  private UaStructuredType decodeNested(DataTypeCodec codec) throws UaSerializationException {
+    int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
+    try {
+      return codec.decode(context, this);
+    } finally {
+      NestingLevels.DECODED_STRUCTURES.exit(previous);
+    }
   }
 
   @Override
@@ -1545,11 +1564,19 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       int capacity = Math.min(length, MAX_INITIAL_ARRAY_CAPACITY);
       UaStructuredType[] values = (UaStructuredType[]) Array.newInstance(codec.getType(), capacity);
 
-      for (int i = 0; i < length; i++) {
-        if (i == values.length) {
-          values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
+      if (length > 0) {
+        // The elements are siblings, so they share one nesting level, entered once for the array.
+        int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
+        try {
+          for (int i = 0; i < length; i++) {
+            if (i == values.length) {
+              values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
+            }
+            values[i] = codec.decode(context, this);
+          }
+        } finally {
+          NestingLevels.DECODED_STRUCTURES.exit(previous);
         }
-        values[i] = codec.decode(context, this);
       }
 
       return values;
@@ -1733,7 +1760,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
         decodeElements(
             length,
             n -> (Object[]) Array.newInstance(codec.getType(), n),
-            () -> codec.decode(context, this));
+            () -> decodeNested(codec));
 
     return new Matrix(flatArray, dimensions, OpcUaDataType.ExtensionObject, dataTypeId.expanded());
   }

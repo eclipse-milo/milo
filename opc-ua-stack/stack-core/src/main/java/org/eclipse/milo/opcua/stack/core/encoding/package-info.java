@@ -36,5 +36,17 @@
  * URI for compatibility; they do not establish schema validity. Conflicting mappings must be
  * resolved by the caller before constructing a view. No model loading or schema discovery occurs
  * during encoding.
+ *
+ * <p>Encoders and decoders refuse a value nested deeper than the context's MaxRecursionDepth with
+ * {@code Bad_EncodingLimitsExceeded}. Each structure is a level, including the top-level structure
+ * of every ExtensionObject body, and so is each Variant and DiagnosticInfo. Structure levels are
+ * counted per thread by {@link org.eclipse.milo.opcua.stack.core.encoding.NestingLevels}, because a
+ * new encoder or decoder handles each ExtensionObject body. Decoders count Variants and
+ * DiagnosticInfos per decoder, since they leave the ExtensionObjects in a Variant undecoded.
+ * Encoders count them per thread, since they write a structure in a Variant as an ExtensionObject
+ * before the Variant is done; an encoder therefore refuses Variant nesting that spans
+ * ExtensionObject bodies past MaxRecursionDepth in total, which a decoder would read. Codecs nest
+ * structures through {@code decodeStruct} and {@code encodeStruct}; a codec that calls another
+ * codec's {@code decode} or {@code encode} directly is not counted.
  */
 package org.eclipse.milo.opcua.stack.core.encoding;
