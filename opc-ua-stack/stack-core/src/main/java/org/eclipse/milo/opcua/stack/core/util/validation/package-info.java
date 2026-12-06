@@ -60,14 +60,17 @@
  * entity, among the presented chain, the trusted certificates, and the issuer certificates. A
  * certificate counts as the issuer when its subject name equals the issuer name and, when both
  * certificates carry key identifiers, its subject key identifier equals the authority key
- * identifier. Validity, CA flags, and signatures play no part in this search, and a certificate
- * whose subject and issuer names are equal ends it. When no root can be reached because an issuer
- * is available nowhere, it reports {@code Bad_CertificateChainIncomplete} and names that issuer in
- * the message. All other path-building failures, such as an invalid signature, an expired
- * intermediate CA, or a root that arrives only in the presented chain while a certificate in it is
- * trusted, report {@code Bad_SecurityChecksFailed}. Both keep the original security exception as
- * their cause. {@link org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator}
- * masks every path-building failure, including {@code Bad_CertificateUntrusted} and {@code
+ * identifier. Validity and CA flags play no part in this search. A self-issued certificate, whose
+ * subject and issuer names are equal, ends it, unless it is a CA key rollover certificate: one
+ * whose authority key identifier names another key and whose signature does not verify with its own
+ * key. A rollover certificate's issuer is looked up like any other. When no root can be reached
+ * because an issuer is available nowhere, it reports {@code Bad_CertificateChainIncomplete} and
+ * names that issuer in the message. All other path-building failures, such as an invalid signature,
+ * an expired intermediate CA, or a root that arrives only in the presented chain while a
+ * certificate in it is trusted, report {@code Bad_SecurityChecksFailed}. Both keep the original
+ * security exception as their cause. {@link
+ * org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} masks every
+ * path-building failure, including {@code Bad_CertificateUntrusted} and {@code
  * Bad_CertificateChainIncomplete}, to {@code Bad_SecurityChecksFailed}. The presented chain
  * contains candidates, so an expired or not-yet-valid certificate in that list does not establish
  * why path construction failed. Specific validity errors are reported only when checking

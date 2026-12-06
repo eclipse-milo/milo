@@ -289,9 +289,9 @@ public class CertificateValidationUtil {
    *
    * <p>Starting at the end-entity certificate, follows every certificate that may have issued the
    * one before it, among the presented chain, the trusted certificates, and the issuer
-   * certificates. A certificate whose subject and issuer names are equal is a root and ends the
-   * search. Validity, CA flags, and signatures are not considered: this answers only whether an
-   * issuer is available, not whether it is usable.
+   * certificates. Reaching a root ends the search. Validity and CA flags are not considered, and a
+   * signature is checked only to tell a root from a CA key rollover certificate: this answers only
+   * whether an issuer is available, not whether it is usable.
    *
    * @param certificateChain the presented chain, beginning with the end-entity certificate.
    * @param trustedCertificates the trusted certificates.
@@ -326,7 +326,7 @@ public class CertificateValidationUtil {
     while (!pending.isEmpty()) {
       X509Certificate certificate = pending.remove();
 
-      if (isSelfIssued(certificate)) {
+      if (isRoot(certificate)) {
         return null;
       }
 
@@ -353,8 +353,37 @@ public class CertificateValidationUtil {
     return firstWithMissingIssuer;
   }
 
-  private static boolean isSelfIssued(X509Certificate certificate) {
-    return certificate.getSubjectX500Principal().equals(certificate.getIssuerX500Principal());
+  /**
+   * Returns whether {@code certificate} is a root, which ends the search for issuers.
+   *
+   * <p>A self-issued certificate, whose subject and issuer names are equal, is a root unless its
+   * authority key identifier names a key other than its own and its signature does not verify with
+   * its own key. That exception is a CA key rollover certificate (RFC 5280 §6.1): the CA's new key
+   * signed by its previous key, which is the issuer to look for.
+   */
+  private static boolean isRoot(X509Certificate certificate) {
+    if (!certificate.getSubjectX500Principal().equals(certificate.getIssuerX500Principal())) {
+      return false;
+    }
+
+    String authorityKeyIdentifier = authorityKeyIdentifier(certificate);
+    String subjectKeyIdentifier = subjectKeyIdentifier(certificate);
+
+    if (authorityKeyIdentifier == null
+        || subjectKeyIdentifier == null
+        || authorityKeyIdentifier.equals(subjectKeyIdentifier)) {
+      return true;
+    }
+
+    // Path building never checks a trust anchor's authority key identifier, so a self-signed root
+    // whose identifiers disagree can still be in use. Only its signature tells it apart from a
+    // rollover certificate.
+    try {
+      return certificateIsSelfSigned(certificate);
+    } catch (UaException e) {
+      // The signature could not be checked, so the certificate is not shown to need an issuer.
+      return true;
+    }
   }
 
   private static String missingIssuerMessage(X509Certificate certificate) {
@@ -378,16 +407,16 @@ public class CertificateValidationUtil {
   /**
    * Returns the key identifier in {@code certificate}'s AuthorityKeyIdentifier extension as
    * uppercase hex, or {@code null} if the extension or its key identifier is absent, empty, or
-   * cannot be parsed.
+   * cannot be read.
    */
   private static @Nullable String authorityKeyIdentifier(X509Certificate certificate) {
-    byte[] extensionValue = certificate.getExtensionValue(Extension.authorityKeyIdentifier.getId());
-
-    if (extensionValue == null) {
-      return null;
-    }
-
     try {
+      byte[] extensionValue =
+          certificate.getExtensionValue(Extension.authorityKeyIdentifier.getId());
+      if (extensionValue == null) {
+        return null;
+      }
+
       ASN1Primitive value = JcaX509ExtensionUtils.parseExtensionValue(extensionValue);
       if (value == null) {
         return null;
@@ -400,23 +429,22 @@ public class CertificateValidationUtil {
 
       return hexOrNull(authorityKeyIdentifier.getKeyIdentifierOctets());
     } catch (IOException | RuntimeException e) {
-      // A malformed extension identifies no key, so the issuer is matched by name alone.
+      // An extension that cannot be read identifies no key, so the issuer is matched by name alone.
       return null;
     }
   }
 
   /**
    * Returns the key identifier in {@code certificate}'s SubjectKeyIdentifier extension as uppercase
-   * hex, or {@code null} if the extension is absent, empty, or cannot be parsed.
+   * hex, or {@code null} if the extension is absent, empty, or cannot be read.
    */
   private static @Nullable String subjectKeyIdentifier(X509Certificate certificate) {
-    byte[] extensionValue = certificate.getExtensionValue(Extension.subjectKeyIdentifier.getId());
-
-    if (extensionValue == null) {
-      return null;
-    }
-
     try {
+      byte[] extensionValue = certificate.getExtensionValue(Extension.subjectKeyIdentifier.getId());
+      if (extensionValue == null) {
+        return null;
+      }
+
       ASN1Primitive value = JcaX509ExtensionUtils.parseExtensionValue(extensionValue);
       if (value == null) {
         return null;
@@ -429,7 +457,8 @@ public class CertificateValidationUtil {
 
       return hexOrNull(subjectKeyIdentifier.getKeyIdentifier());
     } catch (IOException | RuntimeException e) {
-      // A malformed extension identifies no key, so the certificate is matched by name alone.
+      // An extension that cannot be read identifies no key, so the certificate is matched by name
+      // alone.
       return null;
     }
   }

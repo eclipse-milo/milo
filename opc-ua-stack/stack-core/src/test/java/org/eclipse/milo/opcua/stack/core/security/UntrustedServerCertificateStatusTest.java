@@ -20,6 +20,8 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import java.io.ByteArrayInputStream;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
+import java.security.PublicKey;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
@@ -34,6 +36,7 @@ import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.CertIOException;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -83,6 +86,11 @@ class UntrustedServerCertificateStatusTest {
   private static X509Certificate loopCaA;
   private static X509Certificate loopCaB;
   private static X509Certificate leafUnderLoop;
+
+  private static X509Certificate rolloverCa;
+  private static X509Certificate leafUnderRolloverCa;
+  private static X509Certificate rootNamingAnotherKey;
+  private static X509Certificate tamperedLeafUnderRootNamingAnotherKey;
 
   private static X509Certificate brainpoolSelfSigned;
   private static X509Certificate brainpoolRoot;
@@ -194,6 +202,42 @@ class UntrustedServerCertificateStatusTest {
             .setIsCa(false)
             .setKeyUsage(KeyUsage.digitalSignature)
             .build();
+
+    // A CA key rollover certificate (RFC 5280 §6.1): the CA's new key, issued in the CA's own name
+    // and signed by its previous key.
+    KeyPair previousRolloverKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    KeyPair rolloverKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    X509Certificate previousRolloverCa = buildCaRoot(previousRolloverKeyPair, "Rollover CA");
+    rolloverCa =
+        buildCa(rolloverKeyPair, previousRolloverCa, previousRolloverKeyPair, "Rollover CA");
+    leafUnderRolloverCa =
+        new CaSignedCertificateBuilder(leafKeyPair, rolloverCa, rolloverKeyPair.getPrivate())
+            .setCommonName("Leaf Under Rollover CA")
+            .setOrganization("Eclipse Milo")
+            .setApplicationUri("urn:milo:test:rollover-leaf")
+            .setIsCa(false)
+            .setKeyUsage(KeyUsage.digitalSignature)
+            .build();
+
+    // A self-signed CA root whose authority key identifier names another key. RFC 5280 does not
+    // allow it, but path building never checks a trust anchor's authority key identifier.
+    KeyPair rootNamingAnotherKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    rootNamingAnotherKey =
+        new SelfSignedCertificateBuilder(
+                rootNamingAnotherKeyPair, new CaRootGenerator(intermediateKeyPair.getPublic()))
+            .setCommonName("Root CA Naming Another Key")
+            .setOrganization("Eclipse Milo")
+            .build();
+    tamperedLeafUnderRootNamingAnotherKey =
+        corruptSignature(
+            new CaSignedCertificateBuilder(
+                    leafKeyPair, rootNamingAnotherKey, rootNamingAnotherKeyPair.getPrivate())
+                .setCommonName("Leaf Under Root CA Naming Another Key")
+                .setOrganization("Eclipse Milo")
+                .setApplicationUri("urn:milo:test:root-naming-another-key-leaf")
+                .setIsCa(false)
+                .setKeyUsage(KeyUsage.digitalSignature)
+                .build());
 
     // Brainpool P-256r1 certificates exercise the Bouncy Castle fallback in certificateIsSelfSigned
     // and buildCertPath when evaluating untrusted chains.
@@ -319,7 +363,14 @@ class UntrustedServerCertificateStatusTest {
             "CA-issued leaf whose intermediate was re-keyed, with only the old key configured",
             List.of(leafUnderRekeyedIntermediate),
             trustAndIssuerLists(List.of(caRoot), List.of(caIntermediate)),
-            rekeyedIntermediate.getSubjectX500Principal()));
+            rekeyedIntermediate.getSubjectX500Principal()),
+        // The rollover certificate's subject and issuer names are equal, but it is no root: its
+        // issuer is the CA's previous key.
+        arguments(
+            "CA-issued leaf under a CA key rollover certificate, with the previous key missing",
+            List.of(leafUnderRolloverCa, rolloverCa),
+            trustList(),
+            rolloverCa.getIssuerX500Principal()));
   }
 
   // Part 4 §6.1.3 Table 100: the Build Certificate Chain step fails with
@@ -367,6 +418,12 @@ class UntrustedServerCertificateStatusTest {
         arguments(
             "CA-issued chain with corrupted root signature",
             List.of(caSignedLeaf, caIntermediate, tamperedCaRoot),
+            trustList()),
+        // The root is self-signed, so its own key issued it, whatever key its authority key
+        // identifier names.
+        arguments(
+            "CA-issued chain with corrupted leaf signature, under a root naming another key",
+            List.of(tamperedLeafUnderRootNamingAnotherKey, rootNamingAnotherKey),
             trustList()),
         arguments(
             "CA-issued chain with expired intermediate CA",
@@ -422,7 +479,7 @@ class UntrustedServerCertificateStatusTest {
   }
 
   private static X509Certificate buildCaRoot(KeyPair keyPair, String commonName) throws Exception {
-    return new SelfSignedCertificateBuilder(keyPair, new CaRootGenerator())
+    return new SelfSignedCertificateBuilder(keyPair, new CaRootGenerator(keyPair.getPublic()))
         .setCommonName(commonName)
         .setOrganization("Eclipse Milo")
         .build();
@@ -442,7 +499,7 @@ class UntrustedServerCertificateStatusTest {
 
   private static X509Certificate buildEcCaRoot(KeyPair keyPair, String commonName)
       throws Exception {
-    return new SelfSignedCertificateBuilder(keyPair, new CaRootGenerator())
+    return new SelfSignedCertificateBuilder(keyPair, new CaRootGenerator(keyPair.getPublic()))
         .setCommonName(commonName)
         .setOrganization("Eclipse Milo")
         .setSignatureAlgorithm("SHA256withECDSA")
@@ -485,6 +542,28 @@ class UntrustedServerCertificateStatusTest {
   }
 
   private static final class CaRootGenerator extends SelfSignedCertificateGenerator {
+
+    private final PublicKey authorityKey;
+
+    /**
+     * @param authorityKey the key the root's authority key identifier names, normally the root's
+     *     own.
+     */
+    CaRootGenerator(PublicKey authorityKey) {
+      this.authorityKey = authorityKey;
+    }
+
+    @Override
+    protected void addAuthorityKeyIdentifier(
+        X509v3CertificateBuilder certificateBuilder, KeyPair keyPair)
+        throws CertIOException, NoSuchAlgorithmException {
+
+      certificateBuilder.addExtension(
+          Extension.authorityKeyIdentifier,
+          false,
+          new JcaX509ExtensionUtils().createAuthorityKeyIdentifier(authorityKey));
+    }
+
     @Override
     protected void addBasicConstraints(
         X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
