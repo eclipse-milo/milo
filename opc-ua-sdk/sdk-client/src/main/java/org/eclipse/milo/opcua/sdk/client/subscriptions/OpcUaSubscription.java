@@ -945,11 +945,10 @@ public class OpcUaSubscription {
    * <p>This could be used to e.g. further restrict the MonitoredItems to be created to only those
    * that have not had a previous creation attempt:
    *
-   * <pre>
-   *   List<MonitoredItemServiceOperationResult> results = subscription.createMonitoredItems(
-   *      item -> item.getCreateResult().isEmpty()
-   *   );
-   * </pre>
+   * <pre>{@code
+   * List<MonitoredItemServiceOperationResult> results =
+   *     subscription.createMonitoredItems(item -> item.getCreateResult().isEmpty());
+   * }</pre>
    *
    * @param filter a predicate that allows further restriction of the MonitoredItems to be created.
    * @return a List of {@link MonitoredItemServiceOperationResult}s that contain the MonitoredItem

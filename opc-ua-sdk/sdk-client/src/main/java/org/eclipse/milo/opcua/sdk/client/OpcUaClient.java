@@ -1054,7 +1054,7 @@ public class OpcUaClient {
    * endpoint.
    *
    * <p>An active retained {@link UaSession} keeps the endpoint it was created with even after the
-   * underlying channel reconnects using a refreshed endpoint, so {@link UaSession#getEndpoint()}
+   * underlying channel reconnects using a refreshed endpoint, so {@link OpcUaSession#getEndpoint()}
    * may still reflect the earlier endpoint until a new Session is created.
    *
    * @return the {@link EndpointDescription} this client currently connects with.
