@@ -485,7 +485,7 @@ class DefaultCertificateValidatorTest {
             UaException.class,
             () -> validator.validateCertificateChain(List.of(caSignedLeaf, unrelated), null, null));
 
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, baseline.getStatusCode().value());
+    assertEquals(StatusCodes.Bad_CertificateChainIncomplete, baseline.getStatusCode().value());
     assertInstanceOf(CertPathBuilderException.class, baseline.getCause());
     assertEquals(baseline.getStatusCode(), withUnrelatedCertificate.getStatusCode());
     assertInstanceOf(CertPathBuilderException.class, withUnrelatedCertificate.getCause());

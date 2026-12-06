@@ -455,7 +455,8 @@ public class CertificateValidationUtilTest {
         assertThrows(
             UaException.class,
             () -> buildTrustedCertPath(List.of(leafIntermediateSigned), emptySet(), emptySet()));
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, missingIssuersError.getStatusCode().value());
+    assertEquals(
+        StatusCodes.Bad_CertificateChainIncomplete, missingIssuersError.getStatusCode().value());
 
     UaException missingRootError =
         assertThrows(
@@ -463,7 +464,8 @@ public class CertificateValidationUtilTest {
             () ->
                 buildTrustedCertPath(
                     List.of(leafIntermediateSigned, caIntermediate), emptySet(), emptySet()));
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, missingRootError.getStatusCode().value());
+    assertEquals(
+        StatusCodes.Bad_CertificateChainIncomplete, missingRootError.getStatusCode().value());
 
     UaException completeCaChainError =
         assertThrows(

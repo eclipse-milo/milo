@@ -11,6 +11,7 @@
 package org.eclipse.milo.opcua.stack.core.util.validation;
 
 import com.google.common.base.Preconditions;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -44,19 +45,33 @@ import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.ECParameterSpec;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import javax.security.auth.x500.X500Principal;
+import org.bouncycastle.asn1.ASN1Primitive;
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -94,6 +109,8 @@ public class CertificateValidationUtil {
 
   private static final String BC_PROVIDER_NAME = "BC";
 
+  private static final HexFormat HEX = HexFormat.of().withUpperCase();
+
   // Brainpool curves are not verifiable by the JDK's default JCA providers (SunEC parses the SPKI
   // but throws "Curve not supported" at signature time). When a certificate in the picture uses one
   // of these curves, signature verification is routed to Bouncy Castle.
@@ -113,8 +130,14 @@ public class CertificateValidationUtil {
    * the presented chain's own self-signed root (the certificate itself when self-signed, or the
    * last CA certificate in a multi-certificate chain) after verifying its self-signature. If that
    * secondary build succeeds, the chain is complete and validly signed but untrusted, and {@link
-   * StatusCodes#Bad_CertificateUntrusted} is thrown; otherwise {@link
-   * StatusCodes#Bad_SecurityChecksFailed} is thrown with the original cause.
+   * StatusCodes#Bad_CertificateUntrusted} is thrown.
+   *
+   * <p>Otherwise, if the issuer of a certificate in the chain is in neither the presented chain nor
+   * either collection, {@link StatusCodes#Bad_CertificateChainIncomplete} is thrown, naming that
+   * issuer in its message. An issuer is matched by subject name and, when both certificates carry
+   * key identifiers, by key identifier; its validity does not matter. Any other failure throws
+   * {@link StatusCodes#Bad_SecurityChecksFailed}. Both keep the path builder's exception as their
+   * cause.
    *
    * <p>The {@link CertPath} and {@link TrustAnchor} from the result is meant to be further
    * validated by {@link #validateTrustedCertPath(CertPath, TrustAnchor, Collection, Set, boolean)},
@@ -128,8 +151,10 @@ public class CertificateValidationUtil {
    * @return a {@link PKIXCertPathBuilderResult} with a {@link TrustAnchor} and {@link CertPath},
    *     which combined make up the full trusted path.
    * @throws UaException with {@link StatusCodes#Bad_CertificateUntrusted} if a complete, validly
-   *     signed chain contains no trusted certificate, or {@link
-   *     StatusCodes#Bad_SecurityChecksFailed} if no valid path can be built.
+   *     signed chain contains no trusted certificate, {@link
+   *     StatusCodes#Bad_CertificateChainIncomplete} if an issuer needed to build the path is in
+   *     neither the chain nor either collection, or {@link StatusCodes#Bad_SecurityChecksFailed} if
+   *     no valid path can be built for another reason.
    */
   public static PKIXCertPathBuilderResult buildTrustedCertPath(
       List<X509Certificate> certificateChain,
@@ -179,6 +204,20 @@ public class CertificateValidationUtil {
         throw new UaException(
             StatusCodes.Bad_CertificateUntrusted,
             "certificate chain did not contain a trusted certificate");
+      }
+
+      // Only a failure of the path builder itself can be explained by a missing issuer.
+      if (e.getStatusCode().value() == StatusCodes.Bad_SecurityChecksFailed) {
+        X509Certificate withMissingIssuer =
+            findCertificateWithMissingIssuer(
+                certificateChain, trustedCertificates, issuerCertificates);
+
+        if (withMissingIssuer != null) {
+          throw new UaException(
+              StatusCodes.Bad_CertificateChainIncomplete,
+              missingIssuerMessage(withMissingIssuer),
+              e.getCause());
+        }
       }
 
       throw e;
@@ -243,6 +282,217 @@ public class CertificateValidationUtil {
     } catch (UaException ignored) {
       return false;
     }
+  }
+
+  /**
+   * Finds a certificate whose issuer is in neither the presented chain nor either list.
+   *
+   * <p>Starting at the end-entity certificate, follows every certificate that may have issued the
+   * one before it, among the presented chain, the trusted certificates, and the issuer
+   * certificates. A certificate whose subject and issuer names are equal is a root and ends the
+   * search. Validity, CA flags, and signatures are not considered: this answers only whether an
+   * issuer is available, not whether it is usable.
+   *
+   * @param certificateChain the presented chain, beginning with the end-entity certificate.
+   * @param trustedCertificates the trusted certificates.
+   * @param issuerCertificates the issuer certificates.
+   * @return the certificate nearest the end entity whose issuer was not found, or {@code null} if a
+   *     root can be reached or every certificate's issuer was found.
+   */
+  private static @Nullable X509Certificate findCertificateWithMissingIssuer(
+      List<X509Certificate> certificateChain,
+      Collection<X509Certificate> trustedCertificates,
+      Collection<X509Certificate> issuerCertificates) {
+
+    var available = new LinkedHashSet<X509Certificate>(certificateChain);
+    available.addAll(trustedCertificates);
+    available.addAll(issuerCertificates);
+
+    var candidates = new IssuerCandidates(available);
+
+    // The presented chain comes from the peer. Each certificate is queued at most once and each
+    // group of candidates is expanded at most once, so the search ends, and its cost grows
+    // linearly with the number of available certificates.
+    Set<X509Certificate> visited = new HashSet<>();
+    Set<List<X509Certificate>> expanded = Collections.newSetFromMap(new IdentityHashMap<>());
+    Deque<X509Certificate> pending = new ArrayDeque<>();
+
+    X509Certificate endEntity = certificateChain.get(0);
+    visited.add(endEntity);
+    pending.add(endEntity);
+
+    X509Certificate firstWithMissingIssuer = null;
+
+    while (!pending.isEmpty()) {
+      X509Certificate certificate = pending.remove();
+
+      if (isSelfIssued(certificate)) {
+        return null;
+      }
+
+      List<List<X509Certificate>> issuerGroups = candidates.issuersOf(certificate);
+
+      if (issuerGroups.isEmpty()) {
+        if (firstWithMissingIssuer == null) {
+          firstWithMissingIssuer = certificate;
+        }
+        continue;
+      }
+
+      for (List<X509Certificate> group : issuerGroups) {
+        if (expanded.add(group)) {
+          for (X509Certificate issuer : group) {
+            if (visited.add(issuer)) {
+              pending.add(issuer);
+            }
+          }
+        }
+      }
+    }
+
+    return firstWithMissingIssuer;
+  }
+
+  private static boolean isSelfIssued(X509Certificate certificate) {
+    return certificate.getSubjectX500Principal().equals(certificate.getIssuerX500Principal());
+  }
+
+  private static String missingIssuerMessage(X509Certificate certificate) {
+    String issuer = certificate.getIssuerX500Principal().getName();
+    String subject = certificate.getSubjectX500Principal().getName();
+    String keyIdentifier = authorityKeyIdentifier(certificate);
+
+    if (keyIdentifier == null) {
+      return String.format(
+          "issuer '%s' of certificate '%s' was not found in the certificate chain, trust list,"
+              + " or issuer list",
+          issuer, subject);
+    } else {
+      return String.format(
+          "issuer '%s' with key identifier %s of certificate '%s' was not found in the"
+              + " certificate chain, trust list, or issuer list",
+          issuer, keyIdentifier, subject);
+    }
+  }
+
+  /**
+   * Returns the key identifier in {@code certificate}'s AuthorityKeyIdentifier extension as
+   * uppercase hex, or {@code null} if the extension or its key identifier is absent, empty, or
+   * cannot be parsed.
+   */
+  private static @Nullable String authorityKeyIdentifier(X509Certificate certificate) {
+    byte[] extensionValue = certificate.getExtensionValue(Extension.authorityKeyIdentifier.getId());
+
+    if (extensionValue == null) {
+      return null;
+    }
+
+    try {
+      ASN1Primitive value = JcaX509ExtensionUtils.parseExtensionValue(extensionValue);
+      if (value == null) {
+        return null;
+      }
+
+      AuthorityKeyIdentifier authorityKeyIdentifier = AuthorityKeyIdentifier.getInstance(value);
+      if (authorityKeyIdentifier == null) {
+        return null;
+      }
+
+      return hexOrNull(authorityKeyIdentifier.getKeyIdentifierOctets());
+    } catch (IOException | RuntimeException e) {
+      // A malformed extension identifies no key, so the issuer is matched by name alone.
+      return null;
+    }
+  }
+
+  /**
+   * Returns the key identifier in {@code certificate}'s SubjectKeyIdentifier extension as uppercase
+   * hex, or {@code null} if the extension is absent, empty, or cannot be parsed.
+   */
+  private static @Nullable String subjectKeyIdentifier(X509Certificate certificate) {
+    byte[] extensionValue = certificate.getExtensionValue(Extension.subjectKeyIdentifier.getId());
+
+    if (extensionValue == null) {
+      return null;
+    }
+
+    try {
+      ASN1Primitive value = JcaX509ExtensionUtils.parseExtensionValue(extensionValue);
+      if (value == null) {
+        return null;
+      }
+
+      SubjectKeyIdentifier subjectKeyIdentifier = SubjectKeyIdentifier.getInstance(value);
+      if (subjectKeyIdentifier == null) {
+        return null;
+      }
+
+      return hexOrNull(subjectKeyIdentifier.getKeyIdentifier());
+    } catch (IOException | RuntimeException e) {
+      // A malformed extension identifies no key, so the certificate is matched by name alone.
+      return null;
+    }
+  }
+
+  private static @Nullable String hexOrNull(byte @Nullable [] keyIdentifier) {
+    if (keyIdentifier == null || keyIdentifier.length == 0) {
+      return null;
+    }
+
+    return HEX.formatHex(keyIdentifier);
+  }
+
+  /**
+   * The certificates available to complete a chain, grouped by subject name and subject key
+   * identifier so the possible issuers of a certificate can be found without comparing it with
+   * every certificate.
+   */
+  private static final class IssuerCandidates {
+
+    private final Map<X500Principal, List<X509Certificate>> bySubject = new HashMap<>();
+
+    private final Map<X500Principal, List<X509Certificate>> withoutKeyIdentifier = new HashMap<>();
+
+    private final Map<SubjectKey, List<X509Certificate>> byKeyIdentifier = new HashMap<>();
+
+    IssuerCandidates(Collection<X509Certificate> certificates) {
+      for (X509Certificate certificate : certificates) {
+        X500Principal subject = certificate.getSubjectX500Principal();
+        String keyIdentifier = subjectKeyIdentifier(certificate);
+
+        bySubject.computeIfAbsent(subject, s -> new ArrayList<>()).add(certificate);
+
+        if (keyIdentifier == null) {
+          withoutKeyIdentifier.computeIfAbsent(subject, s -> new ArrayList<>()).add(certificate);
+        } else {
+          byKeyIdentifier
+              .computeIfAbsent(new SubjectKey(subject, keyIdentifier), k -> new ArrayList<>())
+              .add(certificate);
+        }
+      }
+    }
+
+    /**
+     * Returns the groups of certificates that may have issued {@code certificate}: those whose
+     * subject name is its issuer name and, when both carry key identifiers, whose subject key
+     * identifier is its authority key identifier. Empty if there are none.
+     */
+    List<List<X509Certificate>> issuersOf(X509Certificate certificate) {
+      X500Principal issuer = certificate.getIssuerX500Principal();
+      String keyIdentifier = authorityKeyIdentifier(certificate);
+
+      if (keyIdentifier == null) {
+        return Stream.of(bySubject.get(issuer)).filter(Objects::nonNull).toList();
+      } else {
+        return Stream.of(
+                byKeyIdentifier.get(new SubjectKey(issuer, keyIdentifier)),
+                withoutKeyIdentifier.get(issuer))
+            .filter(Objects::nonNull)
+            .toList();
+      }
+    }
+
+    private record SubjectKey(X500Principal subject, String keyIdentifier) {}
   }
 
   /**

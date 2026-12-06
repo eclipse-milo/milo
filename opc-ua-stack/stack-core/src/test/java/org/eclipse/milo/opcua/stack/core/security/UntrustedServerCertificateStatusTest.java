@@ -28,6 +28,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
 import java.util.stream.Stream;
+import javax.security.auth.x500.X500Principal;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
@@ -42,6 +43,7 @@ import org.eclipse.milo.opcua.stack.core.util.validation.CaSignedCertificateBuil
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -51,9 +53,11 @@ import org.junit.jupiter.params.provider.MethodSource;
  * DefaultServerCertificateValidator} for untrusted versus unbuildable certificate chains.
  *
  * <p>Per OPC 10000-4 §6.1.3 Table 100, a client reports {@code Bad_CertificateUntrusted} for a
- * complete, validly signed chain that contains no trusted certificate, while a server masks every
- * path-building failure to {@code Bad_SecurityChecksFailed}. Chains that cannot be built (missing
- * issuers, invalid signatures, expired intermediates, or non-CA roots) preserve {@code
+ * complete, validly signed chain that contains no trusted certificate, and {@code
+ * Bad_CertificateChainIncomplete} for a chain whose issuer is in neither the presented chain nor
+ * the trust or issuer list. A server masks every path-building failure to {@code
+ * Bad_SecurityChecksFailed}. Chains whose certificates are all available but cannot be built
+ * (invalid signatures, expired intermediates, or non-CA roots) preserve {@code
  * Bad_SecurityChecksFailed} and the underlying cause on both sides.
  */
 @NullMarked
@@ -73,6 +77,12 @@ class UntrustedServerCertificateStatusTest {
   private static X509Certificate expiredIntermediate;
   private static X509Certificate leafUnderExpiredIntermediate;
   private static X509Certificate leafUnderNonCaRoot;
+  private static X509Certificate rekeyedIntermediate;
+  private static X509Certificate leafUnderRekeyedIntermediate;
+
+  private static X509Certificate loopCaA;
+  private static X509Certificate loopCaB;
+  private static X509Certificate leafUnderLoop;
 
   private static X509Certificate brainpoolSelfSigned;
   private static X509Certificate brainpoolRoot;
@@ -151,6 +161,36 @@ class UntrustedServerCertificateStatusTest {
             .setCommonName("Leaf Under Non-CA Root")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:non-ca-root-leaf")
+            .setIsCa(false)
+            .setKeyUsage(KeyUsage.digitalSignature)
+            .build();
+
+    // The intermediate CA re-issued with a new key under the same name.
+    KeyPair rekeyedIntermediateKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    rekeyedIntermediate =
+        buildCa(rekeyedIntermediateKeyPair, caRoot, rootKeyPair, "Test Intermediate CA");
+    leafUnderRekeyedIntermediate =
+        new CaSignedCertificateBuilder(
+                leafKeyPair, rekeyedIntermediate, rekeyedIntermediateKeyPair.getPrivate())
+            .setCommonName("Leaf Under Re-keyed Intermediate")
+            .setOrganization("Eclipse Milo")
+            .setApplicationUri("urn:milo:test:rekeyed-intermediate-leaf")
+            .setIsCa(false)
+            .setKeyUsage(KeyUsage.digitalSignature)
+            .build();
+
+    // Two CAs that issue each other, with no root. The first "Loop CA A" only exists to issue
+    // "Loop CA B"; the "Loop CA A" that B issues has the same name and key.
+    KeyPair loopKeyPairA = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    KeyPair loopKeyPairB = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    X509Certificate loopCaAUnderRoot = buildCa(loopKeyPairA, caRoot, rootKeyPair, "Loop CA A");
+    loopCaB = buildCa(loopKeyPairB, loopCaAUnderRoot, loopKeyPairA, "Loop CA B");
+    loopCaA = buildCa(loopKeyPairA, loopCaB, loopKeyPairB, "Loop CA A");
+    leafUnderLoop =
+        new CaSignedCertificateBuilder(leafKeyPair, loopCaA, loopKeyPairA.getPrivate())
+            .setCommonName("Leaf Under Loop")
+            .setOrganization("Eclipse Milo")
+            .setApplicationUri("urn:milo:test:loop-leaf")
             .setIsCa(false)
             .setKeyUsage(KeyUsage.digitalSignature)
             .build();
@@ -258,13 +298,66 @@ class UntrustedServerCertificateStatusTest {
     assertTrue(caQuarantine.getRejectedCertificates().isEmpty());
   }
 
-  static Stream<Arguments> unbuildableChains() {
+  static Stream<Arguments> missingIssuerChains() {
     return Stream.of(
-        arguments("CA-issued leaf with missing issuers", List.of(caSignedLeaf), trustList()),
+        arguments(
+            "CA-issued leaf with missing issuers",
+            List.of(caSignedLeaf),
+            trustList(),
+            caIntermediate.getSubjectX500Principal()),
         arguments(
             "CA-issued leaf and intermediate with missing root",
             List.of(caSignedLeaf, caIntermediate),
-            trustList()),
+            trustList(),
+            caRoot.getSubjectX500Principal()),
+        arguments(
+            "CA-issued leaf whose intermediate is in the issuer list but whose root is missing",
+            List.of(caSignedLeaf),
+            issuerList(caIntermediate),
+            caRoot.getSubjectX500Principal()),
+        arguments(
+            "CA-issued leaf whose intermediate was re-keyed, with only the old key configured",
+            List.of(leafUnderRekeyedIntermediate),
+            trustAndIssuerLists(List.of(caRoot), List.of(caIntermediate)),
+            rekeyedIntermediate.getSubjectX500Principal()));
+  }
+
+  // Part 4 §6.1.3 Table 100: the Build Certificate Chain step fails with
+  // Bad_CertificateChainIncomplete, and a Server reports Bad_SecurityChecksFailed back to the
+  // Client. An issuer counts as found in the presented chain or either list, matched by name and,
+  // when both certificates carry them, by key identifier; the message names the one not found.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("missingIssuerChains")
+  void clientReportsChainIncompleteAndServerMasksIt(
+      String label,
+      List<X509Certificate> chain,
+      TrustListManager trustListManager,
+      X500Principal missingIssuer) {
+
+    var clientQuarantine = new MemoryCertificateQuarantine();
+    var clientValidator = new DefaultClientCertificateValidator(trustListManager, clientQuarantine);
+
+    UaException clientError =
+        assertThrows(
+            UaException.class, () -> clientValidator.validateCertificateChain(chain, null, null));
+    assertEquals(StatusCodes.Bad_CertificateChainIncomplete, clientError.getStatusCode().value());
+    assertTrue(
+        clientError.getMessage().contains(missingIssuer.getName()),
+        "message must name the missing issuer: " + clientError.getMessage());
+    assertNotNull(clientError.getCause());
+    assertTrue(clientQuarantine.getRejectedCertificates().containsAll(chain));
+
+    var serverValidator =
+        new DefaultServerCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+
+    UaException serverError =
+        assertThrows(
+            UaException.class, () -> serverValidator.validateCertificateChain(chain, null, null));
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, serverError.getStatusCode().value());
+  }
+
+  static Stream<Arguments> unbuildableChains() {
+    return Stream.of(
         arguments(
             "self-signed leaf with corrupted signature", List.of(tamperedSelfSigned), trustList()),
         arguments(
@@ -283,6 +376,8 @@ class UntrustedServerCertificateStatusTest {
             "multi-cert chain anchored by non-CA self-signed cert",
             List.of(leafUnderNonCaRoot, selfSigned),
             trustList()),
+        // Every certificate is available, so the chain is not incomplete, even though Milo builds
+        // paths only to a root in its trust or issuer list.
         arguments(
             "CA-issued chain with trusted leaf but unconfigured root",
             List.of(caSignedLeaf, caIntermediate, caRoot),
@@ -290,11 +385,20 @@ class UntrustedServerCertificateStatusTest {
         arguments(
             "CA-issued chain with trusted intermediate but unconfigured root",
             List.of(caSignedLeaf, caIntermediate, caRoot),
-            trustList(caIntermediate)));
+            trustList(caIntermediate)),
+        // The peer chooses the presented chain. Looking for issuers must end on CAs that issue
+        // each other: no issuer is missing, and no root can be reached.
+        arguments(
+            "CA certificates that issue each other with no root",
+            List.of(leafUnderLoop, loopCaA, loopCaB),
+            trustList()));
   }
 
+  // Each chain fails for a reason other than a missing issuer. A separate thread lets the timeout
+  // stop a search for issuers that never ends.
   @ParameterizedTest(name = "{0}")
   @MethodSource("unbuildableChains")
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void unbuildableChainsKeepBadSecurityChecksFailedAndCause(
       String label, List<X509Certificate> chain, TrustListManager trustListManager) {
 
@@ -321,6 +425,18 @@ class UntrustedServerCertificateStatusTest {
     return new SelfSignedCertificateBuilder(keyPair, new CaRootGenerator())
         .setCommonName(commonName)
         .setOrganization("Eclipse Milo")
+        .build();
+  }
+
+  private static X509Certificate buildCa(
+      KeyPair keyPair, X509Certificate issuer, KeyPair issuerKeyPair, String commonName)
+      throws Exception {
+
+    return new CaSignedCertificateBuilder(keyPair, issuer, issuerKeyPair.getPrivate())
+        .setCommonName(commonName)
+        .setOrganization("Eclipse Milo")
+        .setIsCa(true)
+        .setKeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign)
         .build();
   }
 
@@ -356,6 +472,15 @@ class UntrustedServerCertificateStatusTest {
   private static TrustListManager issuerList(X509Certificate... issuers) {
     var manager = new MemoryTrustListManager();
     manager.setIssuerCertificates(List.of(issuers));
+    return manager;
+  }
+
+  private static TrustListManager trustAndIssuerLists(
+      List<X509Certificate> trusted, List<X509Certificate> issuers) {
+
+    var manager = new MemoryTrustListManager();
+    manager.setTrustedCertificates(trusted);
+    manager.setIssuerCertificates(issuers);
     return manager;
   }
 
