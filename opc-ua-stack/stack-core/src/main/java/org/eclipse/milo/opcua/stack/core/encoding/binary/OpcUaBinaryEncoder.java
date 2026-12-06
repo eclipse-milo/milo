@@ -26,6 +26,7 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -85,18 +86,6 @@ public class OpcUaBinaryEncoder implements UaEncoder {
   private int bitCount;
 
   private byte @Nullable [] arrayBlockBytes;
-
-  /**
-   * Nesting level of the encode in progress, used to bound recursion.
-   *
-   * <p>Counted the same way {@link OpcUaBinaryDecoder} counts it, a level for each Variant and each
-   * DiagnosticInfo, so the encoder refuses a value nested deeper than a decoder with the same
-   * limits would accept.
-   *
-   * <p>Not synchronized: an encoder instance is confined to one thread at a time, the same way the
-   * mutable {@link #buffer} field is.
-   */
-  private int depth = 0;
 
   private final EncodingContext context;
 
@@ -400,11 +389,11 @@ public class OpcUaBinaryEncoder implements UaEncoder {
   }
 
   public void encodeDiagnosticInfo(DiagnosticInfo value) throws UaSerializationException {
-    enterNestedValue();
+    int previous = NestingLevels.ENCODED_VALUES.enter(context);
     try {
       writeDiagnosticInfo(value);
     } finally {
-      depth--;
+      NestingLevels.ENCODED_VALUES.exit(previous);
     }
   }
 
@@ -639,11 +628,13 @@ public class OpcUaBinaryEncoder implements UaEncoder {
   }
 
   public void encodeVariant(Variant variant) throws UaSerializationException {
-    enterNestedValue();
+    // Counted per thread: a structure in the Variant is written by a new encoder, as an
+    // ExtensionObject, before the Variant is done.
+    int previous = NestingLevels.ENCODED_VALUES.enter(context);
     try {
       writeVariant(variant);
     } finally {
-      depth--;
+      NestingLevels.ENCODED_VALUES.exit(previous);
     }
   }
 
@@ -872,24 +863,6 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     return !buffer.isReadOnly()
         && buffer.nioBufferCount() == 1
         && (buffer.hasArray() || buffer.hasMemoryAddress());
-  }
-
-  /**
-   * Count one more level of nesting, refusing it past the context's MaxRecursionDepth, the same
-   * limit {@link OpcUaBinaryDecoder} applies.
-   *
-   * <p>The caller must decrement {@link #depth} when the nested value is written, in a {@code
-   * finally} block.
-   */
-  private void enterNestedValue() throws UaSerializationException {
-    int maxDepth = context.getEncodingLimits().getMaxRecursionDepth();
-
-    if (depth >= maxDepth) {
-      throw new UaSerializationException(
-          StatusCodes.Bad_EncodingLimitsExceeded, "max recursion depth exceeded: " + maxDepth);
-    }
-
-    depth++;
   }
 
   private void checkArrayLength(int length) throws UaSerializationException {
@@ -1824,7 +1797,7 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
     encodeNodeId(encodingId);
 
-    codec.encode(context, this, message);
+    encodeNested(codec, message);
   }
 
   @Override
@@ -1860,7 +1833,7 @@ public class OpcUaBinaryEncoder implements UaEncoder {
             StatusCodes.Bad_EncodingError, "no codec registered: " + dataTypeId);
       }
 
-      codec.encode(context, this, value);
+      encodeNested(codec, value);
     } catch (ClassCastException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
@@ -1870,7 +1843,24 @@ public class OpcUaBinaryEncoder implements UaEncoder {
   public void encodeStruct(String field, UaStructuredType value, DataTypeCodec codec)
       throws UaSerializationException {
 
-    codec.encode(context, this, value);
+    encodeNested(codec, value);
+  }
+
+  /**
+   * Encode a structure one nesting level deeper, refusing it past MaxRecursionDepth.
+   *
+   * <p>The level is counted per thread, so nesting through ExtensionObject bodies, each encoded by
+   * a new encoder, adds up.
+   */
+  private void encodeNested(DataTypeCodec codec, UaStructuredType value)
+      throws UaSerializationException {
+
+    int previous = NestingLevels.ENCODED_STRUCTURES.enter(context);
+    try {
+      codec.encode(context, this, value);
+    } finally {
+      NestingLevels.ENCODED_STRUCTURES.exit(previous);
+    }
   }
 
   @Override
@@ -2191,12 +2181,16 @@ public class OpcUaBinaryEncoder implements UaEncoder {
 
       buffer.writeIntLE(values.length);
 
+      // The elements are siblings, so they share one nesting level, entered once for the array.
+      int previous = NestingLevels.ENCODED_STRUCTURES.enter(context);
       try {
         for (UaStructuredType struct : values) {
           codec.encode(context, this, struct);
         }
       } catch (ClassCastException e) {
         throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+      } finally {
+        NestingLevels.ENCODED_STRUCTURES.exit(previous);
       }
     }
   }

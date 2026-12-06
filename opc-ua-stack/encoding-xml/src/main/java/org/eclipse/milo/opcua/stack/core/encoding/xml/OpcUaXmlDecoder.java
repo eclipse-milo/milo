@@ -30,6 +30,7 @@ import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeDictionary;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -55,7 +56,11 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
   private Node currentNode;
   private int structureDepth;
 
-  /** The Variants and DiagnosticInfos being decoded, each nested in the one before it. */
+  /**
+   * The Variants and DiagnosticInfos being decoded, each nested in the one before it. Structures
+   * are counted per thread by {@link NestingLevels#DECODED_STRUCTURES}, because each
+   * ExtensionObject body is decoded by a new decoder.
+   */
   private int depth = 0;
 
   private final EncodingContext context;
@@ -1013,11 +1018,13 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
   }
 
   private UaStructuredType decodeStructure(Node node, DataTypeCodec codec) {
+    int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
     structureDepth++;
     try {
       currentNode = firstElementChild(node);
       return codec.decode(context, this);
     } finally {
+      NestingLevels.DECODED_STRUCTURES.exit(previous);
       structureDepth--;
       currentNode = nextElementSibling(node);
     }

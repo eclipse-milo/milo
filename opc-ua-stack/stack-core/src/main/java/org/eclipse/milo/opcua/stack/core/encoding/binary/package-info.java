@@ -36,9 +36,10 @@
  *
  * <p>The encoder applies the decoder's limits to what it writes. A String, ByteString, XmlElement,
  * or array longer than MaxMessageSize, and a value nested deeper than MaxRecursionDepth, fail with
- * Bad_EncodingLimitsExceeded. Both count a nesting level for each Variant and each DiagnosticInfo,
- * so a value the encoder writes is one a decoder with the same limits reads. A caller can then
- * replace the one value that failed, with a status for example, rather than send a message its peer
- * refuses whole.
+ * Bad_EncodingLimitsExceeded. Both count a nesting level for each structure, Variant, and
+ * DiagnosticInfo, so a value the encoder writes is one a decoder with the same limits reads.
+ * Structure levels add up across ExtensionObject bodies, as described in the {@code encoding}
+ * package. A caller can then replace the one value that failed, with a status for example, rather
+ * than send a message its peer refuses whole.
  */
 package org.eclipse.milo.opcua.stack.core.encoding.binary;

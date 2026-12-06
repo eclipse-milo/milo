@@ -29,6 +29,7 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
@@ -80,15 +81,6 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
   private final Stack<EncoderContext> contextStack = new Stack<>();
 
-  /**
-   * Nesting level of the encode in progress, used to bound recursion.
-   *
-   * <p>Counted the same way {@link OpcUaJsonDecoder} counts it, a level for each Variant and each
-   * DiagnosticInfo, so the encoder refuses a value nested deeper than a decoder with the same
-   * limits would accept.
-   */
-  private int depth = 0;
-
   Encoding encoding = Encoding.COMPACT;
 
   Writer output;
@@ -134,7 +126,6 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     jsonWriter.setHtmlSafe(false);
 
     contextStack.clear();
-    depth = 0;
   }
 
   /**
@@ -918,11 +909,11 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         Variant v = value.value();
         if (v.isNotNull()) {
           // The decoders count a DataValue's Variant only when it has one.
-          enterNestedValue();
+          int previous = NestingLevels.ENCODED_VALUES.enter(encodingContext);
           try {
             encodeVariantFields(v.value());
           } finally {
-            depth--;
+            NestingLevels.ENCODED_VALUES.exit(previous);
           }
         }
         StatusCode s = value.statusCode();
@@ -982,7 +973,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
   @Override
   public void encodeVariant(String field, Variant value) throws UaSerializationException {
-    enterNestedValue();
+    // Counted per thread: a structure in the Variant is written by a new encoder, as an
+    // ExtensionObject, before the Variant is done.
+    int previous = NestingLevels.ENCODED_VALUES.enter(encodingContext);
     try {
       if (value == null || value.isNull()) {
         EncoderContext context = contextPeek();
@@ -1004,7 +997,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     } finally {
-      depth--;
+      NestingLevels.ENCODED_VALUES.exit(previous);
     }
   }
 
@@ -1260,7 +1253,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   @Override
   public void encodeDiagnosticInfo(String field, DiagnosticInfo value)
       throws UaSerializationException {
-    enterNestedValue();
+    int previous = NestingLevels.ENCODED_VALUES.enter(encodingContext);
     try {
       EncoderContext context = contextPeek();
       if (encoding == Encoding.VERBOSE || context == EncoderContext.BUILTIN || value != null) {
@@ -1299,26 +1292,8 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     } finally {
-      depth--;
+      NestingLevels.ENCODED_VALUES.exit(previous);
     }
-  }
-
-  /**
-   * Count one more level of nesting, refusing it past the context's MaxRecursionDepth, the same
-   * limit {@link OpcUaJsonDecoder} and {@code OpcUaBinaryEncoder} apply.
-   *
-   * <p>The caller must decrement {@link #depth} when the nested value is written, in a {@code
-   * finally} block.
-   */
-  private void enterNestedValue() throws UaSerializationException {
-    int maxDepth = encodingContext.getEncodingLimits().getMaxRecursionDepth();
-
-    if (depth >= maxDepth) {
-      throw new UaSerializationException(
-          StatusCodes.Bad_EncodingLimitsExceeded, "max recursion depth exceeded: " + maxDepth);
-    }
-
-    depth++;
   }
 
   /**
@@ -1389,11 +1364,6 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   public void encodeStruct(String field, UaStructuredType value, NodeId dataTypeId)
       throws UaSerializationException {
 
-    if (value == null) {
-      throw new UaSerializationException(
-          StatusCodes.Bad_EncodingError, "encodeStruct: value is null");
-    }
-
     DataTypeCodec codec = encodingContext.getDataTypeManager().getCodec(dataTypeId);
 
     if (codec == null) {
@@ -1401,22 +1371,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           StatusCodes.Bad_EncodingError, "no codec registered: " + dataTypeId);
     }
 
-    try {
-      if (field != null) {
-        jsonWriter.name(field);
-      }
-
-      contextPush(EncoderContext.STRUCT);
-      try {
-        jsonWriter.beginObject();
-        codec.encode(encodingContext, this, value);
-        jsonWriter.endObject();
-      } finally {
-        contextPop();
-      }
-    } catch (IOException e) {
-      throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
-    }
+    encodeStruct(field, value, codec);
   }
 
   @Override
@@ -1436,13 +1391,30 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       contextPush(EncoderContext.STRUCT);
       try {
         jsonWriter.beginObject();
-        codec.encode(encodingContext, this, value);
+        encodeNested(codec, value);
         jsonWriter.endObject();
       } finally {
         contextPop();
       }
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+    }
+  }
+
+  /**
+   * Encode a structure one nesting level deeper, refusing it past MaxRecursionDepth.
+   *
+   * <p>The level is counted per thread, so nesting through ExtensionObject bodies, each encoded by
+   * a new encoder, adds up.
+   */
+  private void encodeNested(DataTypeCodec codec, UaStructuredType value)
+      throws UaSerializationException {
+
+    int previous = NestingLevels.ENCODED_STRUCTURES.enter(encodingContext);
+    try {
+      codec.encode(encodingContext, this, value);
+    } finally {
+      NestingLevels.ENCODED_STRUCTURES.exit(previous);
     }
   }
 

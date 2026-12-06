@@ -136,7 +136,7 @@ public abstract sealed class ExtensionObject
     int depth = DECODE_DEPTH.get();
     int maxDepth = context.getEncodingLimits().getMaxRecursionDepth();
 
-    if (depth > maxDepth) {
+    if (depth >= maxDepth) {
       throw new UaSerializationException(
           StatusCodes.Bad_EncodingLimitsExceeded,
           "max ExtensionObject decode depth exceeded: " + maxDepth);

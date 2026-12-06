@@ -33,13 +33,15 @@ final class JsonValueBuffer {
 
   /** The deepest a buffered JSON value may nest objects and arrays: 4 per MaxRecursionDepth. */
   static int maxContainerDepth(EncodingLimits limits) {
-    // The decoders count nesting levels, one per Variant and DiagnosticInfo, against
+    // The decoders count nesting levels, one per structure, Variant, and DiagnosticInfo, against
     // MaxRecursionDepth, as OpcUaBinaryDecoder does. A value is buffered before its levels are
     // counted, so this bound only guards the buffering, which recurses once per container here and
-    // again in Gson when the tree is written back out. It must not refuse what the count allows. A
-    // Variant level takes two containers, its object and its Value array, and a structure at the
-    // deepest level adds its own. Four per level leaves room for that, and still stops JSON that
-    // nests containers with no OPC UA structure (thousands of "[") long before the stack runs out.
+    // again in Gson when the tree is written back out. It must not refuse what the counts allow. A
+    // Variant level takes two containers, its object and its Value array, and a structure level at
+    // most two, its object and an array holding it. Four per level leaves room for that, and still
+    // stops JSON that nests containers with no OPC UA structure (thousands of "[") long before the
+    // stack runs out. The bodies of ExtensionObjects in Variants are buffered with the value but
+    // counted only when decoded, so very deep nesting through them can reach this bound first.
     long maxDepth = 4L * Math.max(0, limits.getMaxRecursionDepth());
 
     return (int) Math.min(Integer.MAX_VALUE, maxDepth);

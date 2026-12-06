@@ -944,15 +944,17 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         write(outerEnvelopeVarId, Variant.ofExtensionObject(corruptOuter)).getValue());
   }
 
-  // Validation must enforce the same ExtensionObject recursion depth limit as application decode.
+  // Validation must enforce the same nesting limit as application decode, and a Write nested past
+  // it returns Bad_EncodingLimitsExceeded rather than Bad_TypeMismatch, so the client can tell a
+  // limit from a wrong type. buildNestedRecursiveStruct(n) nests n + 1 structures.
   @Test
   void nestedExtensionObjectExceedingRecursionLimitIsRejected() throws Exception {
     int maxDepth = server.getDynamicEncodingContext().getEncodingLimits().getMaxRecursionDepth();
 
-    ExtensionObject atLimit = buildNestedRecursiveStruct(maxDepth);
+    ExtensionObject atLimit = buildNestedRecursiveStruct(maxDepth - 1);
     assertEquals(StatusCode.GOOD, write(recursiveStructVarId, Variant.ofExtensionObject(atLimit)));
 
-    ExtensionObject overLimit = buildNestedRecursiveStruct(maxDepth + 1);
+    ExtensionObject overLimit = buildNestedRecursiveStruct(maxDepth);
     assertThrows(
         UaSerializationException.class,
         () ->
@@ -960,7 +962,7 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
                     ((ExtensionObject.Binary) overLimit).getBody(), overLimit.getEncodingOrTypeId())
                 .decode(server.getDynamicEncodingContext()));
     assertEquals(
-        StatusCodes.Bad_TypeMismatch,
+        StatusCodes.Bad_EncodingLimitsExceeded,
         write(recursiveStructVarId, Variant.ofExtensionObject(overLimit)).getValue());
   }
 

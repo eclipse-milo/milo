@@ -79,6 +79,10 @@ import org.jspecify.annotations.Nullable;
  * known only by {@code StructureDefinition.defaultEncodingId} with no encoding Object and no codec
  * is therefore refused with {@code Bad_TypeMismatch}.
  *
+ * <p>A structure that fails to decode is refused with {@code Bad_TypeMismatch}, except one that
+ * exceeds an encoding limit, such as MaxRecursionDepth, which keeps the decoder's {@code
+ * Bad_EncodingLimitsExceeded} so the client can tell a limit from a wrong type.
+ *
  * <p>Enumerations are checked against live {@code EnumDefinition}, {@code EnumValues}, or {@code
  * EnumStrings} metadata resolved from managed nodes or registered {@link AddressSpaceFragment}s
  * with no cache, returning {@code Bad_OutOfRange} only when complete membership evidence excludes
@@ -97,7 +101,10 @@ final class ValueContentValidator {
   private record NodeInfo(
       NodeClass nodeClass, @Nullable QualifiedName browseName, @Nullable Boolean isAbstract) {}
 
-  private record DecodeAttempt(boolean attempted, @Nullable UaStructuredType decoded) {}
+  private record DecodeAttempt(
+      boolean attempted,
+      @Nullable UaStructuredType decoded,
+      @Nullable UaSerializationException failure) {}
 
   private ValueContentValidator() {}
 
@@ -161,6 +168,11 @@ final class ValueContentValidator {
       return;
     }
     if (attempt.attempted()) {
+      UaSerializationException failure = attempt.failure();
+      if (failure != null
+          && failure.getStatusCode().value() == StatusCodes.Bad_EncodingLimitsExceeded) {
+        throw new UaException(StatusCodes.Bad_EncodingLimitsExceeded, failure);
+      }
       throw new UaException(StatusCodes.Bad_TypeMismatch);
     }
 
@@ -184,13 +196,13 @@ final class ValueContentValidator {
 
     if (customProvider == null
         && context.getDataTypeManager().getCodec(xo.getEncodingOrTypeId()) == null) {
-      return new DecodeAttempt(false, null);
+      return new DecodeAttempt(false, null, null);
     }
 
     try {
-      return new DecodeAttempt(true, freshCopy(xo).decode(context, format));
+      return new DecodeAttempt(true, freshCopy(xo).decode(context, format), null);
     } catch (UaSerializationException e) {
-      return new DecodeAttempt(true, null);
+      return new DecodeAttempt(true, null, e);
     }
   }
 

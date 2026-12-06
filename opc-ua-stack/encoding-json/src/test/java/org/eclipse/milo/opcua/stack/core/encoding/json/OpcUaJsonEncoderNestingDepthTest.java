@@ -35,7 +35,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 class OpcUaJsonEncoderNestingDepthTest {
 
   // The JSON encoder must not write what the JSON decoder refuses: MaxRecursionDepth levels of
-  // Variant or DiagnosticInfo are written and read back, and one more is refused, as
+  // Variant, DiagnosticInfo, or structure are written and read back, and one more is refused, as
   // OpcUaBinaryEncoder does. Without a limit the encoder wrote 129 levels and overflowed the stack
   // around 2,000. The refused encode runs first, so the round trip also checks that a refusal
   // leaves the encoder reusable at the right depth.
@@ -100,7 +100,13 @@ class OpcUaJsonEncoderNestingDepthTest {
             (IntFunction<Object>) OpcUaJsonEncoderNestingDepthTest::nestedDiagnosticInfo,
             (BiConsumer<OpcUaJsonEncoder, Object>)
                 (e, v) -> e.encodeDiagnosticInfo(null, (DiagnosticInfo) v),
-            (Function<OpcUaJsonDecoder, Object>) d -> d.decodeDiagnosticInfo(null)));
+            (Function<OpcUaJsonDecoder, Object>) d -> d.decodeDiagnosticInfo(null)),
+        Arguments.of(
+            "Structure",
+            (IntFunction<Object>) NestedStructure::levels,
+            (BiConsumer<OpcUaJsonEncoder, Object>)
+                (e, v) -> e.encodeStruct(null, (NestedStructure) v, NestedStructure.CODEC),
+            (Function<OpcUaJsonDecoder, Object>) d -> d.decodeStruct(null, NestedStructure.CODEC)));
   }
 
   /** An Int32 inside one-element Variant arrays, {@code levels} Variants deep in all. */
