@@ -34,11 +34,11 @@ import org.jspecify.annotations.Nullable;
  * Places the types of one NodeClass under their supertypes, following HasSubtype References stored
  * in either direction by the server's NodeManagers.
  *
- * @param <N> the server Node class of the types, such as {@link
+ * @param <N> the class or interface every type's Node implements, such as {@link
  *     org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode}.
  * @param <T> the type tree's value type.
  */
-final class SubtypeHierarchy<N extends UaNode, T> {
+final class SubtypeHierarchy<N, T> {
 
   private final AddressSpaceManager addressSpaceManager;
   private final NamespaceTable namespaceTable;
@@ -66,12 +66,12 @@ final class SubtypeHierarchy<N extends UaNode, T> {
    *
    * @param server the server whose NodeManagers hold the types.
    * @param rootId the root type, such as {@link NodeIds#BaseDataType}.
-   * @param nodeClass the server Node class of the types.
+   * @param nodeClass the class or interface every type's Node implements.
    * @param typeFactory creates a tree value from a type's Node and its supertype's NodeId, which is
    *     {@code null} for the root.
    * @return the root of the tree.
    */
-  static <N extends UaNode, T> Tree<T> build(
+  static <N, T> Tree<T> build(
       OpcUaServer server,
       NodeId rootId,
       Class<N> nodeClass,

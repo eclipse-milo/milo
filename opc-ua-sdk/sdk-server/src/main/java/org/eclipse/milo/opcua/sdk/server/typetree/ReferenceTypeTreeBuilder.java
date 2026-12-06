@@ -15,7 +15,6 @@ import org.eclipse.milo.opcua.sdk.core.nodes.ReferenceTypeNode;
 import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceType;
 import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceTypeTree;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaReferenceTypeNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
@@ -25,7 +24,7 @@ import org.jspecify.annotations.Nullable;
 public class ReferenceTypeTreeBuilder {
 
   /**
-   * Build a {@link ReferenceTypeTree} from the {@link UaReferenceTypeNode}s held by the server's
+   * Build a {@link ReferenceTypeTree} from the {@link ReferenceTypeNode}s held by the server's
    * NodeManagers, following HasSubtype References in both directions from {@link
    * NodeIds#References}.
    *
@@ -37,7 +36,9 @@ public class ReferenceTypeTreeBuilder {
         SubtypeHierarchy.build(
             server,
             NodeIds.References,
-            UaReferenceTypeNode.class,
+            // The interface, not UaReferenceTypeNode: a NodeManager may hold its own UaNode
+            // class that implements ReferenceTypeNode.
+            ReferenceTypeNode.class,
             (node, supertypeId) -> new ServerReferenceType(supertypeId, node));
 
     return new ReferenceTypeTree(tree);
