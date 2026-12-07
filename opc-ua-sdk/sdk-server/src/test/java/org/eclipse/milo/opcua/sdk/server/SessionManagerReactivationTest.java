@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -29,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
@@ -38,9 +40,11 @@ import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.identity.UsernameIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
+import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.SecureChannel;
 import org.eclipse.milo.opcua.stack.core.channel.ServerSecureChannel;
@@ -52,6 +56,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
@@ -62,6 +67,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ActivateSessionRequest
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SignatureData;
@@ -238,6 +245,67 @@ class SessionManagerReactivationTest {
   }
 
   /**
+   * Part 4 §5.7.3.1: once ActivateSession moves a Session to a replacement SecureChannel, requests
+   * still queued from the previous one can no longer be answered. Left in the queue, each would
+   * consume a notification or keep-alive meant for a request sent on the new channel and delay the
+   * first notification after a reconnect.
+   */
+  @Test
+  void reactivationOnAReplacementChannelDiscardsQueuedPublishRequests() throws Exception {
+    NodeId token = createSession();
+    sessions.activateSession(channel, activateAnonymous(token));
+    Session session = sessions.getAllSessions().iterator().next();
+
+    PendingPublish queued = queuePublish(session, channel, token);
+    sessions.activateSession(replacementChannel, activateAnonymous(token));
+
+    ExecutionException failure =
+        assertThrows(ExecutionException.class, () -> queued.responseFuture.get(1, SECONDS));
+    UaException cause = assertInstanceOf(UaException.class, failure.getCause());
+    assertEquals(
+        StatusCodes.Bad_SecureChannelClosed,
+        cause.getStatusCode().getValue(),
+        "the request queued on the previous channel is answered as closed");
+  }
+
+  // A re-activation on the Session's own channel keeps the requests queued for it.
+  @Test
+  void sameChannelReactivationKeepsQueuedPublishRequests() throws Exception {
+    NodeId token = createSession();
+    sessions.activateSession(channel, activateAnonymous(token));
+    Session session = sessions.getAllSessions().iterator().next();
+
+    PendingPublish queued = queuePublish(session, channel, token);
+    sessions.activateSession(channel, activateAnonymous(token));
+
+    assertFalse(queued.responseFuture.isDone(), "the request on this channel is still queued");
+  }
+
+  /**
+   * A Publish request that reaches publish() after the Session moved to another SecureChannel is
+   * rejected, even though getSession() accepted it on the previous one.
+   */
+  @Test
+  void publishOnThePreviousChannelIsRejectedAfterReactivation() throws Exception {
+    NodeId token = createSession();
+    sessions.activateSession(channel, activateAnonymous(token));
+    Session session = sessions.getAllSessions().iterator().next();
+
+    sessions.activateSession(replacementChannel, activateAnonymous(token));
+
+    CompletableFuture<PublishResponse> response =
+        session.getSubscriptionManager().publish(channel, publishRequest(token));
+
+    ExecutionException failure =
+        assertThrows(ExecutionException.class, () -> response.get(1, SECONDS));
+    UaException cause = assertInstanceOf(UaException.class, failure.getCause());
+    assertEquals(
+        StatusCodes.Bad_SecureChannelClosed,
+        cause.getStatusCode().getValue(),
+        "a request from the previous channel is rejected after the move");
+  }
+
+  /**
    * A re-activation on another channel that fails, here because it presents another identity,
    * leaves the Session on its previous channel, so there is no change to report. The candidate
    * endpoint was visible while the identity was validated, though, so a read access check that ran
@@ -359,6 +427,18 @@ class SessionManagerReactivationTest {
 
   private NodeId createSession() throws UaException {
     return sessions.createSession(channel, createSessionRequest()).getAuthenticationToken();
+  }
+
+  private static PendingPublish queuePublish(
+      Session session, ServiceRequestContext context, NodeId token) {
+
+    var pending = new PendingPublish(context, publishRequest(token), new StatusCode[0]);
+    session.getSubscriptionManager().getPublishQueue().addRequest(pending);
+    return pending;
+  }
+
+  private static PublishRequest publishRequest(NodeId token) {
+    return new PublishRequest(requestHeader(token), null);
   }
 
   private void closeSession() {

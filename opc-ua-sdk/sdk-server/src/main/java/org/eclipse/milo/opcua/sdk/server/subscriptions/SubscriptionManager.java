@@ -146,7 +146,10 @@ public class SubscriptionManager {
     this.server = server;
 
     publishQueue =
-        new PublishQueue(server.getConfig().getExecutor(), this::getMaxQueuedPublishRequests);
+        new PublishQueue(
+            server.getConfig().getExecutor(),
+            this::getMaxQueuedPublishRequests,
+            session::getSecureChannelId);
   }
 
   /**
@@ -1556,6 +1559,15 @@ public class SubscriptionManager {
 
   public CompletableFuture<PublishResponse> publish(
       ServiceRequestContext context, PublishRequest request) {
+    /*
+     * ActivateSession may have moved this Session to another SecureChannel after getSession
+     * checked the request's channel. Don't acknowledge anything or queue the request for a channel
+     * the Session no longer uses.
+     */
+    if (context.getSecureChannel().getChannelId() != session.getSecureChannelId()) {
+      return failedUaFuture(StatusCodes.Bad_SecureChannelClosed);
+    }
+
     SubscriptionAcknowledgement[] acknowledgements = request.getSubscriptionAcknowledgements();
 
     StatusCode[] results;
@@ -1604,6 +1616,7 @@ public class SubscriptionManager {
 
       pending.responseFuture.completeExceptionally(new UaException(StatusCodes.Bad_NoSubscription));
     } else {
+      // addRequest re-checks the channel atomically with discardRequests() in ActivateSession.
       publishQueue.addRequest(pending);
     }
 

@@ -1017,6 +1017,14 @@ public class SessionManager {
               // non-throwing.
               session.setSecureChannelId(secureChannelId);
 
+              /*
+               * Requests already queued on the previous SecureChannel can no longer be answered.
+               * Discard them now, or each would consume a notification or keep-alive meant for a
+               * request sent on the new channel and delay the first notification after a
+               * reconnect.
+               */
+              session.getSubscriptionManager().getPublishQueue().discardRequests();
+
               logger.debug(
                   "Session id={} is now associated with secureChannelId={}",
                   session.getSessionId(),

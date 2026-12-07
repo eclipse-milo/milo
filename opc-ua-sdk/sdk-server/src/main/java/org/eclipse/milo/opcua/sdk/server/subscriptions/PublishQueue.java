@@ -18,6 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
@@ -51,6 +52,12 @@ public class PublishQueue {
   private final IntSupplier maxQueuedRequests;
 
   /**
+   * Supplies the channel id of the Session that owns this queue, or {@code null} when the queue
+   * does not reject requests from a previous SecureChannel.
+   */
+  private final @Nullable LongSupplier secureChannelId;
+
+  /**
    * Create a PublishQueue that does not limit the number of queued Publish requests.
    *
    * @param executor the executor that delivers Publish requests to waiting Subscriptions.
@@ -69,8 +76,29 @@ public class PublishQueue {
    * @param maxQueuedRequests supplies the maximum number of Publish requests to queue.
    */
   public PublishQueue(ExecutorService executor, IntSupplier maxQueuedRequests) {
+    this(executor, maxQueuedRequests, null);
+  }
+
+  /**
+   * Create a PublishQueue that rejects requests received on a SecureChannel other than the
+   * Session's current one.
+   *
+   * <p>ActivateSession can move a Session to a replacement SecureChannel while a request from the
+   * previous one is still queued or in flight to {@link Subscription#onPublish}. Such a request can
+   * no longer be answered, so it must not consume a notification or keep-alive.
+   *
+   * @param executor the executor that delivers Publish requests to waiting Subscriptions.
+   * @param maxQueuedRequests supplies the maximum number of Publish requests to queue.
+   * @param secureChannelId supplies the Session's current SecureChannel id.
+   */
+  public PublishQueue(
+      ExecutorService executor,
+      IntSupplier maxQueuedRequests,
+      @Nullable LongSupplier secureChannelId) {
+
     this.executor = executor;
     this.maxQueuedRequests = maxQueuedRequests;
+    this.secureChannelId = secureChannelId;
   }
 
   /**
@@ -83,6 +111,11 @@ public class PublishQueue {
    * @param pending the Publish request to deliver or queue.
    */
   public synchronized void addRequest(PendingPublish pending) {
+    if (isStale(pending)) {
+      reject(pending);
+      return;
+    }
+
     List<WaitingSubscription> waitingSubscriptions = List.copyOf(waitList.values());
 
     if (waitingSubscriptions.isEmpty()) {
@@ -135,7 +168,7 @@ public class PublishQueue {
 
         final WaitingSubscription ws = subscription;
 
-        RejectedExecutionFallback.execute(executor, () -> ws.subscription.onPublish(pending));
+        RejectedExecutionFallback.execute(executor, () -> deliver(ws.subscription, pending));
       } else {
         enqueue(pending);
       }
@@ -165,6 +198,51 @@ public class PublishQueue {
   }
 
   /**
+   * Answer and discard every queued Publish request.
+   *
+   * <p>A Session calls this when it moves to a new SecureChannel. Requests queued on the previous
+   * channel can no longer be answered, and each would otherwise consume a notification or
+   * keep-alive meant for a request sent on the new channel.
+   */
+  public synchronized void discardRequests() {
+    PendingPublish pending;
+
+    while ((pending = pendingQueue.poll()) != null) {
+      reject(pending);
+    }
+  }
+
+  /**
+   * Hand {@code pending} to {@code subscription}, unless the Session has moved to another
+   * SecureChannel since the request was accepted. The check runs where the request is used, so a
+   * request already dispatched to the executor is rejected too.
+   */
+  private void deliver(Subscription subscription, PendingPublish pending) {
+    if (isStale(pending)) {
+      reject(pending);
+    } else {
+      subscription.onPublish(pending);
+    }
+  }
+
+  /**
+   * @return true if {@code pending} was received on a SecureChannel the Session has since left.
+   */
+  private boolean isStale(PendingPublish pending) {
+    return secureChannelId != null
+        && pending.context.getSecureChannel().getChannelId() != secureChannelId.getAsLong();
+  }
+
+  private void reject(PendingPublish pending) {
+    LOGGER.debug(
+        "Discarding PublishRequest requestHandle={} received on a previous SecureChannel",
+        pending.request.getRequestHeader().getRequestHandle());
+
+    pending.responseFuture.completeExceptionally(
+        new UaException(StatusCodes.Bad_SecureChannelClosed));
+  }
+
+  /**
    * Add a subscription to the wait list.
    *
    * <p>A subscription should be added to the wait list when either:
@@ -182,7 +260,7 @@ public class PublishQueue {
       PendingPublish pending = poll();
 
       if (pending != null) {
-        RejectedExecutionFallback.execute(executor, () -> subscription.onPublish(pending));
+        RejectedExecutionFallback.execute(executor, () -> deliver(subscription, pending));
       } else {
         waitList.putIfAbsent(subscription.getId(), new WaitingSubscription(subscription));
       }
@@ -211,6 +289,8 @@ public class PublishQueue {
 
       if (pending == null) {
         return null;
+      } else if (isStale(pending)) {
+        reject(pending);
       } else {
         RequestHeader requestHeader = pending.request.getRequestHeader();
 
