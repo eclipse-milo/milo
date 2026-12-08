@@ -163,7 +163,12 @@ public class OpcUaJsonDecoder implements UaDecoder {
       }
 
       if (jsonReader.peek() == JsonToken.NUMBER) {
-        return (byte) jsonReader.nextInt();
+        int value = jsonReader.nextInt();
+        if (value < Byte.MIN_VALUE || value > Byte.MAX_VALUE) {
+          throw new UaSerializationException(
+              StatusCodes.Bad_DecodingError, "readSByte: value out of range: " + value);
+        }
+        return (byte) value;
       } else {
         throw new UaSerializationException(
             StatusCodes.Bad_DecodingError, "readSByte: unexpected token: " + jsonReader.peek());
@@ -185,7 +190,12 @@ public class OpcUaJsonDecoder implements UaDecoder {
       }
 
       if (jsonReader.peek() == JsonToken.NUMBER) {
-        return (short) jsonReader.nextInt();
+        int value = jsonReader.nextInt();
+        if (value < Short.MIN_VALUE || value > Short.MAX_VALUE) {
+          throw new UaSerializationException(
+              StatusCodes.Bad_DecodingError, "readInt16: value out of range: " + value);
+        }
+        return (short) value;
       } else {
         throw new UaSerializationException(
             StatusCodes.Bad_DecodingError, "readInt16: unexpected token: " + jsonReader.peek());
