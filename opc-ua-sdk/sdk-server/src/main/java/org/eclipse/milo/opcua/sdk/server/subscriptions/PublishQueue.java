@@ -236,10 +236,14 @@ public class PublishQueue {
   private void deliver(Subscription subscription, PendingPublish pending) {
     synchronized (subscription) {
       if (isStale(pending)) {
+        reject(pending);
+
         // The Subscription still has something to send, so it waits for the next request: a
         // Closing Subscription has no publishing timer that would put it back on the wait list.
-        reject(pending);
-        addSubscription(subscription);
+        // One deleted or transferred during the wait no longer takes requests from this queue.
+        if (subscription.takesRequestsFrom(this)) {
+          addSubscription(subscription);
+        }
       } else {
         subscription.onPublish(pending);
       }

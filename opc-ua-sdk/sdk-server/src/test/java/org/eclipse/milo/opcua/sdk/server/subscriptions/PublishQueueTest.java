@@ -120,6 +120,7 @@ class PublishQueueTest {
 
     Subscription subscription = mock(Subscription.class);
     when(subscription.getId()).thenReturn(uint(1));
+    when(subscription.takesRequestsFrom(queue)).thenReturn(true);
     queue.addSubscription(subscription);
 
     PendingPublish stale = pendingPublish(1, 1);

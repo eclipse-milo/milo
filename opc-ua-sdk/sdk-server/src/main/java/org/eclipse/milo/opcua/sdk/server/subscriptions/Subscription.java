@@ -372,6 +372,17 @@ public class Subscription {
     return subscriptionManager.getPublishQueue();
   }
 
+  /**
+   * Check whether this Subscription still takes its Publish requests from {@code queue}: it is not
+   * Closed, and no TransferSubscriptions call has moved it to another Session.
+   *
+   * @param queue the PublishQueue to check.
+   * @return {@code true} if this Subscription takes its Publish requests from {@code queue}.
+   */
+  synchronized boolean takesRequestsFrom(PublishQueue queue) {
+    return state.get() != State.Closed && publishQueue() == queue;
+  }
+
   private long currentSequenceNumber() {
     return sequenceNumber.get();
   }
