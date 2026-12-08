@@ -103,12 +103,14 @@ class PublishQueueTest {
     assertSame(current, queue.poll());
   }
 
-  // A request is matched with a waiting Subscription on the caller's thread and handed to it on
-  // the executor. If the Session moves to another SecureChannel in between, the request is
-  // rejected, and the Subscription must go on to the next request: a Closing Subscription has no
-  // publishing timer that would put it back on the wait list.
+  // A request matched with a waiting Subscription is handed to it on the executor, where the
+  // hand-over can wait for a running publishing cycle to release the Subscription's lock. The
+  // Session can move to another SecureChannel during that wait, and the request is out of the
+  // queue by then, so the channel must be checked under the lock. The Subscription then goes on
+  // to the next request: a Closing Subscription has no publishing timer that would put it back on
+  // the wait list.
   @Test
-  void subscriptionHandedAStaleRequestTakesTheNextOne() {
+  void subscriptionHandedAStaleRequestTakesTheNextOne() throws Exception {
     Queue<Runnable> tasks = new ArrayDeque<>();
     ExecutorService executor = mock(ExecutorService.class);
     doAnswer(invocation -> tasks.add(invocation.getArgument(0))).when(executor).execute(any());
@@ -123,7 +125,17 @@ class PublishQueueTest {
     PendingPublish stale = pendingPublish(1, 1);
     queue.addRequest(stale);
 
-    channelId.set(2);
+    var handOver = new Thread(tasks.remove());
+
+    // Stand in for a publishing cycle that holds the Subscription's lock.
+    synchronized (subscription) {
+      handOver.start();
+      awaitBlockedOrDone(handOver);
+
+      channelId.set(2);
+    }
+
+    handOver.join(TimeUnit.SECONDS.toMillis(5));
 
     PendingPublish current = pendingPublish(2, 2);
     queue.addRequest(current);
@@ -135,6 +147,17 @@ class PublishQueueTest {
     assertRejectedAsStale(stale);
     verify(subscription, never()).onPublish(stale);
     verify(subscription).onPublish(current);
+  }
+
+  private static void awaitBlockedOrDone(Thread thread) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+
+    while (thread.getState() != Thread.State.BLOCKED
+        && thread.isAlive()
+        && System.nanoTime() < deadline) {
+
+      Thread.onSpinWait();
+    }
   }
 
   private static PendingPublish pendingPublish(long requestHandle, long secureChannelId) {

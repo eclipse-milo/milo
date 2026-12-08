@@ -227,16 +227,22 @@ public class PublishQueue {
   /**
    * Hand {@code pending} to {@code subscription}, which was matched with it while waiting for a
    * request.
+   *
+   * <p>The channel check runs under the Subscription's lock, the one its publishing cycles hold.
+   * The hand-over can wait there for a running cycle, and the Session can move to another
+   * SecureChannel during that wait. By then the request is out of the queue, so {@link
+   * #discardStaleRequests()} can't answer it.
    */
   private void deliver(Subscription subscription, PendingPublish pending) {
-    if (isStale(pending)) {
-      // The Session moved to another SecureChannel after the match. The Subscription still has
-      // something to send, so it waits for the next request: a Closing Subscription has no
-      // publishing timer that would put it back on the wait list.
-      reject(pending);
-      addSubscription(subscription);
-    } else {
-      subscription.onPublish(pending);
+    synchronized (subscription) {
+      if (isStale(pending)) {
+        // The Subscription still has something to send, so it waits for the next request: a
+        // Closing Subscription has no publishing timer that would put it back on the wait list.
+        reject(pending);
+        addSubscription(subscription);
+      } else {
+        subscription.onPublish(pending);
+      }
     }
   }
 
