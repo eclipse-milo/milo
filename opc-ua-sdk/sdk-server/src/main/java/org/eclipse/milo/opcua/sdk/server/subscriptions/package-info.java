@@ -65,8 +65,10 @@
  * <p>A Publish request is answered with a NotificationMessage only while its Session is on the
  * SecureChannel the request arrived on. When ActivateSession moves the Session to another
  * SecureChannel, the requests still queued from the previous one are answered with {@code
- * Bad_SecureChannelIdInvalid}, as is any request from that channel the queue receives or hands out
- * later (Part 4 §5.7.3.1). The client's requests on the new channel are then the first in line.
+ * Bad_SecureChannelIdInvalid}. So is any request from that channel that reaches {@code
+ * SubscriptionManager.publish()} later, before it acknowledges anything, and any the queue receives
+ * or hands out later (Part 4 §5.7.3.1). The client's requests on the new channel are then the first
+ * in line.
  *
  * <h2>Ownership</h2>
  *
