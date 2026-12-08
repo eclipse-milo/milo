@@ -32,6 +32,7 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.channel.SecureChannel;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
@@ -48,7 +49,7 @@ import org.junit.jupiter.api.Test;
  */
 class SubscriptionManagerPublishLimitTest {
 
-  private final ServiceRequestContext context = mock(ServiceRequestContext.class);
+  private final ServiceRequestContext context = requestContext();
 
   /** Without a limit, the requests a Session can leave queued are bounded only by memory. */
   @Test
@@ -135,6 +136,14 @@ class SubscriptionManagerPublishLimitTest {
     }
 
     return manager;
+  }
+
+  /** A request context on SecureChannel 0, which is also the mocked Session's channel. */
+  private static ServiceRequestContext requestContext() {
+    ServiceRequestContext context = mock(ServiceRequestContext.class);
+    when(context.getSecureChannel()).thenReturn(mock(SecureChannel.class));
+
+    return context;
   }
 
   @SuppressWarnings("unchecked")

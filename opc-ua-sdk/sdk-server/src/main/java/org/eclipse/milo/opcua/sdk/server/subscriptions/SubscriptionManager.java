@@ -146,7 +146,10 @@ public class SubscriptionManager {
     this.server = server;
 
     publishQueue =
-        new PublishQueue(server.getConfig().getExecutor(), this::getMaxQueuedPublishRequests);
+        new PublishQueue(
+            server.getConfig().getExecutor(),
+            this::getMaxQueuedPublishRequests,
+            session::getSecureChannelId);
   }
 
   /**

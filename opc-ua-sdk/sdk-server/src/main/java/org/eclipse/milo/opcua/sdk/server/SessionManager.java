@@ -1028,6 +1028,11 @@ public class SessionManager {
 
               activated = true;
 
+              // Part 4 §5.7.3.1: requests sent via the previous channel are now rejected. Answer
+              // the Publish requests still queued from it, or the Subscriptions would spend
+              // notifications and keep-alives on them ahead of the client's new requests.
+              session.getSubscriptionManager().getPublishQueue().discardStaleRequests();
+
               // The security mode and endpoint behind the Session changed, and both feed its read
               // access answers, so drop them and re-check the Session's items.
               server

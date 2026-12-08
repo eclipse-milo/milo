@@ -62,6 +62,12 @@
  * queue is full replaces the oldest one, which is answered with {@code Bad_TooManyPublishRequests}
  * (Part 4 §5.14.5.1).
  *
+ * <p>A Publish request is answered with a NotificationMessage only while its Session is on the
+ * SecureChannel the request arrived on. When ActivateSession moves the Session to another
+ * SecureChannel, the requests still queued from the previous one are answered with {@code
+ * Bad_SecureChannelIdInvalid}, as is any request from that channel the queue receives or hands out
+ * later (Part 4 §5.7.3.1). The client's requests on the new channel are then the first in line.
+ *
  * <h2>Ownership</h2>
  *
  * <p>The AddressSpace owns sampling: when and how a value is read. This package owns everything the
