@@ -106,7 +106,7 @@ class BrowseServiceResultOrderTest extends AbstractClientServerTest {
                     newNodeId(BROWSE_DENIED_NODE),
                     BrowseDirection.Inverse,
                     NodeIds.HierarchicalReferences)),
-            "Good \\[\\]"));
+            "Bad_UserAccessDenied \\[\\]"));
   }
 
   @ParameterizedTest

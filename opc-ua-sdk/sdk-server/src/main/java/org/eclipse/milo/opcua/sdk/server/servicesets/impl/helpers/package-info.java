@@ -16,11 +16,11 @@
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowseHelper} validates
  * starting Nodes and filters, queries {@link
- * org.eclipse.milo.opcua.sdk.server.AddressSpaceManager}, enforces target browse access through the
- * {@link org.eclipse.milo.opcua.sdk.server.access.AccessController}, and paginates results into
- * per- {@link org.eclipse.milo.opcua.sdk.server.Session} browse continuation points. {@link
- * org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowsePathsHelper} translates relative
- * paths under the same access-control rules. {@link
+ * org.eclipse.milo.opcua.sdk.server.AddressSpaceManager}, enforces browse access on starting Nodes
+ * and targets through the {@link org.eclipse.milo.opcua.sdk.server.access.AccessController}, and
+ * paginates results into per- {@link org.eclipse.milo.opcua.sdk.server.Session} browse continuation
+ * points. {@link org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowsePathsHelper}
+ * translates relative paths under the same access-control rules. {@link
  * org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowseUtil} normalizes target {@link
  * org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId}s to relative form for local Nodes
  * and absolute URI form for remote Nodes.

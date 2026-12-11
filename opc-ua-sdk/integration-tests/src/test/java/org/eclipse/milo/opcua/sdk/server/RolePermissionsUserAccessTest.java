@@ -37,11 +37,17 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseDirection;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseResultMask;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.Argument;
+import org.eclipse.milo.opcua.stack.core.types.structured.BrowseDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePath;
 import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
+import org.eclipse.milo.opcua.stack.core.types.structured.RelativePath;
+import org.eclipse.milo.opcua.stack.core.types.structured.RelativePathElement;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
 import org.junit.jupiter.api.Test;
@@ -167,6 +173,18 @@ class RolePermissionsUserAccessTest extends AbstractClientServerTest {
     }
   }
 
+  // #2391: OPC 10000-3 §4.9.3 answers an operation whose Permission the Session lacks with
+  // Bad_UserAccessDenied. Browse and TranslateBrowsePathsToNodeIds that start at a Node without
+  // Browse must say so, as a Read of its BrowseName does, instead of answering Good with no
+  // references or Bad_NodeIdUnknown.
+  @Test
+  void browseAndTranslateFromNodeWithoutBrowseAreDenied() throws Exception {
+    assertEquals(USER_ACCESS_DENIED, browseStatus(noBrowse));
+    assertEquals(USER_ACCESS_DENIED, translateStatus(noBrowse));
+
+    assertEquals(StatusCode.GOOD, browseStatus(noWrite), "the Session may browse NoWrite");
+  }
+
   // Part 3 §8.55: Call affects UserExecutable, so a client is not told it may call a Method that
   // the Call check then refuses.
   @Test
@@ -199,6 +217,30 @@ class RolePermissionsUserAccessTest extends AbstractClientServerTest {
             TimestampsToReturn.Neither,
             List.of(new ReadValueId(nodeId, attributeId.uid(), null, null)))
         .getResults()[0];
+  }
+
+  private StatusCode browseStatus(NodeId nodeId) throws Exception {
+    var description =
+        new BrowseDescription(
+            nodeId,
+            BrowseDirection.Both,
+            NodeIds.References,
+            true,
+            uint(0),
+            uint(BrowseResultMask.All.getValue()));
+
+    return client.browse(description).getStatusCode();
+  }
+
+  private StatusCode translateStatus(NodeId startingNode) throws Exception {
+    var element =
+        new RelativePathElement(
+            NodeIds.HierarchicalReferences, false, true, newQualifiedName("Child"));
+
+    var browsePath =
+        new BrowsePath(startingNode, new RelativePath(new RelativePathElement[] {element}));
+
+    return client.translateBrowsePaths(List.of(browsePath)).getResults()[0].getStatusCode();
   }
 
   private StatusCode writeValue(NodeId nodeId) throws Exception {

@@ -19,6 +19,12 @@
  * CreateMonitoredItems checks read access through it, and TransferSubscriptions rechecks read
  * access for transferred data items.
  *
+ * <p>Browse and TranslateBrowsePathsToNodeIds answer an operation whose starting Node the Session
+ * may not browse with the status of the denial, {@code Bad_UserAccessDenied} for a missing Browse
+ * Permission (OPC 10000-3 §4.9.3), as the other services answer their denied operations. A Node the
+ * Session may not browse that they reach through a Reference is left out instead: Browse drops the
+ * Reference, and a path does not continue through the Node.
+ *
  * <p>BrowseNext returns previously filtered references without rechecking access. Applications must
  * enforce their policy for that path and for direct AddressSpace calls.
  *
