@@ -78,8 +78,9 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Each queued Event keeps the EventType and SourceNode it was checked for. When the Session
  * behind the item changes, through an ActivateSession that changes its user identity or endpoint or
- * a TransferSubscriptions that moves the item, the server calls {@link #recheckQueuedEvents} to
- * drop the queued Events the Session may no longer receive.
+ * a TransferSubscriptions that moves the item, the server calls {@link #recheckQueuedEvents} or
+ * {@link #recheckQueuedEventsBeforeTransfer} to drop the queued Events the Session may no longer
+ * receive.
  */
 public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.QueuedEvent>
     implements EventItem {
@@ -253,15 +254,17 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
-   * Drop the Events queued on this item that {@code session} may not receive, as the server's
-   * cached ReceiveEvents decisions for their EventTypes and SourceNodes say.
+   * Drop the Events queued on this item that {@code session} may not receive, if this item is on
+   * {@code session} when the recheck reads its queue.
    *
    * <p>Each queued Event was checked for this item's Session as it was when the Event arrived. The
    * server calls this when that check may no longer hold: after an ActivateSession changes the
-   * Session's user identity or endpoint, passing that Session, and before and after a
-   * TransferSubscriptions moves this item, passing the Session it moves to. A caller whose change
-   * may have made the cached decisions wrong drops them first, with {@link
-   * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess}.
+   * Session's user identity or endpoint, and after a TransferSubscriptions moves this item to
+   * {@code session}. A caller whose change may have made the cached ReceiveEvents decisions wrong
+   * drops them first, with {@link
+   * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess}. An item
+   * that has moved to another Session is left alone: its queued Events are that Session's concern,
+   * and the move rechecks them.
    *
    * <p>The checks run outside this item's lock. An Event that arrives meanwhile is checked for the
    * Session this item has by then, after this call has read the queue. If another recheck starts,
@@ -269,18 +272,40 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    * leaves the queue to the later recheck. RefreshStart, RefreshEnd, and RefreshRequired markers
    * stay queued. An Event whose check throws is dropped.
    *
-   * @param session the Session the queued Events must be receivable by.
+   * @param session the Session this item must be on, and the one the queued Events must be
+   *     receivable by.
    */
   public void recheckQueuedEvents(Session session) {
-    Session itemSession;
-    long recheck;
+    recheck(session, session);
+  }
+
+  /**
+   * Drop the Events queued on this item that {@code destination} may not receive, if this item is
+   * still on {@code source} when the recheck reads its queue.
+   *
+   * <p>TransferSubscriptions calls this before it moves this item from {@code source} to {@code
+   * destination}, so nothing checked only for {@code source} is published to {@code destination},
+   * and calls {@link #recheckQueuedEvents} after the move for the Events that arrived meanwhile.
+   * The recheck works as that method's does.
+   *
+   * @param source the Session this item must be on.
+   * @param destination the Session the queued Events must be receivable by.
+   */
+  public void recheckQueuedEventsBeforeTransfer(Session source, Session destination) {
+    recheck(source, destination);
+  }
+
+  private void recheck(Session itemSession, Session session) {
+    long thisRecheck;
     var origins = new HashSet<EventOrigin>();
 
     synchronized (this) {
-      itemSession = this.session;
+      if (this.session != itemSession) {
+        return;
+      }
 
       //noinspection NonAtomicOperationOnVolatileField
-      recheck = ++queueRechecks;
+      thisRecheck = ++queueRechecks;
 
       for (int i = 0; i < queue.size(); i++) {
         EventOrigin origin = queue.get(i).origin();
@@ -314,7 +339,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     }
 
     synchronized (this) {
-      if (this.session != itemSession || queueRechecks != recheck) {
+      if (this.session != itemSession || queueRechecks != thisRecheck) {
         return;
       }
 

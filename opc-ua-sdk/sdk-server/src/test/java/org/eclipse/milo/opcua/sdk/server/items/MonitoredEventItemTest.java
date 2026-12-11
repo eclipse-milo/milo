@@ -233,6 +233,28 @@ class MonitoredEventItemTest {
 
       assertEquals(0, drainNotifications().size(), "the Event was checked again and held back");
     }
+
+    /**
+     * A Session's refresh can reach an event item just after a TransferSubscriptions moved it to
+     * another Session. Its recheck must leave the item alone: the Events queued on it are now for
+     * the other Session, and the refreshed Session's decisions say nothing about whether they may
+     * be delivered there.
+     */
+    @Test
+    void aRecheckForASessionTheItemHasLeftDropsNothing() throws Exception {
+      Session previous = item.getSession();
+      Session current = mock(Session.class);
+      when(accessController.checkReceiveEventsAccess(eq(previous), any(), any()))
+          .thenReturn(AccessResult.DENIED_USER_ACCESS);
+      item.installFilter(eventFilter(where()));
+
+      item.setSession(current);
+      item.onEvent(eventNode);
+      item.recheckQueuedEvents(previous);
+
+      assertEquals(
+          1, drainNotifications().size(), "the Event queued for the current Session stays");
+    }
   }
 
   @Nested

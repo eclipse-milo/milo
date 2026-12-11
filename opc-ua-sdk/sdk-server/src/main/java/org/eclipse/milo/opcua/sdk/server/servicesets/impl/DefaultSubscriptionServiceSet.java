@@ -280,7 +280,8 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
           // The queued Events were checked for the old Session too. Drop those the new one may not
           // receive before the Subscription moves, outside its lock like the check above, so none
           // is published to the new Session.
-          recheckQueuedEvents(session, subscription);
+          eventItems(subscription)
+              .forEach(item -> item.recheckQueuedEventsBeforeTransfer(otherSession, session));
 
           synchronized (subscription) {
             otherSession
@@ -338,7 +339,7 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
           // Events that arrived for the old Session during the check above were not checked for
           // the new one, and a change of the new Session may have overtaken that check. Check the
           // queue again; until this finishes, a publish can still carry those few Events.
-          recheckQueuedEvents(session, subscription);
+          eventItems(subscription).forEach(item -> item.recheckQueuedEvents(session));
 
           // Every item carries its new Session now, so the server's DataItemListeners and then
           // the AddressSpace see the transfer complete. A failing callback must not fail a
@@ -474,15 +475,11 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
     }
   }
 
-  /**
-   * Drop the Events queued on {@code subscription}'s event items that {@code session} may not
-   * receive.
-   */
-  private static void recheckQueuedEvents(Session session, Subscription subscription) {
-    subscription.getMonitoredItems().values().stream()
+  private static List<MonitoredEventItem> eventItems(Subscription subscription) {
+    return subscription.getMonitoredItems().values().stream()
         .filter(item -> item instanceof MonitoredEventItem)
         .map(item -> (MonitoredEventItem) item)
-        .forEach(item -> item.recheckQueuedEvents(session));
+        .toList();
   }
 
   private static void sendInitialValues(Subscription subscription) {

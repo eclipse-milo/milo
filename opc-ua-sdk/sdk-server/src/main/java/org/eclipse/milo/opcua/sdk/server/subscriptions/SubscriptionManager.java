@@ -268,9 +268,7 @@ public class SubscriptionManager {
               .toList();
 
       for (MonitoredEventItem item : eventItems) {
-        if (item.getSession() == session) {
-          item.recheckQueuedEvents(session);
-        }
+        item.recheckQueuedEvents(session);
       }
     } catch (Throwable t) {
       LOGGER.warn("Queued Event recheck failed for Session {}", session.getSessionId(), t);
