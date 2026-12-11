@@ -126,6 +126,27 @@ class OpcUaJsonDecoderTest {
     decoder.jsonReader.endObject();
   }
 
+  // decodeSByte and decodeInt16 narrowed with a cast, so 128 came back as -128 and 32768 as
+  // -32768. The other integer decoders here, and the XML decoder, reject out-of-range values.
+  @Test
+  void decodeSByteAndInt16RejectOutOfRangeValues() throws IOException {
+    var decoder = new OpcUaJsonDecoder(context, new StringReader(""));
+
+    for (String value : new String[] {"128", "-129"}) {
+      decoder.reset(new StringReader(value));
+      UaSerializationException e =
+          assertThrows(UaSerializationException.class, () -> decoder.decodeSByte(null));
+      assertEquals(StatusCodes.Bad_DecodingError, e.getStatusCode().value());
+    }
+
+    for (String value : new String[] {"32768", "-32769"}) {
+      decoder.reset(new StringReader(value));
+      UaSerializationException e =
+          assertThrows(UaSerializationException.class, () -> decoder.decodeInt16(null));
+      assertEquals(StatusCodes.Bad_DecodingError, e.getStatusCode().value());
+    }
+  }
+
   @Test
   void decodeInt32() throws IOException {
     var decoder = new OpcUaJsonDecoder(context, new StringReader(""));
