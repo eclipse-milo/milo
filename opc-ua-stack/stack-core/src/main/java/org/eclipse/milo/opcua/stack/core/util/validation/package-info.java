@@ -18,6 +18,12 @@
  * signature chaining; the usage checker and the JDK's PKIX revocation checker enforce the remaining
  * certificate rules.
  *
+ * <p><b>Issuers.</b> A certificate from the trust list or the issuer list can issue other
+ * certificates in a path only when its BasicConstraints extension asserts cA (RFC 5280 §4.2.1.9,
+ * OPC 10000-6 §6.2.4). The KeyUsage keyCertSign bit alone does not qualify it. OPC UA self-signed
+ * application certificates set keyCertSign without cA, so trusting one trusts that certificate when
+ * it is presented as the end entity, and nothing signed with its key.
+ *
  * <p>The default validators run both steps on one trust-list snapshot, and their {@code
  * validateCertificateChainAndGetPath} methods return the path and trust anchor that passed. A
  * caller that needs the accepted anchor should use that result rather than build the path again: a
