@@ -189,21 +189,30 @@ public class SubscriptionManager {
 
   /**
    * Check the read access of every data item in this Session's Subscriptions now, and apply each
-   * result to its item.
+   * result to its item, then drop the queued Events the Session may no longer receive from every
+   * event item.
    *
    * <p>The server calls this when the Session's identity or endpoint changes, the two events that
    * can change every answer for a Session at once, so the items stop enforcing answers for the
    * previous user or channel whoever samples them (Part 4 §5.13.2.1). A {@link MonitoredDataItem}
    * the Session may no longer read also drops the values queued for the previous user or channel,
-   * through {@link MonitoredDataItem#setReadAccessResultAfterSessionChange}. It is called from
-   * ActivateSession after the change is committed, so it never throws: a failure is logged and
-   * leaves the items' results as they were. An item that a TransferSubscriptions moved to another
-   * Session meanwhile is skipped, since the transfer applies the answer for its new Session itself,
-   * and so is any item this refresh reaches after the Session's identity or endpoint changed again,
-   * since that change runs a refresh of its own. An answer from this refresh never lands on an item
-   * after that later refresh's answer.
+   * through {@link MonitoredDataItem#setReadAccessResultAfterSessionChange}. A {@link
+   * MonitoredEventItem} checks the Events it queued for the previous user or channel again, through
+   * {@link MonitoredEventItem#recheckQueuedEvents}, against the Session's ReceiveEvents decisions,
+   * so the caller drops those decisions first. It is called from ActivateSession after the change
+   * is committed, so it never throws: a failure is logged and leaves the items as they were. An
+   * item that a TransferSubscriptions moved to another Session meanwhile is skipped, since the
+   * transfer applies the answer for its new Session itself, and so is any data item this refresh
+   * reaches after the Session's identity or endpoint changed again, since that change runs a
+   * refresh of its own. An answer from this refresh never lands on an item after that later
+   * refresh's answer.
    */
   public void refreshReadAccess() {
+    refreshDataItems();
+    recheckQueuedEvents();
+  }
+
+  private void refreshDataItems() {
     try {
       long accessEpoch = session.getAccessEpoch();
 
@@ -246,6 +255,25 @@ public class SubscriptionManager {
       }
     } catch (Throwable t) {
       LOGGER.warn("Read access refresh failed for Session {}", session.getSessionId(), t);
+    }
+  }
+
+  private void recheckQueuedEvents() {
+    try {
+      List<MonitoredEventItem> eventItems =
+          subscriptions.values().stream()
+              .flatMap(subscription -> subscription.getMonitoredItems().values().stream())
+              .filter(item -> item instanceof MonitoredEventItem)
+              .map(item -> (MonitoredEventItem) item)
+              .toList();
+
+      for (MonitoredEventItem item : eventItems) {
+        if (item.getSession() == session) {
+          item.recheckQueuedEvents(session);
+        }
+      }
+    } catch (Throwable t) {
+      LOGGER.warn("Queued Event recheck failed for Session {}", session.getSessionId(), t);
     }
   }
 

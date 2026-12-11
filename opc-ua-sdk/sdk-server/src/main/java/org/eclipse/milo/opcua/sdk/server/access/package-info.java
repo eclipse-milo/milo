@@ -107,13 +107,18 @@
  * RolePermissions} can alter both. A Subscription transferred to another Session asks that
  * Session's own decisions.
  *
+ * <p>A queued Event was checked for the Session as it was when the Event arrived. When the Session
+ * behind an item changes, through an ActivateSession that changes its user identity or endpoint or
+ * a TransferSubscriptions that moves the item, the item checks the EventType and SourceNode of
+ * every queued Event again for the Session as it is now and drops the Events it may not receive.
+ *
  * <h2>Ownership</h2>
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.access.AccessControlManager}, one per {@link
  * org.eclipse.milo.opcua.sdk.server.OpcUaServer}, owns the controller, the caches, and the
- * listeners. The SDK invalidates, and re-checks the affected data items, when a Session's identity
- * or endpoint changes and when a Subscription is transferred; the application invalidates for its
- * own changes, after committing them.
+ * listeners. The SDK invalidates, and re-checks the affected data items and queued Events, when a
+ * Session's identity or endpoint changes and when a Subscription is transferred; the application
+ * invalidates for its own changes, after committing them.
  *
  * <h2>Runtime boundaries</h2>
  *

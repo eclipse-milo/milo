@@ -15,6 +15,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import io.netty.buffer.ByteBuf;
 import java.nio.ByteBuffer;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -74,10 +75,19 @@ import org.slf4j.LoggerFactory;
  * RefreshRequired markers, and the item makes an EventQueueOverflow Event itself when its queue
  * overflows. Those tell the client about the item, so they skip both the where clause and the
  * ReceiveEvents check.
+ *
+ * <p>Each queued Event keeps the EventType and SourceNode it was checked for. When the Session
+ * behind the item changes, through an ActivateSession that changes its user identity or endpoint or
+ * a TransferSubscriptions that moves the item, the server calls {@link #recheckQueuedEvents} to
+ * drop the queued Events the Session may no longer receive.
  */
-public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements EventItem {
+public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.QueuedEvent>
+    implements EventItem {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(MonitoredEventItem.class);
+
+  /** How many times an Event is checked before Session changes that keep overtaking it win. */
+  private static final int MAX_DELIVERY_ATTEMPTS = 3;
 
   /** The fields an event can't be sent without: they can't hold a StatusCode (Part 4 §7.22.3). */
   private static final Set<QualifiedName> REQUIRED_FIELDS =
@@ -112,6 +122,14 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
    * Guarded by this item's monitor.
    */
   private boolean conditionEventDiscarded = false;
+
+  /**
+   * Counts the rechecks of the queued Events. A recheck bumps it, under this item's lock, as it
+   * reads the queue. A delivery reads it before its ReceiveEvents check and queues its Event only
+   * if it has not moved, so an Event checked for the Session as it was before a recheck is never
+   * queued after that recheck has read the queue.
+   */
+  private volatile long queueRechecks = 0L;
 
   private final FilterContext filterContext;
 
@@ -171,14 +189,8 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
       if (whereClauseGood) {
         ContentFilter whereClause = filter.getWhereClause();
 
-        boolean matches = EventContentFilter.evaluate(filterContext, whereClause, eventNode);
-
-        if (matches && sessionMayReceive(eventNode)) {
-          Variant[] fields = selectEventFields(eventNode);
-
-          if (fields != null) {
-            enqueueEvent(fields, eventNode instanceof ConditionTypeNode);
-          }
+        if (EventContentFilter.evaluate(filterContext, whereClause, eventNode)) {
+          deliver(eventNode);
         }
       }
     } catch (Exception e) {
@@ -187,17 +199,135 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
   }
 
   /**
-   * Whether this item's current Session may receive {@code eventNode}, as the server's cached
-   * ReceiveEvents decision for the Event's EventType and SourceNode says.
+   * Queue {@code eventNode} if this item's Session may receive it.
+   *
+   * <p>If the item moves to another Session or rechecks its queue while the check runs, the answer
+   * may be for the Session as it was before, so the Event is checked again. After {@value
+   * #MAX_DELIVERY_ATTEMPTS} attempts overtaken like that, the Event is dropped.
    */
-  private boolean sessionMayReceive(BaseEventTypeNode eventNode) {
+  private void deliver(BaseEventTypeNode eventNode) {
+    var origin = new EventOrigin(eventNode.getEventType(), eventNode.getSourceNode());
+    boolean conditionDerived = eventNode instanceof ConditionTypeNode;
+
+    for (int attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt++) {
+      Session checkedSession = session;
+      long rechecks = queueRechecks;
+
+      if (!mayReceive(checkedSession, origin)) {
+        return;
+      }
+
+      Variant[] fields = selectEventFields(eventNode);
+
+      if (fields == null) {
+        return;
+      }
+
+      synchronized (this) {
+        if (session == checkedSession && queueRechecks == rechecks) {
+          enqueueEvent(new QueuedEvent(fields, origin), conditionDerived);
+          return;
+        }
+      }
+    }
+
+    LOGGER.debug(
+        "[id={}] clientHandle={}: Session changes kept overtaking an Event's access check;"
+            + " dropping the Event",
+        subscriptionId,
+        getClientHandle());
+  }
+
+  /**
+   * Whether {@code session} may receive an Event from {@code origin}, as the server's cached
+   * ReceiveEvents decision says.
+   */
+  private boolean mayReceive(Session session, EventOrigin origin) {
     AccessResult result =
         server
             .getAccessControlManager()
             .getReceiveEventsAccessCache()
-            .getOrCheck(session, eventNode.getEventType(), eventNode.getSourceNode());
+            .getOrCheck(session, origin.eventType(), origin.sourceNode());
 
     return !result.isDenied();
+  }
+
+  /**
+   * Drop the Events queued on this item that {@code session} may not receive, as the server's
+   * cached ReceiveEvents decisions for their EventTypes and SourceNodes say.
+   *
+   * <p>Each queued Event was checked for this item's Session as it was when the Event arrived. The
+   * server calls this when that check may no longer hold: after an ActivateSession changes the
+   * Session's user identity or endpoint, passing that Session, and before and after a
+   * TransferSubscriptions moves this item, passing the Session it moves to. A caller whose change
+   * may have made the cached decisions wrong drops them first, with {@link
+   * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess}.
+   *
+   * <p>The checks run outside this item's lock. An Event that arrives meanwhile is checked for the
+   * Session this item has by then, after this call has read the queue. If another recheck starts,
+   * or this item moves to another Session, before the checks finish, this call drops nothing and
+   * leaves the queue to the later recheck. RefreshStart, RefreshEnd, and RefreshRequired markers
+   * stay queued. An Event whose check throws is dropped.
+   *
+   * @param session the Session the queued Events must be receivable by.
+   */
+  public void recheckQueuedEvents(Session session) {
+    Session itemSession;
+    long recheck;
+    var origins = new HashSet<EventOrigin>();
+
+    synchronized (this) {
+      itemSession = this.session;
+
+      //noinspection NonAtomicOperationOnVolatileField
+      recheck = ++queueRechecks;
+
+      for (int i = 0; i < queue.size(); i++) {
+        EventOrigin origin = queue.get(i).origin();
+
+        if (origin != null) {
+          origins.add(origin);
+        }
+      }
+    }
+
+    var denied = new HashSet<EventOrigin>();
+
+    for (EventOrigin origin : origins) {
+      try {
+        if (!mayReceive(session, origin)) {
+          denied.add(origin);
+        }
+      } catch (Exception e) {
+        LOGGER.warn(
+            "[id={}] clientHandle={}: access check of a queued Event failed; dropping it",
+            subscriptionId,
+            getClientHandle(),
+            e);
+
+        denied.add(origin);
+      }
+    }
+
+    if (denied.isEmpty()) {
+      return;
+    }
+
+    synchronized (this) {
+      if (this.session != itemSession || queueRechecks != recheck) {
+        return;
+      }
+
+      int queued = queue.size();
+
+      for (int i = 0; i < queued; i++) {
+        QueuedEvent event = queue.remove();
+
+        if (event.origin() == null || !denied.contains(event.origin())) {
+          queue.add(event);
+        }
+      }
+    }
   }
 
   /**
@@ -216,7 +346,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
       Variant[] fields = selectEventFields(eventNode);
 
       if (fields != null) {
-        enqueueEvent(fields, false);
+        enqueueEvent(new QueuedEvent(fields, null), false);
       }
     }
   }
@@ -312,13 +442,13 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
   }
 
   @Override
-  protected synchronized void enqueue(Variant[] value) {
+  protected synchronized void enqueue(QueuedEvent value) {
     // Base-class path (queue-size modification re-enqueues drained values); whether the values
     // derived from condition events is unknown, so carry the current approximation forward.
     enqueueEvent(value, queuedConditionEvents);
   }
 
-  private synchronized void enqueueEvent(Variant[] value, boolean conditionDerived) {
+  private synchronized void enqueueEvent(QueuedEvent value, boolean conditionDerived) {
     if (queue.size() < queue.maxSize()) {
       queue.add(value);
     } else {
@@ -359,17 +489,17 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
     boolean more;
 
     if (eventOverflow.compareAndSet(true, false)) {
-      Variant[] eventFields = generateOverflowEventFields();
+      var overflowEvent = new QueuedEvent(generateOverflowEventFields(), null);
 
       if (discardOldest) {
         // insert overflow event at beginning
-        notifications.add(wrapQueueValue(eventFields));
+        notifications.add(wrapQueueValue(overflowEvent));
 
         more = super.getNotifications(notifications, max);
       } else {
         // insert overflow event at end
         more = super.getNotifications(notifications, max);
-        notifications.add(wrapQueueValue(eventFields));
+        notifications.add(wrapQueueValue(overflowEvent));
       }
     } else {
       more = super.getNotifications(notifications, max);
@@ -468,12 +598,24 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
   }
 
   @Override
-  protected EventFieldList wrapQueueValue(Variant[] value) {
-    return new EventFieldList(getClientHandleUInt(), value);
+  protected EventFieldList wrapQueueValue(QueuedEvent value) {
+    return new EventFieldList(getClientHandleUInt(), value.fields());
   }
 
   @Override
   public boolean isSamplingEnabled() {
     return getMonitoringMode() != MonitoringMode.Disabled;
   }
+
+  /** The EventType and SourceNode of an Event: the Nodes its ReceiveEvents check is made on. */
+  record EventOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
+
+  /**
+   * An Event's selected fields, as queued for publishing.
+   *
+   * @param fields the Event's selected fields.
+   * @param origin the Nodes the Event was checked on, or {@code null} for a marker or overflow
+   *     Event, which is delivered without a check.
+   */
+  record QueuedEvent(Variant[] fields, @Nullable EventOrigin origin) {}
 }

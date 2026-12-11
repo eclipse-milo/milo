@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.server.items;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -22,6 +23,8 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceTypeTree;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -29,6 +32,7 @@ import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessControlManager;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
@@ -180,6 +184,54 @@ class MonitoredEventItemTest {
 
       item.onRefreshMarker(eventNode);
       assertEquals(1, drainNotifications().size(), "the marker is delivered");
+    }
+
+    /**
+     * The server rechecks an item's queue after a change that can deny its Session Events it was
+     * allowed, such as a new user. An Event whose check passed before the change, but that was
+     * still on its way into the queue when the recheck read it, must be checked again before it is
+     * queued. Queued as it was, it would go out on the previous user's decision.
+     */
+    @Test
+    void anEventCheckedBeforeARecheckIsCheckedAgainBeforeItIsQueued() throws Exception {
+      item.installFilter(eventFilter(where()));
+
+      // The first Event leaves the Session's decision cached as allowed.
+      item.onEvent(eventNode);
+      assertEquals(1, drainNotifications().size());
+
+      // Hold the next delivery between its check, a cache hit, and its queueing.
+      var paused = new AtomicBoolean(false);
+      var selecting = new CountDownLatch(1);
+      var proceed = new CountDownLatch(1);
+      when(eventNode.getNodeContext())
+          .thenAnswer(
+              invocation -> {
+                if (paused.compareAndSet(false, true)) {
+                  selecting.countDown();
+                  proceed.await(10, SECONDS);
+                }
+                return nodeContext;
+              });
+
+      var delivery = new Thread(() -> item.onEvent(eventNode));
+      delivery.start();
+      assertTrue(selecting.await(10, SECONDS), "the delivery passed its check");
+
+      // The Session's user changes to one who may not receive the Event.
+      when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+          .thenReturn(AccessResult.DENIED_USER_ACCESS);
+      Session session = item.getSession();
+      server
+          .getAccessControlManager()
+          .getReceiveEventsAccessCache()
+          .invalidate(ReadAccessScope.session(session));
+      item.recheckQueuedEvents(session);
+
+      proceed.countDown();
+      delivery.join(10_000);
+
+      assertEquals(0, drainNotifications().size(), "the Event was checked again and held back");
     }
   }
 

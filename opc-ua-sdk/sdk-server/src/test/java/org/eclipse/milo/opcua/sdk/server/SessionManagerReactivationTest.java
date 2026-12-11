@@ -13,8 +13,10 @@ package org.eclipse.milo.opcua.sdk.server;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -30,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache;
@@ -39,6 +42,9 @@ import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.identity.UsernameIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
+import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -54,6 +60,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
@@ -62,11 +69,14 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActivateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SignatureData;
+import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserNameIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
@@ -144,6 +154,7 @@ class SessionManagerReactivationTest {
                     AnonymousIdentityValidator.INSTANCE,
                     new UsernameIdentityValidator(challenge -> true)))
             .setEndpoints(Set.of(endpoint))
+            .setAccessControllerFactory(NoEventsForAlice::new)
             .build();
 
     server = new OpcUaServer(config, NO_OP_TRANSPORTS);
@@ -342,6 +353,77 @@ class SessionManagerReactivationTest {
   }
 
   /**
+   * An Event queued for the previous user was checked against that user's Permissions. Left in the
+   * queue, it would go out on the next Publish to a new user who may not receive it, so the
+   * identity change checks the queue again before ActivateSession returns.
+   */
+  @Test
+  void identityChangeDropsQueuedEventsTheNewUserMayNotReceive() throws Exception {
+    NodeId token = createSession();
+    sessions.activateSession(channel, activateAnonymous(token));
+    Session session = sessions.getAllSessions().iterator().next();
+    MonitoredEventItem item = putEventItem(session);
+
+    try {
+      item.onEvent(event(NodeIds.BaseEventType, NodeIds.Server));
+      assertTrue(item.hasNotifications(), "the anonymous user may receive the Event");
+
+      sessions.activateSession(channel, activateUsername(token, USERNAME_POLICY.getPolicyId()));
+
+      assertFalse(item.hasNotifications(), "alice may not, so it is no longer queued");
+    } finally {
+      subscriptions(session.getSubscriptionManager()).clear();
+    }
+  }
+
+  /**
+   * Put an event item on the Server object into {@code session}'s Subscriptions, selecting each
+   * Event's Message.
+   */
+  private MonitoredEventItem putEventItem(Session session) throws Exception {
+    var item =
+        new MonitoredEventItem(
+            server,
+            session,
+            uint(2),
+            uint(1),
+            new ReadValueId(NodeIds.Server, AttributeId.EventNotifier.uid(), null, null),
+            MonitoringMode.Reporting,
+            TimestampsToReturn.Neither,
+            uint(2),
+            0.0,
+            uint(10),
+            true);
+
+    var message =
+        new SimpleAttributeOperand(
+            NodeIds.BaseEventType,
+            new QualifiedName[] {new QualifiedName(0, "Message")},
+            AttributeId.Value.uid(),
+            null);
+    item.installFilter(
+        new EventFilter(new SimpleAttributeOperand[] {message}, new ContentFilter(null)));
+
+    Subscription subscription = mock(Subscription.class);
+    when(subscription.getMonitoredItems()).thenReturn(Map.of(item.getId(), item));
+    subscriptions(session.getSubscriptionManager()).put(uint(1), subscription);
+
+    return item;
+  }
+
+  private static BaseEventTypeNode event(NodeId eventType, NodeId sourceNode) {
+    UaNodeContext nodeContext = mock(UaNodeContext.class);
+    when(nodeContext.getServer()).thenReturn(server);
+
+    BaseEventTypeNode event = mock(BaseEventTypeNode.class);
+    when(event.getNodeContext()).thenReturn(nodeContext);
+    when(event.getEventType()).thenReturn(eventType);
+    when(event.getSourceNode()).thenReturn(sourceNode);
+
+    return event;
+  }
+
+  /**
    * Put a data item for ServerStatus into {@code session}'s Subscriptions, enforcing {@code result}
    * as if an earlier check had answered it.
    */
@@ -435,6 +517,26 @@ class SessionManagerReactivationTest {
 
   private static RequestHeader requestHeader(NodeId authToken) {
     return new RequestHeader(authToken, DateTime.now(), uint(1), uint(0), null, uint(10_000), null);
+  }
+
+  /** The default controller, except that alice may receive no Events. */
+  private static final class NoEventsForAlice extends DefaultAccessController {
+
+    NoEventsForAlice(OpcUaServer server) {
+      super(server);
+    }
+
+    @Override
+    public AccessResult checkReceiveEventsAccess(
+        Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+
+      if (session.getIdentity() instanceof UsernameIdentity user
+          && user.getUsername().equals("alice")) {
+        return AccessResult.DENIED_USER_ACCESS;
+      }
+
+      return AccessResult.ALLOWED;
+    }
   }
 
   /** Records the order of notifications and what each change delivered. */

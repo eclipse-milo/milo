@@ -28,6 +28,7 @@ import org.eclipse.milo.opcua.sdk.server.identity.Identity.AnonymousIdentity;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.servicesets.SubscriptionServiceSet;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -276,6 +277,11 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
 
           Map<ReadValueId, AccessResult> readAccessResults = checked.get();
 
+          // The queued Events were checked for the old Session too. Drop those the new one may not
+          // receive before the Subscription moves, outside its lock like the check above, so none
+          // is published to the new Session.
+          recheckQueuedEvents(session, subscription);
+
           synchronized (subscription) {
             otherSession
                 .getSubscriptionManager()
@@ -328,6 +334,11 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
             // lock. The initial values wait for answers for the Session as it is.
             recheckReadAccess(session, subscription, request.getSendInitialValues());
           }
+
+          // Events that arrived for the old Session during the check above were not checked for
+          // the new one, and a change of the new Session may have overtaken that check. Check the
+          // queue again; until this finishes, a publish can still carry those few Events.
+          recheckQueuedEvents(session, subscription);
 
           // Every item carries its new Session now, so the server's DataItemListeners and then
           // the AddressSpace see the transfer complete. A failing callback must not fail a
@@ -461,6 +472,17 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
         dataItem.setReadAccessResult(result, session, accessEpoch);
       }
     }
+  }
+
+  /**
+   * Drop the Events queued on {@code subscription}'s event items that {@code session} may not
+   * receive.
+   */
+  private static void recheckQueuedEvents(Session session, Subscription subscription) {
+    subscription.getMonitoredItems().values().stream()
+        .filter(item -> item instanceof MonitoredEventItem)
+        .map(item -> (MonitoredEventItem) item)
+        .forEach(item -> item.recheckQueuedEvents(session));
   }
 
   private static void sendInitialValues(Subscription subscription) {
