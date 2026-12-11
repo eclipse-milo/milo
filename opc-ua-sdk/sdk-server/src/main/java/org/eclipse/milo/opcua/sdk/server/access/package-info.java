@@ -9,15 +9,16 @@
  */
 
 /**
- * Authorization: whether a Session may read, write, browse, call, or manage a Node, and how a read
- * decision handed to a MonitoredItem stays current.
+ * Authorization: whether a Session may read, write, browse, call, or manage a Node, which Events it
+ * may receive, and how the decisions handed to MonitoredItems stay current.
  *
  * <p>The SDK's default Read, HistoryRead, Write, HistoryUpdate, Browse, Call, AddNodes,
  * DeleteNodes, AddReferences, and DeleteReferences paths consult the {@link
  * org.eclipse.milo.opcua.sdk.server.access.AccessController}. TranslateBrowsePathsToNodeIds checks
  * browse access through it, on the starting Node and on every Node a path reaches.
  * CreateMonitoredItems checks read access through it, and TransferSubscriptions rechecks read
- * access for transferred data items.
+ * access for transferred data items. Event MonitoredItems check the ReceiveEvents Permission
+ * through it before they deliver each Event.
  *
  * <p>BrowseNext returns previously filtered references without rechecking access. Applications must
  * enforce their policy for that path and for direct AddressSpace calls.
@@ -51,18 +52,17 @@
  * Session's Roles and removes from {@code UserAccessLevel}, {@code UserWriteMask}, and {@code
  * UserExecutable} what those Permissions withhold (OPC 10000-3 §8.55). The controller checks the
  * same Permissions itself. When the Session has roles, it checks Browse, Read and Write of a
- * Variable's Value, WriteAttribute, Call, the history Permissions, and the node management
- * Permissions. ReadRolePermissions, WriteRolePermissions, and WriteHistorizing are checked against
- * the implicit {@code Anonymous} Role even without a {@code RoleMapper}. A client therefore reads
- * user access attributes that agree with the controller's decisions.
+ * Variable's Value, WriteAttribute, Call, the history Permissions, the node management Permissions,
+ * and ReceiveEvents. ReadRolePermissions, WriteRolePermissions, and WriteHistorizing are checked
+ * against the implicit {@code Anonymous} Role even without a {@code RoleMapper}. A client therefore
+ * reads user access attributes that agree with the controller's decisions.
  *
  * <p>Browse governs more than Browse and TranslateBrowsePathsToNodeIds. When the Session has roles,
  * a Read of any attribute other than Value, {@code RolePermissions}, and {@code
  * UserRolePermissions} needs it too (OPC 10000-3 §8.55), NodeId and NodeClass included, and is
  * otherwise denied with {@code Bad_UserAccessDenied}. A data MonitoredItem on such an attribute is
  * still created and reports that status as its value. An event MonitoredItem names its notifier's
- * EventNotifier attribute, so it fails at creation when the Session can't browse the notifier. The
- * controller does not check ReceiveEvents, which governs which Events a Session receives.
+ * EventNotifier attribute, so it fails at creation when the Session can't browse the notifier.
  *
  * <p>For a VariableType's Value write, the controller checks the ValueForVariableType bit of {@code
  * WriteMask} and {@code UserWriteMask} when those attributes are present.
@@ -87,21 +87,41 @@
  * org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener}, for components that refresh results
  * on their own.
  *
+ * <h2>ReceiveEvents for event MonitoredItems</h2>
+ *
+ * <p>Which Events an event MonitoredItem delivers depends on the Session as well as on the item's
+ * filter. When the Session has roles, an Event reaches it only if its Permissions include
+ * ReceiveEvents on both the Node the Event's EventType field identifies and the Node its SourceNode
+ * field identifies (OPC 10000-3 §8.55). The notifier the item monitors plays no part. A Node
+ * without {@code RolePermissions} restricts nothing, and neither does a null EventType or
+ * SourceNode or one the AddressSpace does not know. Condition Events replayed by ConditionRefresh
+ * are checked like live Events; the RefreshStart, RefreshEnd, RefreshRequired, and
+ * EventQueueOverflow Events describe the item itself and are delivered without a check.
+ *
+ * <p>Events arrive far more often than their types and sources change, so an item asks the {@link
+ * org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache}, which is keyed by Session,
+ * EventType, and SourceNode and keeps grants and denials alike. It has no time-to-live either: the
+ * same {@link org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess}
+ * that drops read decisions drops the ReceiveEvents decisions for Events whose EventType or
+ * SourceNode the scope covers, since a change to a role mapping or to a Node's {@code
+ * RolePermissions} can alter both. A Subscription transferred to another Session asks that
+ * Session's own decisions.
+ *
  * <h2>Ownership</h2>
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.access.AccessControlManager}, one per {@link
- * org.eclipse.milo.opcua.sdk.server.OpcUaServer}, owns the controller, the cache, and the
+ * org.eclipse.milo.opcua.sdk.server.OpcUaServer}, owns the controller, the caches, and the
  * listeners. The SDK invalidates, and re-checks the affected data items, when a Session's identity
  * or endpoint changes and when a Subscription is transferred; the application invalidates for its
  * own changes, after committing them.
  *
  * <h2>Runtime boundaries</h2>
  *
- * <p>The controller runs on service request threads and on sampling threads. Its attribute reads go
- * through the Node filter chain, so a filter that supplies an access attribute must be quick and
- * thread-safe and must not ask the controller in turn. The cache is safe from any thread; an
- * invalidation holds its write lock while it scans, so a scope's predicate must be cheap, and
- * listeners run synchronously on the invalidating thread.
+ * <p>The controller runs on service request threads, on sampling threads, and on the threads that
+ * fire Events. Its attribute reads go through the Node filter chain, so a filter that supplies an
+ * access attribute must be quick and thread-safe and must not ask the controller in turn. The
+ * caches are safe from any thread; an invalidation holds each cache's write lock while it scans, so
+ * a scope's predicate must be cheap, and listeners run synchronously on the invalidating thread.
  *
  * <h2>Boundaries with other packages</h2>
  *

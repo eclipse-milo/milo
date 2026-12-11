@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.events.EventContentFilter;
 import org.eclipse.milo.opcua.sdk.server.events.FilterContext;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
@@ -60,6 +62,19 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * An event MonitoredItem: it queues the selected fields of each Event delivered to it, for its
+ * Subscription to publish.
+ *
+ * <p>Events reach an item in three ways. {@link #onEvent} takes live Events from the server's
+ * EventNotifier and the Condition Events that ConditionRefresh replays, and delivers those that
+ * pass the item's where clause and that its Session may receive: the ReceiveEvents Permission on
+ * the Event's EventType and SourceNode (OPC 10000-3 §8.55), as decided by the server's {@link
+ * AccessController}. {@link #onRefreshMarker} takes the RefreshStart, RefreshEnd, and
+ * RefreshRequired markers, and the item makes an EventQueueOverflow Event itself when its queue
+ * overflows. Those tell the client about the item, so they skip both the where clause and the
+ * ReceiveEvents check.
+ */
 public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements EventItem {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(MonitoredEventItem.class);
@@ -140,6 +155,16 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
         };
   }
 
+  /**
+   * Deliver {@code eventNode} to this item if it passes the where clause and this item's Session
+   * may receive it: the server's {@link AccessController} must not deny the Session the
+   * ReceiveEvents Permission on the Event's EventType and SourceNode (OPC 10000-3 §8.55).
+   *
+   * <p>Live Events and the Condition Events that ConditionRefresh replays both arrive here. An
+   * exception from the filter or the access check is logged and the Event is not delivered.
+   *
+   * @param eventNode the Event to deliver.
+   */
   @Override
   public void onEvent(BaseEventTypeNode eventNode) {
     try {
@@ -148,7 +173,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
 
         boolean matches = EventContentFilter.evaluate(filterContext, whereClause, eventNode);
 
-        if (matches) {
+        if (matches && sessionMayReceive(eventNode)) {
           Variant[] fields = selectEventFields(eventNode);
 
           if (fields != null) {
@@ -157,14 +182,29 @@ public class MonitoredEventItem extends BaseMonitoredItem<Variant[]> implements 
         }
       }
     } catch (Exception e) {
-      LOGGER.error("Filter evaluation failed: {}", e.getMessage(), e);
+      LOGGER.error("Event filter or access check failed: {}", e.getMessage(), e);
     }
+  }
+
+  /**
+   * Whether this item's current Session may receive {@code eventNode}, as the server's cached
+   * ReceiveEvents decision for the Event's EventType and SourceNode says.
+   */
+  private boolean sessionMayReceive(BaseEventTypeNode eventNode) {
+    AccessResult result =
+        server
+            .getAccessControlManager()
+            .getReceiveEventsAccessCache()
+            .getOrCheck(session, eventNode.getEventType(), eventNode.getSourceNode());
+
+    return !result.isDenied();
   }
 
   /**
    * Deliver a ConditionRefresh marker event (RefreshStart, RefreshEnd, or RefreshRequired) to this
    * item: select clauses are evaluated but the where clause is bypassed, as Part 9 §4.5 requires
-   * marker events be delivered regardless of the item's filter.
+   * marker events be delivered regardless of the item's filter. The ReceiveEvents check is skipped
+   * too: a marker tells the client about this item, not about the AddressSpace.
    *
    * <p>Used only by ConditionRefresh/ConditionRefresh2 execution and RefreshRequired delivery; all
    * other delivery goes through {@link #onEvent(BaseEventTypeNode)}.

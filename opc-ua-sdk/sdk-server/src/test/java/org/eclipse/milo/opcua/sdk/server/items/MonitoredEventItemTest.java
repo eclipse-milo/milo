@@ -26,6 +26,10 @@ import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceTypeTree;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.AccessControlManager;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
@@ -66,6 +70,7 @@ class MonitoredEventItemTest {
   private final OpcUaServer server = mock(OpcUaServer.class);
   private final BaseEventTypeNode eventNode = mock(BaseEventTypeNode.class);
   private final UaNodeContext nodeContext = mock(UaNodeContext.class);
+  private final AccessController accessController = mock(AccessController.class);
 
   private MonitoredEventItem item;
 
@@ -73,6 +78,13 @@ class MonitoredEventItemTest {
   void setUp() {
     when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getReferenceTypeTree()).thenReturn(mock(ReferenceTypeTree.class));
+
+    AccessControlManager accessControlManager = mock(AccessControlManager.class);
+    when(accessControlManager.getReceiveEventsAccessCache())
+        .thenReturn(new ReceiveEventsAccessCache(accessController));
+    when(server.getAccessControlManager()).thenReturn(accessControlManager);
+    when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+        .thenReturn(AccessResult.ALLOWED);
 
     when(nodeContext.getServer()).thenReturn(server);
     when(eventNode.getNodeContext()).thenReturn(nodeContext);
@@ -145,6 +157,29 @@ class MonitoredEventItemTest {
       item.onRefreshMarker(eventNode);
 
       assertEquals(0, drainNotifications().size());
+    }
+  }
+
+  @Nested
+  class ReceiveEvents {
+
+    /**
+     * Part 9 §4.5: a client brackets ConditionRefresh with RefreshStart and RefreshEnd, and acts on
+     * RefreshEnd to drop the Conditions the refresh did not return. The markers describe the item,
+     * not a Node, so they skip the ReceiveEvents check as they skip the where clause; held back
+     * with the Events they bracket, they would leave the client waiting.
+     */
+    @Test
+    void refreshMarkerIsDeliveredWhenTheSessionMayNotReceiveIt() throws Exception {
+      when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+          .thenReturn(AccessResult.DENIED_USER_ACCESS);
+      item.installFilter(eventFilter(where()));
+
+      item.onEvent(eventNode);
+      assertEquals(0, drainNotifications().size(), "the Event itself is held back");
+
+      item.onRefreshMarker(eventNode);
+      assertEquals(1, drainNotifications().size(), "the marker is delivered");
     }
   }
 

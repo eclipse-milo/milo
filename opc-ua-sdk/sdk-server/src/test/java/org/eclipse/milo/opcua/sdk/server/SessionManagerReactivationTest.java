@@ -32,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
+import org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache;
 import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
@@ -41,6 +42,7 @@ import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
+import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.SecureChannel;
 import org.eclipse.milo.opcua.stack.core.channel.ServerSecureChannel;
@@ -317,6 +319,26 @@ class SessionManagerReactivationTest {
     } finally {
       subscriptions(session.getSubscriptionManager()).clear();
     }
+  }
+
+  /**
+   * A new user can have other Roles than the previous one, so the ReceiveEvents decisions cached
+   * for the previous user go with the identity change. Kept, they would deliver or hold back the
+   * Session's Events by the previous user's Permissions until something else invalidated them.
+   */
+  @Test
+  void identityChangeDropsTheSessionsReceiveEventsDecisions() throws Exception {
+    NodeId token = createSession();
+    sessions.activateSession(channel, activateAnonymous(token));
+    Session session = sessions.getAllSessions().iterator().next();
+
+    ReceiveEventsAccessCache cache = server.getAccessControlManager().getReceiveEventsAccessCache();
+    cache.getOrCheck(session, NodeIds.BaseEventType, NodeIds.Server);
+    assertEquals(1, cache.size());
+
+    sessions.activateSession(channel, activateUsername(token, USERNAME_POLICY.getPolicyId()));
+
+    assertEquals(0, cache.size(), "the previous user's decisions are gone");
   }
 
   /**

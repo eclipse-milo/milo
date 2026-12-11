@@ -20,7 +20,10 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The read access answers an invalidation covers: which Sessions and which Nodes.
+ * The answers an invalidation covers: which Sessions and which Nodes.
+ *
+ * <p>A scope covers the read access answers for its Nodes and the ReceiveEvents answers for Events
+ * whose EventType or SourceNode is one of its Nodes, for each Session it covers.
  *
  * <p>Build a scope with the static factories, narrow it to one Session with {@link
  * #forSession(Session)} if needed, and pass it to {@link

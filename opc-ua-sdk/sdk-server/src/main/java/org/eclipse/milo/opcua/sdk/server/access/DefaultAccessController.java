@@ -104,6 +104,10 @@ public class DefaultAccessController implements AccessController {
           AttributeId.EventNotifier,
           AttributeId.UserRolePermissions);
 
+  /** The attributes the ReceiveEvents check decides from. */
+  private static final Set<AttributeId> RECEIVE_EVENTS_ATTRIBUTES =
+      EnumSet.of(AttributeId.UserRolePermissions);
+
   /** The HistoryRead bit of the EventNotifier attribute (Part 3 §8.59). */
   private static final int EVENT_NOTIFIER_HISTORY_READ = 0x04;
 
@@ -1289,6 +1293,59 @@ public class DefaultAccessController implements AccessController {
     }
 
     return pending.stream().collect(Collectors.toMap(p -> p.value, p -> p.result, (a, b) -> b));
+  }
+
+  // endregion
+
+  // region ReceiveEvents
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>When the Session has roles, the Event needs the ReceiveEvents permission in the {@code
+   * UserRolePermissions} of its EventType Node and of its SourceNode, or the check denies with
+   * {@code Bad_UserAccessDenied}. A Node without {@code RolePermissions} or {@code
+   * UserRolePermissions} restricts nothing, and neither does a null NodeId or a Node the
+   * AddressSpace does not know. A Session without roles receives every Event.
+   */
+  @Override
+  public AccessResult checkReceiveEventsAccess(
+      Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+
+    var context = new DefaultAccessControlContext(server, session);
+
+    return checkReceiveEventsAccess(context, eventType, sourceNode);
+  }
+
+  static AccessResult checkReceiveEventsAccess(
+      AccessControlContext context, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+
+    List<NodeId> roleIds = context.getRoleIds().orElse(null);
+
+    if (roleIds == null) {
+      return AccessResult.ALLOWED;
+    }
+
+    List<NodeId> nodeIds =
+        Stream.of(eventType, sourceNode)
+            .filter(nodeId -> nodeId != null && nodeId.isNotNull())
+            .distinct()
+            .toList();
+
+    Map<NodeId, AccessControlAttributes> attributes =
+        context.readAccessControlAttributes(nodeIds, RECEIVE_EVENTS_ATTRIBUTES);
+
+    for (NodeId nodeId : nodeIds) {
+      AccessResult result =
+          checkPermission(
+              context, attributes.get(nodeId), nodeId, roleIds, PermissionType::getReceiveEvents);
+
+      if (result.isDenied()) {
+        return result;
+      }
+    }
+
+    return AccessResult.ALLOWED;
   }
 
   // endregion

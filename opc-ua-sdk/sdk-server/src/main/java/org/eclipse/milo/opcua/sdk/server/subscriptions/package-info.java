@@ -28,8 +28,11 @@
  * AddressSpace through {@code onDataItemsCreated}, and from then on the AddressSpace samples them
  * and pushes values with {@link org.eclipse.milo.opcua.sdk.server.items.DataItem#setValue}. Event
  * items are registered with the server's event notifier. Each item filters what it is given and
- * keeps a bounded queue of notifications. The Subscription's publishing timer drains those queues
- * into NotificationMessages and completes queued Publish requests with them.
+ * keeps a bounded queue of notifications. An event item also holds back each Event its Session may
+ * not receive, as the server's {@link org.eclipse.milo.opcua.sdk.server.access.AccessController}
+ * decides from the ReceiveEvents Permission on the Event's EventType and SourceNode (OPC 10000-3
+ * §8.55); see {@link org.eclipse.milo.opcua.sdk.server.access}. The Subscription's publishing timer
+ * drains those queues into NotificationMessages and completes queued Publish requests with them.
  *
  * <p>A value the server can't encode costs only its own item. When a cycle's notifications can't be
  * encoded together, they are written again one value at a time, and each value that fails is sent
