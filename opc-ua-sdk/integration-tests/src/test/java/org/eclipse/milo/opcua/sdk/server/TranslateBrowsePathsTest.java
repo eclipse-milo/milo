@@ -11,6 +11,7 @@
 package org.eclipse.milo.opcua.sdk.server;
 
 import static java.util.Objects.requireNonNull;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
@@ -38,8 +39,11 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseDirection;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseResultMask;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType;
+import org.eclipse.milo.opcua.stack.core.types.structured.BrowseDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePath;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.BrowsePathTarget;
@@ -260,18 +264,25 @@ class TranslateBrowsePathsTest extends AbstractClientServerTest {
     assertEquals(List.of(expandedNodeId("Restricted.Open.Leaf")), targetIds(result));
   }
 
-  // Browse returns no references for a starting Node the Session may not browse. Starting a path
-  // there must fail the way it does for a Node that doesn't exist.
+  // #2391: a path starting at a Node the Session may not browse fails with the status of the
+  // denial, the same status Browse returns for that Node. "Closed" requires encryption, so the
+  // denial is Bad_SecurityModeInsufficient, not Bad_UserAccessDenied. A path starting at a Node
+  // that doesn't exist still fails with Bad_NodeIdUnknown.
   @Test
-  void pathStartingAtANodeTheSessionMayNotBrowseFailsLikeAnUnknownNode() throws UaException {
+  void pathStartingAtANodeTheSessionMayNotBrowseFailsWithTheDenial() throws UaException {
     BrowsePathResult denied = translate("Restricted.Closed", "Leaf");
     BrowsePathResult unknown = translate("NoSuchNode", "Leaf");
     BrowsePathResult allowed = translate("Restricted.Open", "Leaf");
 
-    assertEquals(new StatusCode(StatusCodes.Bad_NodeIdUnknown), denied.getStatusCode());
+    assertEquals(new StatusCode(StatusCodes.Bad_SecurityModeInsufficient), denied.getStatusCode());
     assertEquals(List.of(), targetIds(denied));
 
-    assertEquals(unknown.getStatusCode(), denied.getStatusCode());
+    assertEquals(new StatusCode(StatusCodes.Bad_NodeIdUnknown), unknown.getStatusCode());
+
+    assertEquals(
+        browseStatus("Restricted.Closed"),
+        denied.getStatusCode(),
+        "Browse and TranslateBrowsePathsToNodeIds agree on the starting Node");
 
     assertEquals(
         List.of(expandedNodeId("Restricted.Open.Leaf")),
@@ -337,6 +348,19 @@ class TranslateBrowsePathsTest extends AbstractClientServerTest {
 
     assertEquals(expectedBrowses, namespace.browsedNodes(), "a later request must browse again");
     assertEquals(expectedReads, namespace.browseNameReads(), "a later request must read again");
+  }
+
+  private StatusCode browseStatus(String nodeId) throws UaException {
+    var description =
+        new BrowseDescription(
+            nodeId(nodeId),
+            BrowseDirection.Forward,
+            NodeIds.HierarchicalReferences,
+            true,
+            uint(0),
+            uint(BrowseResultMask.All.getValue()));
+
+    return client.browse(description).getStatusCode();
   }
 
   private BrowsePathResult translate(String startingNode, String... targetNames)

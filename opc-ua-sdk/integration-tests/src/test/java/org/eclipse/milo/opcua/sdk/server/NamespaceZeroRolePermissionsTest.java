@@ -430,16 +430,16 @@ class NamespaceZeroRolePermissionsTest {
           "mapped non-admin must not discover SessionSecurityDiagnostics via Browse");
 
       assertEquals(
-          List.of(),
-          browseAll(nonAdmin, securityArrayId),
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          browseAllStatus(nonAdmin, securityArrayId),
           "direct Browse of SessionSecurityDiagnosticsArray denied for non-admin");
       assertEquals(
-          List.of(),
-          browseAll(nonAdmin, elementId),
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          browseAllStatus(nonAdmin, elementId),
           "direct Browse of dynamic SessionSecurityDiagnostics denied for non-admin");
       assertEquals(
-          List.of(),
-          browseAll(nonAdmin, clientCertId),
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          browseAllStatus(nonAdmin, clientCertId),
           "direct Browse of dynamic SessionSecurityDiagnostics field denied for non-admin");
     }
 
@@ -615,8 +615,8 @@ class NamespaceZeroRolePermissionsTest {
             .anyMatch(r -> "SessionSecurityDiagnosticsArray".equals(r.getBrowseName().name())),
         "SecurityAdmin cannot browse SessionSecurityDiagnosticsArray once overridden");
     assertEquals(
-        List.of(),
-        browseAll(securityAdmin, securityArrayId),
+        new StatusCode(StatusCodes.Bad_UserAccessDenied),
+        browseAllStatus(securityAdmin, securityArrayId),
         "SecurityAdmin direct Browse of SessionSecurityDiagnosticsArray denied once overridden");
 
     for (NodeId securityNodeId : List.of(securityArrayId, elementId)) {
@@ -812,7 +812,9 @@ class NamespaceZeroRolePermissionsTest {
         browse(securityAdmin, NodeIds.Server_ServerDiagnostics_SessionsDiagnosticsSummary).stream()
             .anyMatch(r -> "SessionSecurityDiagnosticsArray".equals(r.getBrowseName().name())),
         "SecurityAdmin must not discover SessionSecurityDiagnosticsArray under front filter");
-    assertEquals(List.of(), browseAll(securityAdmin, securityArrayId));
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_UserAccessDenied),
+        browseAllStatus(securityAdmin, securityArrayId));
     assertEquals(
         new StatusCode(StatusCodes.Bad_NoMatch),
         translatePath(
@@ -909,7 +911,9 @@ class NamespaceZeroRolePermissionsTest {
     assertEquals(
         new StatusCode(StatusCodes.Bad_UserAccessDenied),
         brokenClient.readValue(0.0, TimestampsToReturn.Neither, securityArrayId).statusCode());
-    assertEquals(List.of(), browseAll(brokenClient, securityArrayId));
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_UserAccessDenied),
+        browseAllStatus(brokenClient, securityArrayId));
 
     // Authorized Read(RolePermissions) succeeds over the wire with malformed entries stripped so
     // binary encoding does not dereference null fields.
@@ -1013,7 +1017,9 @@ class NamespaceZeroRolePermissionsTest {
       assertEquals(
           new StatusCode(StatusCodes.Bad_UserAccessDenied),
           denied.readValue(0.0, TimestampsToReturn.Neither, securityArrayId).statusCode());
-      assertEquals(List.of(), browseAll(denied, securityArrayId));
+      assertEquals(
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          browseAllStatus(denied, securityArrayId));
     }
 
     // Authorized Session succeeds over the wire with malformed sibling entries stripped before
@@ -1050,7 +1056,9 @@ class NamespaceZeroRolePermissionsTest {
         assertEquals(
             new StatusCode(StatusCodes.Bad_UserAccessDenied),
             denied.readValue(0.0, TimestampsToReturn.Neither, dynamicNodeId).statusCode());
-        assertEquals(List.of(), browseAll(denied, dynamicNodeId));
+        assertEquals(
+            new StatusCode(StatusCodes.Bad_UserAccessDenied),
+            browseAllStatus(denied, dynamicNodeId));
       }
 
       // Non-writable dynamic elements without a local RolePermissions override omit
@@ -1248,7 +1256,9 @@ class NamespaceZeroRolePermissionsTest {
       assertArrayEquals(
           new RolePermissionType[0],
           readDecodedRolePermissions(auditor, dynamicNodeId, AttributeId.UserRolePermissions));
-      assertEquals(List.of(), browseAll(auditor, dynamicNodeId));
+      assertEquals(
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          browseAllStatus(auditor, dynamicNodeId));
 
       assertEquals(
           StatusCode.GOOD,
@@ -2311,14 +2321,16 @@ class NamespaceZeroRolePermissionsTest {
     assertEquals(1, fragmentRolePermissionsReads.get());
 
     assertEquals(
-        List.of(), browseAll(user1, targetNodeId), "unauthorized role must be denied Browse");
+        new StatusCode(StatusCodes.Bad_UserAccessDenied),
+        browseAllStatus(user1, targetNodeId),
+        "unauthorized role must be denied Browse");
     assertEquals(
         new StatusCode(StatusCodes.Bad_UserAccessDenied),
         readAttribute(user1, targetNodeId, AttributeId.RolePermissions).statusCode());
     assertEquals(1, fragmentRolePermissionsReads.get());
 
     // 2. Wrong-type ExtensionObject[] fails closed with Bad_TypeMismatch (never reaching
-    // RolePermissions read, and denying Browse).
+    // RolePermissions read, and denying Browse with the same status).
     ExtensionObject wrongType =
         ExtensionObject.encode(
             server.getStaticEncodingContext(), readId(targetNodeId, AttributeId.RolePermissions));
@@ -2326,7 +2338,8 @@ class NamespaceZeroRolePermissionsTest {
     assertEquals(
         new StatusCode(StatusCodes.Bad_TypeMismatch),
         readAttribute(owner, targetNodeId, AttributeId.RolePermissions).statusCode());
-    assertEquals(List.of(), browseAll(owner, targetNodeId));
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_TypeMismatch), browseAllStatus(owner, targetNodeId));
     assertEquals(1, fragmentRolePermissionsReads.get());
 
     // 3. Undecodable ExtensionObject[] fails closed with Bad_TypeMismatch.
@@ -2337,7 +2350,8 @@ class NamespaceZeroRolePermissionsTest {
     assertEquals(
         new StatusCode(StatusCodes.Bad_TypeMismatch),
         readAttribute(owner, targetNodeId, AttributeId.RolePermissions).statusCode());
-    assertEquals(List.of(), browseAll(owner, targetNodeId));
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_TypeMismatch), browseAllStatus(owner, targetNodeId));
     assertEquals(1, fragmentRolePermissionsReads.get());
   }
 
@@ -2439,7 +2453,8 @@ class NamespaceZeroRolePermissionsTest {
     assertEquals(
         new StatusCode(StatusCodes.Bad_UserAccessDenied),
         readAttribute(auditor, elementId, AttributeId.RolePermissions).statusCode());
-    assertEquals(List.of(), browseAll(auditor, elementId));
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_UserAccessDenied), browseAllStatus(auditor, elementId));
     assertEquals(
         new StatusCode(StatusCodes.Bad_UserAccessDenied),
         writeRolePermissions(auditor, elementId, new RolePermissionType[0]));
@@ -2579,7 +2594,9 @@ class NamespaceZeroRolePermissionsTest {
       assertEquals(
           new StatusCode(StatusCodes.Bad_UserAccessDenied),
           denied.readValue(0.0, TimestampsToReturn.Neither, securityArrayId).statusCode());
-      assertEquals(List.of(), browseAll(denied, securityArrayId));
+      assertEquals(
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          browseAllStatus(denied, securityArrayId));
       assertEquals(
           new StatusCode(StatusCodes.Bad_UserAccessDenied),
           writeRolePermissions(denied, securityArrayId, auditorPolicy));
@@ -2935,9 +2952,9 @@ class NamespaceZeroRolePermissionsTest {
               + " on "
               + diagnosticNodeId);
       assertEquals(
-          List.of(),
-          browseAll(admin, diagnosticNodeId),
-          "downstream empty UserRolePermissions must hide Browse results on " + diagnosticNodeId);
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          browseAllStatus(admin, diagnosticNodeId),
+          "downstream empty UserRolePermissions must deny Browse on " + diagnosticNodeId);
       assertEquals(
           new StatusCode(StatusCodes.Bad_UserAccessDenied),
           readAttribute(admin, diagnosticNodeId, AttributeId.Value).statusCode(),
@@ -3070,7 +3087,8 @@ class NamespaceZeroRolePermissionsTest {
           browse(client, NodeIds.Server_ServerDiagnostics).stream()
               .anyMatch(r -> "EnabledFlag".equals(r.getBrowseName().name())),
           "EnabledFlag must be hidden from Browse when UserRolePermissions is explicitly empty");
-      assertEquals(List.of(), browseAll(client, enabledFlagId));
+      assertEquals(
+          new StatusCode(StatusCodes.Bad_UserAccessDenied), browseAllStatus(client, enabledFlagId));
       assertArrayEquals(
           new RolePermissionType[0],
           readDecodedRolePermissions(client, enabledFlagId, AttributeId.UserRolePermissions));
@@ -3202,8 +3220,8 @@ class NamespaceZeroRolePermissionsTest {
           "array-only explicit empty UserRolePermissions must propagate UserRolePermissions to "
               + nodeId);
       assertEquals(
-          List.of(),
-          browseAll(admin, nodeId),
+          new StatusCode(StatusCodes.Bad_UserAccessDenied),
+          browseAllStatus(admin, nodeId),
           "array-only explicit empty UserRolePermissions must deny Browse on " + nodeId);
     }
 
@@ -3613,21 +3631,26 @@ class NamespaceZeroRolePermissionsTest {
   private static List<ReferenceDescription> browseAll(OpcUaClient client, NodeId nodeId)
       throws UaException {
 
-    var description =
-        new BrowseDescription(
-            nodeId,
-            BrowseDirection.Both,
-            NodeIds.References,
-            true,
-            uint(0),
-            uint(BrowseResultMask.All.getValue()));
-
-    BrowseResult result = client.browse(description);
+    BrowseResult result = client.browse(browseAllDescription(nodeId));
     assertTrue(
         result.getStatusCode().isGood(),
         "Browse of " + nodeId + " failed with " + result.getStatusCode());
     ReferenceDescription[] references = result.getReferences();
     return references == null ? List.of() : List.of(references);
+  }
+
+  private static StatusCode browseAllStatus(OpcUaClient client, NodeId nodeId) throws UaException {
+    return client.browse(browseAllDescription(nodeId)).getStatusCode();
+  }
+
+  private static BrowseDescription browseAllDescription(NodeId nodeId) {
+    return new BrowseDescription(
+        nodeId,
+        BrowseDirection.Both,
+        NodeIds.References,
+        true,
+        uint(0),
+        uint(BrowseResultMask.All.getValue()));
   }
 
   private static BrowsePathResult translatePath(

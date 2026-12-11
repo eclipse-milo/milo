@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers;
 
+import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.sdk.server.servicesets.AbstractServiceSet.createResponseHeader;
 
 import java.util.ArrayList;
@@ -61,10 +62,11 @@ import org.eclipse.milo.opcua.stack.core.util.Lists;
  * Translates the BrowsePaths of a TranslateBrowsePathsToNodeIds request for the Session of an
  * {@link AccessContext}.
  *
- * <p>A path finds only what the Session would find by browsing each step: the {@link
- * AccessController} is asked about the starting Node and about every Node a path reaches, and a
- * Node the Session may not browse is treated as if it were not there. A context without a Session
- * is internal and is not checked.
+ * <p>A path finds only what the Session would find by browsing each step. The {@link
+ * AccessController} is asked about the starting Node and about every Node a path reaches. A path
+ * whose starting Node the Session may not browse fails with the status of that denial, as Browse
+ * does, and a Node the path reaches that the Session may not browse is treated as if it were not
+ * there. A context without a Session is internal and is not checked.
  */
 public class BrowsePathsHelper {
 
@@ -99,7 +101,7 @@ public class BrowsePathsHelper {
     // One access check covers the starting Node of every path.
     checkBrowseAccess(
         browsePaths.stream().map(BrowsePath::getStartingNode).filter(NodeId::isNotNull).toList(),
-        lookups.browsable());
+        lookups.browseAccess());
 
     for (BrowsePath browsePath : browsePaths) {
       results.add(translate(browsePath, lookups));
@@ -237,8 +239,7 @@ public class BrowsePathsHelper {
    * <p>Paths in one request often share their leading elements. Each Node and reference filter is
    * browsed and read once per request; later paths reuse the result from {@code lookups}.
    *
-   * @throws UaException with Bad_NodeIdUnknown if {@code nodeId} can't be browsed, or Bad_NoMatch
-   *     if no target passes the filters.
+   * @throws UaException as thrown by {@link #browseTargets}.
    */
   private List<TargetNode> targetNodes(NodeId nodeId, RelativePathElement element, Lookups lookups)
       throws UaException {
@@ -253,7 +254,7 @@ public class BrowsePathsHelper {
     List<TargetNode> targetNodes = lookups.targetNodes().get(key);
 
     if (targetNodes == null) {
-      List<ExpandedNodeId> targetNodeIds = browseTargets(key, lookups.browsable());
+      List<ExpandedNodeId> targetNodeIds = browseTargets(key, lookups.browseAccess());
       List<QualifiedName> browseNames = readBrowseNames(targetNodeIds);
 
       targetNodes = new ArrayList<>(targetNodeIds.size());
@@ -276,20 +277,22 @@ public class BrowsePathsHelper {
    * targets, so a target written with this Server's URI is a Node here, checked and named like any
    * other. A target that can't be resolved is kept as written, and matches no target name.
    *
-   * <p>A Node the Session may not browse fails the same way as a Node that doesn't exist, and a
-   * target the Session may not browse is left out the same way as a reference that isn't there, so
-   * the result doesn't reveal either.
+   * <p>A target the Session may not browse is left out the same way as a reference that isn't
+   * there, so the result doesn't reveal it, and a path never continues through it. Only a starting
+   * Node can therefore be one the Session may not browse, and browsing it fails with the status of
+   * that denial (OPC 10000-3 §4.9.3).
    *
-   * @throws UaException with Bad_NodeIdUnknown if the Node can't be browsed, or Bad_NoMatch if no
-   *     target passes the filters.
+   * @throws UaException with the status of the denial if the Session may not browse the Node,
+   *     Bad_NodeIdUnknown if the Node can't be browsed, or Bad_NoMatch if no target passes the
+   *     filters.
    */
-  private List<ExpandedNodeId> browseTargets(BrowseKey key, Map<NodeId, Boolean> browsable)
+  private List<ExpandedNodeId> browseTargets(BrowseKey key, Map<NodeId, AccessResult> browseAccess)
       throws UaException {
 
-    checkBrowseAccess(List.of(key.nodeId()), browsable);
+    checkBrowseAccess(List.of(key.nodeId()), browseAccess);
 
-    if (!browsable.get(key.nodeId())) {
-      throw new UaException(StatusCodes.Bad_NodeIdUnknown);
+    if (browseAccess.get(key.nodeId()) instanceof AccessResult.Denied denied) {
+      throw new UaException(denied.statusCode());
     }
 
     NodeId referenceTypeId = key.referenceTypeId();
@@ -334,12 +337,12 @@ public class BrowsePathsHelper {
             .flatMap(id -> id.toNodeId(server.getNamespaceTable()).stream())
             .toList();
 
-    checkBrowseAccess(localTargetNodeIds, browsable);
+    checkBrowseAccess(localTargetNodeIds, browseAccess);
 
     targetNodeIds.removeIf(
         id ->
             id.toNodeId(server.getNamespaceTable())
-                .map(nodeId -> !browsable.get(nodeId))
+                .map(nodeId -> !browseAccess.get(nodeId).isAllowed())
                 .orElse(false));
 
     if (targetNodeIds.isEmpty()) {
@@ -351,16 +354,19 @@ public class BrowsePathsHelper {
 
   /**
    * Ask the {@link AccessController} whether the Session may browse each of {@code nodeIds} that
-   * isn't in {@code browsable} yet, in one call, and record the answers there.
+   * isn't in {@code browseAccess} yet, in one call, and record the answers there.
    *
    * <p>Without a Session the request is internal, and every Node may be browsed.
    *
    * <p>If that call throws, the Nodes are checked again one at a time, so the failure only affects
-   * the Node that caused it. A Node whose own check throws may not be browsed.
+   * the Node that caused it. A Node whose own check throws, or gets no answer, may not be browsed,
+   * and a path that starts there fails with Bad_InternalError.
    */
-  private void checkBrowseAccess(Collection<NodeId> nodeIds, Map<NodeId, Boolean> browsable) {
+  private void checkBrowseAccess(
+      Collection<NodeId> nodeIds, Map<NodeId, AccessResult> browseAccess) {
+
     List<NodeId> unchecked =
-        nodeIds.stream().filter(nodeId -> !browsable.containsKey(nodeId)).distinct().toList();
+        nodeIds.stream().filter(nodeId -> !browseAccess.containsKey(nodeId)).distinct().toList();
 
     if (unchecked.isEmpty()) {
       return;
@@ -369,7 +375,7 @@ public class BrowsePathsHelper {
     Session session = context.getSession().orElse(null);
 
     if (session == null) {
-      unchecked.forEach(nodeId -> browsable.put(nodeId, true));
+      unchecked.forEach(nodeId -> browseAccess.put(nodeId, AccessResult.ALLOWED));
       return;
     }
 
@@ -378,16 +384,16 @@ public class BrowsePathsHelper {
     try {
       Map<NodeId, AccessResult> results = accessController.checkBrowseAccess(session, unchecked);
 
-      unchecked.forEach(nodeId -> browsable.put(nodeId, results.get(nodeId).isAllowed()));
+      unchecked.forEach(nodeId -> browseAccess.put(nodeId, requireNonNull(results.get(nodeId))));
     } catch (Exception batchFailure) {
       for (NodeId nodeId : unchecked) {
         try {
           AccessResult result =
               accessController.checkBrowseAccess(session, List.of(nodeId)).get(nodeId);
 
-          browsable.put(nodeId, result.isAllowed());
+          browseAccess.put(nodeId, requireNonNull(result));
         } catch (Exception failure) {
-          browsable.put(nodeId, false);
+          browseAccess.put(nodeId, new AccessResult.Denied(StatusCodes.Bad_InternalError));
         }
       }
     }
@@ -470,11 +476,11 @@ public class BrowsePathsHelper {
    * What one request has looked up so far.
    *
    * @param targetNodes the targets found from each Node browsed, by Node and reference filters.
-   * @param browsable whether the Session may browse each Node the {@link AccessController} has been
-   *     asked about.
+   * @param browseAccess the {@link AccessController}'s answer for each Node it has been asked
+   *     about.
    */
   private record Lookups(
-      Map<BrowseKey, List<TargetNode>> targetNodes, Map<NodeId, Boolean> browsable) {}
+      Map<BrowseKey, List<TargetNode>> targetNodes, Map<NodeId, AccessResult> browseAccess) {}
 
   /** A Node to browse, and the ReferenceType and direction filters to apply to its references. */
   private record BrowseKey(
