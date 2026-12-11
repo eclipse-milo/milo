@@ -11,18 +11,32 @@
 package org.eclipse.milo.opcua.sdk.server.subscriptions;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayDeque;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.channel.SecureChannel;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
@@ -63,5 +77,109 @@ class PublishQueueTest {
 
     String name = thread.get(5, TimeUnit.SECONDS);
     assertTrue(name.startsWith("milo-rejected-execution-fallback"), "ran on " + name);
+  }
+
+  // ActivateSession moves the Session to its new SecureChannel before it discards the previous
+  // channel's requests, and a client may send Publish on the new channel without waiting for the
+  // ActivateSession response. Discarding every queued request would fault that live request, and
+  // a Milo client takes Bad_SecureChannelIdInvalid as a sign its Session is no longer usable.
+  @Test
+  void discardingStaleRequestsKeepsThoseFromTheCurrentChannel() {
+    var channelId = new AtomicLong(1);
+    var queue = new PublishQueue(mock(ExecutorService.class), () -> 10, channelId::get);
+
+    PendingPublish previous = pendingPublish(1, 1);
+    queue.addRequest(previous);
+
+    channelId.set(2);
+
+    PendingPublish current = pendingPublish(2, 2);
+    queue.addRequest(current);
+
+    queue.discardStaleRequests();
+
+    assertRejectedAsStale(previous);
+    assertFalse(current.responseFuture.isDone());
+    assertSame(current, queue.poll());
+  }
+
+  // A request matched with a waiting Subscription is handed to it on the executor, where the
+  // hand-over can wait for a running publishing cycle to release the Subscription's lock. The
+  // Session can move to another SecureChannel during that wait, and the request is out of the
+  // queue by then, so the channel must be checked under the lock. The Subscription then goes on
+  // to the next request: a Closing Subscription has no publishing timer that would put it back on
+  // the wait list.
+  @Test
+  void subscriptionHandedAStaleRequestTakesTheNextOne() throws Exception {
+    Queue<Runnable> tasks = new ArrayDeque<>();
+    ExecutorService executor = mock(ExecutorService.class);
+    doAnswer(invocation -> tasks.add(invocation.getArgument(0))).when(executor).execute(any());
+
+    var channelId = new AtomicLong(1);
+    var queue = new PublishQueue(executor, () -> 10, channelId::get);
+
+    Subscription subscription = mock(Subscription.class);
+    when(subscription.getId()).thenReturn(uint(1));
+    when(subscription.takesRequestsFrom(queue)).thenReturn(true);
+    queue.addSubscription(subscription);
+
+    PendingPublish stale = pendingPublish(1, 1);
+    queue.addRequest(stale);
+
+    var handOver = new Thread(tasks.remove());
+
+    // Stand in for a publishing cycle that holds the Subscription's lock.
+    synchronized (subscription) {
+      handOver.start();
+      awaitBlockedOrDone(handOver);
+
+      channelId.set(2);
+    }
+
+    handOver.join(TimeUnit.SECONDS.toMillis(5));
+
+    PendingPublish current = pendingPublish(2, 2);
+    queue.addRequest(current);
+
+    while (!tasks.isEmpty()) {
+      tasks.remove().run();
+    }
+
+    assertRejectedAsStale(stale);
+    verify(subscription, never()).onPublish(stale);
+    verify(subscription).onPublish(current);
+  }
+
+  private static void awaitBlockedOrDone(Thread thread) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+
+    while (thread.getState() != Thread.State.BLOCKED
+        && thread.isAlive()
+        && System.nanoTime() < deadline) {
+
+      Thread.onSpinWait();
+    }
+  }
+
+  private static PendingPublish pendingPublish(long requestHandle, long secureChannelId) {
+    SecureChannel secureChannel = mock(SecureChannel.class);
+    when(secureChannel.getChannelId()).thenReturn(secureChannelId);
+
+    ServiceRequestContext context = mock(ServiceRequestContext.class);
+    when(context.getSecureChannel()).thenReturn(secureChannel);
+
+    var requestHeader =
+        new RequestHeader(
+            NodeId.NULL_VALUE, DateTime.now(), uint(requestHandle), uint(0), null, uint(0), null);
+
+    return new PendingPublish(context, new PublishRequest(requestHeader, null), new StatusCode[0]);
+  }
+
+  private static void assertRejectedAsStale(PendingPublish pending) {
+    CompletionException e =
+        assertThrows(CompletionException.class, () -> pending.responseFuture.getNow(null));
+    UaException cause = assertInstanceOf(UaException.class, e.getCause());
+
+    assertEquals(StatusCodes.Bad_SecureChannelIdInvalid, cause.getStatusCode().getValue());
   }
 }

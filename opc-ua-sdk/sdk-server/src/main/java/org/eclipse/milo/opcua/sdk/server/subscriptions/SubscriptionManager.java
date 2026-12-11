@@ -146,7 +146,10 @@ public class SubscriptionManager {
     this.server = server;
 
     publishQueue =
-        new PublishQueue(server.getConfig().getExecutor(), this::getMaxQueuedPublishRequests);
+        new PublishQueue(
+            server.getConfig().getExecutor(),
+            this::getMaxQueuedPublishRequests,
+            session::getSecureChannelId);
   }
 
   /**
@@ -1556,6 +1559,14 @@ public class SubscriptionManager {
 
   public CompletableFuture<PublishResponse> publish(
       ServiceRequestContext context, PublishRequest request) {
+
+    // ActivateSession may have moved the Session to another SecureChannel since getSession checked
+    // this request's channel. Part 4 §5.7.3.1: reject it before it acknowledges anything or takes
+    // a transfer status change meant for the client.
+    if (context.getSecureChannel().getChannelId() != session.getSecureChannelId()) {
+      return failedUaFuture(StatusCodes.Bad_SecureChannelIdInvalid);
+    }
+
     SubscriptionAcknowledgement[] acknowledgements = request.getSubscriptionAcknowledgements();
 
     StatusCode[] results;
