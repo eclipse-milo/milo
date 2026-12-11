@@ -27,14 +27,21 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingManager;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingManager;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncoding;
 import org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonEncoder.Encoding;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.DefaultDataTypeManager;
+import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.XmlElement;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ServerState;
@@ -123,6 +130,52 @@ class JsonExtensionObjectMappingTest {
     assertEquals(
         "{\"UaTypeId\":\"i=887\",\"UaEncoding\":2,\"UaBody\":\"PHg+w6k8L3g+\"}",
         encode(ExtensionObject.of(new XmlElement("<x>é</x>"), new NodeId(0, 888)), mode));
+  }
+
+  // An XML body keeps UaEncoding and UaBody even when an XML encoding is registered. The XML
+  // decoder gives a field it can't find its default value instead of failing, so an XML body that
+  // doesn't match its DataType would come out as a structure of defaults, and its content would be
+  // lost. The stand-in encoding here answers every body that way.
+  @Test
+  void keepsXmlBodyWhenAnXmlEncodingCouldDecodeIt() throws Exception {
+    DataTypeEncoding lenientXml =
+        new DataTypeEncoding() {
+          @Override
+          public QualifiedName getEncodingName() {
+            return XML_ENCODING_NAME;
+          }
+
+          @Override
+          public ExtensionObject encode(EncodingContext context, UaStructuredType struct) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public UaStructuredType decode(EncodingContext context, ExtensionObject encoded) {
+            return units;
+          }
+        };
+
+    var encodingManager = new DefaultEncodingManager();
+    encodingManager.registerEncoding(OpcUaDefaultBinaryEncoding.getInstance());
+    encodingManager.registerEncoding(lenientXml);
+
+    var xmlContext =
+        new DefaultEncodingContext() {
+          @Override
+          public EncodingManager getEncodingManager() {
+            return encodingManager;
+          }
+        };
+
+    try (var encoder = new OpcUaJsonEncoder(xmlContext)) {
+      encoder.encodeExtensionObject(
+          null, ExtensionObject.of(new XmlElement("<x>é</x>"), new NodeId(0, 888)));
+
+      assertEquals(
+          "{\"UaTypeId\":\"i=887\",\"UaEncoding\":2,\"UaBody\":\"PHg+w6k8L3g+\"}",
+          encoder.getOutputString());
+    }
   }
 
   // §5.4.2.16 requires UaTypeId in any position and preserves all native fields.

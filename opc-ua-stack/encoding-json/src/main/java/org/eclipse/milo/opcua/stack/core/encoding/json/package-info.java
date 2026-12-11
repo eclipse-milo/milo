@@ -40,8 +40,9 @@
  * input and lookup state.
  *
  * <p>ExtensionObjects use the OPC UA 1.05 Compact/Verbose mapping. Native structure fields share an
- * object with {@code UaTypeId}. The encoder writes a Binary or XML body this way, in its own mode,
- * when the context has a codec that decodes the body and writes it as JSON. Other Binary and XML
+ * object with {@code UaTypeId}. The encoder writes a Binary body this way, in its own mode, when
+ * the context has a codec that decodes the body and writes it as JSON. XML bodies, which the XML
+ * decoder would fill with defaults rather than reject when they don't match, and other Binary
  * bodies use {@code UaEncoding} and a base64 {@code UaBody}. XML bytes are UTF-8. For those bodies
  * the type manager translates between the envelope's data type id and the Binary/XML wrapper's
  * encoding id without decoding the body. Unresolved Binary/XML identities are errors; unknown

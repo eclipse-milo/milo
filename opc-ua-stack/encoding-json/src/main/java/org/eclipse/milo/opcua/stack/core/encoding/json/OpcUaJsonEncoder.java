@@ -32,7 +32,6 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncoding;
-import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -779,8 +778,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
             jsonWriter.nullValue();
           }
         } else {
-          // §5.4.2.16 describes the JSON form first. A Binary or XML body keeps UaEncoding and
-          // UaBody only when this context can't decode it and write it again as JSON.
+          // §5.4.2.16 describes the JSON form first. A Binary body keeps UaEncoding and UaBody
+          // only when this context can't decode it and write it again as JSON; an XML body always
+          // keeps them.
           ExtensionObject.Json json =
               value instanceof ExtensionObject.Json xo ? xo : transcodeToJson(value);
           JsonObject body = json != null ? readNativeBody(json.getBody()) : null;
@@ -834,24 +834,27 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   }
 
   /**
-   * Decode a Binary or XML body with its registered codec and write the value again as a JSON body.
-   * The body is decoded through its encoding rather than {@link ExtensionObject#decode}, which may
-   * hold a value it decoded earlier with another context's codec.
+   * Decode a Binary body with its registered codec and write the value again as a JSON body. The
+   * body is decoded through the Default Binary encoding rather than {@link ExtensionObject#decode},
+   * which may hold a value it decoded earlier with another context's codec.
    *
-   * @return the JSON body, or {@code null} if the body can't be decoded or written as JSON.
+   * <p>An XML body is not decoded. The XML decoder gives a field it can't find its default value
+   * instead of failing, so an XML body that doesn't match its DataType would be written as a
+   * structure of defaults, and its content would be lost.
+   *
+   * @return the JSON body, or {@code null} if the body isn't Binary or can't be decoded or written
+   *     as JSON.
    */
   private ExtensionObject.Json transcodeToJson(ExtensionObject value) {
-    DataTypeEncoding bodyEncoding =
-        value instanceof ExtensionObject.Binary
-            ? OpcUaDefaultBinaryEncoding.getInstance()
-            : encodingContext.getEncodingManager().getEncoding(DataTypeEncoding.XML_ENCODING_NAME);
-
-    if (bodyEncoding == null || value.isNull()) {
+    if (!(value instanceof ExtensionObject.Binary) || value.isNull()) {
       return null;
     }
 
     try {
-      return encodeJsonBody(bodyEncoding.decode(encodingContext, value));
+      UaStructuredType decoded =
+          OpcUaDefaultBinaryEncoding.getInstance().decode(encodingContext, value);
+
+      return encodeJsonBody(decoded);
     } catch (RuntimeException e) {
       // A body that doesn't decode is written as it is.
       return null;
