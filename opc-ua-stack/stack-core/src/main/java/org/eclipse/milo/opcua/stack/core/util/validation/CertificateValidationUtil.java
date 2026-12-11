@@ -50,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -149,9 +150,15 @@ public class CertificateValidationUtil {
    * <p>Otherwise, if the issuer of a certificate in the chain is in neither the presented chain nor
    * either collection, {@link StatusCodes#Bad_CertificateChainIncomplete} is thrown, naming that
    * issuer in its message. An issuer is matched by subject name and, when both certificates carry
-   * key identifiers, by key identifier; its validity does not matter. Any other failure throws
-   * {@link StatusCodes#Bad_SecurityChecksFailed}. Both keep the path builder's exception as their
-   * cause.
+   * key identifiers, by key identifier; its validity does not matter.
+   *
+   * <p>Otherwise, if the end-entity certificate is outside its validity period, the path is built
+   * again at a time inside that period: its notAfter if it has expired, or its notBefore if it is
+   * not yet valid. If that path contains a trusted certificate, {@link
+   * StatusCodes#Bad_CertificateTimeInvalid} is thrown. The certificate is rejected either way; the
+   * second build only identifies why. Any other failure throws {@link
+   * StatusCodes#Bad_SecurityChecksFailed}. All but {@link StatusCodes#Bad_CertificateUntrusted}
+   * keep the path builder's exception as their cause.
    *
    * <p>The {@link CertPath} and {@link TrustAnchor} from the result is meant to be further
    * validated by {@link #validateTrustedCertPath(CertPath, TrustAnchor, Collection, Set, boolean)},
@@ -167,8 +174,10 @@ public class CertificateValidationUtil {
    * @throws UaException with {@link StatusCodes#Bad_CertificateUntrusted} if a complete, validly
    *     signed chain contains no trusted certificate, {@link
    *     StatusCodes#Bad_CertificateChainIncomplete} if an issuer needed to build the path is in
-   *     neither the chain nor either collection, or {@link StatusCodes#Bad_SecurityChecksFailed} if
-   *     no valid path can be built for another reason.
+   *     neither the chain nor either collection, {@link StatusCodes#Bad_CertificateTimeInvalid} if
+   *     the end-entity certificate is outside its validity period but has a trusted path at a time
+   *     inside it, or {@link StatusCodes#Bad_SecurityChecksFailed} if no valid path can be built
+   *     for another reason.
    */
   public static PKIXCertPathBuilderResult buildTrustedCertPath(
       List<X509Certificate> certificateChain,
@@ -221,7 +230,8 @@ public class CertificateValidationUtil {
             "certificate chain did not contain a trusted certificate");
       }
 
-      // Only a failure of the path builder itself can be explained by a missing issuer.
+      // Only a failure of the path builder itself can be explained by a missing issuer or by the
+      // end-entity certificate's validity period.
       if (e.getStatusCode().value() == StatusCodes.Bad_SecurityChecksFailed) {
         X509Certificate withMissingIssuer =
             findCertificateWithMissingIssuer(
@@ -233,17 +243,21 @@ public class CertificateValidationUtil {
               missingIssuerMessage(withMissingIssuer),
               e.getCause());
         }
+
+        if (isTrustedOutsideValidityPeriod(
+            certificateChain, trustedCertificates, issuerCertificates, trustAnchors)) {
+
+          throw new UaException(
+              StatusCodes.Bad_CertificateTimeInvalid,
+              validityPeriodMessage(certificateChain.get(0)),
+              e.getCause());
+        }
       }
 
       throw e;
     }
 
-    CertPath certPath = certPathResult.getCertPath();
-    TrustAnchor trustAnchor = certPathResult.getTrustAnchor();
-
-    List<X509Certificate> certificates = new ArrayList<>();
-    certPath.getCertificates().stream().map(X509Certificate.class::cast).forEach(certificates::add);
-    certificates.add(trustAnchor.getTrustedCert());
+    List<X509Certificate> certificates = pathCertificates(certPathResult);
 
     if (LOGGER.isTraceEnabled()) {
       List<String> path =
@@ -287,16 +301,72 @@ public class CertificateValidationUtil {
           buildCertPath(
               certificateChain, List.of(), List.of(), Set.of(new TrustAnchor(candidateRoot, null)));
 
-      List<X509Certificate> certificates = new ArrayList<>();
-      secondary.getCertPath().getCertificates().stream()
-          .map(X509Certificate.class::cast)
-          .forEach(certificates::add);
-      certificates.add(secondary.getTrustAnchor().getTrustedCert());
-
-      return certificates.stream().noneMatch(trustedCertificates::contains);
+      return pathCertificates(secondary).stream().noneMatch(trustedCertificates::contains);
     } catch (UaException ignored) {
       return false;
     }
+  }
+
+  /**
+   * Returns whether the end-entity certificate of {@code certificateChain} is outside its validity
+   * period while its chain has a trusted path at a time inside that period.
+   *
+   * <p>The JDK path builder drops a certificate outside its validity period while it searches, so a
+   * trusted chain with such an end-entity certificate fails the same way as an untrusted one.
+   * Building the path again at the end-entity certificate's notAfter, or at its notBefore when it
+   * is not yet valid, tells the two apart. The CAs in that path must be valid at that time too.
+   */
+  private static boolean isTrustedOutsideValidityPeriod(
+      List<X509Certificate> certificateChain,
+      Collection<X509Certificate> trustedCertificates,
+      Collection<X509Certificate> issuerCertificates,
+      Set<TrustAnchor> trustAnchors) {
+
+    X509Certificate endEntity = certificateChain.get(0);
+    Date now = new Date();
+
+    Date insideValidityPeriod;
+    if (now.after(endEntity.getNotAfter())) {
+      insideValidityPeriod = endEntity.getNotAfter();
+    } else if (now.before(endEntity.getNotBefore())) {
+      insideValidityPeriod = endEntity.getNotBefore();
+    } else {
+      // The end-entity certificate is valid, so its dates do not explain the failure.
+      return false;
+    }
+
+    try {
+      PKIXCertPathBuilderResult result =
+          buildCertPath(
+              certificateChain,
+              trustedCertificates,
+              issuerCertificates,
+              trustAnchors,
+              insideValidityPeriod);
+
+      return pathCertificates(result).stream().anyMatch(trustedCertificates::contains);
+    } catch (UaException e) {
+      return false;
+    }
+  }
+
+  private static String validityPeriodMessage(X509Certificate certificate) {
+    return String.format(
+        "certificate '%s' is outside its validity period: %s - %s",
+        certificate.getSubjectX500Principal().getName(),
+        certificate.getNotBefore(),
+        certificate.getNotAfter());
+  }
+
+  /** Returns the certificates of {@code result}'s path followed by its trust anchor. */
+  private static List<X509Certificate> pathCertificates(PKIXCertPathBuilderResult result) {
+    List<X509Certificate> certificates = new ArrayList<>();
+    result.getCertPath().getCertificates().stream()
+        .map(X509Certificate.class::cast)
+        .forEach(certificates::add);
+    certificates.add(result.getTrustAnchor().getTrustedCert());
+
+    return certificates;
   }
 
   /**
@@ -893,7 +963,7 @@ public class CertificateValidationUtil {
         throw e;
       } else {
         LOGGER.warn(
-            "check suppressed: certificate failed end-entity validity check: {}",
+            "check suppressed: certificate failed validity check: {}",
             anchorCert.getSubjectX500Principal().getName());
       }
     }
@@ -934,6 +1004,23 @@ public class CertificateValidationUtil {
       Collection<X509Certificate> trustedCertificates,
       Collection<X509Certificate> issuerCertificates,
       Set<TrustAnchor> trustAnchors)
+      throws UaException {
+
+    return buildCertPath(
+        certificateChain, trustedCertificates, issuerCertificates, trustAnchors, null);
+  }
+
+  /**
+   * Builds a path from {@code certificateChain}'s end-entity certificate to one of {@code
+   * trustAnchors}, keeping only certificates that are within their validity period at {@code date},
+   * or at the current time when {@code date} is {@code null}.
+   */
+  private static PKIXCertPathBuilderResult buildCertPath(
+      List<X509Certificate> certificateChain,
+      Collection<X509Certificate> trustedCertificates,
+      Collection<X509Certificate> issuerCertificates,
+      Set<TrustAnchor> trustAnchors,
+      @Nullable Date date)
       throws UaException {
 
     X509Certificate certificate = certificateChain.get(0);
@@ -977,6 +1064,10 @@ public class CertificateValidationUtil {
       // Disable revocation checking in the CertPathBuilder; it will be
       // checked by a PKIXCertPathValidator after the CertPath is built.
       builderParams.setRevocationEnabled(false);
+
+      if (date != null) {
+        builderParams.setDate(date);
+      }
 
       CertPathBuilder builder = CertPathBuilder.getInstance("PKIX");
 

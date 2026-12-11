@@ -545,10 +545,12 @@ class DefaultCertificateValidatorTest {
     assertEquals(StatusCodes.Bad_CertificateTimeInvalid, clientError.getStatusCode().value());
   }
 
-  // The JDK rejects an expired CA-issued leaf during path construction. A trusted issuer alone
-  // does not establish a path, so the server must still report the Part 4 §6.1.3 chain error.
+  // Part 4 §6.1.3, Table 100: once the Trust List Check passes, a server reports the Validity
+  // Period error, as it does for a trusted self-signed certificate (CTT 007/008). Milo offers no
+  // way to suppress that error for a CA-issued certificate, so the default checks, which leave
+  // VALIDITY out, still reject it (#2332).
   @Test
-  void defaultServerValidatorMasksValidityFailureDuringCaPathConstruction() throws Exception {
+  void defaultServerValidatorReportsTimeInvalidForTrustedCaIssuedCertificate() throws Exception {
     Instant now = Instant.now();
     X509Certificate certificate =
         new CaSignedCertificateBuilder(rsaKeyPair, caIntermediate, caIntermediateKey)
@@ -557,15 +559,14 @@ class DefaultCertificateValidatorTest {
                 Date.from(now.minus(2, ChronoUnit.DAYS)), Date.from(now.minus(1, ChronoUnit.DAYS)))
             .build();
     var validator =
-        new DefaultServerCertificateValidator(
-            caTrustList(), Set.of(ValidationCheck.VALIDITY), new MemoryCertificateQuarantine());
+        new DefaultServerCertificateValidator(caTrustList(), new MemoryCertificateQuarantine());
 
     UaException e =
         assertThrows(
             UaException.class,
             () -> validator.validateCertificateChain(List.of(certificate), null, null));
 
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, e.getStatusCode().value());
+    assertEquals(StatusCodes.Bad_CertificateTimeInvalid, e.getStatusCode().value());
   }
 
   // Part 4 §6.1.3 recommends masking both missing-CRL errors in server responses (CTT 002/042/043).

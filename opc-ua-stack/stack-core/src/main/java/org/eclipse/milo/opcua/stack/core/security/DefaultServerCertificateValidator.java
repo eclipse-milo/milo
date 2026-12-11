@@ -138,7 +138,12 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
       LOGGER.debug("validateCertificateChain failed, underlying status: {}", e.getStatusCode(), e);
 
       // Part 4 §6.1.3 and Part 6 §6.7.7 require a generic error until trust is established.
-      // In particular, path building can fail with a validity error for an untrusted certificate.
+      // buildTrustedCertPath reports a validity error only for a chain with a trusted path, so
+      // that error is reported as it is for a trusted self-signed certificate.
+      if (e.getStatusCode().value() == StatusCodes.Bad_CertificateTimeInvalid) {
+        throw new UaException(StatusCodes.Bad_CertificateTimeInvalid);
+      }
+
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed);
     }
 
