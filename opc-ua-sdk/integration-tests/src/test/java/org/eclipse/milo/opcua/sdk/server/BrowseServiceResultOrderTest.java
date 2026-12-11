@@ -66,9 +66,9 @@ import org.junit.jupiter.params.provider.MethodSource;
  * Part 4 §5.9.2.2: the Browse results match the size and order of nodesToBrowse.
  *
  * <p>The server resolves some operations before it browses the rest: an invalid BrowseDirection, an
- * unknown ReferenceTypeId, and a starting Node the AccessController denies Browse on. These tests
- * put such an operation ahead of browsed ones and check that every operation keeps its own result
- * at its own position.
+ * unknown ReferenceTypeId, and a starting Node the AccessController denies Browse on or gives no
+ * answer for. These tests put such an operation ahead of browsed ones and check that every
+ * operation keeps its own result at its own position.
  */
 class BrowseServiceResultOrderTest extends AbstractClientServerTest {
 
@@ -76,6 +76,9 @@ class BrowseServiceResultOrderTest extends AbstractClientServerTest {
 
   /** The test Node this server's AccessController denies Browse on, for every Session. */
   private static final String BROWSE_DENIED_NODE = "TestInt32";
+
+  /** The test Node this server's AccessController leaves out of its Browse access results. */
+  private static final String BROWSE_UNANSWERED_NODE = "MatrixTestTypeValue";
 
   @Override
   protected TestServer createTestServer() throws Exception {
@@ -106,7 +109,17 @@ class BrowseServiceResultOrderTest extends AbstractClientServerTest {
                     newNodeId(BROWSE_DENIED_NODE),
                     BrowseDirection.Inverse,
                     NodeIds.HierarchicalReferences)),
-            "Bad_UserAccessDenied \\[\\]"));
+            "Bad_UserAccessDenied \\[\\]"),
+        // A custom AccessController can leave a Node out of its results. A Node without an answer
+        // must not be browsed, or Browse would return references the controller never allowed.
+        arguments(
+            named(
+                "Browse unanswered",
+                browseDescription(
+                    newNodeId(BROWSE_UNANSWERED_NODE),
+                    BrowseDirection.Inverse,
+                    NodeIds.HierarchicalReferences)),
+            "Bad_InternalError \\[\\]"));
   }
 
   @ParameterizedTest
@@ -244,7 +257,10 @@ class BrowseServiceResultOrderTest extends AbstractClientServerTest {
         .orElse(String.format("0x%08X", statusCode.value()));
   }
 
-  /** Denies Browse on {@link #BROWSE_DENIED_NODE} and otherwise defers to the default rules. */
+  /**
+   * Denies Browse on {@link #BROWSE_DENIED_NODE}, gives no answer for {@link
+   * #BROWSE_UNANSWERED_NODE}, and otherwise defers to the default rules.
+   */
   private static class BrowseDenyingAccessController extends DefaultAccessController {
 
     private final OpcUaServer server;
@@ -265,6 +281,8 @@ class BrowseServiceResultOrderTest extends AbstractClientServerTest {
       if (namespaceIndex != null) {
         var deniedNodeId = new NodeId(namespaceIndex, BROWSE_DENIED_NODE);
         results.computeIfPresent(deniedNodeId, (nodeId, result) -> AccessResult.DENIED_USER_ACCESS);
+
+        results.remove(new NodeId(namespaceIndex, BROWSE_UNANSWERED_NODE));
       }
 
       return results;

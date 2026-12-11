@@ -266,14 +266,18 @@ class TranslateBrowsePathsTest extends AbstractClientServerTest {
 
   // #2391: a path starting at a Node the Session may not browse fails with the status of the
   // denial, the same status Browse returns for that Node. "Closed" requires encryption, so the
-  // denial is Bad_SecurityModeInsufficient, not Bad_UserAccessDenied.
+  // denial is Bad_SecurityModeInsufficient, not Bad_UserAccessDenied. A path starting at a Node
+  // that doesn't exist still fails with Bad_NodeIdUnknown.
   @Test
   void pathStartingAtANodeTheSessionMayNotBrowseFailsWithTheDenial() throws UaException {
     BrowsePathResult denied = translate("Restricted.Closed", "Leaf");
+    BrowsePathResult unknown = translate("NoSuchNode", "Leaf");
     BrowsePathResult allowed = translate("Restricted.Open", "Leaf");
 
     assertEquals(new StatusCode(StatusCodes.Bad_SecurityModeInsufficient), denied.getStatusCode());
     assertEquals(List.of(), targetIds(denied));
+
+    assertEquals(new StatusCode(StatusCodes.Bad_NodeIdUnknown), unknown.getStatusCode());
 
     assertEquals(
         browseStatus("Restricted.Closed"),
