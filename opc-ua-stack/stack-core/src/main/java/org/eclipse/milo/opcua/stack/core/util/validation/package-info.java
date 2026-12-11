@@ -69,13 +69,23 @@
  * validity period would require a Milo-owned path validator, which this package deliberately does
  * not provide.
  *
- * <p>When a path cannot be anchored in the trust or issuer list, {@code buildTrustedCertPath}
- * classifies the failure before it reports it. If the presented chain forms a complete, validly
- * signed chain anchored by its own self-signed root (the certificate itself when self-signed, or
- * the last CA certificate in a multi-certificate chain), it reports {@code
- * Bad_CertificateUntrusted}. Otherwise it looks for each certificate's issuer, starting at the end
- * entity, among the presented chain, the trusted certificates, and the issuer certificates. A
- * certificate counts as the issuer when its subject name equals the issuer name and, when both
+ * <p><b>Roots from the peer.</b> OPC 10000-4 §6.1.3 lets the certificates needed to determine trust
+ * be stored locally or provided with the application certificate. When a path cannot be anchored in
+ * the trust or issuer list, {@code buildTrustedCertPath} builds it again with the presented chain's
+ * own self-signed root (the certificate itself when self-signed, or the last CA certificate in a
+ * multi-certificate chain) as the trust anchor. The trust and issuer lists still supply path
+ * candidates. The peer's root completes the path but is never trusted itself: the path is accepted
+ * only when a trusted certificate, such as the end-entity certificate or an intermediate CA, is on
+ * it, and in a multi-certificate chain the root must assert cA. The accepted path is validated like
+ * any other, so revocation, validity, and usage checks apply to every certificate on it, and {@link
+ * org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck#VALIDITY} governs the peer's
+ * root as it governs any trust anchor.
+ *
+ * <p>A complete, validly signed path to the peer's root with no trusted certificate on it reports
+ * {@code Bad_CertificateUntrusted}. When there is no such path, {@code buildTrustedCertPath}
+ * classifies the failure before it reports it. It looks for each certificate's issuer, starting at
+ * the end entity, among the presented chain, the trusted certificates, and the issuer certificates.
+ * A certificate counts as the issuer when its subject name equals the issuer name and, when both
  * certificates carry key identifiers, its subject key identifier equals the authority key
  * identifier. Validity and CA flags play no part in this search. A self-issued certificate, whose
  * subject and issuer names are equal, ends it, unless it is a CA key rollover certificate: one
@@ -84,10 +94,9 @@
  * issuer is available nowhere, it reports {@code Bad_CertificateChainIncomplete} and names that
  * issuer in the message. When the end-entity certificate is outside its validity period and the
  * second build described above finds a trusted path, it reports {@code Bad_CertificateTimeInvalid}.
- * All other path-building failures, such as an invalid signature, an expired intermediate CA, or a
- * root that arrives only in the presented chain while a certificate in it is trusted, report {@code
- * Bad_SecurityChecksFailed}. All but {@code Bad_CertificateUntrusted} keep the original security
- * exception as their cause. {@link
+ * All other path-building failures, such as an invalid signature or an expired intermediate CA,
+ * report {@code Bad_SecurityChecksFailed}. All but {@code Bad_CertificateUntrusted} keep the
+ * original security exception as their cause. {@link
  * org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} masks every other
  * path-building failure, including {@code Bad_CertificateUntrusted} and {@code
  * Bad_CertificateChainIncomplete}, to {@code Bad_SecurityChecksFailed}; trust is established before

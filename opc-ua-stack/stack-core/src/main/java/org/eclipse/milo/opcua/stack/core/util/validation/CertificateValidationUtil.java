@@ -141,10 +141,13 @@ public class CertificateValidationUtil {
    * trusted self-signed certificate that is not a CA, such as an OPC UA self-signed application
    * certificate, is trusted only when it is the end-entity certificate of the presented chain.
    *
-   * <p>When a path cannot be anchored in the trust or issuer list, path building is retried using
+   * <p>When a path cannot be anchored in the trust or issuer list, path building is retried with
    * the presented chain's own self-signed root (the certificate itself when self-signed, or the
-   * last CA certificate in a multi-certificate chain) after verifying its self-signature. If that
-   * secondary build succeeds, the chain is complete and validly signed but untrusted, and {@link
+   * last CA certificate in a multi-certificate chain) as the trust anchor, after verifying its
+   * self-signature. Certificates from both collections remain path candidates. A root the peer
+   * supplies completes the path but is never trusted itself, so the path is accepted only when it
+   * contains a trusted certificate, such as a trusted end-entity or intermediate CA certificate.
+   * Otherwise the chain is complete and validly signed but untrusted, and {@link
    * StatusCodes#Bad_CertificateUntrusted} is thrown.
    *
    * <p>Otherwise, if the issuer of a certificate in the chain is in neither the presented chain nor
@@ -170,7 +173,9 @@ public class CertificateValidationUtil {
    * @param issuerCertificates a collection of known CAs that can be used in path building but are
    *     not considered "trusted" when it comes to determining if the resulting path is "trusted".
    * @return a {@link PKIXCertPathBuilderResult} with a {@link TrustAnchor} and {@link CertPath},
-   *     which combined make up the full trusted path.
+   *     which combined make up the full trusted path. At least one certificate on that path is in
+   *     {@code trustedCertificates}; the trust anchor itself may come from {@code
+   *     issuerCertificates} or from {@code certificateChain}.
    * @throws UaException with {@link StatusCodes#Bad_CertificateUntrusted} if a complete, validly
    *     signed chain contains no trusted certificate, {@link
    *     StatusCodes#Bad_CertificateChainIncomplete} if an issuer needed to build the path is in
@@ -224,10 +229,12 @@ public class CertificateValidationUtil {
       certPathResult =
           buildCertPath(certificateChain, trustedCertificates, issuerCertificates, trustAnchors);
     } catch (UaException e) {
-      if (isCompleteUntrustedChain(certificateChain, trustedCertificates)) {
-        throw new UaException(
-            StatusCodes.Bad_CertificateUntrusted,
-            "certificate chain did not contain a trusted certificate");
+      // No root from the trust or issuer list anchors the chain. Try the root the peer presented.
+      PKIXCertPathBuilderResult presentedRootResult =
+          buildPathToPresentedRoot(certificateChain, trustedCertificates, issuerCertificates);
+
+      if (presentedRootResult != null) {
+        return requireTrustedCertificate(presentedRootResult, trustedCertificates);
       }
 
       // Only a failure of the path builder itself can be explained by a missing issuer or by the
@@ -257,6 +264,19 @@ public class CertificateValidationUtil {
       throw e;
     }
 
+    return requireTrustedCertificate(certPathResult, trustedCertificates);
+  }
+
+  /**
+   * Returns {@code certPathResult} if a certificate on its path, trust anchor included, is in
+   * {@code trustedCertificates}.
+   *
+   * @throws UaException with {@link StatusCodes#Bad_CertificateUntrusted} if none is.
+   */
+  private static PKIXCertPathBuilderResult requireTrustedCertificate(
+      PKIXCertPathBuilderResult certPathResult, Collection<X509Certificate> trustedCertificates)
+      throws UaException {
+
     List<X509Certificate> certificates = pathCertificates(certPathResult);
 
     if (LOGGER.isTraceEnabled()) {
@@ -276,34 +296,51 @@ public class CertificateValidationUtil {
     return certPathResult;
   }
 
-  private static boolean isCompleteUntrustedChain(
-      List<X509Certificate> certificateChain, Collection<X509Certificate> trustedCertificates) {
+  /**
+   * Builds a path from the end-entity certificate to the presented chain's own self-signed root,
+   * with the same path candidates as any other path.
+   *
+   * <p>The root is the last certificate in the chain. Path building does not check a trust anchor's
+   * extensions, so in a chain of more than one certificate the root must assert cA in its
+   * BasicConstraints and, when it has a KeyUsage extension, keyCertSign. Its self-signature must
+   * verify.
+   *
+   * <p>The root anchors the path only because the peer sent it. The caller decides whether the path
+   * is trusted.
+   *
+   * @return the path, or {@code null} if the chain does not end in a usable root or no path to it
+   *     can be built.
+   */
+  private static @Nullable PKIXCertPathBuilderResult buildPathToPresentedRoot(
+      List<X509Certificate> certificateChain,
+      Collection<X509Certificate> trustedCertificates,
+      Collection<X509Certificate> issuerCertificates) {
 
     X509Certificate candidateRoot = certificateChain.get(certificateChain.size() - 1);
 
     if (certificateChain.size() > 1) {
       if (candidateRoot.getBasicConstraints() < 0) {
-        return false;
+        return null;
       }
 
       boolean[] keyUsage = candidateRoot.getKeyUsage();
       if (keyUsage != null && !hasKeyUsage(keyUsage, 5)) {
-        return false;
+        return null;
       }
     }
 
     try {
       if (!certificateIsSelfSigned(candidateRoot)) {
-        return false;
+        return null;
       }
 
-      PKIXCertPathBuilderResult secondary =
-          buildCertPath(
-              certificateChain, List.of(), List.of(), Set.of(new TrustAnchor(candidateRoot, null)));
-
-      return pathCertificates(secondary).stream().noneMatch(trustedCertificates::contains);
+      return buildCertPath(
+          certificateChain,
+          trustedCertificates,
+          issuerCertificates,
+          Set.of(new TrustAnchor(candidateRoot, null)));
     } catch (UaException ignored) {
-      return false;
+      return null;
     }
   }
 
