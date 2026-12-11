@@ -859,6 +859,42 @@ public class OpcUaJsonDecoder implements UaDecoder {
 
   @Override
   public ExtensionObject decodeExtensionObject(String field) throws UaSerializationException {
+    ExtensionObject value = readExtensionObject(field);
+
+    if (encoding == Encoding.VERBOSE && value instanceof ExtensionObject.Json json) {
+      return compactBody(json);
+    } else {
+      return value;
+    }
+  }
+
+  /**
+   * Hold a VERBOSE native body in the COMPACT form that {@link ExtensionObject#decode} reads. The
+   * body is decoded with its DataType's codec and written again; a body this context can't decode
+   * is kept as it was read.
+   */
+  private ExtensionObject compactBody(ExtensionObject.Json value) {
+    NodeId typeId = value.getEncodingOrTypeId();
+    DataTypeCodec codec = context.getDataTypeManager().getCodec(typeId);
+
+    if (codec == null) {
+      return value;
+    }
+
+    var decoder = new OpcUaJsonDecoder(context, value.getBody());
+    decoder.setEncoding(Encoding.VERBOSE);
+
+    try (var encoder = new OpcUaJsonEncoder(context)) {
+      encoder.encodeStruct(null, decoder.decodeStruct(null, codec), codec);
+
+      return ExtensionObject.of(encoder.getOutputString(), typeId);
+    } catch (Exception e) {
+      // Decoding the body later reports why it can't be read.
+      return value;
+    }
+  }
+
+  private ExtensionObject readExtensionObject(String field) throws UaSerializationException {
     try {
       if (field != null) {
         String nextName = nextName(field);
@@ -1365,7 +1401,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
 
   @Override
   public UaMessageType decodeMessage(String field) throws UaSerializationException {
-    ExtensionObject value = decodeExtensionObject(field);
+    ExtensionObject value = readExtensionObject(field);
     UaStructuredType decoded;
     if (value instanceof ExtensionObject.Json json) {
       var decoder = new OpcUaJsonDecoder(context, json.getBody());

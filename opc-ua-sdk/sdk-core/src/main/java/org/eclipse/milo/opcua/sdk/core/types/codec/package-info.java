@@ -21,7 +21,8 @@
  * generated Java values or dynamic structures, unions, and option sets; the fields preserve those
  * representations for subsequent encoding. Null ExtensionObjects become Java null values without
  * invoking a nested codec. Arrays and matrices preserve null elements and empty containers;
- * encoding maps null structured values back to null ExtensionObjects.
+ * encoding maps null structured values back to null ExtensionObjects. Other structured values are
+ * wrapped by the encoder's {@code wrapStructure}, so each encoding writes them in its own format.
  *
  * <p>Structure definitions determine wire field order and optional-field mask positions. Omitting a
  * value does not change the position of any later optional field. Applications supply members by

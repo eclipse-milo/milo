@@ -155,7 +155,7 @@ class FieldUtil {
       UaEncoder encoder, @Nullable UaStructuredType value) {
     return value == null
         ? ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE)
-        : ExtensionObject.encode(encoder.getEncodingContext(), value);
+        : encoder.wrapStructure(value);
   }
 
   private static Object _decodeFieldValue(
@@ -271,7 +271,7 @@ class FieldUtil {
         if (hint.dataType == OpcUaDataType.ExtensionObject
             && value instanceof UaStructuredType structuredType) {
 
-          ExtensionObject xo = ExtensionObject.encode(encoder.getEncodingContext(), structuredType);
+          ExtensionObject xo = encoder.wrapStructure(structuredType);
 
           encodeBuiltinDataType(encoder, fieldName, hint.dataType, xo);
         } else {

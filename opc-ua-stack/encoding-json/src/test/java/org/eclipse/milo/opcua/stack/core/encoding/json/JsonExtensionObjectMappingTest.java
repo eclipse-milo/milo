@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.stack.core.encoding.json;
 
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,9 +37,11 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.XmlElement;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.ServerState;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.EUInformation;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.RedundantServerDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -60,17 +63,50 @@ class JsonExtensionObjectMappingTest {
         encode(value, mode));
   }
 
-  // Table 40 requires the DataType ID even when the body is already encoded as Binary.
+  // §5.4.2.16 describes the native form first, so a Binary body this context can decode is
+  // written as the structure's own fields, in the encoder's mode, and decodes back to its value.
   @ParameterizedTest
   @EnumSource(Encoding.class)
-  void encodesBinaryBodyWithDataTypeId(Encoding mode) throws Exception {
+  void encodesDecodableBinaryBodyAsNativeFields(Encoding mode) throws Exception {
+    String json = encode(ExtensionObject.encode(context, units), mode);
     assertEquals(
-        "{\"UaTypeId\":\"i=887\",\"UaEncoding\":1,"
-            + "\"UaBody\":\"CQAAAHVybjp1bml0cyoAAAAAAA==\"}",
-        encode(ExtensionObject.encode(context, units), mode));
+        mode == Encoding.COMPACT
+            ? "{\"UaTypeId\":\"i=887\",\"NamespaceUri\":\"urn:units\",\"UnitId\":42}"
+            : "{\"UaTypeId\":\"i=887\",\"NamespaceUri\":\"urn:units\",\"UnitId\":42,"
+                + "\"DisplayName\":null,\"Description\":null}",
+        json);
+
+    var decoder = new OpcUaJsonDecoder(context, json);
+    decoder.setEncoding(mode);
+    assertEquals(units, decoder.decodeExtensionObject(null).decode(context));
   }
 
-  // Identity conversion uses registration metadata even when the opaque body cannot be decoded.
+  // A structure in a Variant is written as a native body in the encoder's mode. VERBOSE writes
+  // enums as strings, which ExtensionObject.decode can't read because it decodes native bodies as
+  // COMPACT, so a VERBOSE decoder must hold the bodies it reads in COMPACT form.
+  @Test
+  void decodesVerboseNativeBodyWithEnumField() throws Exception {
+    var value = new RedundantServerDataType("urn:a", ubyte(200), ServerState.Running);
+
+    String json;
+    try (var encoder = new OpcUaJsonEncoder(context)) {
+      encoder.setEncoding(Encoding.VERBOSE);
+      encoder.encodeVariant(null, new Variant(value));
+      json = encoder.getOutputString();
+    }
+    assertEquals(
+        "{\"UaType\":22,\"Value\":{\"UaTypeId\":\"i=853\",\"ServerId\":\"urn:a\","
+            + "\"ServiceLevel\":200,\"ServerState\":\"Running_0\"}}",
+        json);
+
+    var decoder = new OpcUaJsonDecoder(context, json);
+    decoder.setEncoding(Encoding.VERBOSE);
+    var xo = assertInstanceOf(ExtensionObject.class, decoder.decodeVariant(null).value());
+    assertEquals(value, xo.decode(context));
+  }
+
+  // A Binary body that doesn't decode keeps UaEncoding and UaBody, under the DataType id that
+  // Table 40 requires, which identity conversion takes from registration metadata.
   @Test
   void encodesOpaqueBinaryBodyWithoutDecoding() throws Exception {
     ExtensionObject value =

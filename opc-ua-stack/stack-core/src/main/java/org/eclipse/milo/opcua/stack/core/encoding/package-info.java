@@ -28,6 +28,11 @@
  * encode present null/default values. Ordinary UInt32 fields always use the primitive methods, even
  * when named {@code EncodingMask} or {@code SwitchField}.
  *
+ * <p>A field whose DataType is abstract, such as Structure, carries its value as an
+ * ExtensionObject. Codecs that hold such a value decoded wrap it with {@code wrapStructure}, so the
+ * encoder chooses the body format: Binary by default, an XML body in XML, and a native body in
+ * JSON.
+ *
  * <p>XML element namespaces are separate from NodeId namespaces. Applications and model libraries
  * supply authoritative model-to-schema mappings using {@code EncodingContext.withXmlNamespaceUris}.
  * The returned view owns an immutable snapshot of the mappings and delegates the other services to

@@ -40,13 +40,16 @@
  * input and lookup state.
  *
  * <p>ExtensionObjects use the OPC UA 1.05 Compact/Verbose mapping. Native structure fields share an
- * object with {@code UaTypeId}; Binary and XML bodies use {@code UaEncoding} and a base64 {@code
- * UaBody}. XML bytes are UTF-8. The type manager translates between the envelope's data type id and
- * the Binary/XML wrapper's encoding id without decoding the body. Unresolved Binary/XML identities
- * are errors; unknown native types retain their JSON body for later decoding. Messages use this
- * same envelope. Legacy nested native envelopes are not unwrapped, and legacy header aliases are
- * not recognized. A native field named {@code UaBody} remains a structure field and is never
- * unwrapped.
+ * object with {@code UaTypeId}. The encoder writes a Binary or XML body this way, in its own mode,
+ * when the context has a codec that decodes the body and writes it as JSON. Other Binary and XML
+ * bodies use {@code UaEncoding} and a base64 {@code UaBody}. XML bytes are UTF-8. For those bodies
+ * the type manager translates between the envelope's data type id and the Binary/XML wrapper's
+ * encoding id without decoding the body. Unresolved Binary/XML identities are errors; unknown
+ * native types retain their JSON body for later decoding. {@code ExtensionObject.decode} reads a
+ * native body as COMPACT, so a VERBOSE decoder rewrites a native body whose codec is registered in
+ * COMPACT form, and {@code getBody()} returns that form. Messages use this same envelope. Legacy
+ * nested native envelopes are not unwrapped, and legacy header aliases are not recognized. A native
+ * field named {@code UaBody} remains a structure field and is never unwrapped.
  *
  * <p>Buffered structures, ExtensionObject envelopes, and Variant bodies preserve numeric tokens and
  * reject duplicate names before a JSON tree could discard them. Built-in value decoders retain
@@ -67,9 +70,10 @@
  * {@code {}}. The decoder returns an all-default DataValue for JSON {@code null} and omitted
  * fields.
  *
- * <p>Variants carry structures as ExtensionObjects. Non-null structure bodies use their registered
- * encoding. Null elements of typed structure arrays and Matrices are JSON {@code null} in both
- * modes, as required for array elements by OPC UA Part 6, 5.4.5. Decoding returns ExtensionObject
- * arrays with those null positions preserved; callers decode non-null bodies using the context.
+ * <p>Variants carry structures as ExtensionObjects. A structure whose codec writes JSON becomes a
+ * native body; any other structure keeps its Default Binary body. Null elements of typed structure
+ * arrays and Matrices are JSON {@code null} in both modes, as required for array elements by OPC UA
+ * Part 6, 5.4.5. Decoding returns ExtensionObject arrays with those null positions preserved;
+ * callers decode non-null bodies using the context.
  */
 package org.eclipse.milo.opcua.stack.core.encoding.json;

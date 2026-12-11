@@ -105,6 +105,25 @@ public interface UaEncoder {
 
   void encodeExtensionObject(String field, ExtensionObject value) throws UaSerializationException;
 
+  /**
+   * Wraps a structure in an ExtensionObject that this encoder writes in its own format.
+   *
+   * <p>A field whose DataType is abstract, such as Structure, holds its value as an
+   * ExtensionObject. Codecs holding such a value decoded use this operation instead of {@link
+   * ExtensionObject#encode(EncodingContext, UaStructuredType)}, which always produces a UA Binary
+   * body, so encodings with their own structure format can write the value in that format. Pass the
+   * result back to this encoder; it is not meant to be kept.
+   *
+   * <p>The default wraps the value in its Default Binary encoding.
+   *
+   * @param value the structure to wrap.
+   * @return an ExtensionObject holding {@code value}.
+   * @throws UaSerializationException if no registered codec can encode {@code value}.
+   */
+  default ExtensionObject wrapStructure(UaStructuredType value) throws UaSerializationException {
+    return ExtensionObject.encode(getEncodingContext(), value);
+  }
+
   void encodeDataValue(String field, DataValue value) throws UaSerializationException;
 
   void encodeVariant(String field, Variant value) throws UaSerializationException;

@@ -594,6 +594,26 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     encodeExtensionObjectValue(field, value, false);
   }
 
+  /**
+   * Wraps a structure in its Default XML encoding. A structure with no XML codec that can encode it
+   * keeps its Default Binary body, which an XML ExtensionObject can also carry.
+   */
+  @Override
+  public ExtensionObject wrapStructure(UaStructuredType value) throws UaSerializationException {
+    DataTypeCodec codec =
+        value
+            .getXmlEncodingId()
+            .toNodeId(context.getNamespaceTable())
+            .map(encodingId -> context.getDataTypeManager().getCodec(encodingId))
+            .orElse(null);
+
+    if (codec != null && codec.getType().isInstance(value)) {
+      return ExtensionObject.encode(context, value, OpcUaDefaultXmlEncoding.getInstance());
+    } else {
+      return UaEncoder.super.wrapStructure(value);
+    }
+  }
+
   private void encodeExtensionObjectValue(
       String field, ExtensionObject value, boolean isArrayElement) throws UaSerializationException {
 
