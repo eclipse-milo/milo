@@ -1651,51 +1651,78 @@ public class OpcUaServer extends AbstractServiceHandler {
               context.getChannel().remoteAddress());
         }
 
-        if (serviceHandler instanceof AsyncServiceHandler asyncServiceHandler) {
-          asyncServiceHandler
-              .handleAsync(context, requestMessage)
-              .whenComplete(
-                  (r, ex) -> {
-                    if (ex != null) {
-                      logger.debug(
-                          "Service request completed exceptionally: path={} handle={}"
-                              + " service={} remote={}",
-                          path,
-                          requestMessage.getRequestHeader().getRequestHandle(),
-                          service,
-                          context.getChannel().remoteAddress(),
-                          ex);
+        // Every failure must still answer the request; one that escapes this task leaves the
+        // client waiting until its request times out.
+        try {
+          if (serviceHandler instanceof AsyncServiceHandler asyncServiceHandler) {
+            asyncServiceHandler
+                .handleAsync(context, requestMessage)
+                .whenComplete(
+                    (r, ex) -> {
+                      if (ex != null) {
+                        handlerFailed(future, path, context, requestMessage, service, ex);
+                      } else {
+                        logServiceRequestCompleted(path, requestMessage, service, context);
 
-                      fail(future, context, requestMessage, service, ex);
-                    } else {
-                      logServiceRequestCompleted(path, requestMessage, service, context);
-
-                      future.complete(r);
-                    }
-                  });
-        } else {
-          try {
+                        future.complete(r);
+                      }
+                    });
+          } else {
             UaResponseMessageType response = serviceHandler.handle(context, requestMessage);
 
             logServiceRequestCompleted(path, requestMessage, service, context);
 
             future.complete(response);
-          } catch (UaException e) {
-            logger.debug(
-                "Service request completed exceptionally: path={} handle={} service={} remote={}",
-                path,
-                requestMessage.getRequestHeader().getRequestHandle(),
-                service,
-                context.getChannel().remoteAddress(),
-                e);
-
-            fail(future, context, requestMessage, service, e);
           }
+        } catch (Throwable t) {
+          handlerFailed(future, path, context, requestMessage, service, t);
         }
       } else {
         logger.warn("No ServiceHandler registered for path={} service={}", path, service);
 
         future.completeExceptionally(new UaException(StatusCodes.Bad_NotImplemented));
+      }
+    }
+
+    /**
+     * Answer a request whose ServiceHandler failed, thrown or through its future. A failure that
+     * carries a StatusCode fails the request with that status. Any other failure is a bug in the
+     * handler or the code beneath it: it is logged with its cause and the request fails with {@code
+     * Bad_InternalError}.
+     */
+    private void handlerFailed(
+        CompletableFuture<UaResponseMessageType> future,
+        String path,
+        ServiceRequestContext context,
+        UaRequestMessageType requestMessage,
+        Service service,
+        Throwable failure) {
+
+      if (UaException.extractStatusCode(failure).isPresent()) {
+        logger.debug(
+            "Service request completed exceptionally: path={} handle={} service={} remote={}",
+            path,
+            requestMessage.getRequestHeader().getRequestHandle(),
+            service,
+            context.getChannel().remoteAddress(),
+            failure);
+
+        fail(future, context, requestMessage, service, failure);
+      } else {
+        logger.error(
+            "Service request failed unexpectedly: path={} handle={} service={} remote={}",
+            path,
+            requestMessage.getRequestHeader().getRequestHandle(),
+            service,
+            context.getChannel().remoteAddress(),
+            failure);
+
+        fail(
+            future,
+            context,
+            requestMessage,
+            service,
+            new UaException(StatusCodes.Bad_InternalError, failure));
       }
     }
 
