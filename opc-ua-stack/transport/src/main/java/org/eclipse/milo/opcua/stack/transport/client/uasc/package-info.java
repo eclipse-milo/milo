@@ -40,6 +40,12 @@
  * chunk that fails its own checks, or a request that fails once the encoder has started framing it,
  * still closes the channel.
  *
+ * <p>The client message handler reports each service request it writes, and each response it
+ * decodes, to the config's {@link
+ * org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener}, with the size, chunk
+ * count, and TokenId it reads from the message's chunks. OpenSecureChannel and CloseSecureChannel,
+ * which the handler writes itself, are not reported.
+ *
  * <p>Channel state and buffer ownership follow the Netty event loop. The transport receives decoded
  * responses and owns their request-future completion; this package handles framing, cryptographic
  * state, handshake completion, and renewal scheduling.
