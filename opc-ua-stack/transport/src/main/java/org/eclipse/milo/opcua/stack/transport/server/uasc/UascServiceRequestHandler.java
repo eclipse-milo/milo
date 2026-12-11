@@ -22,8 +22,12 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
 import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascServiceRequest> {
+
+  private static final Logger LOGGER = LoggerFactory.getLogger(UascServiceRequestHandler.class);
 
   private final ServerApplicationContext applicationContext;
 
@@ -55,31 +59,27 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
     }
 
     future.whenComplete(
-        ((response, ex) -> {
+        (response, ex) -> {
           if (response != null) {
             writeResponse(serviceRequest, response, maxBodySize);
-          } else {
+          } else if (ex != null) {
             StatusCode serviceResult =
                 UaException.extractStatusCode(ex)
                     .orElse(new StatusCode(StatusCodes.Bad_UnexpectedError));
 
-            var header =
-                new ResponseHeader(
-                    DateTime.now(),
-                    serviceRequest.getRequestMessage().getRequestHeader().getRequestHandle(),
-                    serviceResult,
-                    DiagnosticInfo.NULL_VALUE,
-                    null,
-                    null);
+            writeServiceFault(serviceRequest, serviceResult);
+          } else {
+            // The application completed the request without a response or a failure. That is a
+            // bug in its service handler, but the client must still get an answer.
+            LOGGER.error(
+                "Service request completed without a response: request={} handle={} remote={}",
+                serviceRequest.getRequestMessage().getClass().getSimpleName(),
+                serviceRequest.getRequestMessage().getRequestHeader().getRequestHandle(),
+                serviceRequest.getChannel().remoteAddress());
 
-            var serviceResponse =
-                new UascServiceResponse(new ServiceFault(header), serviceRequest.getRequestId());
-
-            serviceRequest
-                .getChannel()
-                .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
+            writeServiceFault(serviceRequest, new StatusCode(StatusCodes.Bad_InternalError));
           }
-        }));
+        });
   }
 
   /** Write a service's response, with the largest body the client accepts for it. */
@@ -88,6 +88,27 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
 
     var serviceResponse =
         new UascServiceResponse(response, serviceRequest.getRequestId(), maxBodySize);
+
+    serviceRequest
+        .getChannel()
+        .writeAndFlush(serviceResponse, serviceRequest.getChannel().voidPromise());
+  }
+
+  /** Answer a request the application did not respond to with a ServiceFault. */
+  private static void writeServiceFault(
+      UascServiceRequest serviceRequest, StatusCode serviceResult) {
+
+    var header =
+        new ResponseHeader(
+            DateTime.now(),
+            serviceRequest.getRequestMessage().getRequestHeader().getRequestHandle(),
+            serviceResult,
+            DiagnosticInfo.NULL_VALUE,
+            null,
+            null);
+
+    var serviceResponse =
+        new UascServiceResponse(new ServiceFault(header), serviceRequest.getRequestId());
 
     serviceRequest
         .getChannel()
