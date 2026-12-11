@@ -63,6 +63,7 @@ import org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerato
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class CertificateValidationUtilTest {
@@ -257,38 +258,81 @@ public class CertificateValidationUtilTest {
     assertEquals(StatusCodes.Bad_CertificateTimeInvalid, e.getStatusCode().value());
   }
 
-  // Suppression stops at the trust anchor. The JDK checks the validity period of every certificate
-  // inside a path while building it and offers no way to relax that, so an expired CA-issued
-  // certificate never reaches the VALIDITY decision. Preserve the path-building failure because
-  // the builder does not establish that validity is the only reason no path could be built.
-  @Test
-  void expiredCaIssuedCertificateIsRejectedWhilePathIsBuilt() throws Exception {
-    long now = System.currentTimeMillis();
-    X509Certificate expiredLeaf =
-        new CaSignedCertificateBuilder(
-                rsaKeyPair1, caIntermediate, testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE))
-            .setCommonName("Test Expired Leaf")
-            .setOrganization("Eclipse Milo")
-            .setApplicationUri("urn:eclipse:milo:test:expired-leaf")
-            .setValidity(new Date(now - 2 * ONE_DAY_MS), new Date(now - ONE_DAY_MS))
-            .setIsCa(false)
-            .setKeyUsage(
-                KeyUsage.digitalSignature
-                    | KeyUsage.nonRepudiation
-                    | KeyUsage.keyEncipherment
-                    | KeyUsage.dataEncipherment)
-            .setExtendedKeyUsage(
-                List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
-            .build();
+  // Part 4 §6.1.3, Table 100: the Validity Period step follows the Trust List Check. The JDK path
+  // builder drops a certificate outside its validity period while it searches, so a trusted chain
+  // with such an end-entity certificate fails path building like an untrusted one. Building again
+  // at a time inside the end-entity certificate's validity period shows that the path is trusted,
+  // so the validity error is reported (#2332).
+  @ParameterizedTest
+  @CsvSource({"-2, -1", "1, 2"})
+  void trustedCaIssuedCertificateOutsideItsValidityPeriodIsTimeInvalid(
+      int notBeforeDays, int notAfterDays) throws Exception {
+
+    X509Certificate leaf = createCaIssuedLeaf(notBeforeDays, notAfterDays);
 
     UaException e =
         assertThrows(
             UaException.class,
-            () ->
-                buildTrustedCertPath(List.of(expiredLeaf), Set.of(caIntermediate), Set.of(caRoot)));
+            () -> buildTrustedCertPath(List.of(leaf), Set.of(caIntermediate), Set.of(caRoot)));
+
+    assertEquals(StatusCodes.Bad_CertificateTimeInvalid, e.getStatusCode().value());
+    assertInstanceOf(CertPathBuilderException.class, e.getCause());
+  }
+
+  // A validity error is reported only for a certificate in a trusted path (Part 4 §6.1.3, CTT 033).
+  // The same chain with its CAs only in the issuer list builds at a time inside the end-entity
+  // certificate's validity period too, but it is not trusted, so the path-building failure stands.
+  @ParameterizedTest
+  @CsvSource({"-2, -1", "1, 2"})
+  void untrustedCaIssuedCertificateOutsideItsValidityPeriodIsNotTimeInvalid(
+      int notBeforeDays, int notAfterDays) throws Exception {
+
+    X509Certificate leaf = createCaIssuedLeaf(notBeforeDays, notAfterDays);
+
+    UaException e =
+        assertThrows(
+            UaException.class,
+            () -> buildTrustedCertPath(List.of(leaf), emptySet(), Set.of(caIntermediate, caRoot)));
 
     assertEquals(StatusCodes.Bad_SecurityChecksFailed, e.getStatusCode().value());
     assertInstanceOf(CertPathBuilderException.class, e.getCause());
+  }
+
+  // The trust anchor sits outside the certification path (RFC 5280 §6.1), and the JDK path builder
+  // does not check the dates of a root that issued the leaf directly. A leaf whose validity period
+  // starts after its trusted root expires never had a valid path, so the build at the leaf's
+  // notBefore must not report it as only time-invalid.
+  @Test
+  void caIssuedCertificateValidOnlyAfterItsTrustedRootExpiresIsNotTimeInvalid() throws Exception {
+    PrivateKey caRootKey = testCertificates.getPrivateKey(ALIAS_CA_ROOT);
+    long now = System.currentTimeMillis();
+    long rootNotAfter = caRoot.getNotAfter().getTime();
+
+    X509Certificate expiredLeaf =
+        createCaIssuedLeaf(
+            caRoot, caRootKey, new Date(now - 2 * ONE_DAY_MS), new Date(now - ONE_DAY_MS));
+    X509Certificate leafAfterRoot =
+        createCaIssuedLeaf(
+            caRoot,
+            caRootKey,
+            new Date(rootNotAfter + ONE_DAY_MS),
+            new Date(rootNotAfter + 2 * ONE_DAY_MS));
+
+    UaException expiredError =
+        assertThrows(
+            UaException.class,
+            () -> buildTrustedCertPath(List.of(expiredLeaf), Set.of(caRoot), emptySet()));
+    UaException afterRootError =
+        assertThrows(
+            UaException.class,
+            () -> buildTrustedCertPath(List.of(leafAfterRoot), Set.of(caRoot), emptySet()));
+
+    assertEquals(
+        StatusCodes.Bad_CertificateTimeInvalid,
+        expiredError.getStatusCode().value(),
+        "control: a leaf the trusted root issued inside its own validity period");
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, afterRootError.getStatusCode().value());
+    assertInstanceOf(CertPathBuilderException.class, afterRootError.getCause());
   }
 
   @Test
@@ -718,6 +762,39 @@ public class CertificateValidationUtilTest {
     return requireCrls
         ? Set.of(ValidationCheck.REVOCATION_LISTS)
         : ValidationCheck.NO_OPTIONAL_CHECKS;
+  }
+
+  /** Creates an end-entity certificate issued by ca-intermediate with the given validity period. */
+  private static X509Certificate createCaIssuedLeaf(int notBeforeDays, int notAfterDays)
+      throws Exception {
+
+    long now = System.currentTimeMillis();
+
+    return createCaIssuedLeaf(
+        caIntermediate,
+        testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE),
+        new Date(now + notBeforeDays * ONE_DAY_MS),
+        new Date(now + notAfterDays * ONE_DAY_MS));
+  }
+
+  /** Creates an end-entity certificate issued by {@code issuer} with the given validity period. */
+  private static X509Certificate createCaIssuedLeaf(
+      X509Certificate issuer, PrivateKey issuerKey, Date notBefore, Date notAfter)
+      throws Exception {
+
+    return new CaSignedCertificateBuilder(rsaKeyPair1, issuer, issuerKey)
+        .setCommonName("Test Leaf Outside Validity Period")
+        .setOrganization("Eclipse Milo")
+        .setApplicationUri("urn:eclipse:milo:test:leaf-outside-validity-period")
+        .setValidity(notBefore, notAfter)
+        .setIsCa(false)
+        .setKeyUsage(
+            KeyUsage.digitalSignature
+                | KeyUsage.nonRepudiation
+                | KeyUsage.keyEncipherment
+                | KeyUsage.dataEncipherment)
+        .setExtendedKeyUsage(List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
+        .build();
   }
 
   private static X509Certificate createSharedNameCa(KeyPair keyPair, String commonName)

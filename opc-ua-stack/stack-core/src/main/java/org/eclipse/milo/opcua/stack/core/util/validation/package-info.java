@@ -55,8 +55,19 @@
  * org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck#VALIDITY} affects only the
  * trust anchor, which Milo checks itself. The JDK enforces the validity period of every certificate
  * inside a path while building it, so an expired CA-issued certificate is rejected before
- * validation checks are consulted. Relaxing that would require a Milo-owned path validator, which
- * this package deliberately does not provide.
+ * validation checks are consulted. The builder drops such a certificate without saying why, which
+ * makes a trusted chain with an expired end-entity certificate fail like an untrusted one. To tell
+ * them apart, {@code buildTrustedCertPath} builds the path again at a time inside the end-entity
+ * certificate's validity period and reports {@code Bad_CertificateTimeInvalid} only if that path
+ * contains a trusted certificate. The second build diagnoses the failure and never accepts the
+ * chain. It runs only when the end-entity certificate is outside its validity period. A chain whose
+ * end-entity certificate is valid but whose CA is not still reports {@code
+ * Bad_SecurityChecksFailed}, unless that CA is a root that issued the end-entity certificate
+ * directly: the builder leaves the dates of such a root alone, so {@code VALIDITY} decides whether
+ * it is rejected. A chain whose CAs, the trust anchor included, are not valid at the time the
+ * second build uses also keeps its original failure. Accepting a CA-issued certificate outside its
+ * validity period would require a Milo-owned path validator, which this package deliberately does
+ * not provide.
  *
  * <p>When a path cannot be anchored in the trust or issuer list, {@code buildTrustedCertPath}
  * classifies the failure before it reports it. If the presented chain forms a complete, validly
@@ -71,15 +82,22 @@
  * whose authority key identifier names another key and whose own key rejects its signature. A
  * rollover certificate's issuer is looked up like any other. When no root can be reached because an
  * issuer is available nowhere, it reports {@code Bad_CertificateChainIncomplete} and names that
- * issuer in the message. All other path-building failures, such as an invalid signature, an expired
- * intermediate CA, or a root that arrives only in the presented chain while a certificate in it is
- * trusted, report {@code Bad_SecurityChecksFailed}. Both keep the original security exception as
- * their cause. {@link org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator}
- * masks every path-building failure, including {@code Bad_CertificateUntrusted} and {@code
- * Bad_CertificateChainIncomplete}, to {@code Bad_SecurityChecksFailed}. The presented chain
- * contains candidates, so an expired or not-yet-valid certificate in that list does not establish
- * why path construction failed. Specific validity errors are reported only when checking
- * certificates in an established trusted path.
+ * issuer in the message. When the end-entity certificate is outside its validity period and the
+ * second build described above finds a trusted path, it reports {@code Bad_CertificateTimeInvalid}.
+ * All other path-building failures, such as an invalid signature, an expired intermediate CA, or a
+ * root that arrives only in the presented chain while a certificate in it is trusted, report {@code
+ * Bad_SecurityChecksFailed}. All but {@code Bad_CertificateUntrusted} keep the original security
+ * exception as their cause. {@link
+ * org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} masks every other
+ * path-building failure, including {@code Bad_CertificateUntrusted} and {@code
+ * Bad_CertificateChainIncomplete}, to {@code Bad_SecurityChecksFailed}; trust is established before
+ * {@code Bad_CertificateTimeInvalid} is reported, so it passes through. Part 4 §6.1.3 puts the
+ * Security Policy Check before the Validity Period check, so before either validator reports {@code
+ * Bad_CertificateTimeInvalid} for a given security policy profile, it checks that the end-entity
+ * certificate's key suits that profile. The client reports a failure of that check, and the server
+ * masks it. The presented chain contains candidates, so an expired or not-yet-valid certificate in
+ * that list does not establish why path construction failed. Specific validity errors are reported
+ * only for certificates in a trusted path.
  *
  * <p>Signature verification uses Bouncy Castle for Brainpool keys that the default JCA providers
  * cannot handle. CRL selection and path validation must use compatible providers so a provider
