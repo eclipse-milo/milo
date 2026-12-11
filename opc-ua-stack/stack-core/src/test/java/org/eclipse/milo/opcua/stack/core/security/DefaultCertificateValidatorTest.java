@@ -551,13 +551,7 @@ class DefaultCertificateValidatorTest {
   // VALIDITY out, still reject it (#2332).
   @Test
   void defaultServerValidatorReportsTimeInvalidForTrustedCaIssuedCertificate() throws Exception {
-    Instant now = Instant.now();
-    X509Certificate certificate =
-        new CaSignedCertificateBuilder(rsaKeyPair, caIntermediate, caIntermediateKey)
-            .setCommonName("Expired CA-issued leaf")
-            .setValidity(
-                Date.from(now.minus(2, ChronoUnit.DAYS)), Date.from(now.minus(1, ChronoUnit.DAYS)))
-            .build();
+    X509Certificate certificate = createExpiredCaIssuedCertificate();
     var validator =
         new DefaultServerCertificateValidator(caTrustList(), new MemoryCertificateQuarantine());
 
@@ -567,6 +561,51 @@ class DefaultCertificateValidatorTest {
             () -> validator.validateCertificateChain(List.of(certificate), null, null));
 
     assertEquals(StatusCodes.Bad_CertificateTimeInvalid, e.getStatusCode().value());
+  }
+
+  // Part 4 §6.1.3, Table 100: the Security Policy Check comes before the Validity Period check,
+  // and a server reports its failure as Bad_SecurityChecksFailed. An expired RSA certificate from a
+  // trusted CA, presented for an ECC policy, must not be reported as only expired.
+  @ParameterizedTest
+  @MethodSource("expiredRsaCertificatePolicies")
+  void defaultValidatorsCheckSecurityPolicyBeforeReportingTimeInvalid(
+      SecurityPolicy securityPolicy, long serverStatus, long clientStatus) throws Exception {
+
+    X509Certificate certificate = createExpiredCaIssuedCertificate();
+    SecurityPolicyProfile profile = securityPolicy.getProfile();
+    var serverValidator =
+        new DefaultServerCertificateValidator(caTrustList(), new MemoryCertificateQuarantine());
+    var clientValidator =
+        new DefaultClientCertificateValidator(caTrustList(), new MemoryCertificateQuarantine());
+
+    UaException serverError =
+        assertThrows(
+            UaException.class,
+            () ->
+                serverValidator.validateCertificateChain(
+                    List.of(certificate), null, null, profile));
+    UaException clientError =
+        assertThrows(
+            UaException.class,
+            () ->
+                clientValidator.validateCertificateChain(
+                    List.of(certificate), null, null, profile));
+
+    assertEquals(serverStatus, serverError.getStatusCode().value(), "server");
+    assertEquals(clientStatus, clientError.getStatusCode().value(), "client");
+  }
+
+  private static Stream<Arguments> expiredRsaCertificatePolicies() {
+    return Stream.of(
+        // Control: an RSA certificate meets an RSA policy, so its validity error is reported.
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256,
+            StatusCodes.Bad_CertificateTimeInvalid,
+            StatusCodes.Bad_CertificateTimeInvalid),
+        Arguments.of(
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            StatusCodes.Bad_SecurityChecksFailed,
+            StatusCodes.Bad_CertificateUseNotAllowed));
   }
 
   // Part 4 §6.1.3 recommends masking both missing-CRL errors in server responses (CTT 002/042/043).
@@ -662,6 +701,17 @@ class DefaultCertificateValidatorTest {
         .getCertificate(
             builder.build(
                 new JcaContentSignerBuilder("SHA256withRSA").build(keyPair.getPrivate())));
+  }
+
+  /** An RSA certificate issued by the test intermediate CA that expired a day ago. */
+  private static X509Certificate createExpiredCaIssuedCertificate() throws Exception {
+    Instant now = Instant.now();
+
+    return new CaSignedCertificateBuilder(rsaKeyPair, caIntermediate, caIntermediateKey)
+        .setCommonName("Expired CA-issued leaf")
+        .setValidity(
+            Date.from(now.minus(2, ChronoUnit.DAYS)), Date.from(now.minus(1, ChronoUnit.DAYS)))
+        .build();
   }
 
   private static X509Certificate createMinimalEccCertificate() {

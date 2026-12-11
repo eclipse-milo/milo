@@ -35,8 +35,8 @@ public enum ValidationCheck {
    * trusted path. Certificates issued by a CA are outside this check's control: the PKIX path
    * builder enforces their validity period unconditionally, so one outside its validity period is
    * rejected whether or not this check is present. The failure is {@code
-   * Bad_CertificateTimeInvalid} when that certificate is the end-entity certificate and its chain
-   * has a trusted path at a time inside its validity period, and {@code Bad_SecurityChecksFailed}
+   * Bad_CertificateTimeInvalid} when that certificate is the end-entity certificate and the path
+   * built at a time inside its validity period is trusted, and {@code Bad_SecurityChecksFailed}
    * otherwise.
    */
   VALIDITY,

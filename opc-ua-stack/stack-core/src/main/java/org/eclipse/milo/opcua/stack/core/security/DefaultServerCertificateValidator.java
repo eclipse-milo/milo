@@ -139,8 +139,11 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
 
       // Part 4 §6.1.3 and Part 6 §6.7.7 require a generic error until trust is established.
       // buildTrustedCertPath reports a validity error only for a chain with a trusted path, so
-      // that error is reported as it is for a trusted self-signed certificate.
-      if (e.getStatusCode().value() == StatusCodes.Bad_CertificateTimeInvalid) {
+      // that error is reported as it is for a trusted self-signed certificate. The Security
+      // Policy Check comes before the Validity Period check, and its failure is masked too.
+      if (e.getStatusCode().value() == StatusCodes.Bad_CertificateTimeInvalid
+          && meetsSecurityPolicy(certificateChain.get(0), securityPolicyProfile)) {
+
         throw new UaException(StatusCodes.Bad_CertificateTimeInvalid);
       }
 
@@ -203,5 +206,27 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
     }
 
     return certPathResult;
+  }
+
+  /**
+   * Returns whether {@code certificate}'s public key is one {@code securityPolicyProfile} can use,
+   * or {@code true} when no profile is given.
+   */
+  private static boolean meetsSecurityPolicy(
+      X509Certificate certificate, @Nullable SecurityPolicyProfile securityPolicyProfile) {
+
+    if (securityPolicyProfile == null) {
+      return true;
+    }
+
+    try {
+      CertificateCompatibility.checkPublicKey(securityPolicyProfile, certificate.getPublicKey());
+
+      return true;
+    } catch (UaException e) {
+      LOGGER.debug("certificate failed security policy check: {}", e.getMessage());
+
+      return false;
+    }
   }
 }

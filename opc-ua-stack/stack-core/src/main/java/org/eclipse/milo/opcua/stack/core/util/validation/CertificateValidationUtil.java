@@ -154,9 +154,9 @@ public class CertificateValidationUtil {
    *
    * <p>Otherwise, if the end-entity certificate is outside its validity period, the path is built
    * again at a time inside that period: its notAfter if it has expired, or its notBefore if it is
-   * not yet valid. If that path contains a trusted certificate, {@link
-   * StatusCodes#Bad_CertificateTimeInvalid} is thrown. The certificate is rejected either way; the
-   * second build only identifies why. Any other failure throws {@link
+   * not yet valid. If that path contains a trusted certificate and its trust anchor is valid at
+   * that time too, {@link StatusCodes#Bad_CertificateTimeInvalid} is thrown. The certificate is
+   * rejected either way; the second build only identifies why. Any other failure throws {@link
    * StatusCodes#Bad_SecurityChecksFailed}. All but {@link StatusCodes#Bad_CertificateUntrusted}
    * keep the path builder's exception as their cause.
    *
@@ -175,9 +175,9 @@ public class CertificateValidationUtil {
    *     signed chain contains no trusted certificate, {@link
    *     StatusCodes#Bad_CertificateChainIncomplete} if an issuer needed to build the path is in
    *     neither the chain nor either collection, {@link StatusCodes#Bad_CertificateTimeInvalid} if
-   *     the end-entity certificate is outside its validity period but has a trusted path at a time
-   *     inside it, or {@link StatusCodes#Bad_SecurityChecksFailed} if no valid path can be built
-   *     for another reason.
+   *     the end-entity certificate is outside its validity period but the path built at a time
+   *     inside it is trusted, or {@link StatusCodes#Bad_SecurityChecksFailed} if no valid path can
+   *     be built for another reason.
    */
   public static PKIXCertPathBuilderResult buildTrustedCertPath(
       List<X509Certificate> certificateChain,
@@ -314,7 +314,8 @@ public class CertificateValidationUtil {
    * <p>The JDK path builder drops a certificate outside its validity period while it searches, so a
    * trusted chain with such an end-entity certificate fails the same way as an untrusted one.
    * Building the path again at the end-entity certificate's notAfter, or at its notBefore when it
-   * is not yet valid, tells the two apart. The CAs in that path must be valid at that time too.
+   * is not yet valid, tells the two apart. The CAs in that path, its trust anchor included, must be
+   * valid at that time too.
    */
   private static boolean isTrustedOutsideValidityPeriod(
       List<X509Certificate> certificateChain,
@@ -344,8 +345,12 @@ public class CertificateValidationUtil {
               trustAnchors,
               insideValidityPeriod);
 
+      // The trust anchor sits outside the path (RFC 5280 §6.1). The builder checks its dates only
+      // when a CA sits between it and the end-entity certificate.
+      result.getTrustAnchor().getTrustedCert().checkValidity(insideValidityPeriod);
+
       return pathCertificates(result).stream().anyMatch(trustedCertificates::contains);
-    } catch (UaException e) {
+    } catch (UaException | CertificateExpiredException | CertificateNotYetValidException e) {
       return false;
     }
   }

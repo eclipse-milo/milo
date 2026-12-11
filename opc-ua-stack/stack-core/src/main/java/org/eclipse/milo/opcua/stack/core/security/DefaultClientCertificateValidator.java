@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.util.validation.CertificateValidationUtil;
 import org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck;
@@ -130,6 +131,15 @@ public class DefaultClientCertificateValidator implements CertificateValidator {
       certificateChain.forEach(certificateQuarantine::addRejectedCertificate);
 
       LOGGER.debug("validateCertificateChain failed, underlying status: {}", e.getStatusCode(), e);
+
+      // Part 4 §6.1.3, Table 100: the Security Policy Check comes before the Validity Period
+      // check, so a certificate that fails both reports the policy failure.
+      if (e.getStatusCode().value() == StatusCodes.Bad_CertificateTimeInvalid
+          && securityPolicyProfile != null) {
+
+        CertificateCompatibility.checkPublicKey(
+            securityPolicyProfile, certificateChain.get(0).getPublicKey());
+      }
 
       throw e;
     }

@@ -298,6 +298,43 @@ public class CertificateValidationUtilTest {
     assertInstanceOf(CertPathBuilderException.class, e.getCause());
   }
 
+  // The trust anchor sits outside the certification path (RFC 5280 §6.1), and the JDK path builder
+  // does not check the dates of a root that issued the leaf directly. A leaf whose validity period
+  // starts after its trusted root expires never had a valid path, so the build at the leaf's
+  // notBefore must not report it as only time-invalid.
+  @Test
+  void caIssuedCertificateValidOnlyAfterItsTrustedRootExpiresIsNotTimeInvalid() throws Exception {
+    PrivateKey caRootKey = testCertificates.getPrivateKey(ALIAS_CA_ROOT);
+    long now = System.currentTimeMillis();
+    long rootNotAfter = caRoot.getNotAfter().getTime();
+
+    X509Certificate expiredLeaf =
+        createCaIssuedLeaf(
+            caRoot, caRootKey, new Date(now - 2 * ONE_DAY_MS), new Date(now - ONE_DAY_MS));
+    X509Certificate leafAfterRoot =
+        createCaIssuedLeaf(
+            caRoot,
+            caRootKey,
+            new Date(rootNotAfter + ONE_DAY_MS),
+            new Date(rootNotAfter + 2 * ONE_DAY_MS));
+
+    UaException expiredError =
+        assertThrows(
+            UaException.class,
+            () -> buildTrustedCertPath(List.of(expiredLeaf), Set.of(caRoot), emptySet()));
+    UaException afterRootError =
+        assertThrows(
+            UaException.class,
+            () -> buildTrustedCertPath(List.of(leafAfterRoot), Set.of(caRoot), emptySet()));
+
+    assertEquals(
+        StatusCodes.Bad_CertificateTimeInvalid,
+        expiredError.getStatusCode().value(),
+        "control: a leaf the trusted root issued inside its own validity period");
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, afterRootError.getStatusCode().value());
+    assertInstanceOf(CertPathBuilderException.class, afterRootError.getCause());
+  }
+
   @Test
   public void testBuildTrustedCertPath_LeafSelfSigned() throws Exception {
     List<X509Certificate> certificateChain = List.of(leafSelfSigned);
@@ -733,13 +770,23 @@ public class CertificateValidationUtilTest {
 
     long now = System.currentTimeMillis();
 
-    return new CaSignedCertificateBuilder(
-            rsaKeyPair1, caIntermediate, testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE))
+    return createCaIssuedLeaf(
+        caIntermediate,
+        testCertificates.getPrivateKey(ALIAS_CA_INTERMEDIATE),
+        new Date(now + notBeforeDays * ONE_DAY_MS),
+        new Date(now + notAfterDays * ONE_DAY_MS));
+  }
+
+  /** Creates an end-entity certificate issued by {@code issuer} with the given validity period. */
+  private static X509Certificate createCaIssuedLeaf(
+      X509Certificate issuer, PrivateKey issuerKey, Date notBefore, Date notAfter)
+      throws Exception {
+
+    return new CaSignedCertificateBuilder(rsaKeyPair1, issuer, issuerKey)
         .setCommonName("Test Leaf Outside Validity Period")
         .setOrganization("Eclipse Milo")
         .setApplicationUri("urn:eclipse:milo:test:leaf-outside-validity-period")
-        .setValidity(
-            new Date(now + notBeforeDays * ONE_DAY_MS), new Date(now + notAfterDays * ONE_DAY_MS))
+        .setValidity(notBefore, notAfter)
         .setIsCa(false)
         .setKeyUsage(
             KeyUsage.digitalSignature
