@@ -68,7 +68,10 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
 
   private static final AtomicLong THREAD_NUMBER = new AtomicLong(0L);
 
-  private final AtomicLong droppedKeysets = new AtomicLong(0L);
+  private final Object dropLock = new Object();
+
+  // Guarded by dropLock.
+  private long droppedKeysets = 0L;
 
   private final BufferedWriter writer;
   private final ThreadPoolExecutor executor;
@@ -102,6 +105,7 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
 
           @Override
           protected void terminated() {
+            reportDroppedKeysets();
             closeFile();
           }
         };
@@ -121,9 +125,7 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
     try {
       executor.execute(() -> write(keyset));
     } catch (RejectedExecutionException e) {
-      if (!executor.isShutdown()) {
-        onQueueFull(keyset);
-      }
+      onRejected(keyset);
     }
   }
 
@@ -177,25 +179,39 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
     }
 
     if (executor.getQueue().isEmpty()) {
-      long dropped = droppedKeysets.getAndSet(0L);
+      reportDroppedKeysets();
+    }
+  }
 
-      if (dropped > 0) {
-        logger.warn("Key log writer caught up after dropping {} keysets", dropped);
+  private void onRejected(SecurityKeyset keyset) {
+    synchronized (dropLock) {
+      // A keyset rejected because this writer is closed is dropped silently. Checking under the
+      // lock ensures that every counted drop is reported, at the latest when the writer terminates.
+      if (executor.isShutdown()) {
+        return;
+      }
+
+      // Warn once when the writer falls behind, not for every keyset dropped until it catches up.
+      if (droppedKeysets++ == 0L) {
+        logger.warn(
+            "Key log writer queue is full; dropping keysets until it catches up,"
+                + " starting with channel={}, token={}",
+            keyset.channelId(),
+            keyset.tokenId());
+      } else {
+        logger.debug(
+            "Dropped key log entry for channel={}, token={}", keyset.channelId(), keyset.tokenId());
       }
     }
   }
 
-  private void onQueueFull(SecurityKeyset keyset) {
-    // Warn once when the writer falls behind, not for every keyset dropped until it catches up.
-    if (droppedKeysets.getAndIncrement() == 0L) {
-      logger.warn(
-          "Key log writer queue is full; dropping keysets until it catches up,"
-              + " starting with channel={}, token={}",
-          keyset.channelId(),
-          keyset.tokenId());
-    } else {
-      logger.debug(
-          "Dropped key log entry for channel={}, token={}", keyset.channelId(), keyset.tokenId());
+  private void reportDroppedKeysets() {
+    synchronized (dropLock) {
+      if (droppedKeysets > 0L) {
+        logger.warn("Key log writer dropped {} keysets while its queue was full", droppedKeysets);
+
+        droppedKeysets = 0L;
+      }
     }
   }
 
