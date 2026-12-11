@@ -135,6 +135,11 @@ public class CertificateValidationUtil {
    * <p>Each certificate has its signature and subject/issuer chaining checked. Revocation and other
    * more detailed checks are not done at this stage.
    *
+   * <p>A certificate from either collection can issue another certificate in the path only when its
+   * BasicConstraints extension asserts cA; the KeyUsage keyCertSign bit alone is not enough. A
+   * trusted self-signed certificate that is not a CA, such as an OPC UA self-signed application
+   * certificate, is trusted only when it is the end-entity certificate of the presented chain.
+   *
    * <p>When a path cannot be anchored in the trust or issuer list, path building is retried using
    * the presented chain's own self-signed root (the certificate itself when self-signed, or the
    * last CA certificate in a multi-certificate chain) after verifying its self-signature. If that
@@ -182,8 +187,9 @@ public class CertificateValidationUtil {
     Set<TrustAnchor> trustAnchors = new HashSet<>();
     for (X509Certificate c : trustedCertificates) {
       if (certificateIsSelfSigned(c)) {
-        if (certificateChain.size() == 1 && certificateChain.get(0).equals(c)) {
-          // The end-entity certificate is self-signed and trusted.
+        if (certificateChain.get(0).equals(c)) {
+          // The end-entity certificate is self-signed and trusted. It anchors its own path whether
+          // or not it is a CA, even when other certificates follow it in the chain.
           // OPC UA self-signed certificates should indicate that they are not CA
           // certificates, though ones that do are accepted for backwards compatibility.
           trustAnchors.add(new TrustAnchor(c, null));
@@ -983,32 +989,17 @@ public class CertificateValidationUtil {
   }
 
   /**
-   * Check if {@code certificate}'s KeyUsage and/or BasicConstraints extensions indicate it is a CA.
+   * Check if {@code certificate}'s BasicConstraints extension asserts cA, which RFC 5280 §4.2.1.9
+   * requires of any certificate whose key verifies the signatures of other certificates.
+   *
+   * <p>The KeyUsage keyCertSign bit does not make a certificate a CA. OPC UA self-signed
+   * application certificates set keyCertSign without cA (OPC 10000-6 §6.2.2).
    *
    * @param certificate the {@link X509Certificate} to check.
-   * @return {@code true} if {@code certificate}'s KeyUsage and/or BasicConstraints extensions
-   *     indicates it is a CA.
+   * @return {@code true} if {@code certificate}'s BasicConstraints extension asserts cA.
    */
   static boolean certificateIsCa(X509Certificate certificate) {
-    boolean[] keyUsage = certificate.getKeyUsage();
-    int basicConstraints = certificate.getBasicConstraints();
-
-    if (keyUsage == null) {
-      // no KeyUsage, just check if the cA BasicConstraint is set.
-      return basicConstraints >= 0;
-    } else {
-      if (keyUsage[5] && basicConstraints == -1) {
-        // KeyUsage is present and the keyCertSign bit is set.
-        // According to RFC 5280 the BasicConstraint cA bit must also
-        // be set, but it's not!
-        LOGGER.debug(
-            "'{}' violates RFC 5280: KeyUsage keyCertSign "
-                + "bit set without BasicConstraint cA bit set",
-            certificate.getSubjectX500Principal().getName());
-      }
-
-      return keyUsage[5] || basicConstraints >= 0;
-    }
+    return certificate.getBasicConstraints() >= 0;
   }
 
   /**

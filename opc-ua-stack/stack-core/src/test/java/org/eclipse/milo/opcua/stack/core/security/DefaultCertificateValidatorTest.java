@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.CertIOException;
@@ -716,12 +717,33 @@ class DefaultCertificateValidatorTest {
     protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
   }
 
+  /** Generates a self-signed CA certificate: BasicConstraints cA lets it issue certificates. */
+  private static final class CaCertificateGenerator extends SelfSignedCertificateGenerator {
+
+    @Override
+    protected void addBasicConstraints(
+        X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
+        throws CertIOException {
+
+      super.addBasicConstraints(certificateBuilder, new BasicConstraints(true));
+    }
+
+    @Override
+    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
+      certificateBuilder.addExtension(
+          Extension.keyUsage, false, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+    }
+
+    @Override
+    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
+  }
+
   private static CertificateChain createX25519CertificateChain() throws Exception {
     KeyPair issuerKeyPair = SelfSignedCertificateGenerator.generateEd25519KeyPair();
     X509Certificate issuerCertificate =
-        SelfSignedCertificateBuilder.forEccApplicationCertificate(issuerKeyPair)
+        new SelfSignedCertificateBuilder(issuerKeyPair, new CaCertificateGenerator())
+            .setCommonName("Ed25519 Test CA")
             .setApplicationUri("urn:eclipse:milo:test:issuer")
-            .addDnsName("localhost")
             .build();
     KeyPair x25519KeyPair = KeyPairGenerator.getInstance("X25519").generateKeyPair();
     X509Certificate certificate =
@@ -739,9 +761,9 @@ class DefaultCertificateValidatorTest {
   private static CertificateChain createX448CertificateChain() throws Exception {
     KeyPair issuerKeyPair = SelfSignedCertificateGenerator.generateEd448KeyPair();
     X509Certificate issuerCertificate =
-        SelfSignedCertificateBuilder.forEccApplicationCertificate(issuerKeyPair)
+        new SelfSignedCertificateBuilder(issuerKeyPair, new CaCertificateGenerator())
+            .setCommonName("Ed448 Test CA")
             .setApplicationUri("urn:eclipse:milo:test:issuer")
-            .addDnsName("localhost")
             .build();
     KeyPair x448KeyPair = KeyPairGenerator.getInstance("X448").generateKeyPair();
     X509Certificate certificate =

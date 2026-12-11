@@ -510,6 +510,60 @@ public class CertificateValidationUtilTest {
     }
   }
 
+  // RFC 5280 §4.2.1.9: a key may verify certificate signatures only when BasicConstraints asserts
+  // cA. Milo's self-signed application certificates set keyCertSign without cA, so trusting one,
+  // or listing one as an issuer, must not let its key vouch for other certificates.
+  @Test
+  void trustedSelfSignedApplicationCertificateDoesNotIssueCertificates() throws Exception {
+    X509Certificate signedByApplicationCertificate =
+        new CaSignedCertificateBuilder(
+                rsaKeyPair2, leafSelfSigned, testCertificates.getPrivateKey(ALIAS_LEAF_SELF_SIGNED))
+            .setCommonName("Test Leaf Signed By Application Certificate")
+            .setOrganization("Eclipse Milo")
+            .setApplicationUri("urn:eclipse:milo:test:signed-by-application-certificate")
+            .setIsCa(false)
+            .setKeyUsage(
+                KeyUsage.digitalSignature
+                    | KeyUsage.nonRepudiation
+                    | KeyUsage.keyEncipherment
+                    | KeyUsage.dataEncipherment)
+            .setExtendedKeyUsage(
+                List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
+            .build();
+
+    UaException leafOnly =
+        assertThrows(
+            UaException.class,
+            () ->
+                buildTrustedCertPath(
+                    List.of(signedByApplicationCertificate), Set.of(leafSelfSigned), emptySet()));
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, leafOnly.getStatusCode().value());
+
+    UaException fromIssuerList =
+        assertThrows(
+            UaException.class,
+            () ->
+                buildTrustedCertPath(
+                    List.of(signedByApplicationCertificate),
+                    Set.of(signedByApplicationCertificate),
+                    Set.of(leafSelfSigned)));
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, fromIssuerList.getStatusCode().value());
+  }
+
+  // A trusted self-signed application certificate is not a CA, so it anchors only its own path as
+  // the end entity. That must hold even when the peer sends other certificates after it.
+  @Test
+  void trustedSelfSignedCertificateIsAcceptedWhenPresentedWithOtherCertificates() throws Exception {
+    PKIXCertPathBuilderResult result =
+        buildTrustedCertPath(
+            List.of(leafSelfSigned, caIntermediate), Set.of(leafSelfSigned), emptySet());
+
+    assertTrue(result.getCertPath().getCertificates().isEmpty());
+    assertEquals(leafSelfSigned, result.getTrustAnchor().getTrustedCert());
+  }
+
+  // Only BasicConstraints cA makes a certificate a CA (RFC 5280 §4.2.1.9). The KeyUsage
+  // keyCertSign bit alone does not: OPC UA self-signed application certificates set it without cA.
   @Test
   public void testCertificateIsCa() {
     assertTrue(
@@ -518,9 +572,10 @@ public class CertificateValidationUtilTest {
     assertTrue(
         CertificateValidationUtil.certificateIsCa(
             testCertificates.getCertificate(ALIAS_NO_KEY_USAGE_YES_CA)));
-    assertTrue(
+    assertFalse(
         CertificateValidationUtil.certificateIsCa(
-            testCertificates.getCertificate(ALIAS_YES_KEY_USAGE_NO_CA)));
+            testCertificates.getCertificate(ALIAS_YES_KEY_USAGE_NO_CA)),
+        "keyCertSign without BasicConstraints cA is not a CA");
     assertFalse(
         CertificateValidationUtil.certificateIsCa(
             testCertificates.getCertificate(ALIAS_NO_KEY_USAGE_NO_CA)));
