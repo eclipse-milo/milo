@@ -11,11 +11,20 @@
 package org.eclipse.milo.opcua.stack.core.channel;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.BufferedWriter;
+import java.io.FilterWriter;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.StringWriter;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -135,6 +144,72 @@ public class WiresharkKeyLogWriterTest {
         case 5 -> assertTrue(lines.get(i).startsWith("server_siglen_"));
       }
     }
+  }
+
+  // Issue #2408: the key file was created with the mode the process umask allowed, usually
+  // readable by other users on the host.
+  @Test
+  void newKeyLogFileIsReadableOnlyByOwner() throws IOException {
+    assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+
+    Path keyLogFile = tempDir.resolve("keys.log");
+
+    new WiresharkKeyLogWriter(keyLogFile).close();
+
+    assertEquals(
+        PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(keyLogFile));
+  }
+
+  // Issue #2408: keys were written and flushed on the caller's thread, which is the channel's
+  // Netty event-loop thread, so a slow file stalled every channel sharing that thread. Callers
+  // must not wait even when the queue is full; new keysets are dropped instead.
+  @Test
+  void stalledFileDoesNotBlockCallersAndFullQueueDropsNewKeysets() throws Exception {
+    var fileReleased = new CountDownLatch(1);
+    var file = new StringWriter();
+
+    FilterWriter stalledFile =
+        new FilterWriter(file) {
+          @Override
+          public void flush() throws IOException {
+            try {
+              fileReleased.await();
+            } catch (InterruptedException e) {
+              throw new InterruptedIOException();
+            }
+            super.flush();
+          }
+        };
+
+    var writer = new WiresharkKeyLogWriter(new BufferedWriter(stalledFile), 1);
+
+    try {
+      // Token 1 stalls in the writer thread and token 2 fills the one-slot queue.
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(5),
+          () -> {
+            for (long tokenId = 1; tokenId <= 4; tokenId++) {
+              writer.onSecurityKeysCreated(keysetWithToken(tokenId));
+            }
+          },
+          "onSecurityKeysCreated waited for the stalled file");
+    } finally {
+      fileReleased.countDown();
+      writer.close();
+    }
+
+    List<String> entries =
+        file.toString().lines().filter(line -> line.startsWith("client_iv_")).toList();
+
+    // Tokens 3 and 4 arrived while the queue was full and were dropped.
+    assertEquals(List.of("client_iv_7_1: 0304", "client_iv_7_2: 0304"), entries);
+  }
+
+  private static SecurityKeyset keysetWithToken(long tokenId) {
+    byte[] key = {0x01, 0x02};
+    byte[] iv = {0x03, 0x04};
+
+    return new SecurityKeyset(7L, tokenId, key, iv, key, iv, 20);
   }
 
   private static byte[] hexToBytes(String hex) {
