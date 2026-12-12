@@ -162,6 +162,14 @@
  * Code added to this package should preserve those boundaries and keep endpoint validation aligned
  * with the certificates and security policies that the transport layer can actually serve.
  *
+ * <p>The server answers every request whose service set fails. A {@link
+ * org.eclipse.milo.opcua.stack.core.UaException}, or any other failure that carries a Bad
+ * StatusCode, becomes a ServiceFault with that StatusCode. Any other exception or error, whether
+ * thrown or completing the service set's future, is a bug in the service set or the address space
+ * beneath it: the server logs it and answers with {@code Bad_InternalError}, so the client does not
+ * wait for its request to time out. That includes a failure whose StatusCode is Good or Uncertain,
+ * because a failed service must return a Bad service result.
+ *
  * <p>Sessions retain the server certificate and key pair they were created with, separately from
  * the current channel configuration, whether captured from a secured creating channel or resolved
  * for a certificate advertised on a {@code SecurityPolicy.None} endpoint. When a retained Session

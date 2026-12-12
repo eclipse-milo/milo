@@ -81,9 +81,10 @@ public interface ServerApplicationContext {
    * Handle an inbound service request.
    *
    * <p>The transport answers the request when the returned future completes. If it completes
-   * exceptionally, the answer is a ServiceFault with the failure's StatusCode, or {@code
-   * Bad_UnexpectedError} if the failure has none. The future must not complete with {@code null};
-   * the transport logs one that does and answers with a {@code Bad_InternalError} ServiceFault.
+   * exceptionally, the answer is a ServiceFault with the failure's StatusCode when that StatusCode
+   * is Bad, and {@code Bad_UnexpectedError} otherwise. The future must not complete with {@code
+   * null}; the transport logs one that does and answers with a {@code Bad_InternalError}
+   * ServiceFault.
    *
    * @param context the {@link ServiceRequestContext}.
    * @param requestMessage the {@link UaRequestMessageType} to handle.

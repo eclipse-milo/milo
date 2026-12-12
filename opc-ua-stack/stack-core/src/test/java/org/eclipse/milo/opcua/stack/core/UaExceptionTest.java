@@ -122,4 +122,16 @@ class UaExceptionTest {
 
     assertSame(marker, UaException.extract(matchingStem, MarkerUaException.class).orElseThrow());
   }
+
+  // Two exceptions linked through initCause() form a cause chain that never ends. Following it
+  // recursively overflowed the stack, and a server whose service handler failed this way left the
+  // request unanswered until the client timed out.
+  @Test
+  void extractStatusCodeTerminatesOnCycle() {
+    var a = new RuntimeException("a");
+    var b = new RuntimeException("b", a);
+    a.initCause(b);
+
+    assertTrue(UaException.extractStatusCode(a).isEmpty());
+  }
 }
