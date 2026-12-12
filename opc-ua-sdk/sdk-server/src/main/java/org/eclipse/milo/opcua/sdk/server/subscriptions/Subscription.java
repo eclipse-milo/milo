@@ -113,6 +113,9 @@ public class Subscription {
    */
   private final List<PendingPublish> ownedRequests = new ArrayList<>();
 
+  private int publishingLockDepth;
+  private @Nullable List<ReturnedRequest> returnedRequests;
+
   private volatile ScheduledFuture<?> publishingTimer;
   private boolean hasNextPublishTarget = false;
   private long nextPublishTargetNanos = 0L;
@@ -1021,12 +1024,35 @@ public class Subscription {
     stateListener.set(listener);
   }
 
-  /**
-   * Handle an incoming {@link PublishRequest}.
-   *
-   * @param pending The service request that contains the {@link PublishRequest}.
-   */
-  synchronized void onPublish(PendingPublish pending) {
+  // A response callback can start another cycle on this thread. Only the outermost cycle
+  // releases the monitor, so it must also return the requests from any nested cycles.
+  static void withPublishingLock(Subscription subscription, Runnable action) {
+    List<ReturnedRequest> returned = null;
+    try {
+      synchronized (subscription) {
+        subscription.publishingLockDepth++;
+        try {
+          action.run();
+        } finally {
+          if (--subscription.publishingLockDepth == 0) {
+            returned = subscription.returnedRequests;
+            subscription.returnedRequests = null;
+          }
+        }
+      }
+    } finally {
+      if (returned != null) {
+        returned.forEach(ReturnedRequest::restore);
+      }
+    }
+  }
+
+  /** Handle an incoming {@link PublishRequest}. */
+  void onPublish(PendingPublish pending) {
+    withPublishingLock(this, () -> handlePublish(pending));
+  }
+
+  private void handlePublish(PendingPublish pending) {
     State state = this.state.get();
 
     if (LOGGER.isTraceEnabled()) {
@@ -1066,7 +1092,11 @@ public class Subscription {
   }
 
   /** The publishing timer has elapsed. */
-  synchronized void onPublishingTimer() {
+  void onPublishingTimer() {
+    withPublishingLock(this, this::handlePublishingTimer);
+  }
+
+  private void handlePublishingTimer() {
     State state = this.state.get();
 
     if (LOGGER.isTraceEnabled()) {
@@ -1129,11 +1159,35 @@ public class Subscription {
     return pending;
   }
 
-  /** Hand a Publish request this cycle owns back to the queue, which owns it from then on. */
+  /** Give up this cycle's claim before its cleanup can fault the unused request. */
   private void requeue(PendingPublish pending) {
-    publishQueue().restoreRequest(pending);
-
+    deferReturn(publishQueue(), pending);
     ownedRequests.remove(pending);
+  }
+
+  // Called under the publishing lock. A transfer can change the owner as soon as the lock
+  // is released, so remember the queue that supplied the request.
+  void deferReturn(PublishQueue queue, PendingPublish pending) {
+    if (returnedRequests == null) {
+      returnedRequests = new ArrayList<>();
+    }
+    returnedRequests.add(new ReturnedRequest(queue, pending));
+  }
+
+  private record ReturnedRequest(PublishQueue queue, PendingPublish pending) {
+    void restore() {
+      try {
+        queue.restoreRequest(pending);
+      } catch (RuntimeException e) {
+        // A failed return must not leave this request or any later one unanswered.
+        pending.responseFuture.completeExceptionally(
+            new UaException(statusOf(e, StatusCodes.Bad_InternalError), e));
+        LOGGER.error(
+            "Failed to restore PublishRequest requestHandle={}",
+            pending.request.getRequestHeader().getRequestHandle(),
+            e);
+      }
+    }
   }
 
   /**

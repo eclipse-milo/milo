@@ -301,26 +301,23 @@ public class PublishQueue {
    * Sessions. The request and Subscription are already off the queue by then.
    */
   private void deliver(Subscription subscription, PendingPublish pending) {
-    synchronized (subscription) {
-      if (isStale(pending)) {
-        reject(pending);
+    Subscription.withPublishingLock(subscription, () -> deliverLocked(subscription, pending));
+  }
 
-        // The Subscription still has something to send, so it waits for the next request: a
-        // Closing Subscription has no publishing timer that would put it back on the wait list.
-        // One deleted or transferred during the wait no longer takes requests from this queue.
-        if (subscription.takesRequestsFrom(this)) {
-          addSubscription(subscription);
-        }
-        return;
-      } else if (subscription.takesRequestsFrom(this)) {
-        subscription.onPublish(pending);
-        return;
+  private void deliverLocked(Subscription subscription, PendingPublish pending) {
+    if (isStale(pending)) {
+      reject(pending);
+
+      // A Closing Subscription has no publishing timer to put it back on the wait list.
+      if (subscription.takesRequestsFrom(this)) {
+        addSubscription(subscription);
       }
+    } else if (subscription.takesRequestsFrom(this)) {
+      subscription.onPublish(pending);
+    } else {
+      // A different Subscription can use this request, or it can carry the transfer status.
+      subscription.deferReturn(this, pending);
     }
-
-    // A different Subscription can use this request, or it can carry the transfer status.
-    // Release the former Subscription's lock before matching it again.
-    restoreRequest(pending);
   }
 
   /**
