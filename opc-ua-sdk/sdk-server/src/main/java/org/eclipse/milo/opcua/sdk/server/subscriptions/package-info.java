@@ -78,7 +78,23 @@
  * it as it would a new request: it carries a transfer status change still waiting to be sent, or
  * {@code Bad_NoSubscription} if the Session has no Subscriptions left, or it returns to the queue
  * ahead of the requests that arrived after it, so the oldest request is still the first to go when
- * the queue is full.
+ * the queue is full. When a transfer or delete removes a Session's last Subscription, the requests
+ * still queued are answered the same way, so none is left waiting for a Subscription that is gone.
+ *
+ * <h2>Locking</h2>
+ *
+ * <p>A Subscription's lock is taken before its Session's PublishQueue's lock, never after.
+ * Publishing cycles hold the Subscription's lock while they take requests from the queue or wait on
+ * it, and TransferSubscriptions holds it while it moves the Subscription. While the queue's lock is
+ * held, nothing takes a Subscription's lock, answers a Publish request, or hands one to a
+ * Subscription: that work is decided under the lock and carried out after it is released. A
+ * hand-over takes the Subscription's lock, on the calling thread when the executor runs tasks
+ * there, and an answer runs the request's callbacks, which can send the next Publish request.
+ *
+ * <p>The SubscriptionManager also holds the queue's lock while it decides how to answer a new or
+ * returned Publish request, records a status change waiting for a request, or removes a
+ * Subscription. A request admitted to the queue while the Session still had a Subscription is then
+ * always found by the transfer or delete that removes it.
  *
  * <h2>Ownership</h2>
  *

@@ -16,9 +16,11 @@ import static org.eclipse.milo.opcua.sdk.server.servicesets.AbstractServiceSet.c
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.eclipse.milo.opcua.stack.core.util.FutureUtils.failedUaFuture;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -26,12 +28,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -51,6 +52,7 @@ import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowseHelper;
 import org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowsePathsHelper;
+import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.Deferred;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription.State;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -136,7 +138,13 @@ public class SubscriptionManager {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SubscriptionManager.class);
   private final Map<UInteger, Subscription> subscriptions = new ConcurrentHashMap<>();
-  private final Queue<Subscription> transferred = new ConcurrentLinkedQueue<>();
+
+  /**
+   * Status changes, such as Good_SubscriptionTransferred, waiting for one of this Session's Publish
+   * requests to carry them, oldest first. Guarded by the PublishQueue's lock.
+   */
+  private final Deque<StatusChange> statusChanges = new ArrayDeque<>();
+
   private final AtomicLong monitoredItemCount = new AtomicLong(0L);
   private final PublishQueue publishQueue;
   private final Session session;
@@ -374,13 +382,15 @@ public class SubscriptionManager {
 
     var response = new DeleteSubscriptionsResponse(header, results, new DiagnosticInfo[0]);
 
-    while (subscriptions.isEmpty() && publishQueue.isNotEmpty()) {
-      PendingPublish pending = publishQueue.poll();
-      if (pending != null) {
-        pending.responseFuture.completeExceptionally(
-            new UaException(StatusCodes.Bad_NoSubscription));
-      }
+    var deferred = new Deferred();
+
+    // Under the queue's lock, so a Publish request routed at the same time is either queued in time
+    // to be answered here or sees the Subscriptions gone.
+    synchronized (publishQueue) {
+      answerQueuedRequestsIfNoSubscriptionLeft(deferred);
     }
+
+    deferred.run();
 
     return CompletableFuture.completedFuture(response);
   }
@@ -1605,7 +1615,7 @@ public class SubscriptionManager {
 
     PendingPublish pending = new PendingPublish(context, request, results);
 
-    route(pending, publishQueue::addRequest);
+    route(pending, publishQueue::addRequestLocked);
 
     return pending.responseFuture;
   }
@@ -1616,28 +1626,102 @@ public class SubscriptionManager {
    * would be, except that it keeps its place in the queue.
    */
   private void onPublishRequestReturned(PendingPublish pending) {
-    route(pending, publishQueue::restoreRequest);
+    route(pending, publishQueue::restoreRequestLocked);
   }
 
   /**
-   * Answer {@code pending} with a transferred Subscription's status change, or with {@code
-   * Bad_NoSubscription} if the Session has no Subscription left to answer it; otherwise give it to
-   * {@code queue}.
+   * Answer {@code pending} with a waiting status change, or with {@code Bad_NoSubscription} if the
+   * Session has no Subscription left to answer it; otherwise {@code admit} it to the PublishQueue.
    */
-  private void route(PendingPublish pending, Consumer<PendingPublish> queue) {
-    Subscription transferredSubscription = transferred.poll();
+  private void route(PendingPublish pending, BiConsumer<PendingPublish, Deferred> admit) {
+    var deferred = new Deferred();
 
-    if (transferredSubscription != null) {
-      transferredSubscription.publishStatusChangeNotification(
-          pending, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
-    } else if (subscriptions.isEmpty() && publishQueue.isWaitListEmpty()) {
-      // waitList must also be empty because the last remaining subscription could have
-      // expired, which removes it from bookkeeping but leaves it in the PublishQueue
-      // waitList if there were no available requests to send Bad_Timeout.
+    // The decision and the admission share the queue's lock with recording a status change and
+    // removing a Subscription. A transfer or delete of the last Subscription either finds this
+    // request queued, or leaves the status change or the empty Session that this decision sees.
+    synchronized (publishQueue) {
+      if (!statusChanges.isEmpty() || noSubscriptionLeft()) {
+        answerWithoutSubscription(pending, deferred);
+      } else {
+        admit.accept(pending, deferred);
+      }
+    }
 
-      pending.responseFuture.completeExceptionally(new UaException(StatusCodes.Bad_NoSubscription));
+    deferred.run();
+  }
+
+  /**
+   * Check whether no Subscription is left to answer a Publish request. Call this with the
+   * PublishQueue's lock held.
+   */
+  private boolean noSubscriptionLeft() {
+    // A Subscription whose lifetime expired is already out of subscriptions, but it waits on the
+    // queue for a request to send Bad_Timeout with.
+    return subscriptions.isEmpty() && publishQueue.isWaitListEmpty();
+  }
+
+  /**
+   * Answer {@code pending} with the oldest waiting status change, or with {@code
+   * Bad_NoSubscription} if none is waiting, once {@code deferred} runs. Call this with the
+   * PublishQueue's lock held.
+   */
+  private void answerWithoutSubscription(PendingPublish pending, Deferred deferred) {
+    StatusChange statusChange = statusChanges.poll();
+
+    if (statusChange != null) {
+      deferred.add(() -> sendStatusChange(statusChange, pending));
     } else {
-      queue.accept(pending);
+      deferred.fail(pending, StatusCodes.Bad_NoSubscription);
+    }
+  }
+
+  /**
+   * If no Subscription is left to answer them, answer every queued Publish request with a waiting
+   * status change or {@code Bad_NoSubscription}. Call this with the PublishQueue's lock held, after
+   * removing a Subscription.
+   */
+  private void answerQueuedRequestsIfNoSubscriptionLeft(Deferred deferred) {
+    if (noSubscriptionLeft()) {
+      while (publishQueue.isNotEmpty()) {
+        PendingPublish pending = publishQueue.pollLocked(deferred);
+
+        if (pending != null) {
+          answerWithoutSubscription(pending, deferred);
+        }
+      }
+    }
+  }
+
+  /**
+   * Answer {@code pending} with {@code statusChange}.
+   *
+   * <p>If the answer can't be built, {@code pending} is answered with the failure's status, and the
+   * status change waits for the next request.
+   */
+  private void sendStatusChange(StatusChange statusChange, PendingPublish pending) {
+    Subscription subscription = statusChange.subscription();
+
+    try {
+      subscription.publishStatusChangeNotification(pending, statusChange.status());
+    } catch (RuntimeException e) {
+      LOGGER.error(
+          "[id={}] failed to send status change {}",
+          subscription.getId(),
+          statusChange.status(),
+          e);
+
+      if (!pending.responseFuture.isDone()) {
+        synchronized (publishQueue) {
+          statusChanges.addFirst(statusChange);
+        }
+
+        long status =
+            UaException.extractStatusCode(e)
+                .map(StatusCode::value)
+                .orElse(StatusCodes.Bad_InternalError);
+
+        pending.responseFuture.completeExceptionally(new UaException(status, e));
+      }
     }
   }
 
@@ -1804,31 +1888,58 @@ public class SubscriptionManager {
    * @return the removed {@link Subscription}.
    */
   public @Nullable Subscription removeSubscription(UInteger subscriptionId) {
-    Subscription subscription = subscriptions.remove(subscriptionId);
+    var deferred = new Deferred();
+    Subscription subscription;
+
+    // Under the queue's lock, so a Publish request routed at the same time is either queued in time
+    // to be answered here or sees the Subscription gone.
+    synchronized (publishQueue) {
+      subscription = subscriptions.remove(subscriptionId);
+
+      if (subscription != null) {
+        // Once it moves, it waits for its new Session's requests; its publishing timer puts it on
+        // that Session's wait list. Left on this one, it would take this Session's next request.
+        publishQueue.removeSubscription(subscription);
+
+        answerQueuedRequestsIfNoSubscriptionLeft(deferred);
+      }
+    }
 
     if (subscription != null) {
       server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
 
       subscription.setStateListener(null);
 
-      // Once it moves, it waits for its new Session's requests; its publishing timer puts it on
-      // that Session's wait list. Left on this one, it would take this Session's next request.
-      publishQueue.removeSubscription(subscription);
-
       monitoredItemCount.getAndUpdate(count -> count - subscription.getMonitoredItems().size());
     }
+
+    deferred.run();
 
     return subscription;
   }
 
+  /**
+   * Send a status change from {@code subscription} to this Session with its oldest queued Publish
+   * request, or with its next one if none is queued.
+   *
+   * @param subscription the Subscription the status change is from.
+   * @param status the status to send, such as {@code Good_SubscriptionTransferred}.
+   */
   public void sendStatusChangeNotification(Subscription subscription, StatusCode status) {
-    PendingPublish pending = publishQueue.poll();
+    var statusChange = new StatusChange(subscription, status);
+    var deferred = new Deferred();
 
-    if (pending != null) {
-      subscription.publishStatusChangeNotification(pending, status);
-    } else {
-      transferred.add(subscription);
+    synchronized (publishQueue) {
+      PendingPublish pending = publishQueue.pollLocked(deferred);
+
+      if (pending != null) {
+        deferred.add(() -> sendStatusChange(statusChange, pending));
+      } else {
+        statusChanges.add(statusChange);
+      }
     }
+
+    deferred.run();
   }
 
   /**
@@ -2042,4 +2153,7 @@ public class SubscriptionManager {
    * {@link UaException} with this status code.
    */
   private record NegativeResponse(StatusCode statusCode) implements AttributesResponse {}
+
+  /** A status change from {@code subscription} waiting for a Publish request to carry it. */
+  private record StatusChange(Subscription subscription, StatusCode status) {}
 }

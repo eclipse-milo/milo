@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -26,11 +27,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.google.common.eventbus.EventBus;
-import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
@@ -71,7 +72,7 @@ class SubscriptionTransferPublishTest {
 
   private static final UInteger SUBSCRIPTION_ID = uint(1);
 
-  private final Queue<Runnable> handOvers = new ArrayDeque<>();
+  private final Queue<Runnable> handOvers = new ConcurrentLinkedQueue<>();
   private final Map<UInteger, Subscription> serverSubscriptions = new ConcurrentHashMap<>();
 
   private final OpcUaServer server = newServer();
@@ -137,6 +138,35 @@ class SubscriptionTransferPublishTest {
     assertTransferStatusChange(matched);
   }
 
+  // SubscriptionManager.publish decided to queue a request while the Session's last Subscription
+  // was still there, and queued it after a transfer had removed that Subscription. The transfer
+  // found no queued request for the Good_SubscriptionTransferred status change and left it for the
+  // next one, so the queued request had nothing left to answer it. Holding the queue's lock stops
+  // the request at its first use of the queue, and the transfer runs while it waits.
+  @Test
+  void publishRacingTheTransferOfTheLastSubscriptionCarriesTheTransferStatusChange()
+      throws Exception {
+
+    Subscription subscription = lateSubscription();
+    PublishQueue queue = formerManager.getPublishQueue();
+
+    var raced = new CompletableFuture<CompletableFuture<PublishResponse>>();
+    var publish = new Thread(() -> raced.complete(publish(formerManager, 1)));
+    publish.setDaemon(true);
+
+    synchronized (queue) {
+      publish.start();
+      awaitBlocked(publish);
+
+      transfer(subscription);
+    }
+
+    CompletableFuture<PublishResponse> request = raced.get(10, TimeUnit.SECONDS);
+    runHandOvers();
+
+    assertTransferStatusChange(request);
+  }
+
   /** A Subscription on the former Session that has gone Late: it waits for a Publish request. */
   private Subscription lateSubscription() {
     var subscription =
@@ -175,6 +205,16 @@ class SubscriptionTransferPublishTest {
   private void runHandOvers() {
     while (!handOvers.isEmpty()) {
       handOvers.remove().run();
+    }
+  }
+
+  private static void awaitBlocked(Thread thread) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+
+    while (thread.getState() != Thread.State.BLOCKED) {
+      assertTrue(thread.isAlive() && System.nanoTime() < deadline, "never blocked");
+
+      Thread.onSpinWait();
     }
   }
 

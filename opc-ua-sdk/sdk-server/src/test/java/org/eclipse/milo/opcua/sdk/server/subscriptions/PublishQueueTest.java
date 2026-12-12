@@ -25,10 +25,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import java.util.ArrayDeque;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -182,6 +184,67 @@ class PublishQueueTest {
     assertFailedWith(StatusCodes.Bad_TooManyPublishRequests, matched);
     assertSame(second, queue.poll());
     assertSame(third, queue.poll());
+  }
+
+  // A Subscription's lock is taken before its PublishQueue's: a publishing cycle or a transfer
+  // holds the Subscription's lock while it uses the queue. An executor can run a task on the
+  // thread that submits it, as a saturated one with CallerRunsPolicy does. The queue submitted the
+  // hand-over to a matched Subscription while it still held its own lock, so the hand-over waited
+  // for the Subscription's lock with the queue's lock held, and a transfer holding the
+  // Subscription's lock waited for the queue's.
+  @Test
+  void handOverWaitingForItsSubscriptionDoesNotHoldTheQueue() throws Exception {
+    ExecutorService executor = mock(ExecutorService.class);
+    doAnswer(
+            invocation -> {
+              invocation.<Runnable>getArgument(0).run();
+              return null;
+            })
+        .when(executor)
+        .execute(any());
+
+    var queue = new PublishQueue(executor);
+
+    Subscription subscription = mock(Subscription.class);
+    when(subscription.getId()).thenReturn(uint(1));
+    when(subscription.takesRequestsFrom(queue)).thenReturn(true);
+    queue.addSubscription(subscription);
+
+    var subscriptionLocked = new CountDownLatch(1);
+    var handOverWaiting = new CountDownLatch(1);
+
+    // Stand in for a transfer, which takes the Subscription off the queue's wait list while it
+    // holds the Subscription's lock.
+    Thread transfer =
+        daemonThread(
+            () -> {
+              synchronized (subscription) {
+                subscriptionLocked.countDown();
+                Uninterruptibles.awaitUninterruptibly(handOverWaiting);
+
+                queue.removeSubscription(subscription);
+              }
+            });
+    transfer.start();
+    subscriptionLocked.await();
+
+    PendingPublish pending = pendingPublish(1, 0);
+    Thread publish = daemonThread(() -> queue.addRequest(pending));
+    publish.start();
+    awaitBlockedOrDone(publish);
+    handOverWaiting.countDown();
+
+    transfer.join(TimeUnit.SECONDS.toMillis(10));
+    assertFalse(transfer.isAlive(), "the transfer is waiting for the queue's lock");
+
+    publish.join(TimeUnit.SECONDS.toMillis(10));
+    verify(subscription).onPublish(pending);
+  }
+
+  private static Thread daemonThread(Runnable runnable) {
+    var thread = new Thread(runnable);
+    thread.setDaemon(true);
+    return thread;
   }
 
   private static void awaitBlockedOrDone(Thread thread) {

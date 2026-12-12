@@ -52,6 +52,13 @@ import org.slf4j.LoggerFactory;
  * <p>A Subscription is handed a request only while it still takes requests from this queue. One
  * deleted, or transferred to another Session, after it was matched with a request does not get it;
  * the request is put back, ahead of the requests that arrived after it.
+ *
+ * <p>The queue's lock is its monitor. A Subscription's lock is taken before its queue's, never
+ * after: publishing cycles and TransferSubscriptions hold the Subscription's lock while they use
+ * the queue. So the queue hands requests to Subscriptions, and answers requests, only after it
+ * releases its lock. A hand-over takes the Subscription's lock, on the calling thread if the
+ * executor runs tasks there, and an answer runs the request's callbacks, which can send the next
+ * Publish request.
  */
 public class PublishQueue {
 
@@ -146,10 +153,26 @@ public class PublishQueue {
    *
    * @param pending the Publish request to deliver or queue.
    */
-  public synchronized void addRequest(PendingPublish pending) {
+  public void addRequest(PendingPublish pending) {
+    var deferred = new Deferred();
+
+    synchronized (this) {
+      addRequestLocked(pending, deferred);
+    }
+
+    deferred.run();
+  }
+
+  /**
+   * Add a Publish request as {@link #addRequest} does, with this queue's lock held.
+   *
+   * @param pending the Publish request to deliver or queue.
+   * @param deferred takes the hand-over and answers to carry out once the lock is released.
+   */
+  void addRequestLocked(PendingPublish pending, Deferred deferred) {
     pending.arrival = nextArrival++;
 
-    handOverOrQueue(pending);
+    handOverOrQueue(pending, deferred);
   }
 
   /**
@@ -161,20 +184,36 @@ public class PublishQueue {
    *
    * @param pending a Publish request this queue handed out that was not answered.
    */
-  synchronized void restoreRequest(PendingPublish pending) {
-    handOverOrQueue(pending);
+  void restoreRequest(PendingPublish pending) {
+    var deferred = new Deferred();
+
+    synchronized (this) {
+      restoreRequestLocked(pending, deferred);
+    }
+
+    deferred.run();
   }
 
-  private void handOverOrQueue(PendingPublish pending) {
+  /**
+   * Put back a request as {@link #restoreRequest} does, with this queue's lock held.
+   *
+   * @param pending a Publish request this queue handed out that was not answered.
+   * @param deferred takes the hand-over and answers to carry out once the lock is released.
+   */
+  void restoreRequestLocked(PendingPublish pending, Deferred deferred) {
+    handOverOrQueue(pending, deferred);
+  }
+
+  private void handOverOrQueue(PendingPublish pending, Deferred deferred) {
     if (isStale(pending)) {
-      reject(pending);
+      deferred.add(() -> reject(pending));
       return;
     }
 
     List<WaitingSubscription> waitingSubscriptions = List.copyOf(waitList.values());
 
     if (waitingSubscriptions.isEmpty()) {
-      enqueue(pending);
+      enqueue(pending, deferred);
 
       LOGGER.debug(
           "Queued PublishRequest requestHandle={}, size={}",
@@ -221,20 +260,24 @@ public class PublishQueue {
             subscription.getSubscription().getId(),
             subscription.getSubscription().getPriority());
 
-        final WaitingSubscription ws = subscription;
-
-        RejectedExecutionFallback.execute(executor, () -> deliver(ws.subscription, pending));
+        handOver(subscription.subscription, pending, deferred);
       } else {
-        enqueue(pending);
+        enqueue(pending, deferred);
       }
     }
+  }
+
+  /** Hand {@code pending} to {@code subscription} on the executor once the lock is released. */
+  private void handOver(Subscription subscription, PendingPublish pending, Deferred deferred) {
+    deferred.add(
+        () -> RejectedExecutionFallback.execute(executor, () -> deliver(subscription, pending)));
   }
 
   /**
    * Add {@code pending} to the queue in arrival order, then answer the oldest queued requests with
    * {@code Bad_TooManyPublishRequests} until the queue is within its limit.
    */
-  private void enqueue(PendingPublish pending) {
+  private void enqueue(PendingPublish pending, Deferred deferred) {
     ListIterator<PendingPublish> iterator = pendingQueue.listIterator(pendingQueue.size());
 
     while (iterator.hasPrevious()) {
@@ -256,8 +299,7 @@ public class PublishQueue {
           oldest.request.getRequestHeader().getRequestHandle(),
           maxSize);
 
-      oldest.responseFuture.completeExceptionally(
-          new UaException(StatusCodes.Bad_TooManyPublishRequests));
+      deferred.fail(oldest, StatusCodes.Bad_TooManyPublishRequests);
     }
   }
 
@@ -268,20 +310,21 @@ public class PublishQueue {
    * <p>Call this after the Session moves to another SecureChannel. Requests from the new channel
    * stay queued.
    */
-  public synchronized void discardStaleRequests() {
-    var stale = new ArrayList<PendingPublish>();
+  public void discardStaleRequests() {
+    var deferred = new Deferred();
 
-    for (Iterator<PendingPublish> iterator = pendingQueue.iterator(); iterator.hasNext(); ) {
-      PendingPublish pending = iterator.next();
+    synchronized (this) {
+      for (Iterator<PendingPublish> iterator = pendingQueue.iterator(); iterator.hasNext(); ) {
+        PendingPublish pending = iterator.next();
 
-      if (isStale(pending)) {
-        iterator.remove();
-        stale.add(pending);
+        if (isStale(pending)) {
+          iterator.remove();
+          deferred.add(() -> reject(pending));
+        }
       }
     }
 
-    // Complete them only once the queue is consistent: completion runs the response callbacks.
-    stale.forEach(PublishQueue::reject);
+    deferred.run();
   }
 
   /**
@@ -298,6 +341,8 @@ public class PublishQueue {
    * to the queue's owner instead.
    */
   private void deliver(Subscription subscription, PendingPublish pending) {
+    boolean returned = false;
+
     synchronized (subscription) {
       if (isStale(pending)) {
         reject(pending);
@@ -313,8 +358,13 @@ public class PublishQueue {
       } else {
         // A deleted Subscription can't answer the request, and a transferred one would answer a
         // Session it no longer belongs to. Neither waits on this queue again.
-        returnRequest.accept(pending);
+        returned = true;
       }
+    }
+
+    if (returned) {
+      // Outside the Subscription's lock: the request can be handed to another Subscription.
+      returnRequest.accept(pending);
     }
   }
 
@@ -352,18 +402,20 @@ public class PublishQueue {
    *
    * @param subscription the subscription to wait-list.
    */
-  public synchronized void addSubscription(Subscription subscription) {
-    if (waitList.isEmpty() && !pendingQueue.isEmpty()) {
-      PendingPublish pending = poll();
+  public void addSubscription(Subscription subscription) {
+    var deferred = new Deferred();
+
+    synchronized (this) {
+      PendingPublish pending = waitList.isEmpty() ? pollLocked(deferred) : null;
 
       if (pending != null) {
-        RejectedExecutionFallback.execute(executor, () -> deliver(subscription, pending));
+        handOver(subscription, pending, deferred);
       } else {
         waitList.putIfAbsent(subscription.getId(), new WaitingSubscription(subscription));
       }
-    } else {
-      waitList.putIfAbsent(subscription.getId(), new WaitingSubscription(subscription));
     }
+
+    deferred.run();
   }
 
   /**
@@ -390,7 +442,36 @@ public class PublishQueue {
     return waitList.isEmpty();
   }
 
-  public synchronized PublishQueue.@Nullable PendingPublish poll() {
+  /**
+   * Take the oldest queued Publish request that can still be answered.
+   *
+   * <p>Older requests that arrived on a SecureChannel the Session has left, or whose timeoutHint
+   * has passed, are removed on the way and answered with {@code Bad_SecureChannelIdInvalid} or
+   * {@code Bad_Timeout}.
+   *
+   * @return the request, or {@code null} if none is queued.
+   */
+  public PublishQueue.@Nullable PendingPublish poll() {
+    var deferred = new Deferred();
+    PendingPublish pending;
+
+    synchronized (this) {
+      pending = pollLocked(deferred);
+    }
+
+    deferred.run();
+
+    return pending;
+  }
+
+  /**
+   * Take the oldest queued Publish request as {@link #poll} does, with this queue's lock held.
+   *
+   * @param deferred takes the answers to the requests removed on the way, to send once the lock is
+   *     released.
+   * @return the request, or {@code null} if none is queued.
+   */
+  @Nullable PendingPublish pollLocked(Deferred deferred) {
     long nowNanos = System.nanoTime();
 
     while (true) {
@@ -399,7 +480,7 @@ public class PublishQueue {
       if (pending == null) {
         return null;
       } else if (isStale(pending)) {
-        reject(pending);
+        deferred.add(() -> reject(pending));
       } else {
         RequestHeader requestHeader = pending.request.getRequestHeader();
 
@@ -420,7 +501,7 @@ public class PublishQueue {
               timeoutHint,
               millisSinceReceived);
 
-          pending.responseFuture.completeExceptionally(new UaException(StatusCodes.Bad_Timeout));
+          deferred.fail(pending, StatusCodes.Bad_Timeout);
         }
       }
     }
@@ -433,6 +514,60 @@ public class PublishQueue {
    */
   public synchronized int size() {
     return pendingQueue.size();
+  }
+
+  /**
+   * The hand-overs and answers a PublishQueue decides on under its lock, to carry out once the lock
+   * is released.
+   */
+  static final class Deferred {
+
+    private final List<Runnable> tasks = new ArrayList<>();
+
+    /**
+     * Add {@code task} to run once the lock is released.
+     *
+     * @param task the task to run.
+     */
+    void add(Runnable task) {
+      tasks.add(task);
+    }
+
+    /**
+     * Answer {@code pending} with {@code statusCode} once the lock is released.
+     *
+     * @param pending the Publish request to answer.
+     * @param statusCode the status to answer it with.
+     */
+    void fail(PendingPublish pending, long statusCode) {
+      tasks.add(() -> pending.responseFuture.completeExceptionally(new UaException(statusCode)));
+    }
+
+    /**
+     * Run the tasks in the order they were added. Call this without holding the queue's lock.
+     *
+     * <p>A task that throws doesn't stop the ones after it, each of which answers or hands over a
+     * request nothing else holds. The first exception is rethrown once all have run.
+     */
+    void run() {
+      RuntimeException failure = null;
+
+      for (Runnable task : tasks) {
+        try {
+          task.run();
+        } catch (RuntimeException e) {
+          if (failure == null) {
+            failure = e;
+          } else {
+            failure.addSuppressed(e);
+          }
+        }
+      }
+
+      if (failure != null) {
+        throw failure;
+      }
+    }
   }
 
   public static class PendingPublish {
