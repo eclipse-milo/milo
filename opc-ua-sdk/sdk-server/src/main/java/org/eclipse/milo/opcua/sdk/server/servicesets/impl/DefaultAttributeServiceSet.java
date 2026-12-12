@@ -335,7 +335,7 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
                   }
                 });
 
-    invalidateWrittenRolePermissions(nodesToWrite, results);
+    invalidateAccessAfterWrite(nodesToWrite, results);
 
     DiagnosticInfo[] diagnosticInfos =
         diagnostics.encodeOperations(operationDiagnostics, results, Function.identity());
@@ -346,26 +346,21 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
   }
 
   /**
-   * Say that the access answers for each Node whose RolePermissions this Write changed may have
-   * changed, for every Session.
-   *
-   * <p>The server caches ReceiveEvents decisions for every event MonitoredItem, and read access
-   * decisions for samplers on the cached policy, until an invalidation drops them. A Write of
-   * RolePermissions is a change the server itself commits, so it invalidates here rather than leave
-   * it to the application: a revoked ReceiveEvents Permission then holds back the next Event, not
-   * only the Events of Sessions that never asked before.
+   * A successful Write can change what other Sessions may read or which Events they may receive.
+   * Drop their cached decisions for the affected Nodes before returning the Write response.
    */
-  private void invalidateWrittenRolePermissions(
-      List<WriteValue> nodesToWrite, List<StatusCode> results) {
-
+  private void invalidateAccessAfterWrite(List<WriteValue> nodesToWrite, List<StatusCode> results) {
     var nodeIds = new ArrayList<NodeId>();
 
     for (int i = 0; i < nodesToWrite.size(); i++) {
       WriteValue writeValue = nodesToWrite.get(i);
+      AttributeId attributeId = AttributeId.fromOrNull(writeValue.getAttributeId());
 
-      if (AttributeId.RolePermissions.uid().equals(writeValue.getAttributeId())
-          && results.get(i).isGood()) {
-
+      if (results.get(i).isGood()
+          && (attributeId == AttributeId.AccessLevel
+              || attributeId == AttributeId.AccessLevelEx
+              || attributeId == AttributeId.AccessRestrictions
+              || attributeId == AttributeId.RolePermissions)) {
         nodeIds.add(writeValue.getNodeId());
       }
     }
