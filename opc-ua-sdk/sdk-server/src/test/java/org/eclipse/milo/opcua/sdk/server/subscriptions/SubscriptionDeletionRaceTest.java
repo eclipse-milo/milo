@@ -72,6 +72,8 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.DeleteMonitoredItemsRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.DeleteMonitoredItemsResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteSubscriptionsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
@@ -111,6 +113,9 @@ import org.mockito.ArgumentMatcher;
  * transfer and a close. Their threads are daemon threads that hold only the test's own objects, and
  * each test fails as soon as the JVM reports them deadlocked, so a failing run neither waits nor
  * keeps the suite from finishing.
+ *
+ * <p>The last tests let a transfer or a deletion overtake a DeleteMonitoredItems request that has
+ * already looked its Subscription up.
  */
 class SubscriptionDeletionRaceTest {
 
@@ -1228,6 +1233,46 @@ class SubscriptionDeletionRaceTest {
     assertNotTransferred();
   }
 
+  // DeleteMonitoredItems looked its Subscription up in its Session's manager, then removed the
+  // items under the Subscription's lock without looking again. A transfer in between gave the
+  // Subscription to another Session, and the old Session's request still answered Good and
+  // deleted the other Session's item. The request has to fail as a whole, with the Subscription
+  // gone, like one that arrives after the transfer.
+  @Test
+  void deleteMonitoredItemsOvertakenByATransferIsRefused() throws Exception {
+    StatusCode fault = deleteMonitoredItemOvertakenBy(this::transfer);
+
+    assertEquals(GONE, fault);
+    assertSame(
+        item,
+        subscription.getMonitoredItems().get(item.getId()),
+        "the old Session deleted an item of the new Session's Subscription");
+    assertTransferred();
+  }
+
+  // The same request overtaken by a deletion: by DeleteSubscriptions, or by the Session closing
+  // and deleting its Subscriptions. The deletion had counted the items out and told the
+  // AddressSpaces. The request did both again, and the server's item count stayed one short for
+  // good, so the server took more items than its limit allows.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void deleteMonitoredItemsOvertakenByADeletionIsRefused(boolean sessionClose) throws Exception {
+    StatusCode fault =
+        deleteMonitoredItemOvertakenBy(
+            () -> {
+              if (sessionClose) {
+                close(source, true);
+              } else {
+                assertEquals(StatusCode.GOOD, deleteSubscription());
+              }
+              return null;
+            });
+
+    assertEquals(GONE, fault);
+    assertDeleted();
+    verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
+  }
+
   /** The Subscription is gone from both Sessions and the server, and its item was counted out. */
   private void assertDeleted() {
     assertNull(
@@ -1423,6 +1468,46 @@ class SubscriptionDeletionRaceTest {
     } catch (InterruptedException e) {
       throw new AssertionError(e);
     }
+  }
+
+  /**
+   * DeleteMonitoredItems for the Subscription's item, from its old Session, overtaken by another
+   * request. The manager reads the item ids from the request once it has looked the Subscription
+   * up, and {@code overtaking} runs to its end there, on another thread.
+   *
+   * @return the status the request failed with as a whole. A response fails the test, whatever
+   *     result it holds for the item: a request that lost its Subscription has no item results.
+   */
+  private <T> StatusCode deleteMonitoredItemOvertakenBy(Callable<T> overtaking) throws Exception {
+    var overtaken = new CompletableFuture<T>();
+    var afterLookup =
+        new AtomicReference<Runnable>(
+            () -> {
+              race(overtaking, overtaken);
+              assertTrue(overtaken.isDone(), "fixture: the overtaking request did not finish");
+            });
+
+    var request =
+        new DeleteMonitoredItemsRequest(header(), ID, new UInteger[] {item.getId()}) {
+          @Override
+          public UInteger[] getMonitoredItemIds() {
+            runOnce(afterLookup);
+            return super.getMonitoredItemIds();
+          }
+        };
+
+    CompletableFuture<DeleteMonitoredItemsResponse> answer =
+        source.getSubscriptionManager().deleteMonitoredItems(context, request);
+
+    overtaken.get(5, TimeUnit.SECONDS);
+
+    ExecutionException fault =
+        assertThrows(
+            ExecutionException.class,
+            () -> answer.get(5, TimeUnit.SECONDS),
+            "DeleteMonitoredItems must fail the whole request when it loses the Subscription");
+
+    return ((UaException) fault.getCause()).getStatusCode();
   }
 
   /** Close {@code session} the way a Session closes: it reports closed, then tells its manager. */
