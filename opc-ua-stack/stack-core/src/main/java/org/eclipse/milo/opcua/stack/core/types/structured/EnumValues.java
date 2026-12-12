@@ -87,7 +87,10 @@ record EnumValues<T>(T known, UaEnumeratedType[] unknown) {
   static Integer[] numbers(Object[] values) {
     if (values == null) return null;
     Integer[] numbers = new Integer[values.length];
-    for (int i = 0; i < values.length; i++) numbers[i] = number((UaEnumeratedType) values[i]);
+    for (int i = 0; i < values.length; i++) {
+      Object value = values[i];
+      numbers[i] = value instanceof UaEnumeratedType e ? number(e) : (Integer) value;
+    }
     return numbers;
   }
 
