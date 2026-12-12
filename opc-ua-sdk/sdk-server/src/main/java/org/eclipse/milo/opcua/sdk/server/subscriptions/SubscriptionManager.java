@@ -917,10 +917,10 @@ public class SubscriptionManager {
       subscription.beginItemCreation(items);
       try {
         subscription.addMonitoredItems(items);
-
-        // The override can also close the Subscription before calling the superclass. Only in
-        // that order did the deletion miss all the new items and leave their quota to us.
-        return !subscription.cancelLateAdd(items);
+        return true;
+      } catch (Subscription.ClosedDuringAdd e) {
+        subscription.deletionsToReport(items);
+        return false;
       } catch (RuntimeException | Error e) {
         // No creation callback will follow a failed add. Release its pending entries here.
         subscription.deletionsToReport(items);

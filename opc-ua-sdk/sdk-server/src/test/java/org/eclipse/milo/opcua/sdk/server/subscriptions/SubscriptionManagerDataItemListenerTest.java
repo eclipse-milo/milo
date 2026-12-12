@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -39,14 +40,17 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SessionManager;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.identity.DefaultUsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.sampling.AddressSpaceSamplingGroup;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingManager;
+import org.eclipse.milo.opcua.sdk.server.servicesets.impl.DefaultSubscriptionServiceSet;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -67,9 +71,11 @@ import org.eclipse.milo.opcua.stack.core.types.structured.DeleteMonitoredItemsRe
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteSubscriptionsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemCreateRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoringParameters;
+import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SetMonitoringModeRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.TransferSubscriptionsRequest;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -94,6 +100,7 @@ class SubscriptionManagerDataItemListenerTest {
           new NodeId(2, "variable"), AttributeId.Value.uid(), null, QualifiedName.NULL_VALUE);
 
   private final List<String> callbacks = new ArrayList<>();
+  private Runnable afterMove = () -> {};
   private Runnable beforeAdd = () -> {};
   private Runnable afterAdd = () -> {};
 
@@ -129,6 +136,12 @@ class SubscriptionManagerDataItemListenerTest {
             beforeAdd.run();
             super.addMonitoredItems(items);
             afterAdd.run();
+          }
+
+          @Override
+          public synchronized void setSubscriptionManager(SubscriptionManager manager) {
+            super.setSubscriptionManager(manager);
+            afterMove.run();
           }
         };
     server.getSubscriptions().put(SUBSCRIPTION_ID, subscription);
@@ -223,6 +236,64 @@ class SubscriptionManagerDataItemListenerTest {
         requireNonNull(response.getResults())[0].getStatusCode());
     assertEquals(0, server.getMonitoredItemCount().get());
     assertTrue(subscription.getMonitoredItems().isEmpty());
+  }
+
+  // The destination closes while taking the Subscription. Its deletion already includes
+  // the new item, even though the quota release waits for this publishing cycle to end.
+  @Test
+  void aDeletionDeferredUntilAfterPublishingReleasesTheItemOnce() throws Exception {
+    var destination = mock(Session.class, RETURNS_DEEP_STUBS);
+    var incoming = new SubscriptionManager(destination, server);
+    var sessions = mock(SessionManager.class);
+    when(server.getSessionManager()).thenReturn(sessions);
+    when(sessions.getSession(eq(context), any())).thenReturn(destination);
+    when(destination.getSubscriptionManager()).thenReturn(incoming);
+    when(session.getSubscriptionManager()).thenReturn(manager);
+    when(session.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
+    when(destination.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
+    when(server.getAccessController().checkReadAccess(eq(destination), anyList()))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
+    when(server.getEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
+
+    afterMove = () -> incoming.sessionClosed(true);
+    afterAdd =
+        () -> {
+          var transfer =
+              new TransferSubscriptionsRequest(
+                  requestHeader(), new UInteger[] {SUBSCRIPTION_ID}, false);
+          try {
+            var result =
+                new DefaultSubscriptionServiceSet(server)
+                    .onTransferSubscriptions(context, transfer);
+            assertEquals(StatusCode.GOOD, requireNonNull(result.getResults())[0].getStatusCode());
+          } catch (Exception e) {
+            throw new AssertionError(e);
+          }
+        };
+
+    var publish = mock(ServiceRequestContext.class, RETURNS_DEEP_STUBS);
+    var created =
+        manager
+            .publish(publish, new PublishRequest(requestHeader(), null))
+            .thenApply(
+                response -> {
+                  try {
+                    return manager.createMonitoredItems(context, createRequest(createItem()));
+                  } catch (Exception e) {
+                    throw new AssertionError(e);
+                  }
+                });
+
+    subscription.onPublishingTimer();
+
+    var answer = created.get(5, TimeUnit.SECONDS);
+    assertTrue(server.getSubscriptions().isEmpty());
+    assertEquals(0, server.getMonitoredItemCount().get());
+    assertEquals(StatusCode.GOOD, requireNonNull(answer.getResults())[0].getStatusCode());
+
+    InOrder order = inOrder(addressSpaceManager);
+    order.verify(addressSpaceManager).onDataItemsCreated(anyList());
+    order.verify(addressSpaceManager).onDataItemsDeleted(anyList());
   }
 
   private void deleteSubscription() {

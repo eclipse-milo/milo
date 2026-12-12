@@ -275,21 +275,8 @@ public class Subscription {
     }
   }
 
-  /** Undo an add that a reentrant deletion completed before the items joined. */
-  synchronized boolean cancelLateAdd(List<BaseMonitoredItem<?>> items) {
-    if (!isClosed()
-        || creatingItems == null
-        || items.isEmpty()
-        || !creatingItems.containsAll(items)) {
-      return false;
-    }
-
-    for (BaseMonitoredItem<?> item : items) {
-      itemsById.remove(item.getId(), item);
-    }
-    deletionsToReport(items);
-    return true;
-  }
+  /** The manager must release the quota if an override closes us before adding the batch. */
+  static final class ClosedDuringAdd extends IllegalStateException {}
 
   /**
    * Return the items whose deletion the AddressSpace can hear about now. Called once after the
@@ -316,6 +303,15 @@ public class Subscription {
   }
 
   public synchronized void addMonitoredItems(List<BaseMonitoredItem<?>> createdItems) {
+    // Check at insertion. A deletion that runs after this point owns the quota even when
+    // its callbacks and the release are deferred until the publishing cycle ends.
+    if (isClosed()
+        && creatingItems != null
+        && !createdItems.isEmpty()
+        && creatingItems.containsAll(createdItems)) {
+      throw new ClosedDuringAdd();
+    }
+
     for (BaseMonitoredItem<?> item : createdItems) {
       itemsById.put(item.getId(), item);
     }
