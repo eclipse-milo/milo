@@ -107,8 +107,10 @@
  * reclaims the oldest continuation points from prior requests as needed while never evicting
  * entries allocated for earlier operations of the same request; a limit of zero imposes no cap.
  * BrowseNext updates multi-page continuation points in place under the same monitor so concurrent
- * Browse calls cannot claim a slot mid-page, and closing a Session clears any remaining
- * continuation points and prevents further allocations.
+ * Browse calls cannot claim a slot mid-page. Changing the Session's identity or endpoint clears the
+ * points and advances the access epoch under that monitor. Browse can only store points for the
+ * epoch it checked, so BrowseNext never resumes a previous user's Browse. Closing a Session clears
+ * any remaining points and prevents further allocations.
  *
  * <h2>Diagnostics returned to clients</h2>
  *
