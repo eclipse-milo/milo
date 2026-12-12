@@ -95,6 +95,10 @@
  * quotas, monitoring mode, filters and deadbands, queue overflow, sequence numbers, keep-alives,
  * and lifetime.
  *
+ * <p>TransferSubscriptions moves the Subscription's MonitoredItems from the former Session's count
+ * to the new Session's count under the Subscription's lock. The server-wide count stays the same.
+ * The new Session's limit applies when it creates more items.
+ *
  * <p>Read access control for data items is split. CreateMonitoredItems fails an item only for
  * denials that are not about read access, such as an AccessRestriction the channel does not
  * satisfy. Part 4 §5.13.2.1 requires an item the Session may not read to be created anyway and to
