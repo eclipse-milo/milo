@@ -40,6 +40,7 @@ import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
+import org.eclipse.milo.opcua.sdk.server.identity.IdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.UsernameIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
@@ -77,6 +78,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SignatureData;
 import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
+import org.eclipse.milo.opcua.stack.core.types.structured.UserIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserNameIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
@@ -99,6 +101,11 @@ import org.junit.jupiter.api.Test;
 class SessionManagerReactivationTest {
 
   private static final String ENDPOINT_URL = "opc.tcp://localhost:4840/test";
+
+  private static final String OTHER_ENDPOINT_URL = "opc.tcp://localhost:4840/other";
+
+  /** A SourceNode whose Events only Sessions on the endpoint at {@link #OTHER_ENDPOINT_URL} get. */
+  private static final NodeId OTHER_ENDPOINT_ONLY = new NodeId(1, "OtherEndpointOnly");
 
   private static final ReadValueId SERVER_STATUS =
       new ReadValueId(new NodeId(0, 2256), AttributeId.Value.uid(), null, null);
@@ -124,24 +131,21 @@ class SessionManagerReactivationTest {
   private static OpcUaServer server;
   private static SessionManager sessions;
 
+  /** Runs inside every identity validation, until the test that sets it puts back the no-op. */
+  private static volatile Runnable duringValidation = () -> {};
+
   private final RecordingListener listener = new RecordingListener();
   private final RecordingInvalidations invalidations = new RecordingInvalidations();
-  private final ServiceRequestContext channel = new TestServiceRequestContext(1L);
-  private final ServiceRequestContext replacementChannel = new TestServiceRequestContext(2L);
+  private final ServiceRequestContext channel = new TestServiceRequestContext(1L, ENDPOINT_URL);
+  private final ServiceRequestContext replacementChannel =
+      new TestServiceRequestContext(2L, ENDPOINT_URL);
+  private final ServiceRequestContext otherEndpointChannel =
+      new TestServiceRequestContext(3L, OTHER_ENDPOINT_URL);
 
   @BeforeAll
   static void setUpSharedServer() {
-    EndpointConfig endpoint =
-        EndpointConfig.newBuilder()
-            .setBindAddress("localhost")
-            .setBindPort(4840)
-            .setHostname("localhost")
-            .setPath("/test")
-            .setSecurityPolicy(SecurityPolicy.None)
-            .setSecurityMode(MessageSecurityMode.None)
-            .addTokenPolicy(ANONYMOUS_POLICY)
-            .addTokenPolicy(USERNAME_POLICY)
-            .build();
+    EndpointConfig endpoint = endpointConfig("/test");
+    EndpointConfig otherEndpoint = endpointConfig("/other");
 
     OpcUaServerConfig config =
         OpcUaServerConfig.builder()
@@ -149,16 +153,26 @@ class SessionManagerReactivationTest {
             .setApplicationName(LocalizedText.english("test server"))
             .setProductUri("urn:eclipse:milo:test")
             .setCertificateManager(new DefaultCertificateManager())
-            .setIdentityValidator(
-                new CompositeValidator(
-                    AnonymousIdentityValidator.INSTANCE,
-                    new UsernameIdentityValidator(challenge -> true)))
-            .setEndpoints(Set.of(endpoint))
-            .setAccessControllerFactory(NoEventsForAlice::new)
+            .setIdentityValidator(new HookedValidator())
+            .setEndpoints(Set.of(endpoint, otherEndpoint))
+            .setAccessControllerFactory(TestAccessController::new)
             .build();
 
     server = new OpcUaServer(config, NO_OP_TRANSPORTS);
     sessions = server.getSessionManager();
+  }
+
+  private static EndpointConfig endpointConfig(String path) {
+    return EndpointConfig.newBuilder()
+        .setBindAddress("localhost")
+        .setBindPort(4840)
+        .setHostname("localhost")
+        .setPath(path)
+        .setSecurityPolicy(SecurityPolicy.None)
+        .setSecurityMode(MessageSecurityMode.None)
+        .addTokenPolicy(ANONYMOUS_POLICY)
+        .addTokenPolicy(USERNAME_POLICY)
+        .build();
   }
 
   @AfterAll
@@ -250,42 +264,52 @@ class SessionManagerReactivationTest {
         "the Session's read access answers are invalidated once, for that Session only");
   }
 
-  /**
-   * A re-activation on another channel that fails, here because it presents another identity,
-   * leaves the Session on its previous channel, so there is no change to report. The candidate
-   * endpoint was visible while the identity was validated, though, so a read access check that ran
-   * meanwhile answered for a channel the Session never moved to: those answers are dropped.
-   */
+  // A re-activation on another channel that fails, here because it presents another identity,
+  // leaves the Session on its previous channel, so there is no change to report.
   @Test
-  void failedReactivationOnAReplacementChannelReportsNoEndpointChangeButDropsCachedAnswers()
-      throws Exception {
+  void failedReactivationOnAReplacementChannelReportsNoEndpointChange() throws Exception {
     NodeId token = createSession();
 
     sessions.activateSession(channel, activateAnonymous(token));
-    Session session = sessions.getAllSessions().iterator().next();
-    server
-        .getAccessControlManager()
-        .getReadAccessCache()
-        .getOrCheck(session, List.of(SERVER_STATUS));
-    assertEquals(1, server.getAccessControlManager().getReadAccessCache().size());
-
     UaException failure =
         assertThrows(
             UaException.class,
             () ->
                 sessions.activateSession(
                     replacementChannel, activateUsername(token, USERNAME_POLICY.getPolicyId())));
-
-    assertEquals(
-        0,
-        server.getAccessControlManager().getReadAccessCache().size(),
-        "answers from the candidate window go");
-    assertEquals(List.of(session), invalidations.sessions(), "and other refreshers hear about it");
-
     closeSession();
 
     listener.closed.get(10, SECONDS);
     assertEquals(List.of("created", "closed"), listener.events, failure.getMessage());
+  }
+
+  /**
+   * A re-activation on another channel is validated before the Session moves to that channel, and
+   * may fail. Until it commits, the Session's access decisions are made for the endpoint it is on.
+   * An Event checked for the candidate endpoint while the identity is validated would otherwise be
+   * queued, and published over the previous channel after the re-activation failed.
+   */
+  @Test
+  void anEventDuringAFailedReactivationIsCheckedForTheEndpointTheSessionIsOn() throws Exception {
+    NodeId token = createSession();
+    sessions.activateSession(channel, activateAnonymous(token));
+    Session session = sessions.getAllSessions().iterator().next();
+    MonitoredEventItem item = putEventItem(session);
+
+    try {
+      duringValidation = () -> item.onEvent(event(NodeIds.BaseEventType, OTHER_ENDPOINT_ONLY));
+
+      assertThrows(
+          UaException.class,
+          () ->
+              sessions.activateSession(
+                  otherEndpointChannel, activateUsername(token, USERNAME_POLICY.getPolicyId())));
+
+      assertFalse(item.hasNotifications(), "the Event was checked for the Session's endpoint");
+    } finally {
+      duringValidation = () -> {};
+      subscriptions(session.getSubscriptionManager()).clear();
+    }
   }
 
   /**
@@ -519,10 +543,13 @@ class SessionManagerReactivationTest {
     return new RequestHeader(authToken, DateTime.now(), uint(1), uint(0), null, uint(10_000), null);
   }
 
-  /** The default controller, except that alice may receive no Events. */
-  private static final class NoEventsForAlice extends DefaultAccessController {
+  /**
+   * The default controller, except that alice may receive no Events, and that Events from {@link
+   * #OTHER_ENDPOINT_ONLY} go only to Sessions on the endpoint at {@link #OTHER_ENDPOINT_URL}.
+   */
+  private static final class TestAccessController extends DefaultAccessController {
 
-    NoEventsForAlice(OpcUaServer server) {
+    TestAccessController(OpcUaServer server) {
       super(server);
     }
 
@@ -535,7 +562,35 @@ class SessionManagerReactivationTest {
         return AccessResult.DENIED_USER_ACCESS;
       }
 
+      if (OTHER_ENDPOINT_ONLY.equals(sourceNode)
+          && !OTHER_ENDPOINT_URL.equals(session.getEndpoint().getEndpointUrl())) {
+        return AccessResult.DENIED_USER_ACCESS;
+      }
+
       return AccessResult.ALLOWED;
+    }
+  }
+
+  /** Accepts anonymous users and any password, running {@link #duringValidation} first. */
+  private static final class HookedValidator implements IdentityValidator {
+
+    private final IdentityValidator delegate =
+        new CompositeValidator(
+            AnonymousIdentityValidator.INSTANCE, new UsernameIdentityValidator(challenge -> true));
+
+    @Override
+    public Identity validateIdentityToken(
+        Session session, UserIdentityToken token, UserTokenPolicy policy, SignatureData signature)
+        throws UaException {
+
+      duringValidation.run();
+
+      return delegate.validateIdentityToken(session, token, policy, signature);
+    }
+
+    @Override
+    public Set<UserTokenType> getSupportedTokenTypes() {
+      return delegate.getSupportedTokenTypes();
     }
   }
 
@@ -586,12 +641,15 @@ class SessionManagerReactivationTest {
     }
   }
 
-  /** A request arriving over an unsecured channel to the None endpoint. */
+  /** A request arriving over an unsecured channel to a None endpoint. */
   private static final class TestServiceRequestContext implements ServiceRequestContext {
 
     private final ServerSecureChannel secureChannel = new ServerSecureChannel();
+    private final String endpointUrl;
 
-    TestServiceRequestContext(long channelId) {
+    TestServiceRequestContext(long channelId, String endpointUrl) {
+      this.endpointUrl = endpointUrl;
+
       secureChannel.setChannelId(channelId);
       secureChannel.setSecurityPolicy(SecurityPolicy.None);
       secureChannel.setMessageSecurityMode(MessageSecurityMode.None);
@@ -599,7 +657,7 @@ class SessionManagerReactivationTest {
 
     @Override
     public String getEndpointUrl() {
-      return ENDPOINT_URL;
+      return endpointUrl;
     }
 
     @Override

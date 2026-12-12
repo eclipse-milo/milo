@@ -461,7 +461,7 @@ public class SessionManager {
      * EphemeralKeyType in the response AdditionalHeader.
      */
     return resolveUserTokenEphemeralKeyHeader(
-        request.getRequestHeader().getAdditionalHeader(), session);
+        request.getRequestHeader().getAdditionalHeader(), session, session.getEndpoint());
   }
 
   /**
@@ -476,11 +476,13 @@ public class SessionManager {
    *
    * @param additionalHeader the request AdditionalHeader, if any.
    * @param session the session that owns the negotiated key material.
+   * @param endpoint the endpoint the key will be used on, which must advertise the policy.
    * @return the response AdditionalHeader, or {@code null} when no negotiation was requested.
    * @throws UaException if the header payload is malformed or key material cannot be created.
    */
   private @Nullable ExtensionObject resolveUserTokenEphemeralKeyHeader(
-      @Nullable ExtensionObject additionalHeader, Session session) throws UaException {
+      @Nullable ExtensionObject additionalHeader, Session session, EndpointDescription endpoint)
+      throws UaException {
 
     EnhancedUserTokenAdditionalHeader.NegotiationRequest negotiationRequest =
         EnhancedUserTokenAdditionalHeader.decodeRequest(
@@ -488,7 +490,7 @@ public class SessionManager {
 
     if (negotiationRequest
         instanceof EnhancedUserTokenAdditionalHeader.NegotiationRequest.Supported supported) {
-      return issueUserTokenEphemeralKey(supported.securityPolicy(), session);
+      return issueUserTokenEphemeralKey(supported.securityPolicy(), session, endpoint);
     } else if (negotiationRequest
         instanceof EnhancedUserTokenAdditionalHeader.NegotiationRequest.Unsupported unsupported) {
       logger.debug(
@@ -519,15 +521,18 @@ public class SessionManager {
    *
    * @param request the ActivateSession request whose AdditionalHeader may request a fresh key.
    * @param session the session being activated.
+   * @param endpoint the endpoint the Session is on once activated: its own, or the one of the
+   *     channel a reactivation moves it to.
    * @return the response AdditionalHeader carrying the fresh signed key, an in-parameter status
    *     code, or {@code null} when no enhanced user-token key was requested.
    * @throws UaException if the header payload is malformed or key material cannot be created.
    */
   private @Nullable ExtensionObject activateSessionAdditionalHeader(
-      ActivateSessionRequest request, Session session) throws UaException {
+      ActivateSessionRequest request, Session session, EndpointDescription endpoint)
+      throws UaException {
 
     return resolveUserTokenEphemeralKeyHeader(
-        request.getRequestHeader().getAdditionalHeader(), session);
+        request.getRequestHeader().getAdditionalHeader(), session, endpoint);
   }
 
   /**
@@ -538,16 +543,18 @@ public class SessionManager {
    * the Part 6, 6.8.2 single-use property.
    *
    * @param securityPolicy the requested enhanced user-token security policy.
-   * @param session the session that owns the key material and whose endpoint advertises the policy.
+   * @param session the session that owns the key material.
+   * @param endpoint the endpoint the key will be used on, which must advertise the policy.
    * @return the encoded response AdditionalHeader carrying the signed {@link EphemeralKeyType}.
    * @throws UaException if the policy is unavailable on the endpoint or key material cannot be
    *     created.
    */
-  private ExtensionObject issueUserTokenEphemeralKey(SecurityPolicy securityPolicy, Session session)
+  private ExtensionObject issueUserTokenEphemeralKey(
+      SecurityPolicy securityPolicy, Session session, EndpointDescription endpoint)
       throws UaException {
 
     if (!EnhancedUserTokenAdditionalHeader.hasUsernameTokenSecurityPolicy(
-        session.getEndpoint(), securityPolicy)) {
+        endpoint, securityPolicy)) {
       throw new UaException(
           StatusCodes.Bad_SecurityPolicyRejected,
           "requested enhanced user-token policy is not available on the selected endpoint");
@@ -928,14 +935,16 @@ public class SessionManager {
                   request.getUserIdentityToken(), session.getEndpoint().getUserIdentityTokens());
 
           Identity identity =
-              validateIdentityToken(session, identityToken, request.getUserTokenSignature());
+              validateIdentityToken(
+                  session, session.getEndpoint(), identityToken, request.getUserTokenSignature());
 
           StatusCode[] results = new StatusCode[clientSoftwareCertificates.length];
           Arrays.fill(results, StatusCode.GOOD);
 
           ByteString serverNonce = NonceUtil.generateNonce(32);
 
-          ExtensionObject additionalHeader = activateSessionAdditionalHeader(request, session);
+          ExtensionObject additionalHeader =
+              activateSessionAdditionalHeader(request, session, session.getEndpoint());
 
           // The header can install a new key; keep the remaining commit operations non-throwing.
           session.setClientAddress(context.clientAddress());
@@ -983,19 +992,23 @@ public class SessionManager {
           /*
            * The user-token signature for enhanced (ECC/RSA-DH) policies is bound to the SecureChannel
            * carrying this request, and the IdentityValidator reconstructs those channel-bound inputs
-           * from the Session's SecurityConfiguration and Endpoint. Make the candidate channel context
+           * from the Session's SecurityConfiguration. Make the candidate SecurityConfiguration
            * current before validating the identity token and roll it back if activation does not
            * complete, so a rejected reactivation leaves the Session bound to its existing channel.
+           *
+           * The endpoint moves only when the activation commits. Access decisions, and the Roles a
+           * RoleMapper assigns, are made from the Session's endpoint, so a check that runs while the
+           * identity is validated, such as an Event's ReceiveEvents check, answers for the channel
+           * the Session is still on rather than for one it may never move to.
            */
-          EndpointDescription previousEndpoint = session.getEndpoint();
-          session.setEndpoint(endpoint);
           session.setSecurityConfiguration(newSecurityConfiguration);
 
           boolean activated = false;
 
           try {
             Identity identity =
-                validateIdentityToken(session, identityToken, request.getUserTokenSignature());
+                validateIdentityToken(
+                    session, endpoint, identityToken, request.getUserTokenSignature());
 
             boolean sameIdentity = identity.equalTo(session.getIdentity());
 
@@ -1011,10 +1024,12 @@ public class SessionManager {
 
               ByteString serverNonce = NonceUtil.generateNonce(32);
 
-              ExtensionObject additionalHeader = activateSessionAdditionalHeader(request, session);
+              ExtensionObject additionalHeader =
+                  activateSessionAdditionalHeader(request, session, endpoint);
 
               // The header can install a new key; keep the remaining commit operations
               // non-throwing.
+              session.setEndpoint(endpoint);
               session.setSecureChannelId(secureChannelId);
 
               logger.debug(
@@ -1052,15 +1067,7 @@ public class SessionManager {
             }
           } finally {
             if (!activated) {
-              session.setEndpoint(previousEndpoint);
               session.setSecurityConfiguration(securityConfiguration);
-
-              // A read access check that ran while the candidate endpoint was visible answered
-              // for a channel the Session never moved to. Nothing is reported to listeners, since
-              // the Session is where it was, but the cached answers must go.
-              server
-                  .getAccessControlManager()
-                  .invalidateReadAccess(ReadAccessScope.session(session));
             }
           }
         }
@@ -1077,14 +1084,16 @@ public class SessionManager {
               request.getUserIdentityToken(), session.getEndpoint().getUserIdentityTokens());
 
       Identity identity =
-          validateIdentityToken(session, identityToken, request.getUserTokenSignature());
+          validateIdentityToken(
+              session, session.getEndpoint(), identityToken, request.getUserTokenSignature());
 
       StatusCode[] results = new StatusCode[clientSoftwareCertificates.length];
       Arrays.fill(results, StatusCode.GOOD);
 
       ByteString serverNonce = NonceUtil.generateNonce(32);
 
-      ExtensionObject additionalHeader = activateSessionAdditionalHeader(request, session);
+      ExtensionObject additionalHeader =
+          activateSessionAdditionalHeader(request, session, session.getEndpoint());
 
       // Move the session from created to active atomically with respect to the limit check in
       // createSession, so a concurrent CreateSession cannot evict a session that is activating.
@@ -1294,11 +1303,27 @@ public class SessionManager {
     return new AnonymousIdentityToken(policyId);
   }
 
+  /**
+   * Validate an identity token presented to {@code session} against {@code endpoint}'s token
+   * policies.
+   *
+   * @param session the Session being activated.
+   * @param endpoint the endpoint the token was presented to: the Session's own, or the one of the
+   *     channel a reactivation would move it to.
+   * @param tokenObject the decoded identity token.
+   * @param tokenSignature the client's signature over the token, if its policy needs one.
+   * @return the validated {@link Identity}.
+   * @throws UaException if the token is invalid or rejected.
+   */
   private Identity validateIdentityToken(
-      Session session, Object tokenObject, SignatureData tokenSignature) throws UaException {
+      Session session,
+      EndpointDescription endpoint,
+      Object tokenObject,
+      SignatureData tokenSignature)
+      throws UaException {
 
     IdentityValidator identityValidator = server.getConfig().getIdentityValidator();
-    UserTokenPolicy tokenPolicy = validatePolicyId(session, tokenObject);
+    UserTokenPolicy tokenPolicy = validatePolicyId(endpoint, tokenObject);
 
     if (tokenObject instanceof UserIdentityToken) {
       return identityValidator.validateIdentityToken(
@@ -1309,20 +1334,22 @@ public class SessionManager {
   }
 
   /**
-   * Validates the policyId on a {@link UserIdentityToken} Object is a policyId that exists on the
-   * Endpoint that {@code session} is connected to.
+   * Validates the policyId on a {@link UserIdentityToken} Object is a policyId that exists on
+   * {@code endpoint}.
    *
-   * @param session the current {@link Session}
+   * @param endpoint the Endpoint the token was presented to.
    * @param tokenObject the {@link UserIdentityToken} Object from the client.
    * @return the first {@link UserTokenPolicy} on the Endpoint matching the policyId.
    * @throws UaException if the token object is invalid or no matching policy is found.
    */
-  private UserTokenPolicy validatePolicyId(Session session, Object tokenObject) throws UaException {
+  private static UserTokenPolicy validatePolicyId(EndpointDescription endpoint, Object tokenObject)
+      throws UaException {
+
     if (tokenObject instanceof UserIdentityToken token) {
       String policyId = token.getPolicyId();
 
       UserTokenPolicy[] userIdentityTokens =
-          requireNonNullElse(session.getEndpoint().getUserIdentityTokens(), new UserTokenPolicy[0]);
+          requireNonNullElse(endpoint.getUserIdentityTokens(), new UserTokenPolicy[0]);
 
       Optional<UserTokenPolicy> policy =
           Stream.of(userIdentityTokens)
