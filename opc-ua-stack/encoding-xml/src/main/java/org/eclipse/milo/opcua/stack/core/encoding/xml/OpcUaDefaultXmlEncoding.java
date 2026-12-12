@@ -45,6 +45,11 @@ public class OpcUaDefaultXmlEncoding implements DataTypeEncoding {
 
   @Override
   public ExtensionObject encode(EncodingContext context, UaStructuredType struct) {
+    return encode(context, struct, false);
+  }
+
+  static ExtensionObject encode(
+      EncodingContext context, UaStructuredType struct, boolean allowBinary) {
     NodeId encodingId;
     try {
       encodingId = struct.getXmlEncodingId().toNodeIdOrThrow(context.getNamespaceTable());
@@ -52,12 +57,19 @@ public class OpcUaDefaultXmlEncoding implements DataTypeEncoding {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
 
-    DataTypeCodec codec = context.getDataTypeManager().getCodec(encodingId);
+    DataTypeCodec codec =
+        encodingId.isNull() ? null : context.getDataTypeManager().getCodec(encodingId);
 
-    if (codec == null) {
+    // Choose the body before writing it. An error from a supported codec must reach the caller.
+    if (codec == null || !codec.supportsEncoding(ENCODING_NAME)) {
+      if (allowBinary) {
+        return ExtensionObject.encode(context, struct);
+      }
+
+      String reason = codec == null ? "no codec registered" : "codec does not support Default XML";
       throw new UaSerializationException(
           StatusCodes.Bad_EncodingError,
-          "no codec registered for encodingId=" + encodingId.toParseableString());
+          reason + " for encodingId=" + encodingId.toParseableString());
     }
 
     try (var encoder = new OpcUaXmlEncoder(context)) {
