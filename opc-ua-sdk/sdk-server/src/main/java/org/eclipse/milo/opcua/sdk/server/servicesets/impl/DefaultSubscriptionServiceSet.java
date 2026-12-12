@@ -277,6 +277,16 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
           Map<ReadValueId, AccessResult> readAccessResults = checked.get();
 
           synchronized (subscription) {
+            if (subscription.getSession() == session) {
+              // Part 4 §5.14.7.4, Table 96: Bad_NothingToDo for a Subscription already owned by
+              // the Session that calls TransferSubscriptions. Moving it to its own Session would
+              // send that Session Good_SubscriptionTransferred and, if it is the Session's last
+              // Subscription, answer the Session's queued Publish requests with Bad_NoSubscription.
+              results.add(
+                  new TransferResult(new StatusCode(StatusCodes.Bad_NothingToDo), new UInteger[0]));
+              continue;
+            }
+
             otherSession
                 .getSubscriptionManager()
                 .sendStatusChangeNotification(

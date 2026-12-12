@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.server.subscriptions;
 
+import static org.eclipse.milo.opcua.sdk.server.subscriptions.LockWaits.awaitBlockedOn;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -220,18 +221,18 @@ class PublishQueueTest {
             () -> {
               synchronized (subscription) {
                 subscriptionLocked.countDown();
-                Uninterruptibles.awaitUninterruptibly(handOverWaiting);
+                Uninterruptibles.awaitUninterruptibly(handOverWaiting, 10, TimeUnit.SECONDS);
 
                 queue.removeSubscription(subscription);
               }
             });
     transfer.start();
-    subscriptionLocked.await();
+    assertTrue(subscriptionLocked.await(10, TimeUnit.SECONDS), "the transfer never started");
 
     PendingPublish pending = pendingPublish(1, 0);
     Thread publish = daemonThread(() -> queue.addRequest(pending));
     publish.start();
-    awaitBlockedOrDone(publish);
+    awaitBlockedOn(publish, subscription);
     handOverWaiting.countDown();
 
     transfer.join(TimeUnit.SECONDS.toMillis(10));

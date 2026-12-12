@@ -1632,6 +1632,8 @@ public class SubscriptionManager {
   /**
    * Answer {@code pending} with a waiting status change, or with {@code Bad_NoSubscription} if the
    * Session has no Subscription left to answer it; otherwise {@code admit} it to the PublishQueue.
+   * A request that arrived on a SecureChannel the Session has left is answered with {@code
+   * Bad_SecureChannelIdInvalid} instead.
    */
   private void route(PendingPublish pending, BiConsumer<PendingPublish, Deferred> admit) {
     var deferred = new Deferred();
@@ -1640,7 +1642,13 @@ public class SubscriptionManager {
     // removing a Subscription. A transfer or delete of the last Subscription either finds this
     // request queued, or leaves the status change or the empty Session that this decision sees.
     synchronized (publishQueue) {
-      if (!statusChanges.isEmpty() || noSubscriptionLeft()) {
+      if (publishQueue.isStale(pending)) {
+        // Part 4 §5.7.3.1: ActivateSession moved the Session to another SecureChannel after this
+        // request's channel was checked. A returned request was out of the queue then, where
+        // discardStaleRequests() can't reach it, and must not take a status change meant for the
+        // client's current channel.
+        deferred.fail(pending, StatusCodes.Bad_SecureChannelIdInvalid);
+      } else if (!statusChanges.isEmpty() || noSubscriptionLeft()) {
         answerWithoutSubscription(pending, deferred);
       } else {
         admit.accept(pending, deferred);

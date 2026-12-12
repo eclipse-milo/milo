@@ -371,10 +371,14 @@ public class PublishQueue {
   /**
    * Check whether {@code pending} arrived on a SecureChannel the Session has since left.
    *
+   * <p>ActivateSession moves the Session before it calls {@link #discardStaleRequests()}, which
+   * takes this queue's lock. Checked under the same lock, a request found current and then queued
+   * is queued in time for the discard.
+   *
    * @param pending the Publish request to check.
    * @return {@code true} if the request can no longer be answered with a NotificationMessage.
    */
-  private boolean isStale(PendingPublish pending) {
+  boolean isStale(PendingPublish pending) {
     return secureChannelId != null
         && pending.context.getSecureChannel().getChannelId() != secureChannelId.getAsLong();
   }

@@ -62,24 +62,26 @@
  * queue is full replaces the oldest one, which is answered with {@code Bad_TooManyPublishRequests}
  * (Part 4 §5.14.5.1).
  *
- * <p>A Publish request is answered with a NotificationMessage only while its Session is on the
- * SecureChannel the request arrived on. When ActivateSession moves the Session to another
- * SecureChannel, the requests still queued from the previous one are answered with {@code
+ * <p>A Publish request is answered with a NotificationMessage or a status change only while its
+ * Session is on the SecureChannel the request arrived on. When ActivateSession moves the Session to
+ * another SecureChannel, the requests still queued from the previous one are answered with {@code
  * Bad_SecureChannelIdInvalid}. So is any request from that channel that reaches {@code
- * SubscriptionManager.publish()} later, before it acknowledges anything, and any the queue receives
- * or hands out later (Part 4 §5.7.3.1). The client's requests on the new channel are then the first
- * in line.
+ * SubscriptionManager.publish()} later, before it acknowledges anything, any the queue receives or
+ * hands out later, and any that comes back to the Session from a Subscription that could not take
+ * it (Part 4 §5.7.3.1). The client's requests on the new channel are then the first in line.
  *
  * <p>A Publish request is answered only by a Subscription that still belongs to its Session. When
  * TransferSubscriptions moves a Subscription, the former Session gets one {@code
  * Good_SubscriptionTransferred} status change from it, and the Subscription stops waiting on the
- * former Session's queue. A request the queue matched with a Subscription just before
- * DeleteSubscriptions or TransferSubscriptions removed it goes back to the Session, which handles
- * it as it would a new request: it carries a transfer status change still waiting to be sent, or
- * {@code Bad_NoSubscription} if the Session has no Subscriptions left, or it returns to the queue
- * ahead of the requests that arrived after it, so the oldest request is still the first to go when
- * the queue is full. When a transfer or delete removes a Session's last Subscription, the requests
- * still queued are answered the same way, so none is left waiting for a Subscription that is gone.
+ * former Session's queue. A transfer to the Session that already owns the Subscription is answered
+ * with {@code Bad_NothingToDo} and changes nothing (Part 4 §5.14.7.4). A request the queue matched
+ * with a Subscription just before DeleteSubscriptions or TransferSubscriptions removed it goes back
+ * to the Session, which handles it as it would a new request: it carries a transfer status change
+ * still waiting to be sent, or {@code Bad_NoSubscription} if the Session has no Subscriptions left,
+ * or it returns to the queue ahead of the requests that arrived after it, so the oldest request is
+ * still the first to go when the queue is full. When a transfer or delete removes a Session's last
+ * Subscription, the requests still queued are answered the same way, so none is left waiting for a
+ * Subscription that is gone.
  *
  * <h2>Locking</h2>
  *
