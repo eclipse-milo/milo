@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -63,7 +64,7 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
 
   private final @Nullable String headerLayoutUri;
 
-  private final MessageSecurityMode securityMode;
+  private final @Nullable UaEnumeratedType securityMode;
 
   private final @Nullable String securityGroupId;
 
@@ -89,6 +90,44 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
       UInteger keyFrameCount,
       @Nullable String headerLayoutUri,
       MessageSecurityMode securityMode,
+      @Nullable String securityGroupId,
+      EndpointDescription @Nullable [] securityKeyServices,
+      KeyValuePair @Nullable [] dataSetReaderProperties,
+      DataSetReaderTransportDataType transportSettings,
+      DataSetReaderMessageDataType messageSettings,
+      SubscribedDataSetDataType subscribedDataSet) {
+    this(
+        name,
+        enabled,
+        publisherId,
+        writerGroupId,
+        dataSetWriterId,
+        dataSetMetaData,
+        dataSetFieldContentMask,
+        messageReceiveTimeout,
+        keyFrameCount,
+        headerLayoutUri,
+        (UaEnumeratedType) securityMode,
+        securityGroupId,
+        securityKeyServices,
+        dataSetReaderProperties,
+        transportSettings,
+        messageSettings,
+        subscribedDataSet);
+  }
+
+  private DataSetReaderDataType(
+      @Nullable String name,
+      Boolean enabled,
+      Variant publisherId,
+      UShort writerGroupId,
+      UShort dataSetWriterId,
+      DataSetMetaDataType dataSetMetaData,
+      DataSetFieldContentMask dataSetFieldContentMask,
+      Double messageReceiveTimeout,
+      UInteger keyFrameCount,
+      @Nullable String headerLayoutUri,
+      UaEnumeratedType securityMode,
       @Nullable String securityGroupId,
       EndpointDescription @Nullable [] securityKeyServices,
       KeyValuePair @Nullable [] dataSetReaderProperties,
@@ -174,8 +213,25 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
     return headerLayoutUri;
   }
 
-  public MessageSecurityMode getSecurityMode() {
-    return securityMode;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getSecurityModeValue()}
+   * for the number.
+   */
+  public @Nullable MessageSecurityMode getSecurityMode() {
+    return this.securityMode instanceof MessageSecurityMode
+        ? (MessageSecurityMode) this.securityMode
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumSecurityMode() {
+    MessageSecurityMode known = getSecurityMode();
+    return known != null ? known : this.securityMode;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getSecurityModeValue() {
+    return EnumValues.number(opcUaEnumSecurityMode());
   }
 
   public @Nullable String getSecurityGroupId() {
@@ -221,7 +277,7 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
     eqb.append(getMessageReceiveTimeout(), that.getMessageReceiveTimeout());
     eqb.append(getKeyFrameCount(), that.getKeyFrameCount());
     eqb.append(getHeaderLayoutUri(), that.getHeaderLayoutUri());
-    eqb.append(getSecurityMode(), that.getSecurityMode());
+    eqb.append(opcUaEnumSecurityMode(), that.opcUaEnumSecurityMode());
     eqb.append(getSecurityGroupId(), that.getSecurityGroupId());
     eqb.append(getSecurityKeyServices(), that.getSecurityKeyServices());
     eqb.append(getDataSetReaderProperties(), that.getDataSetReaderProperties());
@@ -244,7 +300,7 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
     hcb.append(getMessageReceiveTimeout());
     hcb.append(getKeyFrameCount());
     hcb.append(getHeaderLayoutUri());
-    hcb.append(getSecurityMode());
+    hcb.append(opcUaEnumSecurityMode());
     hcb.append(getSecurityGroupId());
     hcb.append(getSecurityKeyServices());
     hcb.append(getDataSetReaderProperties());
@@ -267,7 +323,7 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
     joiner.add("messageReceiveTimeout=" + getMessageReceiveTimeout());
     joiner.add("keyFrameCount=" + getKeyFrameCount());
     joiner.add("headerLayoutUri='" + getHeaderLayoutUri() + "'");
-    joiner.add("securityMode=" + getSecurityMode());
+    joiner.add("securityMode=" + opcUaEnumSecurityMode());
     joiner.add("securityGroupId='" + getSecurityGroupId() + "'");
     joiner.add("securityKeyServices=" + java.util.Arrays.toString(getSecurityKeyServices()));
     joiner.add(
@@ -441,7 +497,7 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
       final Double messageReceiveTimeout;
       final UInteger keyFrameCount;
       final String headerLayoutUri;
-      final MessageSecurityMode securityMode;
+      final UaEnumeratedType securityMode;
       final String securityGroupId;
       final EndpointDescription[] securityKeyServices;
       final KeyValuePair[] dataSetReaderProperties;
@@ -461,7 +517,11 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
       messageReceiveTimeout = decoder.decodeDouble("MessageReceiveTimeout");
       keyFrameCount = decoder.decodeUInt32("KeyFrameCount");
       headerLayoutUri = decoder.decodeString("HeaderLayoutUri");
-      securityMode = MessageSecurityMode.from(decoder.decodeEnum("SecurityMode"));
+      securityMode =
+          EnumValues.decode(
+              decoder.decodeEnum("SecurityMode"),
+              MessageSecurityMode::from,
+              MessageSecurityMode.TypeInfo.TYPE_ID);
       securityGroupId = decoder.decodeString("SecurityGroupId");
       securityKeyServices =
           (EndpointDescription[])
@@ -521,7 +581,7 @@ public class DataSetReaderDataType extends Structure implements UaStructuredType
       encoder.encodeDouble("MessageReceiveTimeout", value.getMessageReceiveTimeout());
       encoder.encodeUInt32("KeyFrameCount", value.getKeyFrameCount());
       encoder.encodeString("HeaderLayoutUri", value.getHeaderLayoutUri());
-      encoder.encodeEnum("SecurityMode", value.getSecurityMode());
+      encoder.encodeEnum("SecurityMode", value.opcUaEnumSecurityMode());
       encoder.encodeString("SecurityGroupId", value.getSecurityGroupId());
       encoder.encodeStructArray(
           "SecurityKeyServices", value.getSecurityKeyServices(), EndpointDescription.TYPE_ID);

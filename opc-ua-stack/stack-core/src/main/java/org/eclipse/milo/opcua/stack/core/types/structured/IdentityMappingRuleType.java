@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -40,11 +41,15 @@ public class IdentityMappingRuleType extends Structure implements UaStructuredTy
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=15042");
 
-  private final IdentityCriteriaType criteriaType;
+  private final @Nullable UaEnumeratedType criteriaType;
 
   private final @Nullable String criteria;
 
   public IdentityMappingRuleType(IdentityCriteriaType criteriaType, @Nullable String criteria) {
+    this((UaEnumeratedType) criteriaType, criteria);
+  }
+
+  private IdentityMappingRuleType(UaEnumeratedType criteriaType, @Nullable String criteria) {
     this.criteriaType = criteriaType;
     this.criteria = criteria;
   }
@@ -69,8 +74,25 @@ public class IdentityMappingRuleType extends Structure implements UaStructuredTy
     return JSON_ENCODING_ID;
   }
 
-  public IdentityCriteriaType getCriteriaType() {
-    return criteriaType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getCriteriaTypeValue()}
+   * for the number.
+   */
+  public @Nullable IdentityCriteriaType getCriteriaType() {
+    return this.criteriaType instanceof IdentityCriteriaType
+        ? (IdentityCriteriaType) this.criteriaType
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumCriteriaType() {
+    IdentityCriteriaType known = getCriteriaType();
+    return known != null ? known : this.criteriaType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getCriteriaTypeValue() {
+    return EnumValues.number(opcUaEnumCriteriaType());
   }
 
   public @Nullable String getCriteria() {
@@ -86,7 +108,7 @@ public class IdentityMappingRuleType extends Structure implements UaStructuredTy
     }
     IdentityMappingRuleType that = (IdentityMappingRuleType) object;
     var eqb = new EqualsBuilder();
-    eqb.append(getCriteriaType(), that.getCriteriaType());
+    eqb.append(opcUaEnumCriteriaType(), that.opcUaEnumCriteriaType());
     eqb.append(getCriteria(), that.getCriteria());
     return eqb.build();
   }
@@ -94,7 +116,7 @@ public class IdentityMappingRuleType extends Structure implements UaStructuredTy
   @Override
   public int hashCode() {
     var hcb = new HashCodeBuilder();
-    hcb.append(getCriteriaType());
+    hcb.append(opcUaEnumCriteriaType());
     hcb.append(getCriteria());
     return hcb.build();
   }
@@ -102,7 +124,7 @@ public class IdentityMappingRuleType extends Structure implements UaStructuredTy
   @Override
   public String toString() {
     var joiner = new StringJoiner(", ", IdentityMappingRuleType.class.getSimpleName() + "[", "]");
-    joiner.add("criteriaType=" + getCriteriaType());
+    joiner.add("criteriaType=" + opcUaEnumCriteriaType());
     joiner.add("criteria='" + getCriteria() + "'");
     return joiner.toString();
   }
@@ -140,9 +162,13 @@ public class IdentityMappingRuleType extends Structure implements UaStructuredTy
 
     @Override
     public IdentityMappingRuleType decodeType(EncodingContext context, UaDecoder decoder) {
-      final IdentityCriteriaType criteriaType;
+      final UaEnumeratedType criteriaType;
       final String criteria;
-      criteriaType = IdentityCriteriaType.from(decoder.decodeEnum("CriteriaType"));
+      criteriaType =
+          EnumValues.decode(
+              decoder.decodeEnum("CriteriaType"),
+              IdentityCriteriaType::from,
+              IdentityCriteriaType.TypeInfo.TYPE_ID);
       criteria = decoder.decodeString("Criteria");
       return new IdentityMappingRuleType(criteriaType, criteria);
     }
@@ -150,7 +176,7 @@ public class IdentityMappingRuleType extends Structure implements UaStructuredTy
     @Override
     public void encodeType(
         EncodingContext context, UaEncoder encoder, IdentityMappingRuleType value) {
-      encoder.encodeEnum("CriteriaType", value.getCriteriaType());
+      encoder.encodeEnum("CriteriaType", value.opcUaEnumCriteriaType());
       encoder.encodeString("Criteria", value.getCriteria());
     }
   }

@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -43,7 +44,7 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
 
   private final UInteger groupVersion;
 
-  private final DataSetOrderingType dataSetOrdering;
+  private final @Nullable UaEnumeratedType dataSetOrdering;
 
   private final UadpNetworkMessageContentMask networkMessageContentMask;
 
@@ -54,6 +55,20 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
   public UadpWriterGroupMessageDataType(
       UInteger groupVersion,
       DataSetOrderingType dataSetOrdering,
+      UadpNetworkMessageContentMask networkMessageContentMask,
+      Double samplingOffset,
+      Double @Nullable [] publishingOffset) {
+    this(
+        groupVersion,
+        (UaEnumeratedType) dataSetOrdering,
+        networkMessageContentMask,
+        samplingOffset,
+        publishingOffset);
+  }
+
+  private UadpWriterGroupMessageDataType(
+      UInteger groupVersion,
+      UaEnumeratedType dataSetOrdering,
       UadpNetworkMessageContentMask networkMessageContentMask,
       Double samplingOffset,
       Double @Nullable [] publishingOffset) {
@@ -88,8 +103,25 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
     return groupVersion;
   }
 
-  public DataSetOrderingType getDataSetOrdering() {
-    return dataSetOrdering;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getDataSetOrderingValue()} for the number.
+   */
+  public @Nullable DataSetOrderingType getDataSetOrdering() {
+    return this.dataSetOrdering instanceof DataSetOrderingType
+        ? (DataSetOrderingType) this.dataSetOrdering
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumDataSetOrdering() {
+    DataSetOrderingType known = getDataSetOrdering();
+    return known != null ? known : this.dataSetOrdering;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getDataSetOrderingValue() {
+    return EnumValues.number(opcUaEnumDataSetOrdering());
   }
 
   public UadpNetworkMessageContentMask getNetworkMessageContentMask() {
@@ -114,7 +146,7 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
     UadpWriterGroupMessageDataType that = (UadpWriterGroupMessageDataType) object;
     var eqb = new EqualsBuilder();
     eqb.append(getGroupVersion(), that.getGroupVersion());
-    eqb.append(getDataSetOrdering(), that.getDataSetOrdering());
+    eqb.append(opcUaEnumDataSetOrdering(), that.opcUaEnumDataSetOrdering());
     eqb.append(getNetworkMessageContentMask(), that.getNetworkMessageContentMask());
     eqb.append(getSamplingOffset(), that.getSamplingOffset());
     eqb.append(getPublishingOffset(), that.getPublishingOffset());
@@ -125,7 +157,7 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getGroupVersion());
-    hcb.append(getDataSetOrdering());
+    hcb.append(opcUaEnumDataSetOrdering());
     hcb.append(getNetworkMessageContentMask());
     hcb.append(getSamplingOffset());
     hcb.append(getPublishingOffset());
@@ -137,7 +169,7 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
     var joiner =
         new StringJoiner(", ", UadpWriterGroupMessageDataType.class.getSimpleName() + "[", "]");
     joiner.add("groupVersion=" + getGroupVersion());
-    joiner.add("dataSetOrdering=" + getDataSetOrdering());
+    joiner.add("dataSetOrdering=" + opcUaEnumDataSetOrdering());
     joiner.add("networkMessageContentMask=" + getNetworkMessageContentMask());
     joiner.add("samplingOffset=" + getSamplingOffset());
     joiner.add("publishingOffset=" + java.util.Arrays.toString(getPublishingOffset()));
@@ -202,12 +234,16 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
     @Override
     public UadpWriterGroupMessageDataType decodeType(EncodingContext context, UaDecoder decoder) {
       final UInteger groupVersion;
-      final DataSetOrderingType dataSetOrdering;
+      final UaEnumeratedType dataSetOrdering;
       final UadpNetworkMessageContentMask networkMessageContentMask;
       final Double samplingOffset;
       final Double[] publishingOffset;
       groupVersion = decoder.decodeUInt32("GroupVersion");
-      dataSetOrdering = DataSetOrderingType.from(decoder.decodeEnum("DataSetOrdering"));
+      dataSetOrdering =
+          EnumValues.decode(
+              decoder.decodeEnum("DataSetOrdering"),
+              DataSetOrderingType::from,
+              DataSetOrderingType.TypeInfo.TYPE_ID);
       networkMessageContentMask =
           new UadpNetworkMessageContentMask(decoder.decodeUInt32("NetworkMessageContentMask"));
       samplingOffset = decoder.decodeDouble("SamplingOffset");
@@ -224,7 +260,7 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
     public void encodeType(
         EncodingContext context, UaEncoder encoder, UadpWriterGroupMessageDataType value) {
       encoder.encodeUInt32("GroupVersion", value.getGroupVersion());
-      encoder.encodeEnum("DataSetOrdering", value.getDataSetOrdering());
+      encoder.encodeEnum("DataSetOrdering", value.opcUaEnumDataSetOrdering());
       encoder.encodeUInt32(
           "NetworkMessageContentMask", value.getNetworkMessageContentMask().getValue());
       encoder.encodeDouble("SamplingOffset", value.getSamplingOffset());

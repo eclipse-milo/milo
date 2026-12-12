@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -46,6 +47,36 @@ public class ViewNode extends InstanceNode implements UaStructuredType {
   public ViewNode(
       NodeId nodeId,
       NodeClass nodeClass,
+      QualifiedName browseName,
+      LocalizedText displayName,
+      LocalizedText description,
+      UInteger writeMask,
+      UInteger userWriteMask,
+      RolePermissionType @Nullable [] rolePermissions,
+      RolePermissionType @Nullable [] userRolePermissions,
+      UShort accessRestrictions,
+      ReferenceNode @Nullable [] references,
+      Boolean containsNoLoops,
+      UByte eventNotifier) {
+    this(
+        nodeId,
+        (UaEnumeratedType) nodeClass,
+        browseName,
+        displayName,
+        description,
+        writeMask,
+        userWriteMask,
+        rolePermissions,
+        userRolePermissions,
+        accessRestrictions,
+        references,
+        containsNoLoops,
+        eventNotifier);
+  }
+
+  private ViewNode(
+      NodeId nodeId,
+      UaEnumeratedType nodeClass,
       QualifiedName browseName,
       LocalizedText displayName,
       LocalizedText description,
@@ -255,7 +286,7 @@ public class ViewNode extends InstanceNode implements UaStructuredType {
     @Override
     public ViewNode decodeType(EncodingContext context, UaDecoder decoder) {
       final NodeId nodeId;
-      final NodeClass nodeClass;
+      final UaEnumeratedType nodeClass;
       final QualifiedName browseName;
       final LocalizedText displayName;
       final LocalizedText description;
@@ -268,7 +299,9 @@ public class ViewNode extends InstanceNode implements UaStructuredType {
       final Boolean containsNoLoops;
       final UByte eventNotifier;
       nodeId = decoder.decodeNodeId("NodeId");
-      nodeClass = NodeClass.from(decoder.decodeEnum("NodeClass"));
+      nodeClass =
+          EnumValues.decode(
+              decoder.decodeEnum("NodeClass"), NodeClass::from, NodeClass.TypeInfo.TYPE_ID);
       browseName = decoder.decodeQualifiedName("BrowseName");
       displayName = decoder.decodeLocalizedText("DisplayName");
       description = decoder.decodeLocalizedText("Description");
@@ -303,7 +336,7 @@ public class ViewNode extends InstanceNode implements UaStructuredType {
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, ViewNode value) {
       encoder.encodeNodeId("NodeId", value.getNodeId());
-      encoder.encodeEnum("NodeClass", value.getNodeClass());
+      encoder.encodeEnum("NodeClass", value.opcUaEnumNodeClass());
       encoder.encodeQualifiedName("BrowseName", value.getBrowseName());
       encoder.encodeLocalizedText("DisplayName", value.getDisplayName());
       encoder.encodeLocalizedText("Description", value.getDescription());

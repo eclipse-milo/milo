@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -43,12 +44,17 @@ public class UpdateStructureDataDetails extends HistoryUpdateDetails implements 
 
   private final NodeId nodeId;
 
-  private final PerformUpdateType performInsertReplace;
+  private final @Nullable UaEnumeratedType performInsertReplace;
 
   private final DataValue @Nullable [] updateValues;
 
   public UpdateStructureDataDetails(
       NodeId nodeId, PerformUpdateType performInsertReplace, DataValue @Nullable [] updateValues) {
+    this(nodeId, (UaEnumeratedType) performInsertReplace, updateValues);
+  }
+
+  private UpdateStructureDataDetails(
+      NodeId nodeId, UaEnumeratedType performInsertReplace, DataValue @Nullable [] updateValues) {
     this.nodeId = nodeId;
     this.performInsertReplace = performInsertReplace;
     this.updateValues = updateValues;
@@ -78,8 +84,25 @@ public class UpdateStructureDataDetails extends HistoryUpdateDetails implements 
     return nodeId;
   }
 
-  public PerformUpdateType getPerformInsertReplace() {
-    return performInsertReplace;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getPerformInsertReplaceValue()} for the number.
+   */
+  public @Nullable PerformUpdateType getPerformInsertReplace() {
+    return this.performInsertReplace instanceof PerformUpdateType
+        ? (PerformUpdateType) this.performInsertReplace
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumPerformInsertReplace() {
+    PerformUpdateType known = getPerformInsertReplace();
+    return known != null ? known : this.performInsertReplace;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getPerformInsertReplaceValue() {
+    return EnumValues.number(opcUaEnumPerformInsertReplace());
   }
 
   public DataValue @Nullable [] getUpdateValues() {
@@ -96,7 +119,7 @@ public class UpdateStructureDataDetails extends HistoryUpdateDetails implements 
     UpdateStructureDataDetails that = (UpdateStructureDataDetails) object;
     var eqb = new EqualsBuilder();
     eqb.append(getNodeId(), that.getNodeId());
-    eqb.append(getPerformInsertReplace(), that.getPerformInsertReplace());
+    eqb.append(opcUaEnumPerformInsertReplace(), that.opcUaEnumPerformInsertReplace());
     eqb.append(getUpdateValues(), that.getUpdateValues());
     return eqb.build();
   }
@@ -105,7 +128,7 @@ public class UpdateStructureDataDetails extends HistoryUpdateDetails implements 
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getNodeId());
-    hcb.append(getPerformInsertReplace());
+    hcb.append(opcUaEnumPerformInsertReplace());
     hcb.append(getUpdateValues());
     return hcb.build();
   }
@@ -115,7 +138,7 @@ public class UpdateStructureDataDetails extends HistoryUpdateDetails implements 
     var joiner =
         new StringJoiner(", ", UpdateStructureDataDetails.class.getSimpleName() + "[", "]");
     joiner.add("nodeId=" + getNodeId());
-    joiner.add("performInsertReplace=" + getPerformInsertReplace());
+    joiner.add("performInsertReplace=" + opcUaEnumPerformInsertReplace());
     joiner.add("updateValues=" + java.util.Arrays.toString(getUpdateValues()));
     return joiner.toString();
   }
@@ -162,10 +185,14 @@ public class UpdateStructureDataDetails extends HistoryUpdateDetails implements 
     @Override
     public UpdateStructureDataDetails decodeType(EncodingContext context, UaDecoder decoder) {
       final NodeId nodeId;
-      final PerformUpdateType performInsertReplace;
+      final UaEnumeratedType performInsertReplace;
       final DataValue[] updateValues;
       nodeId = decoder.decodeNodeId("NodeId");
-      performInsertReplace = PerformUpdateType.from(decoder.decodeEnum("PerformInsertReplace"));
+      performInsertReplace =
+          EnumValues.decode(
+              decoder.decodeEnum("PerformInsertReplace"),
+              PerformUpdateType::from,
+              PerformUpdateType.TypeInfo.TYPE_ID);
       updateValues = decoder.decodeDataValueArray("UpdateValues");
       return new UpdateStructureDataDetails(nodeId, performInsertReplace, updateValues);
     }
@@ -174,7 +201,7 @@ public class UpdateStructureDataDetails extends HistoryUpdateDetails implements 
     public void encodeType(
         EncodingContext context, UaEncoder encoder, UpdateStructureDataDetails value) {
       encoder.encodeNodeId("NodeId", value.getNodeId());
-      encoder.encodeEnum("PerformInsertReplace", value.getPerformInsertReplace());
+      encoder.encodeEnum("PerformInsertReplace", value.opcUaEnumPerformInsertReplace());
       encoder.encodeDataValueArray("UpdateValues", value.getUpdateValues());
     }
   }

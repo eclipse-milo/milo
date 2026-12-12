@@ -1102,16 +1102,24 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
   @Override
   public void encodeEnum(String field, UaEnumeratedType value) {
-    if (beginField(field, value == null, true)) {
-      if (value != null) {
-        try {
-          xmlStreamWriter.writeCharacters(
-              String.format("%s_%s", value.getName(), value.getValue()));
-        } catch (XMLStreamException e) {
-          throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
-        } finally {
-          endField(field);
-        }
+    if (value == null) {
+      return;
+    }
+
+    String name = value.getName();
+    if (name == null || name.isEmpty()) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "no XML enumeration literal for " + value.getTypeId() + " value " + value.getValue());
+    }
+
+    if (beginField(field)) {
+      try {
+        xmlStreamWriter.writeCharacters(name + "_" + value.getValue());
+      } catch (XMLStreamException e) {
+        throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+      } finally {
+        endField(field);
       }
     }
   }
@@ -1862,10 +1870,11 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
             String namespaceUri = getNamespaceUri(context, enumValue.getTypeId());
 
             namespaceStack.push(namespaceUri);
-
-            encodeEnum(getXmlName(context, enumValue), enumValue);
-
-            namespaceStack.pop();
+            try {
+              encodeEnum(getXmlName(context, enumValue), enumValue);
+            } finally {
+              namespaceStack.pop();
+            }
           }
 
           xmlStreamWriter.writeEndElement();

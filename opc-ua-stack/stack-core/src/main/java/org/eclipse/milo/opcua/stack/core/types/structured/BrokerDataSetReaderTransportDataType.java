@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -47,7 +48,7 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
 
   private final @Nullable String authenticationProfileUri;
 
-  private final BrokerTransportQualityOfService requestedDeliveryGuarantee;
+  private final @Nullable UaEnumeratedType requestedDeliveryGuarantee;
 
   private final @Nullable String metaDataQueueName;
 
@@ -56,6 +57,20 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
       @Nullable String resourceUri,
       @Nullable String authenticationProfileUri,
       BrokerTransportQualityOfService requestedDeliveryGuarantee,
+      @Nullable String metaDataQueueName) {
+    this(
+        queueName,
+        resourceUri,
+        authenticationProfileUri,
+        (UaEnumeratedType) requestedDeliveryGuarantee,
+        metaDataQueueName);
+  }
+
+  private BrokerDataSetReaderTransportDataType(
+      @Nullable String queueName,
+      @Nullable String resourceUri,
+      @Nullable String authenticationProfileUri,
+      UaEnumeratedType requestedDeliveryGuarantee,
       @Nullable String metaDataQueueName) {
     this.queueName = queueName;
     this.resourceUri = resourceUri;
@@ -96,8 +111,25 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
     return authenticationProfileUri;
   }
 
-  public BrokerTransportQualityOfService getRequestedDeliveryGuarantee() {
-    return requestedDeliveryGuarantee;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getRequestedDeliveryGuaranteeValue()} for the number.
+   */
+  public @Nullable BrokerTransportQualityOfService getRequestedDeliveryGuarantee() {
+    return this.requestedDeliveryGuarantee instanceof BrokerTransportQualityOfService
+        ? (BrokerTransportQualityOfService) this.requestedDeliveryGuarantee
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumRequestedDeliveryGuarantee() {
+    BrokerTransportQualityOfService known = getRequestedDeliveryGuarantee();
+    return known != null ? known : this.requestedDeliveryGuarantee;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getRequestedDeliveryGuaranteeValue() {
+    return EnumValues.number(opcUaEnumRequestedDeliveryGuarantee());
   }
 
   public @Nullable String getMetaDataQueueName() {
@@ -116,7 +148,7 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
     eqb.append(getQueueName(), that.getQueueName());
     eqb.append(getResourceUri(), that.getResourceUri());
     eqb.append(getAuthenticationProfileUri(), that.getAuthenticationProfileUri());
-    eqb.append(getRequestedDeliveryGuarantee(), that.getRequestedDeliveryGuarantee());
+    eqb.append(opcUaEnumRequestedDeliveryGuarantee(), that.opcUaEnumRequestedDeliveryGuarantee());
     eqb.append(getMetaDataQueueName(), that.getMetaDataQueueName());
     return eqb.build();
   }
@@ -127,7 +159,7 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
     hcb.append(getQueueName());
     hcb.append(getResourceUri());
     hcb.append(getAuthenticationProfileUri());
-    hcb.append(getRequestedDeliveryGuarantee());
+    hcb.append(opcUaEnumRequestedDeliveryGuarantee());
     hcb.append(getMetaDataQueueName());
     return hcb.build();
   }
@@ -140,7 +172,7 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
     joiner.add("queueName='" + getQueueName() + "'");
     joiner.add("resourceUri='" + getResourceUri() + "'");
     joiner.add("authenticationProfileUri='" + getAuthenticationProfileUri() + "'");
-    joiner.add("requestedDeliveryGuarantee=" + getRequestedDeliveryGuarantee());
+    joiner.add("requestedDeliveryGuarantee=" + opcUaEnumRequestedDeliveryGuarantee());
     joiner.add("metaDataQueueName='" + getMetaDataQueueName() + "'");
     return joiner.toString();
   }
@@ -207,13 +239,16 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
       final String queueName;
       final String resourceUri;
       final String authenticationProfileUri;
-      final BrokerTransportQualityOfService requestedDeliveryGuarantee;
+      final UaEnumeratedType requestedDeliveryGuarantee;
       final String metaDataQueueName;
       queueName = decoder.decodeString("QueueName");
       resourceUri = decoder.decodeString("ResourceUri");
       authenticationProfileUri = decoder.decodeString("AuthenticationProfileUri");
       requestedDeliveryGuarantee =
-          BrokerTransportQualityOfService.from(decoder.decodeEnum("RequestedDeliveryGuarantee"));
+          EnumValues.decode(
+              decoder.decodeEnum("RequestedDeliveryGuarantee"),
+              BrokerTransportQualityOfService::from,
+              BrokerTransportQualityOfService.TypeInfo.TYPE_ID);
       metaDataQueueName = decoder.decodeString("MetaDataQueueName");
       return new BrokerDataSetReaderTransportDataType(
           queueName,
@@ -229,7 +264,7 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
       encoder.encodeString("QueueName", value.getQueueName());
       encoder.encodeString("ResourceUri", value.getResourceUri());
       encoder.encodeString("AuthenticationProfileUri", value.getAuthenticationProfileUri());
-      encoder.encodeEnum("RequestedDeliveryGuarantee", value.getRequestedDeliveryGuarantee());
+      encoder.encodeEnum("RequestedDeliveryGuarantee", value.opcUaEnumRequestedDeliveryGuarantee());
       encoder.encodeString("MetaDataQueueName", value.getMetaDataQueueName());
     }
   }

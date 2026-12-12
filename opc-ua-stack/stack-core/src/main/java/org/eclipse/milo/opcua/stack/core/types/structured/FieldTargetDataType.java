@@ -17,6 +17,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -27,6 +28,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.OverrideValueHandling;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @see <a
@@ -51,7 +53,7 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
 
   private final String writeIndexRange;
 
-  private final OverrideValueHandling overrideValueHandling;
+  private final @Nullable UaEnumeratedType overrideValueHandling;
 
   private final Variant overrideValue;
 
@@ -62,6 +64,24 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
       UInteger attributeId,
       String writeIndexRange,
       OverrideValueHandling overrideValueHandling,
+      Variant overrideValue) {
+    this(
+        dataSetFieldId,
+        receiverIndexRange,
+        targetNodeId,
+        attributeId,
+        writeIndexRange,
+        (UaEnumeratedType) overrideValueHandling,
+        overrideValue);
+  }
+
+  private FieldTargetDataType(
+      UUID dataSetFieldId,
+      String receiverIndexRange,
+      NodeId targetNodeId,
+      UInteger attributeId,
+      String writeIndexRange,
+      UaEnumeratedType overrideValueHandling,
       Variant overrideValue) {
     this.dataSetFieldId = dataSetFieldId;
     this.receiverIndexRange = receiverIndexRange;
@@ -112,8 +132,25 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
     return writeIndexRange;
   }
 
-  public OverrideValueHandling getOverrideValueHandling() {
-    return overrideValueHandling;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getOverrideValueHandlingValue()} for the number.
+   */
+  public @Nullable OverrideValueHandling getOverrideValueHandling() {
+    return this.overrideValueHandling instanceof OverrideValueHandling
+        ? (OverrideValueHandling) this.overrideValueHandling
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumOverrideValueHandling() {
+    OverrideValueHandling known = getOverrideValueHandling();
+    return known != null ? known : this.overrideValueHandling;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getOverrideValueHandlingValue() {
+    return EnumValues.number(opcUaEnumOverrideValueHandling());
   }
 
   public Variant getOverrideValue() {
@@ -134,7 +171,7 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
     eqb.append(getTargetNodeId(), that.getTargetNodeId());
     eqb.append(getAttributeId(), that.getAttributeId());
     eqb.append(getWriteIndexRange(), that.getWriteIndexRange());
-    eqb.append(getOverrideValueHandling(), that.getOverrideValueHandling());
+    eqb.append(opcUaEnumOverrideValueHandling(), that.opcUaEnumOverrideValueHandling());
     eqb.append(getOverrideValue(), that.getOverrideValue());
     return eqb.build();
   }
@@ -147,7 +184,7 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
     hcb.append(getTargetNodeId());
     hcb.append(getAttributeId());
     hcb.append(getWriteIndexRange());
-    hcb.append(getOverrideValueHandling());
+    hcb.append(opcUaEnumOverrideValueHandling());
     hcb.append(getOverrideValue());
     return hcb.build();
   }
@@ -160,7 +197,7 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
     joiner.add("targetNodeId=" + getTargetNodeId());
     joiner.add("attributeId=" + getAttributeId());
     joiner.add("writeIndexRange='" + getWriteIndexRange() + "'");
-    joiner.add("overrideValueHandling=" + getOverrideValueHandling());
+    joiner.add("overrideValueHandling=" + opcUaEnumOverrideValueHandling());
     joiner.add("overrideValue=" + getOverrideValue());
     return joiner.toString();
   }
@@ -243,7 +280,7 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
       final NodeId targetNodeId;
       final UInteger attributeId;
       final String writeIndexRange;
-      final OverrideValueHandling overrideValueHandling;
+      final UaEnumeratedType overrideValueHandling;
       final Variant overrideValue;
       dataSetFieldId = decoder.decodeGuid("DataSetFieldId");
       receiverIndexRange = decoder.decodeString("ReceiverIndexRange");
@@ -251,7 +288,10 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
       attributeId = decoder.decodeUInt32("AttributeId");
       writeIndexRange = decoder.decodeString("WriteIndexRange");
       overrideValueHandling =
-          OverrideValueHandling.from(decoder.decodeEnum("OverrideValueHandling"));
+          EnumValues.decode(
+              decoder.decodeEnum("OverrideValueHandling"),
+              OverrideValueHandling::from,
+              OverrideValueHandling.TypeInfo.TYPE_ID);
       overrideValue = decoder.decodeVariant("OverrideValue");
       return new FieldTargetDataType(
           dataSetFieldId,
@@ -270,7 +310,7 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
       encoder.encodeNodeId("TargetNodeId", value.getTargetNodeId());
       encoder.encodeUInt32("AttributeId", value.getAttributeId());
       encoder.encodeString("WriteIndexRange", value.getWriteIndexRange());
-      encoder.encodeEnum("OverrideValueHandling", value.getOverrideValueHandling());
+      encoder.encodeEnum("OverrideValueHandling", value.opcUaEnumOverrideValueHandling());
       encoder.encodeVariant(
           "OverrideValue",
           value.getOverrideValue() == null ? Variant.NULL_VALUE : value.getOverrideValue());

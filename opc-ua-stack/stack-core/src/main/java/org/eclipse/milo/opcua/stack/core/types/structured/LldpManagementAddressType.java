@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -44,7 +45,7 @@ public class LldpManagementAddressType extends Structure implements UaStructured
 
   private final @Nullable String address;
 
-  private final ManAddrIfSubtype ifSubtype;
+  private final @Nullable UaEnumeratedType ifSubtype;
 
   private final UInteger ifId;
 
@@ -52,6 +53,14 @@ public class LldpManagementAddressType extends Structure implements UaStructured
       UInteger addressSubtype,
       @Nullable String address,
       ManAddrIfSubtype ifSubtype,
+      UInteger ifId) {
+    this(addressSubtype, address, (UaEnumeratedType) ifSubtype, ifId);
+  }
+
+  private LldpManagementAddressType(
+      UInteger addressSubtype,
+      @Nullable String address,
+      UaEnumeratedType ifSubtype,
       UInteger ifId) {
     this.addressSubtype = addressSubtype;
     this.address = address;
@@ -87,8 +96,23 @@ public class LldpManagementAddressType extends Structure implements UaStructured
     return address;
   }
 
-  public ManAddrIfSubtype getIfSubtype() {
-    return ifSubtype;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getIfSubtypeValue()} for
+   * the number.
+   */
+  public @Nullable ManAddrIfSubtype getIfSubtype() {
+    return this.ifSubtype instanceof ManAddrIfSubtype ? (ManAddrIfSubtype) this.ifSubtype : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumIfSubtype() {
+    ManAddrIfSubtype known = getIfSubtype();
+    return known != null ? known : this.ifSubtype;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getIfSubtypeValue() {
+    return EnumValues.number(opcUaEnumIfSubtype());
   }
 
   public UInteger getIfId() {
@@ -106,7 +130,7 @@ public class LldpManagementAddressType extends Structure implements UaStructured
     var eqb = new EqualsBuilder();
     eqb.append(getAddressSubtype(), that.getAddressSubtype());
     eqb.append(getAddress(), that.getAddress());
-    eqb.append(getIfSubtype(), that.getIfSubtype());
+    eqb.append(opcUaEnumIfSubtype(), that.opcUaEnumIfSubtype());
     eqb.append(getIfId(), that.getIfId());
     return eqb.build();
   }
@@ -116,7 +140,7 @@ public class LldpManagementAddressType extends Structure implements UaStructured
     var hcb = new HashCodeBuilder();
     hcb.append(getAddressSubtype());
     hcb.append(getAddress());
-    hcb.append(getIfSubtype());
+    hcb.append(opcUaEnumIfSubtype());
     hcb.append(getIfId());
     return hcb.build();
   }
@@ -126,7 +150,7 @@ public class LldpManagementAddressType extends Structure implements UaStructured
     var joiner = new StringJoiner(", ", LldpManagementAddressType.class.getSimpleName() + "[", "]");
     joiner.add("addressSubtype=" + getAddressSubtype());
     joiner.add("address='" + getAddress() + "'");
-    joiner.add("ifSubtype=" + getIfSubtype());
+    joiner.add("ifSubtype=" + opcUaEnumIfSubtype());
     joiner.add("ifId=" + getIfId());
     return joiner.toString();
   }
@@ -182,11 +206,15 @@ public class LldpManagementAddressType extends Structure implements UaStructured
     public LldpManagementAddressType decodeType(EncodingContext context, UaDecoder decoder) {
       final UInteger addressSubtype;
       final String address;
-      final ManAddrIfSubtype ifSubtype;
+      final UaEnumeratedType ifSubtype;
       final UInteger ifId;
       addressSubtype = decoder.decodeUInt32("AddressSubtype");
       address = decoder.decodeString("Address");
-      ifSubtype = ManAddrIfSubtype.from(decoder.decodeEnum("IfSubtype"));
+      ifSubtype =
+          EnumValues.decode(
+              decoder.decodeEnum("IfSubtype"),
+              ManAddrIfSubtype::from,
+              ManAddrIfSubtype.TypeInfo.TYPE_ID);
       ifId = decoder.decodeUInt32("IfId");
       return new LldpManagementAddressType(addressSubtype, address, ifSubtype, ifId);
     }
@@ -196,7 +224,7 @@ public class LldpManagementAddressType extends Structure implements UaStructured
         EncodingContext context, UaEncoder encoder, LldpManagementAddressType value) {
       encoder.encodeUInt32("AddressSubtype", value.getAddressSubtype());
       encoder.encodeString("Address", value.getAddress());
-      encoder.encodeEnum("IfSubtype", value.getIfSubtype());
+      encoder.encodeEnum("IfSubtype", value.opcUaEnumIfSubtype());
       encoder.encodeUInt32("IfId", value.getIfId());
     }
   }

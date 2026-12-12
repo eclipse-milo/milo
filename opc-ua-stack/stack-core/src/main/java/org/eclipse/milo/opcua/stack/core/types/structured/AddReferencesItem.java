@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -50,7 +51,7 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
 
   private final ExpandedNodeId targetNodeId;
 
-  private final NodeClass targetNodeClass;
+  private final @Nullable UaEnumeratedType targetNodeClass;
 
   public AddReferencesItem(
       NodeId sourceNodeId,
@@ -59,6 +60,22 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
       @Nullable String targetServerUri,
       ExpandedNodeId targetNodeId,
       NodeClass targetNodeClass) {
+    this(
+        sourceNodeId,
+        referenceTypeId,
+        isForward,
+        targetServerUri,
+        targetNodeId,
+        (UaEnumeratedType) targetNodeClass);
+  }
+
+  private AddReferencesItem(
+      NodeId sourceNodeId,
+      NodeId referenceTypeId,
+      Boolean isForward,
+      @Nullable String targetServerUri,
+      ExpandedNodeId targetNodeId,
+      UaEnumeratedType targetNodeClass) {
     this.sourceNodeId = sourceNodeId;
     this.referenceTypeId = referenceTypeId;
     this.isForward = isForward;
@@ -107,8 +124,23 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
     return targetNodeId;
   }
 
-  public NodeClass getTargetNodeClass() {
-    return targetNodeClass;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getTargetNodeClassValue()} for the number.
+   */
+  public @Nullable NodeClass getTargetNodeClass() {
+    return this.targetNodeClass instanceof NodeClass ? (NodeClass) this.targetNodeClass : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTargetNodeClass() {
+    NodeClass known = getTargetNodeClass();
+    return known != null ? known : this.targetNodeClass;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getTargetNodeClassValue() {
+    return EnumValues.number(opcUaEnumTargetNodeClass());
   }
 
   @Override
@@ -125,7 +157,7 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
     eqb.append(getIsForward(), that.getIsForward());
     eqb.append(getTargetServerUri(), that.getTargetServerUri());
     eqb.append(getTargetNodeId(), that.getTargetNodeId());
-    eqb.append(getTargetNodeClass(), that.getTargetNodeClass());
+    eqb.append(opcUaEnumTargetNodeClass(), that.opcUaEnumTargetNodeClass());
     return eqb.build();
   }
 
@@ -137,7 +169,7 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
     hcb.append(getIsForward());
     hcb.append(getTargetServerUri());
     hcb.append(getTargetNodeId());
-    hcb.append(getTargetNodeClass());
+    hcb.append(opcUaEnumTargetNodeClass());
     return hcb.build();
   }
 
@@ -149,7 +181,7 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
     joiner.add("isForward=" + getIsForward());
     joiner.add("targetServerUri='" + getTargetServerUri() + "'");
     joiner.add("targetNodeId=" + getTargetNodeId());
-    joiner.add("targetNodeClass=" + getTargetNodeClass());
+    joiner.add("targetNodeClass=" + opcUaEnumTargetNodeClass());
     return joiner.toString();
   }
 
@@ -223,13 +255,15 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
       final Boolean isForward;
       final String targetServerUri;
       final ExpandedNodeId targetNodeId;
-      final NodeClass targetNodeClass;
+      final UaEnumeratedType targetNodeClass;
       sourceNodeId = decoder.decodeNodeId("SourceNodeId");
       referenceTypeId = decoder.decodeNodeId("ReferenceTypeId");
       isForward = decoder.decodeBoolean("IsForward");
       targetServerUri = decoder.decodeString("TargetServerUri");
       targetNodeId = decoder.decodeExpandedNodeId("TargetNodeId");
-      targetNodeClass = NodeClass.from(decoder.decodeEnum("TargetNodeClass"));
+      targetNodeClass =
+          EnumValues.decode(
+              decoder.decodeEnum("TargetNodeClass"), NodeClass::from, NodeClass.TypeInfo.TYPE_ID);
       return new AddReferencesItem(
           sourceNodeId, referenceTypeId, isForward, targetServerUri, targetNodeId, targetNodeClass);
     }
@@ -241,7 +275,7 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
       encoder.encodeBoolean("IsForward", value.getIsForward());
       encoder.encodeString("TargetServerUri", value.getTargetServerUri());
       encoder.encodeExpandedNodeId("TargetNodeId", value.getTargetNodeId());
-      encoder.encodeEnum("TargetNodeClass", value.getTargetNodeClass());
+      encoder.encodeEnum("TargetNodeClass", value.opcUaEnumTargetNodeClass());
     }
   }
 }
