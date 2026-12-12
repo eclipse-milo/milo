@@ -22,7 +22,15 @@ import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaReferenceTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaViewNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterChain;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
@@ -108,15 +116,7 @@ public final class RolePermissionsSupport {
             return null;
           }
 
-          Object value = readNodeRolePermissions(session, node, null);
-          if (value == null) {
-            return null;
-          } else if (value instanceof RolePermissionType[] rolePermissions) {
-            return filterForSession(session, Stream.of(rolePermissions));
-          } else {
-            // Malformed role metadata must not grant access.
-            return new RolePermissionType[0];
-          }
+          return deriveExplicitUserRolePermissions(session, node, null);
         }
       };
 
@@ -181,6 +181,36 @@ public final class RolePermissionsSupport {
   }
 
   /**
+   * Reads an attribute through the built-in filter alone. Use the node's filter chain for ordinary
+   * reads so application filters also participate.
+   */
+  public static @Nullable Object getDefaultAttribute(
+      AttributeFilterChain chain, Session session, UaNode node, AttributeId attributeId) {
+    if (!DERIVED_ATTRIBUTES.contains(attributeId)
+        || (node.getFilterChain() != chain
+            && hasOtherFallbackUserRolePermissionsFilter(
+                node, DERIVED_USER_ROLE_PERMISSIONS_FILTER))) {
+      return node.getAttribute(attributeId);
+    }
+
+    return derive(session, node, null, attributeId, node.getAttribute(attributeId));
+  }
+
+  // A subclass may override getAttribute() to compute a policy or call back into the chain.
+  // Only these SDK implementations can read both policies without a recursion guard.
+  private static boolean usesStoredPermissions(UaNode node) {
+    Class<?> type = node.getClass();
+    return type == UaVariableNode.class
+        || type == UaMethodNode.class
+        || type == UaObjectNode.class
+        || type == UaVariableTypeNode.class
+        || type == UaObjectTypeNode.class
+        || type == UaReferenceTypeNode.class
+        || type == UaDataTypeNode.class
+        || type == UaViewNode.class;
+  }
+
+  /**
    * Read {@link AttributeId#RolePermissions} through {@code node}'s full filter chain with a
    * per-{@code (node, session)} recursion guard and {@link RolePermissionsReadScope} memoization.
    *
@@ -197,9 +227,8 @@ public final class RolePermissionsSupport {
   public static @Nullable Object readNodeRolePermissions(
       @Nullable Session session, UaNode node, @Nullable AttributeFilterContext ctx) {
 
-    var key = new ResolutionKey(node, session);
     Set<ResolutionKey> active = RESOLVING_ROLE_PERMISSIONS.get();
-    if (active != null && active.contains(key)) {
+    if (active != null && active.contains(new ResolutionKey(node, session))) {
       // Fail closed on a resolution cycle for the same (node, session).
       return new RolePermissionType[0];
     }
@@ -216,8 +245,15 @@ public final class RolePermissionsSupport {
           return new RolePermissionType[0];
         }
       }
+
+      if (active == null && filterChain.hasDefaultFilters() && usesStoredPermissions(node)) {
+        Object value = node.getAttribute(AttributeId.RolePermissions);
+        RolePermissionsReadScope.putRolePermissionsValue(session, node, value);
+        return value;
+      }
     }
 
+    var key = new ResolutionKey(node, session);
     boolean created = false;
     if (active == null) {
       active = new HashSet<>(2);
@@ -318,10 +354,9 @@ public final class RolePermissionsSupport {
   }
 
   private static RolePermissionType @Nullable [] deriveExplicitUserRolePermissions(
-      AttributeFilterContext ctx) {
+      Session session, UaNode node, @Nullable AttributeFilterContext ctx) {
 
-    Session session = ctx.getSession().orElse(null);
-    Object value = readNodeRolePermissions(session, ctx.getNode(), ctx);
+    Object value = readNodeRolePermissions(session, node, ctx);
     if (value == null) {
       return null;
     } else if (value instanceof RolePermissionType[] rolePermissions) {
@@ -340,25 +375,38 @@ public final class RolePermissionsSupport {
         && !hasOtherFallbackUserRolePermissionsFilter(ctx.getNode(), self);
   }
 
-  /** Derive {@code attributeId} for the Session from {@code value}, what the chain answered. */
   private static @Nullable Object derive(
       AttributeFilterContext ctx, AttributeId attributeId, @Nullable Object value) {
+    return derive(ctx.getSession().orElseThrow(), ctx.getNode(), ctx, attributeId, value);
+  }
+
+  /** Derive {@code attributeId} for the Session from {@code value}, what the chain answered. */
+  private static @Nullable Object derive(
+      Session session,
+      UaNode node,
+      @Nullable AttributeFilterContext ctx,
+      AttributeId attributeId,
+      @Nullable Object value) {
 
     return switch (attributeId) {
-      case UserRolePermissions -> value != null ? value : deriveExplicitUserRolePermissions(ctx);
+      case UserRolePermissions ->
+          value != null ? value : deriveExplicitUserRolePermissions(session, node, ctx);
       case UserAccessLevel ->
           value instanceof UByte userAccessLevel
-              ? deriveUserAccessLevel(ctx, userAccessLevel)
+              ? deriveUserAccessLevel(session, node, userAccessLevel)
               : value;
       case UserWriteMask ->
-          value instanceof UInteger userWriteMask ? deriveUserWriteMask(ctx, userWriteMask) : value;
-      case UserExecutable -> Boolean.TRUE.equals(value) ? deriveUserExecutable(ctx) : value;
+          value instanceof UInteger userWriteMask
+              ? deriveUserWriteMask(session, node, userWriteMask)
+              : value;
+      case UserExecutable ->
+          Boolean.TRUE.equals(value) ? deriveUserExecutable(session, node) : value;
       default -> value;
     };
   }
 
-  private static UByte deriveUserAccessLevel(AttributeFilterContext ctx, UByte userAccessLevel) {
-    UserPermissions permissions = userPermissions(ctx);
+  private static UByte deriveUserAccessLevel(Session session, UaNode node, UByte userAccessLevel) {
+    UserPermissions permissions = userPermissions(session, node);
     if (permissions == null || !permissions.hasRoleMapper()) {
       return userAccessLevel;
     }
@@ -383,8 +431,9 @@ public final class RolePermissionsSupport {
     return ubyte(bits);
   }
 
-  private static UInteger deriveUserWriteMask(AttributeFilterContext ctx, UInteger userWriteMask) {
-    UserPermissions permissions = userPermissions(ctx);
+  private static UInteger deriveUserWriteMask(
+      Session session, UaNode node, UInteger userWriteMask) {
+    UserPermissions permissions = userPermissions(session, node);
     if (permissions == null) {
       return userWriteMask;
     }
@@ -407,8 +456,8 @@ public final class RolePermissionsSupport {
     return uint(bits);
   }
 
-  private static Boolean deriveUserExecutable(AttributeFilterContext ctx) {
-    UserPermissions permissions = userPermissions(ctx);
+  private static Boolean deriveUserExecutable(Session session, UaNode node) {
+    UserPermissions permissions = userPermissions(session, node);
     if (permissions == null || !permissions.hasRoleMapper()) {
       return true;
     }
@@ -417,14 +466,11 @@ public final class RolePermissionsSupport {
   }
 
   /**
-   * The Session's Permissions on the Node in {@code ctx}, from its {@code UserRolePermissions} as
-   * the whole filter chain answers them, the way {@link DefaultAccessController} reads them, or
-   * {@code null} when the Node has none.
+   * The Session's Permissions on the Node, from its {@code UserRolePermissions} as the whole filter
+   * chain answers them, the way {@link DefaultAccessController} reads them, or {@code null} when
+   * the Node has none.
    */
-  private static @Nullable UserPermissions userPermissions(AttributeFilterContext ctx) {
-    Session session = ctx.getSession().orElseThrow();
-    UaNode node = ctx.getNode();
-
+  private static @Nullable UserPermissions userPermissions(Session session, UaNode node) {
     RolePermissionType[] userRolePermissions = readUserRolePermissions(session, node);
     if (userRolePermissions == null) {
       return null;
@@ -435,11 +481,40 @@ public final class RolePermissionsSupport {
     return new UserPermissions(userRolePermissions, roleIds);
   }
 
+  // A cached failure or explicit policy still governs this Read even if the node now has none.
+  private static boolean hasNoRolePermissions(Session session, UaNode node) {
+    RolePermissionsReadScope.RolePermissionsResult cached =
+        RolePermissionsReadScope.getRolePermissions(session, node);
+    if (cached != null) {
+      return cached instanceof RolePermissionsReadScope.RolePermissionsResult.Value v
+          && v.value() == null;
+    }
+
+    if (node.getAttribute(AttributeId.RolePermissions) != null) {
+      return false;
+    }
+
+    RolePermissionsReadScope.putRolePermissionsValue(session, node, null);
+    return true;
+  }
+
   private static RolePermissionType @Nullable [] readUserRolePermissions(
       Session session, UaNode node) {
 
-    var key = new ResolutionKey(node, session);
     Set<ResolutionKey> active = RESOLVING_USER_PERMISSIONS.get();
+
+    // A filter can remove itself during resolution. Even a default chain may then be reentering
+    // the same lookup, which must fail closed instead of treating null fields as no policy.
+    if (active == null
+        && RESOLVING_ROLE_PERMISSIONS.get() == null
+        && usesStoredPermissions(node)
+        && node.getFilterChain().hasDefaultFilters()
+        && node.getAttribute(AttributeId.UserRolePermissions) == null
+        && hasNoRolePermissions(session, node)) {
+      return null;
+    }
+
+    var key = new ResolutionKey(node, session);
     if (active != null && active.contains(key)) {
       // Fail closed on a cycle between a user access attribute and UserRolePermissions.
       return new RolePermissionType[0];
@@ -514,15 +589,6 @@ public final class RolePermissionsSupport {
       UaNode node, AttributeFilter self) {
 
     AttributeFilterChain filterChain = node.getFilterChain();
-    if (filterChain == null) {
-      return false;
-    }
-
-    for (AttributeFilter filter : filterChain.getFilters()) {
-      if (filter != self && filter instanceof FallbackUserRolePermissionsFilter) {
-        return true;
-      }
-    }
-    return false;
+    return filterChain != null && filterChain.hasFallbackUserRolePermissionsFilter(self);
   }
 }

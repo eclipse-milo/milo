@@ -11,15 +11,18 @@
 package org.eclipse.milo.opcua.sdk.server.nodes.filters;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.server.NodeManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.UaNodeManager;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
@@ -307,5 +310,31 @@ public class AttributeFilterChainTest {
             .getStatusCode()
             .getValue());
     assertTrue(downstreamWriteCalled.get());
+  }
+
+  // Removing a temporary filter must restore the shared default chain. Removing the derived
+  // filter itself must leave the same empty chain that standalone callers construct.
+  @Test
+  void restoringDefaultFiltersKeepsEmptyChainsDistinct() {
+    AttributeFilter derived = RolePermissionsSupport.derivedUserRolePermissionsFilter();
+    AttributeFilter custom = new AttributeFilter() {};
+    var chain = new AttributeFilterChain();
+    assertTrue(chain.isEmpty());
+    assertFalse(chain.hasDefaultFilters());
+
+    chain.addFirst(derived);
+    assertTrue(chain.hasDefaultFilters());
+    chain.getFilters().clear();
+    assertEquals(List.of(derived), chain.getFilters());
+
+    chain.addLast(custom);
+    assertFalse(chain.hasDefaultFilters());
+    chain.remove(custom);
+    assertTrue(chain.hasDefaultFilters());
+    chain.remove(derived);
+    assertTrue(chain.isEmpty());
+    chain.addLast(List.of(derived));
+    assertTrue(chain.hasDefaultFilters());
+    assertTrue(new AttributeFilterChain(List.of(derived)).hasDefaultFilters());
   }
 }

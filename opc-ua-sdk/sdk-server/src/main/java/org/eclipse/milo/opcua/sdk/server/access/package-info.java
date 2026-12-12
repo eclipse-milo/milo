@@ -79,6 +79,10 @@
  * decided from its access attributes alone, and its {@code UserRolePermissions} answers {@code
  * Bad_AttributeIdInvalid}.
  *
+ * <p>Within a Read, the first resolution of {@code RolePermissions} for a Node governs later
+ * checks, even when no policy was present. A failed lookup remains a failure for the rest of that
+ * Read. The next request resolves permissions afresh.
+ *
  * <h2>Read access for MonitoredItems</h2>
  *
  * <p>A data MonitoredItem carries the read access result it was created with and enforces it on

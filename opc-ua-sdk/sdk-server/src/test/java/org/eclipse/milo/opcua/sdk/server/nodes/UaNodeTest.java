@@ -14,6 +14,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.List;
@@ -37,6 +38,7 @@ import org.eclipse.milo.opcua.sdk.server.VariableTypeManager;
 import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsReadScope;
 import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterChain;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.TypeModelCache;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -55,6 +57,9 @@ import org.eclipse.milo.opcua.stack.core.types.structured.XVType;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 public class UaNodeTest {
@@ -750,5 +755,152 @@ public class UaNodeTest {
             UaException.class,
             () -> node.readAttribute(anonymousContext, AttributeId.RolePermissions));
     assertEquals(StatusCodes.Bad_UserAccessDenied, cyclicEx.getStatusCode().getValue());
+  }
+
+  private static Session mappedSession() {
+    Session session = Mockito.mock(Session.class);
+    Mockito.when(session.getRoleIds())
+        .thenReturn(Optional.of(List.of(NodeIds.WellKnownRole_Observer)));
+    return session;
+  }
+
+  private UaVariableNode variable() {
+    return new UaVariableNode(
+        nodeContext,
+        NodeId.NULL_VALUE,
+        QualifiedName.NULL_VALUE,
+        LocalizedText.NULL_VALUE,
+        LocalizedText.NULL_VALUE,
+        UInteger.MIN,
+        UInteger.MIN);
+  }
+
+  // A subclass can supply either policy without setting a backing field or adding a filter.
+  @ParameterizedTest
+  @EnumSource(
+      value = AttributeId.class,
+      names = {"RolePermissions", "UserRolePermissions"})
+  void rawPermissionOverridesStillNarrowAccess(AttributeId policy) throws UaException {
+    var node =
+        new UaVariableNode(
+            nodeContext,
+            NodeId.NULL_VALUE,
+            QualifiedName.NULL_VALUE,
+            LocalizedText.NULL_VALUE,
+            LocalizedText.NULL_VALUE,
+            UInteger.MIN,
+            UInteger.MIN) {
+          @Override
+          public Object getAttribute(AttributeId id) {
+            return id == policy ? new RolePermissionType[0] : super.getAttribute(id);
+          }
+        };
+
+    Session session = mappedSession();
+    assertEquals(ubyte(1), node.getUserAccessLevel());
+    assertEquals(
+        ubyte(0), node.getFilterChain().readAttribute(session, node, AttributeId.UserAccessLevel));
+  }
+
+  // Access checks and the subsequent attribute read must agree even if the policy changes
+  // between them. A failed read must deny access even when the backing fields are null.
+  @Test
+  void derivedReadsDistinguishCachedAbsenceFromFailure() throws UaException {
+    UaVariableNode node = variable();
+    Session session = mappedSession();
+    AttributeFilterChain chain = node.getFilterChain();
+
+    try (var ignored = RolePermissionsReadScope.open(session)) {
+      assertEquals(ubyte(1), chain.readAttribute(session, node, AttributeId.UserAccessLevel));
+      node.setRolePermissions(new RolePermissionType[0]);
+      assertNull(chain.getAttribute(session, node, AttributeId.UserRolePermissions));
+      assertNull(chain.getFallbackUserRolePermissions(session, node));
+    }
+
+    node.setRolePermissions(null);
+    try (var ignored = RolePermissionsReadScope.open(session)) {
+      var failure = new UaException(StatusCodes.Bad_Timeout);
+      RolePermissionsReadScope.putRolePermissionsFailure(session, node, failure);
+
+      assertEquals(ubyte(0), chain.getAttribute(session, node, AttributeId.UserAccessLevel));
+      assertArrayEquals(
+          new RolePermissionType[0], chain.getFallbackUserRolePermissions(session, node));
+      assertSame(
+          failure,
+          assertThrows(
+              UaException.class,
+              () -> node.readAttribute(() -> Optional.of(session), AttributeId.RolePermissions)));
+    }
+  }
+
+  // A filter ahead of the derived filter decides what clients see. Behind it the same value
+  // is narrowed by policies supplied anywhere in the chain.
+  @ParameterizedTest
+  @EnumSource(
+      value = AttributeId.class,
+      names = {"RolePermissions", "UserRolePermissions"})
+  void filterOrderDeterminesWhetherAccessIsNarrowed(AttributeId policy) throws UaException {
+    UaVariableNode node = variable();
+    Session session = mappedSession();
+    AttributeFilterChain chain = node.getFilterChain();
+
+    var access =
+        new AttributeFilter() {
+          @Override
+          public Object getAttribute(AttributeFilterContext ctx, AttributeId id) {
+            return id == AttributeId.UserAccessLevel ? ubyte(3) : ctx.getAttribute(id);
+          }
+        };
+
+    var deny =
+        new AttributeFilter() {
+          @Override
+          public Object getAttribute(AttributeFilterContext ctx, AttributeId id) {
+            return id == policy ? new RolePermissionType[0] : ctx.getAttribute(id);
+          }
+        };
+
+    chain.addFirst(access).addLast(deny);
+    assertEquals(ubyte(3), chain.readAttribute(session, node, AttributeId.UserAccessLevel));
+
+    chain.remove(access).addLast(access);
+    assertEquals(ubyte(0), chain.readAttribute(session, node, AttributeId.UserAccessLevel));
+
+    chain.remove(deny).addFirst(deny);
+    assertEquals(ubyte(0), chain.getAttribute(session, node, AttributeId.UserAccessLevel));
+
+    // Even a standalone chain must resolve permissions through the node's own filters.
+    var standalone =
+        new AttributeFilterChain(RolePermissionsSupport.derivedUserRolePermissionsFilter());
+    assertEquals(ubyte(0), standalone.readAttribute(session, node, AttributeId.UserAccessLevel));
+  }
+
+  // A policy filter can remove itself while resolving a read. Reentry still has to fail closed.
+  @ParameterizedTest
+  @CsvSource({"RolePermissions, UserRolePermissions", "UserRolePermissions, UserAccessLevel"})
+  void restoringDefaultChainDoesNotBypassActiveResolution(AttributeId policy, AttributeId requested)
+      throws UaException {
+    UaVariableNode node = variable();
+    Session session = mappedSession();
+    AttributeFilterChain chain = node.getFilterChain();
+    var nestedAccess = new AtomicReference<Object>();
+
+    chain.addLast(
+        new AttributeFilter() {
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId id)
+              throws UaException {
+            if (id == policy) {
+              chain.remove(this);
+              nestedAccess.set(chain.readAttribute(session, node, AttributeId.UserAccessLevel));
+              return null;
+            }
+            return ctx.readAttribute(id);
+          }
+        });
+
+    chain.readAttribute(session, node, requested);
+    assertEquals(ubyte(0), nestedAccess.get());
+    assertEquals(ubyte(1), chain.readAttribute(session, node, AttributeId.UserAccessLevel));
   }
 }

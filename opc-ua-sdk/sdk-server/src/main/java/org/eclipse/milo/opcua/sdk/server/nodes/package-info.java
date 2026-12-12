@@ -15,6 +15,10 @@
  * reference storage. Generated model nodes add typed accessors over these primitives. Applications
  * can extend the node classes or install filters and method handlers to provide runtime behavior.
  *
+ * <p>The typed accessors use the node's filter chain. The raw {@code getAttribute(AttributeId)} and
+ * {@code setAttribute(AttributeId, Object)} methods are the endpoints of that chain. A subclass can
+ * override them to supply attributes dynamically, including permission attributes.
+ *
  * <p>Method handlers may belong to a separate lifecycle owner, such as a Condition wrapper. Such
  * owners should release their handler with {@link
  * org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode#compareAndSetInvocationHandler} so cleanup

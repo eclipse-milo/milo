@@ -30,7 +30,6 @@ import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
-import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -1845,20 +1844,25 @@ public class DefaultAccessController implements AccessController {
       var attrsPerNode = new ArrayList<List<AttributeId>>(attributesByNode.size());
       var readValueIds = new ArrayList<ReadValueId>(attributesByNode.size() * 3);
 
+      // Consecutive nodes in a batch usually request the same access attributes.
+      Set<AttributeId> previous = null;
+      List<AttributeId> ordered = List.of();
+
       for (Map.Entry<NodeId, Set<AttributeId>> entry : attributesByNode.entrySet()) {
         NodeId id = entry.getKey();
         Set<AttributeId> requested = entry.getValue();
 
-        var toRead = new ArrayList<AttributeId>(ACCESS_ATTRIBUTE_ORDER.size());
-        for (AttributeId attrId : ACCESS_ATTRIBUTE_ORDER) {
-          if (attrId == AttributeId.NodeClass || requested.contains(attrId)) {
-            toRead.add(attrId);
-            readValueIds.add(new ReadValueId(id, attrId.uid(), null, null));
-          }
+        if (!requested.equals(previous)) {
+          ordered = orderedAttributes(requested);
+          previous = requested;
+        }
+
+        for (AttributeId attrId : ordered) {
+          readValueIds.add(new ReadValueId(id, attrId.uid(), null, null));
         }
 
         distinctNodeIds.add(id);
-        attrsPerNode.add(toRead);
+        attrsPerNode.add(ordered);
       }
 
       List<DataValue> values =
@@ -1882,6 +1886,16 @@ public class DefaultAccessController implements AccessController {
       return attributesMap;
     }
 
+    private static List<AttributeId> orderedAttributes(Set<AttributeId> requested) {
+      var ordered = new ArrayList<AttributeId>(ACCESS_ATTRIBUTE_ORDER.size());
+      for (AttributeId attrId : ACCESS_ATTRIBUTE_ORDER) {
+        if (attrId == AttributeId.NodeClass || requested.contains(attrId)) {
+          ordered.add(attrId);
+        }
+      }
+      return ordered;
+    }
+
     @Override
     public RolePermissionType @Nullable [] getFallbackUserRolePermissions(NodeId nodeId) {
       AddressSpaceManager addressSpaceManager = server.getAddressSpaceManager();
@@ -1894,17 +1908,7 @@ public class DefaultAccessController implements AccessController {
         return null;
       }
 
-      for (AttributeFilter filter : node.getFilterChain().getFilters()) {
-        if (filter instanceof FallbackUserRolePermissionsFilter fallbackFilter) {
-          RolePermissionType[] permissions =
-              fallbackFilter.getFallbackUserRolePermissions(session, node);
-          if (permissions != null) {
-            return permissions;
-          }
-        }
-      }
-
-      return null;
+      return node.getFilterChain().getFallbackUserRolePermissions(session, node);
     }
 
     @Override
@@ -1919,13 +1923,7 @@ public class DefaultAccessController implements AccessController {
         return false;
       }
 
-      for (AttributeFilter filter : node.getFilterChain().getFilters()) {
-        if (filter instanceof FallbackUserRolePermissionsFilter) {
-          return true;
-        }
-      }
-
-      return false;
+      return node.getFilterChain().hasFallbackUserRolePermissionsFilter(null);
     }
 
     /**
