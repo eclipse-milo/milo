@@ -59,9 +59,10 @@
  * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess} takes a
  * {@link org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope}, drops the matching entries, and
  * tells every {@link org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener}, for components
- * that refresh results on their own. The SDK invalidates for a Session whose identity or endpoint
- * changed and for the Nodes of a transferred Subscription; an application on the cached policy
- * invalidates for its own security configuration changes.
+ * that refresh results on their own. The SDK invalidates for Session identity and endpoint changes,
+ * Subscription transfers, and successful Writes of access attributes as described in {@link
+ * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager}. Applications invalidate for their
+ * own security configuration changes.
  *
  * <h2>Invariants</h2>
  *

@@ -159,7 +159,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
 
   protected abstract void enqueue(T value);
 
-  public void setMonitoringMode(MonitoringMode monitoringMode) {
+  public synchronized void setMonitoringMode(MonitoringMode monitoringMode) {
     this.monitoringMode = monitoringMode;
 
     if (monitoringMode == MonitoringMode.Disabled) {

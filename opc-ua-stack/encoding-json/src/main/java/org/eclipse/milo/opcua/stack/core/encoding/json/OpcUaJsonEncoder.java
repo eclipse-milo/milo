@@ -356,7 +356,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
     try {
       EncoderContext context = contextPeek();
-      if (encoding == Encoding.VERBOSE || context == EncoderContext.BUILTIN || value != 0.0f) {
+      if (encoding == Encoding.VERBOSE
+          || context == EncoderContext.BUILTIN
+          || Float.compare(value, 0.0f) != 0) {
         if (field != null) {
           jsonWriter.name(field);
         }
@@ -385,7 +387,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
     try {
       EncoderContext context = contextPeek();
-      if (encoding == Encoding.VERBOSE || context == EncoderContext.BUILTIN || value != 0.0d) {
+      if (encoding == Encoding.VERBOSE
+          || context == EncoderContext.BUILTIN
+          || Double.compare(value, 0.0d) != 0) {
         if (field != null) {
           jsonWriter.name(field);
         }

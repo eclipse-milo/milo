@@ -28,8 +28,26 @@
  * AddressSpace through {@code onDataItemsCreated}, and from then on the AddressSpace samples them
  * and pushes values with {@link org.eclipse.milo.opcua.sdk.server.items.DataItem#setValue}. Event
  * items are registered with the server's event notifier. Each item filters what it is given and
- * keeps a bounded queue of notifications. The Subscription's publishing timer drains those queues
- * into NotificationMessages and completes queued Publish requests with them.
+ * keeps a bounded queue of notifications. An event item also holds back each Event its Session may
+ * not receive, as the server's {@link org.eclipse.milo.opcua.sdk.server.access.AccessController}
+ * decides from the ReceiveEvents Permission on the Event's EventType and SourceNode (OPC 10000-3
+ * §8.55); see {@link org.eclipse.milo.opcua.sdk.server.access}. When the user, channel, or Session
+ * behind an event item changes, the item holds its queue back until the queued Events are checked
+ * for the Session as it is now, and drops those it may not receive. The Subscription's publishing
+ * timer drains those queues into NotificationMessages and completes queued Publish requests with
+ * them.
+ *
+ * <p>New items join a Subscription under its lock, and only if it still belongs to the Session that
+ * created them. The manager's map and the Subscription's owner must agree. TransferSubscriptions
+ * takes the same lock and verifies that the owner it checked still owns the Subscription before
+ * moving it. An overtaken transfer or creation returns {@code Bad_SubscriptionIdInvalid} for the
+ * affected operations. A failed creation also releases its reserved quota.
+ *
+ * <p>The ready check is a hint. If an item becomes unavailable before the publishing cycle gathers
+ * notifications, the cycle can collect nothing. It then answers with a keep-alive if due or returns
+ * the request to the Session's queue in its original arrival order. Even if another request filled
+ * the queue during the gather, the oldest request is the one rejected. Neither path advances the
+ * sequence number or adds a message for Republish.
  *
  * <p>A value the server can't encode costs only its own item. When a cycle's notifications can't be
  * encoded together, they are written again one value at a time, and each value that fails is sent
@@ -52,6 +70,11 @@
  * its Subscription to a Session with a smaller limit is not checked again, and a required field
  * over the new limit is sent as a StatusCode. Data change values get no per-value check; one over
  * the limit makes its Publish response too large.
+ *
+ * <p>When a NotificationMessage reaches its notification limit, the Subscription resumes with the
+ * remaining MonitoredItems before it takes newly ready items. Only items that still belong to the
+ * Subscription keep their place. A deleted item's queued values must never follow the Subscription
+ * to another Session, since TransferSubscriptions checks only the items it moves.
  *
  * <p>The publishing timer is started again whatever a cycle throws, and each Publish request the
  * cycle took is answered, with a ServiceFault if the cycle failed before it responded.
@@ -77,6 +100,10 @@
  * quotas, monitoring mode, filters and deadbands, queue overflow, sequence numbers, keep-alives,
  * and lifetime.
  *
+ * <p>TransferSubscriptions moves the Subscription's MonitoredItems from the former Session's count
+ * to the new Session's count under the Subscription's lock. The server-wide count stays the same.
+ * The new Session's limit applies when it creates more items.
+ *
  * <p>Read access control for data items is split. CreateMonitoredItems fails an item only for
  * denials that are not about read access, such as an AccessRestriction the channel does not
  * satisfy. Part 4 §5.13.2.1 requires an item the Session may not read to be created anyway and to
@@ -101,6 +128,12 @@
  * result checked before a transfer or an identity or endpoint change never replaces the answer the
  * SDK applied for it. An item whose result is never refreshed is stale, not unsafe: it keeps
  * enforcing the result it was created with.
+ *
+ * <p>A sampler's read access check governs subsequent samples. After a transfer or a change of
+ * identity or endpoint, the check also governs what the new Session or user may receive from the
+ * old queue. On denial, {@link org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem} drops
+ * queued samples even if a denial already follows them. It also withholds the last sample that
+ * passed the filter, since a transfer can request initial values after Publish drains the queue.
  *
  * <p>A component that refreshes on its own schedule can learn of every data item on the server from
  * a {@link org.eclipse.milo.opcua.sdk.server.DataItemListener}, and of the events that change a

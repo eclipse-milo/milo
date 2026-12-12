@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server.servicesets.impl;
 import static java.util.Objects.requireNonNullElse;
 import static org.eclipse.milo.opcua.sdk.core.util.GroupMapCollate.groupMapCollate;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -32,15 +33,18 @@ import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
+import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsReadScope;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AbstractServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AttributeServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.Service;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteEventDetails;
@@ -331,12 +335,39 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
                   }
                 });
 
+    invalidateAccessAfterWrite(nodesToWrite, results);
+
     DiagnosticInfo[] diagnosticInfos =
         diagnostics.encodeOperations(operationDiagnostics, results, Function.identity());
 
     ResponseHeader header = diagnostics.responseHeader(request);
 
     return new WriteResponse(header, results.toArray(StatusCode[]::new), diagnosticInfos);
+  }
+
+  /**
+   * A successful Write can change what other Sessions may read or which Events they may receive.
+   * Drop their cached decisions for the affected Nodes before returning the Write response.
+   */
+  private void invalidateAccessAfterWrite(List<WriteValue> nodesToWrite, List<StatusCode> results) {
+    var nodeIds = new ArrayList<NodeId>();
+
+    for (int i = 0; i < nodesToWrite.size(); i++) {
+      WriteValue writeValue = nodesToWrite.get(i);
+      AttributeId attributeId = AttributeId.fromOrNull(writeValue.getAttributeId());
+
+      if (results.get(i).isGood()
+          && (attributeId == AttributeId.AccessLevel
+              || attributeId == AttributeId.AccessLevelEx
+              || attributeId == AttributeId.AccessRestrictions
+              || attributeId == AttributeId.RolePermissions)) {
+        nodeIds.add(writeValue.getNodeId());
+      }
+    }
+
+    if (!nodeIds.isEmpty()) {
+      server.getAccessControlManager().invalidateReadAccess(ReadAccessScope.nodes(nodeIds));
+    }
   }
 
   private HistoryUpdateResponse historyUpdate(HistoryUpdateRequest request, Session session)

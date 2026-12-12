@@ -18,6 +18,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 
 /**
  * Adds declaring model namespaces to an existing codec's XML fields without changing its field or
@@ -74,6 +75,11 @@ public final class XmlDataTypeCodec implements DataTypeCodec {
   @Override
   public Class<?> getType() {
     return delegate.getType();
+  }
+
+  @Override
+  public boolean supportsEncoding(QualifiedName encodingName) {
+    return delegate.supportsEncoding(encodingName);
   }
 
   @Override

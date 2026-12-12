@@ -189,21 +189,30 @@ public class SubscriptionManager {
 
   /**
    * Check the read access of every data item in this Session's Subscriptions now, and apply each
-   * result to its item.
+   * result to its item, then drop the queued Events the Session may no longer receive from every
+   * event item.
    *
    * <p>The server calls this when the Session's identity or endpoint changes, the two events that
    * can change every answer for a Session at once, so the items stop enforcing answers for the
    * previous user or channel whoever samples them (Part 4 §5.13.2.1). A {@link MonitoredDataItem}
    * the Session may no longer read also drops the values queued for the previous user or channel,
-   * through {@link MonitoredDataItem#setReadAccessResultAfterSessionChange}. It is called from
-   * ActivateSession after the change is committed, so it never throws: a failure is logged and
-   * leaves the items' results as they were. An item that a TransferSubscriptions moved to another
+   * through {@link MonitoredDataItem#setReadAccessResultAfterSessionChange}. A {@link
+   * MonitoredEventItem} has held back the Events it queued for the previous user or channel since
+   * the change; {@link MonitoredEventItem#recheckQueuedEvents} checks them against the Session's
+   * ReceiveEvents decisions as they are now and releases those the Session may receive. It is
+   * called from ActivateSession after the change is committed, so it never throws: a failure is
+   * logged and leaves the items as they were. An item that a TransferSubscriptions moved to another
    * Session meanwhile is skipped, since the transfer applies the answer for its new Session itself,
-   * and so is any item this refresh reaches after the Session's identity or endpoint changed again,
-   * since that change runs a refresh of its own. An answer from this refresh never lands on an item
-   * after that later refresh's answer.
+   * and so is any data item this refresh reaches after the Session's identity or endpoint changed
+   * again, since that change runs a refresh of its own. An answer from this refresh never lands on
+   * an item after that later refresh's answer.
    */
   public void refreshReadAccess() {
+    refreshDataItems();
+    subscriptions.values().forEach(this::recheckQueuedEvents);
+  }
+
+  private void refreshDataItems() {
     try {
       long accessEpoch = session.getAccessEpoch();
 
@@ -234,7 +243,7 @@ public class SubscriptionManager {
         if (item instanceof MonitoredDataItem dataItem) {
           // MonitoredDataItem applies results under its own lock, so a later change's refresh,
           // which bumps the epoch before it applies, either lands after this result or stops it.
-          // A new denial also drops the values queued for the previous user or channel.
+          // A denial also drops the values queued for the previous user or channel.
           synchronized (dataItem) {
             if (isCheckedFor(dataItem, accessEpoch)) {
               dataItem.setReadAccessResultAfterSessionChange(result);
@@ -246,6 +255,30 @@ public class SubscriptionManager {
       }
     } catch (Throwable t) {
       LOGGER.warn("Read access refresh failed for Session {}", session.getSessionId(), t);
+    }
+  }
+
+  /**
+   * Recheck the queued Events of the items still on this Session after a change of identity,
+   * channel, or Subscription owner. Call outside the Subscription lock.
+   *
+   * @param subscription the Subscription whose event items to refresh.
+   */
+  public void recheckQueuedEvents(Subscription subscription) {
+    for (BaseMonitoredItem<?> item : subscription.getMonitoredItems().values()) {
+      if (item instanceof MonitoredEventItem eventItem) {
+        try {
+          eventItem.recheckQueuedEvents(session);
+        } catch (Throwable t) {
+          // The move has committed. Even an unexpected failure in one item must not abort
+          // the transfer or leave the remaining items waiting for their recheck.
+          LOGGER.warn(
+              "Queued Event recheck failed for item {} of Session {}",
+              item.getId(),
+              session.getSessionId(),
+              t);
+        }
+      }
     }
   }
 
@@ -598,7 +631,26 @@ public class SubscriptionManager {
       }
     }
 
-    subscription.addMonitoredItems(monitoredItems);
+    if (!addIfStillOwned(subscription, monitoredItems)) {
+      // A TransferSubscriptions moved the Subscription to another Session while the items were
+      // created. They were made and checked for this Session, so they must not join it: an event
+      // item would check Events for this Session and publish them to the other. Answer as if the
+      // request had arrived after the transfer, and release the items' quota.
+      monitoredItemCount.addAndGet(-monitoredItems.size());
+      server.getMonitoredItemCount().addAndGet(-monitoredItems.size());
+
+      var overtaken =
+          new MonitoredItemCreateResult(
+              new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid),
+              UInteger.MIN,
+              0.0,
+              UInteger.MIN,
+              null);
+
+      results.replaceAll(result -> result.getStatusCode().isGood() ? overtaken : result);
+
+      return results;
+    }
 
     byMonitoredItemType(
         monitoredItems,
@@ -609,6 +661,26 @@ public class SubscriptionManager {
         });
 
     return results;
+  }
+
+  /**
+   * Add {@code items} to {@code subscription} if it is still one of this Session's Subscriptions,
+   * under the Subscription's lock. A TransferSubscriptions holds that lock while it removes the
+   * Subscription from this Session and moves it and its items to another.
+   *
+   * @return {@code true} if the items were added.
+   */
+  private boolean addIfStillOwned(Subscription subscription, List<BaseMonitoredItem<?>> items) {
+    synchronized (subscription) {
+      if (subscription.getSubscriptionManager() != this
+          || subscriptions.get(subscription.getId()) != subscription) {
+        return false;
+      }
+
+      subscription.addMonitoredItems(items);
+
+      return true;
+    }
   }
 
   private boolean hasPercentDeadbandFilter(MonitoredItemCreateRequest request) {
@@ -1770,7 +1842,10 @@ public class SubscriptionManager {
    * @param subscription the {@link Subscription} to add.
    */
   public void addSubscription(Subscription subscription) {
-    subscriptions.put(subscription.getId(), subscription);
+    if (subscriptions.put(subscription.getId(), subscription) == null) {
+      monitoredItemCount.addAndGet(subscription.getMonitoredItems().size());
+    }
+
     server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
 
     setClosingStateListener(subscription);

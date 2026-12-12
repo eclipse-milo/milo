@@ -42,8 +42,9 @@ public interface UascClientConfig {
    * Get the {@link UascMessageListener} that observes the service requests and responses the
    * transport writes and reads, if configured.
    *
-   * <p>Only the TCP transport reports to it. Set it with {@link
+   * <p>For TCP, set it with {@link
    * org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfigBuilder#setMessageListener}.
+   * For binary WebSocket connections, override this method in the transport configuration.
    *
    * @return the {@link UascMessageListener}, or {@code null} if none is configured.
    */

@@ -11,7 +11,9 @@
 package org.eclipse.milo.opcua.stack.core.encoding;
 
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 
 public interface DataTypeCodec {
 
@@ -19,6 +21,21 @@ public interface DataTypeCodec {
    * @return the {@link Class} of the DataType this codec encodes.
    */
   Class<?> getType();
+
+  /**
+   * Reports whether this codec can write the named encoding. The default accepts all encodings
+   * because most codecs write fields through the common {@link UaEncoder} interface.
+   *
+   * <p>Override this method if the codec requires a particular encoder. For example, a Binary-only
+   * codec should accept only {@link DataTypeEncoding#BINARY_ENCODING_NAME}. A wrapper should also
+   * respect its delegate's restrictions.
+   *
+   * @param encodingName the name returned by {@link DataTypeEncoding#getEncodingName()}.
+   * @return true if the codec supports writing this encoding.
+   */
+  default boolean supportsEncoding(QualifiedName encodingName) {
+    return true;
+  }
 
   /**
    * Decode an Object using the provided {@link UaDecoder}.

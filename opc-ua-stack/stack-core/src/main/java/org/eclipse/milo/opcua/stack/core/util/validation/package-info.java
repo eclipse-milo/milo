@@ -21,8 +21,23 @@
  * <p><b>Issuers.</b> A certificate from the trust list or the issuer list can issue other
  * certificates in a path only when its BasicConstraints extension asserts cA (RFC 5280 §4.2.1.9,
  * OPC 10000-6 §6.2.4). The KeyUsage keyCertSign bit alone does not qualify it. OPC UA self-signed
- * application certificates set keyCertSign without cA, so trusting one trusts that certificate when
- * it is presented as the end entity, and nothing signed with its key.
+ * application certificates normally set keyCertSign without cA. Older applications also set cA.
+ * Either kind can anchor its own path as a directly trusted end entity.
+ *
+ * <p>Application certificates must identify the application with a URI subject alternative name and
+ * permit digitalSignature (OPC 10000-6 §6.2.2). Some CA certificates also contain a URI. To
+ * distinguish them, Milo allows a self-signed certificate with a URI to issue other certificates by
+ * default only if KeyUsage includes keyCertSign and excludes digitalSignature. This applies to
+ * roots from either local list and to roots from the peer, including during a dated retry. An
+ * operator can approve the exact certificate of a known CA that permits digitalSignature or omits
+ * KeyUsage. Approval leaves the other issuer requirements and the trust decision intact.
+ *
+ * <p><b>Path length.</b> The JDK checks the BasicConstraints of intermediate CAs but treats a root
+ * as an input to path validation (RFC 5280 §6.1). Milo applies the root's {@code pathLenConstraint}
+ * to the path the JDK built, regardless of where the root came from. Only non-self-issued
+ * intermediate CAs count. If the path is too long, Milo asks the builder to search again with the
+ * root limits in force, so it can find a shorter path to the same root or use another root. The
+ * same rule applies when diagnosing an end-entity validity error.
  *
  * <p>The default validators run both steps on one trust-list snapshot, and their {@code
  * validateCertificateChainAndGetPath} methods return the path and trust anchor that passed. A
@@ -57,8 +72,8 @@
  * buildTrustedCertPath} builds it again with the presented chain's own self-signed root (the
  * certificate itself when self-signed, or the last CA certificate in a multi-certificate chain) as
  * the trust anchor. The trust and issuer lists still supply path candidates. In a multi-certificate
- * chain the root must assert cA, and keyCertSign when it has a KeyUsage extension. The peer's root
- * completes the path but is never trusted itself: like any other path, this one is accepted only
+ * chain the root must satisfy the issuer rules above and assert keyCertSign when it has a KeyUsage
+ * extension. The peer's root completes the path. Like any other path, this one is accepted only
  * when a trusted certificate, such as the end-entity certificate or an intermediate CA, is on it,
  * and only then does it replace an untrusted path to a root from either list. The JDK builder
  * returns the first path it completes, so such an untrusted path can hide a trusted one: an
@@ -100,9 +115,10 @@
  * issuer is looked up like any other. When no root can be reached because an issuer is available
  * nowhere, it reports {@code Bad_CertificateChainIncomplete} and names that issuer in the message.
  * When the second build described under Validity finds a trusted path, it reports {@code
- * Bad_CertificateTimeInvalid}. All other path-building failures, such as an invalid signature or an
- * expired intermediate CA, report {@code Bad_SecurityChecksFailed}. All but {@code
- * Bad_CertificateUntrusted} keep the original security exception as their cause. {@link
+ * Bad_CertificateTimeInvalid}. All other path-building failures, such as an invalid signature, an
+ * expired intermediate CA, or a path that exceeds the root's limit, report {@code
+ * Bad_SecurityChecksFailed}. All but {@code Bad_CertificateUntrusted} keep the original security
+ * exception as their cause. {@link
  * org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} masks every other
  * path-building failure, including {@code Bad_CertificateUntrusted} and {@code
  * Bad_CertificateChainIncomplete}, to {@code Bad_SecurityChecksFailed}; trust is established before

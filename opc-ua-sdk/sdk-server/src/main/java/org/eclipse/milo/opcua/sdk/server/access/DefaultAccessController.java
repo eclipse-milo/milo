@@ -104,6 +104,10 @@ public class DefaultAccessController implements AccessController {
           AttributeId.EventNotifier,
           AttributeId.UserRolePermissions);
 
+  /** The attributes the ReceiveEvents check decides from. */
+  private static final Set<AttributeId> RECEIVE_EVENTS_ATTRIBUTES =
+      EnumSet.of(AttributeId.UserRolePermissions);
+
   /** The HistoryRead bit of the EventNotifier attribute (Part 3 §8.59). */
   private static final int EVENT_NOTIFIER_HISTORY_READ = 0x04;
 
@@ -1289,6 +1293,70 @@ public class DefaultAccessController implements AccessController {
     }
 
     return pending.stream().collect(Collectors.toMap(p -> p.value, p -> p.result, (a, b) -> b));
+  }
+
+  // endregion
+
+  // region ReceiveEvents
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>When the Session has roles, the Event needs the ReceiveEvents permission in the {@code
+   * UserRolePermissions} of its EventType Node and of its SourceNode, or the check denies with
+   * {@code Bad_UserAccessDenied}. A Node restricts Events only when it has {@code RolePermissions}
+   * or {@code UserRolePermissions}, or a {@link FallbackUserRolePermissionsFilter} supplies
+   * permissions for it. A null NodeId or a Node the AddressSpace does not know restricts nothing. A
+   * Session without roles receives every Event.
+   *
+   * <p>The check resolves the Session's roles and the Nodes' {@code RolePermissions} afresh, even
+   * when it runs inside a Read that has memoized them: an Event can fire from within a Read, and
+   * its answer is cached beyond that Read.
+   */
+  @Override
+  public AccessResult checkReceiveEventsAccess(
+      Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+
+    try (RolePermissionsReadScope scope = RolePermissionsReadScope.open(session)) {
+      var context = new DefaultAccessControlContext(server, session);
+      AccessResult result = checkReceiveEventsAccess(context, eventType, sourceNode);
+
+      // A failed RolePermissions read yields empty UserRolePermissions. Preserve the failure
+      // so a timeout cannot become a cached Bad_UserAccessDenied.
+      var failure = scope.rolePermissionsFailure();
+      return failure != null ? new AccessResult.Denied(failure.getStatusCode()) : result;
+    }
+  }
+
+  static AccessResult checkReceiveEventsAccess(
+      AccessControlContext context, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+
+    List<NodeId> roleIds = context.getRoleIds().orElse(null);
+
+    if (roleIds == null) {
+      return AccessResult.ALLOWED;
+    }
+
+    List<NodeId> nodeIds =
+        Stream.of(eventType, sourceNode)
+            .filter(nodeId -> nodeId != null && nodeId.isNotNull())
+            .distinct()
+            .toList();
+
+    Map<NodeId, AccessControlAttributes> attributes =
+        context.readAccessControlAttributes(nodeIds, RECEIVE_EVENTS_ATTRIBUTES);
+
+    for (NodeId nodeId : nodeIds) {
+      AccessResult result =
+          checkPermission(
+              context, attributes.get(nodeId), nodeId, roleIds, PermissionType::getReceiveEvents);
+
+      if (result.isDenied()) {
+        return result;
+      }
+    }
+
+    return AccessResult.ALLOWED;
   }
 
   // endregion
