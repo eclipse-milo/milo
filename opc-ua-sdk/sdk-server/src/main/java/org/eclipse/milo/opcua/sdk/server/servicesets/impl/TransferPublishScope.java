@@ -35,6 +35,41 @@ public final class TransferPublishScope implements AutoCloseable {
   /** Run the completion immediately unless this transfer owns both the queue and Subscription. */
   public static void afterTransfer(
       PublishQueue queue, Subscription subscription, Runnable completion) {
+    TransferPublishScope owner = outermost(queue, subscription);
+
+    if (owner == null) {
+      completion.run();
+    } else {
+      owner.completions.add(completion);
+    }
+  }
+
+  /**
+   * Whether a transfer on this thread defers the completions that {@code queue} produces for {@code
+   * subscription}, so that {@link #afterTransfer} holds them back instead of running them.
+   */
+  public static boolean isOpenFor(PublishQueue queue, Subscription subscription) {
+    return outermost(queue, subscription) != null;
+  }
+
+  /**
+   * Whether a transfer on this thread has yet to finish with {@code subscription}: it holds the
+   * Subscription's lock, or is about to take it, and its move may be under way. The callbacks that
+   * {@link #afterTransfer} held back run once that transfer is over.
+   */
+  static boolean isOpenFor(Subscription subscription) {
+    for (TransferPublishScope scope = CURRENT.get(); scope != null; scope = scope.previous) {
+      if (scope.subscription == subscription) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static @Nullable TransferPublishScope outermost(
+      PublishQueue queue, Subscription subscription) {
+
     // A nested transfer can still be inside an outer synchronized block for the same
     // Subscription. Deliver after the outermost matching transfer releases its lock.
     TransferPublishScope owner = null;
@@ -43,11 +78,8 @@ public final class TransferPublishScope implements AutoCloseable {
         owner = scope;
       }
     }
-    if (owner == null) {
-      completion.run();
-    } else {
-      owner.completions.add(completion);
-    }
+
+    return owner;
   }
 
   @Override

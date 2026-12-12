@@ -21,7 +21,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -47,6 +47,7 @@ import org.eclipse.milo.opcua.sdk.server.items.EventItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
+import org.eclipse.milo.opcua.sdk.server.servicesets.impl.TransferPublishScope;
 import org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowseHelper;
 import org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers.BrowsePathsHelper;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
@@ -138,6 +139,34 @@ public class SubscriptionManager {
   private final PublishQueue publishQueue;
   private final Session session;
   private final OpcUaServer server;
+
+  /**
+   * Guards {@link #closed}, {@link #deleteOnClose} and {@link #arriving}, and every addition to
+   * {@link #subscriptions}.
+   *
+   * <p>It is the last lock taken: a thread may hold a Subscription's lock when it takes this one,
+   * and takes no other lock and runs no callback while it holds it. That rules out every method of
+   * a Subscription, {@code getId}, {@code hashCode} and {@code equals} included: an application can
+   * override them, and one that takes the Subscription's lock would wait for the thread that is
+   * moving the Subscription, which needs this lock to end its move. So a Subscription's id is read
+   * before this lock is taken, and under it Subscriptions are looked up by that id and compared by
+   * identity. The one thing reached outside this class is the server's map of Subscriptions, which
+   * a closing Session takes its arrivals off.
+   */
+  private final Object admissionLock = new Object();
+
+  /** Set when the Session begins to close. It takes no more Subscriptions from then on. */
+  private boolean closed = false;
+
+  /** Whether the Session deletes its Subscriptions as it closes. */
+  private boolean deleteOnClose = false;
+
+  /**
+   * The Subscriptions that a transfer is moving to this Session, which does not list them yet, by
+   * their ids. Each is locked by the thread that is moving it, and that thread may be waiting for
+   * this Session to close, so a close never waits for one and calls nothing on it.
+   */
+  private final Map<UInteger, Subscription> arriving = new HashMap<>();
 
   public SubscriptionManager(Session session, OpcUaServer server) {
     this.session = session;
@@ -414,14 +443,26 @@ public class SubscriptionManager {
             request.getPublishingEnabled(),
             request.getPriority().intValue());
 
-    subscriptions.put(subscriptionId, subscription);
-    server.getSubscriptions().put(subscriptionId, subscription);
-    server.getDiagnosticsSummary().getCumulatedSubscriptionCount().increment();
-    server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
+    // The Session may begin to close at any point of this request. Once it has, it takes no
+    // more Subscriptions. One that it took just before stays locked until it is on the server
+    // and running, so the close finds it whole when it deletes the Session's Subscriptions.
+    synchronized (subscription) {
+      synchronized (admissionLock) {
+        if (closed) {
+          return failedUaFuture(StatusCodes.Bad_SessionClosed);
+        }
 
-    setClosingStateListener(subscription);
+        subscriptions.put(subscriptionId, subscription);
+      }
 
-    subscription.startPublishingTimer();
+      server.getSubscriptions().put(subscriptionId, subscription);
+      server.getDiagnosticsSummary().getCumulatedSubscriptionCount().increment();
+      server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
+
+      setClosingStateListener(subscription);
+
+      subscription.startPublishingTimer();
+    }
 
     ResponseHeader header = createResponseHeader(request);
 
@@ -471,13 +512,15 @@ public class SubscriptionManager {
 
     for (int i = 0; i < subscriptionIds.length; i++) {
       UInteger subscriptionId = subscriptionIds[i];
-      Subscription subscription = subscriptions.remove(subscriptionId);
+      Subscription subscription = subscriptions.get(subscriptionId);
 
-      if (subscription != null) {
-        server.getSubscriptions().remove(subscription.getId());
+      Deletion deletion = subscription != null ? deleteIfStillOwned(subscription, false) : null;
+
+      if (subscription != null && deletion != null) {
+        List<BaseMonitoredItem<?>> deletedItems = deletion.items();
+
         server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
 
-        List<BaseMonitoredItem<?>> deletedItems = subscription.deleteSubscription();
         publishQueue.removeSubscription(subscriptionId, subscription);
 
         /*
@@ -496,6 +539,14 @@ public class SubscriptionManager {
 
         monitoredItemCount.getAndUpdate(count -> count - deletedItems.size());
         server.getMonitoredItemCount().getAndUpdate(count -> count - deletedItems.size());
+
+        // The Subscription is deleted, reported and counted out even if its state listener
+        // threw as it closed. The listener's failure still fails the request.
+        RuntimeException failure = deletion.failure();
+
+        if (failure != null) {
+          throw failure;
+        }
       } else {
         results[i] = new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid);
       }
@@ -507,6 +558,64 @@ public class SubscriptionManager {
 
     return CompletableFuture.completedFuture(response);
   }
+
+  /**
+   * Delete {@code subscription} if it is still one of this Session's Subscriptions: take it off
+   * this Session and off the server, and close it, as one step under the Subscription's lock.
+   *
+   * <p>A TransferSubscriptions holds that lock while it verifies that the Subscription is still on
+   * the server and moves it to another Session, so only one of the two happens. The lifetime also
+   * runs out under that lock, so a Subscription that is deleted never reports a timeout as well.
+   *
+   * <p>Closing the Subscription can fail: its state listener and its timer can belong to the
+   * application. The Subscription has left this Session and the server by then, so it is deleted
+   * all the same. The failure is returned with the deletion instead of thrown, so the caller can
+   * report the deletion and release the items' quota before it lets the failure go on.
+   *
+   * @param detachListener whether to remove the Subscription's state listener before it closes. A
+   *     closing Session removes it, so the application's listener does not run during the close.
+   * @return the deletion, or {@code null} if the Subscription was not deleted because it expired,
+   *     was deleted, or moved to another Session first.
+   */
+  private @Nullable Deletion deleteIfStillOwned(Subscription subscription, boolean detachListener) {
+    synchronized (subscription) {
+      if (subscription.getSubscriptionManager() != this
+          || !subscriptions.remove(subscription.getId(), subscription)) {
+        return null;
+      }
+
+      return unregisterAndClose(subscription, detachListener);
+    }
+  }
+
+  /**
+   * Take {@code subscription} off the server and close it. The caller holds its lock, and has made
+   * sure that no Session lists it.
+   *
+   * @param detachListener whether to remove the Subscription's state listener before it closes.
+   * @return the deletion, with the failure if the Subscription did not close cleanly.
+   */
+  private Deletion unregisterAndClose(Subscription subscription, boolean detachListener) {
+    server.getSubscriptions().remove(subscription.getId());
+
+    if (detachListener) {
+      subscription.setStateListener(null);
+    }
+
+    try {
+      return new Deletion(subscription.deleteSubscription(), null);
+    } catch (RuntimeException e) {
+      return new Deletion(List.copyOf(subscription.getMonitoredItems().values()), e);
+    }
+  }
+
+  /**
+   * A Subscription's deletion: the items it held, and the failure if it did not close cleanly.
+   *
+   * @param items the items the Subscription held when it was deleted.
+   * @param failure what closing the Subscription threw, or {@code null} if it closed cleanly.
+   */
+  private record Deletion(List<BaseMonitoredItem<?>> items, @Nullable RuntimeException failure) {}
 
   public CompletableFuture<SetPublishingModeResponse> setPublishingMode(
       SetPublishingModeRequest request) {
@@ -1918,58 +2027,395 @@ public class SubscriptionManager {
     return CompletableFuture.completedFuture(response);
   }
 
+  /**
+   * Close this manager with its Session: answer the outstanding Publish requests, and delete the
+   * Session's Subscriptions or let go of them.
+   *
+   * <p>The Session takes no more Subscriptions from the first step of the close. A
+   * CreateSubscription or a transfer that reaches it later is refused, and a Subscription that it
+   * took just before is dealt with like the ones the Session already had.
+   *
+   * <p>A transfer may be moving a Subscription to this Session, which does not list it yet. The
+   * transfer holds the Subscription's lock, and it can be waiting for this close: the close can run
+   * on the transfer's own thread, from a callback inside the move, or the transfer can be closing a
+   * Session that this thread is moving a Subscription to. So the close never waits for an arrival.
+   * It calls nothing on one either, since any method of a Subscription can take its lock. A close
+   * that deletes the Session's Subscriptions takes each arrival off the server at its first step,
+   * before it answers the Publish requests, so no callback and no other transfer can find it. The
+   * transfer that is moving the Subscription deletes it when its move ends, or puts it back if the
+   * move ended before the old Session gave the Subscription up and the Subscription is still alive.
+   *
+   * <p>A Subscription that fails to close is deleted and reported like the others, and the close
+   * completes before the failure is thrown.
+   *
+   * @param deleteSubscriptions {@code true} to delete the Session's Subscriptions; {@code false} to
+   *     leave them on the server, where another Session can transfer them until their lifetime runs
+   *     out.
+   * @throws RuntimeException the first failure of a Subscription to close, with those of later
+   *     Subscriptions suppressed in it. The Session's Subscriptions are deleted nevertheless.
+   */
   public void sessionClosed(boolean deleteSubscriptions) {
+    List<Subscription> listed;
+
+    synchronized (admissionLock) {
+      closed = true;
+      deleteOnClose = deleteSubscriptions;
+
+      listed = new ArrayList<>(subscriptions.values());
+
+      if (deleteSubscriptions) {
+        // The thread that is moving an arrival here holds its lock, and may be waiting for
+        // this close. Off the server, nothing can transfer the arrival, and its move deletes
+        // it. This is done under the admission lock so that the move, which reads the close
+        // under the same lock as it ends, knows whether its Subscription was taken off.
+        arriving.forEach(this::withdraw);
+      }
+    }
+
     // Outstanding Publish requests belong to this Session even when its Subscriptions survive.
     Runnable sendFaults = publishQueue.close();
+    var deleted = new LinkedHashMap<Subscription, List<BaseMonitoredItem<?>>>();
+
     try {
       if (deleteSubscriptions) {
         // A fault callback can try to transfer any of these Subscriptions to another Session.
-        // Remove all of them from transfer lookup before running the first callback.
-        subscriptions.keySet().forEach(server.getSubscriptions()::remove);
+        // Delete all of them before running the first callback. One that a transfer has already
+        // moved belongs to the other Session now, and stays as it is. One that fails to close
+        // is deleted like the others, and does not keep the rest from being deleted.
+        RuntimeException failure = null;
+
+        for (Subscription s : listed) {
+          Deletion deletion = deleteIfStillOwned(s, true);
+
+          if (deletion != null) {
+            deleted.put(s, deletion.items());
+            failure = firstOf(failure, deletion.failure());
+          }
+        }
+
+        // The faults are sent and the deletions reported below before the failure goes on.
+        if (failure != null) {
+          throw failure;
+        }
       }
     } finally {
-      sendFaults.run();
+      try {
+        sendFaults.run();
+      } finally {
+        if (deleteSubscriptions) {
+          deleted.forEach(this::afterSessionDeleted);
+        } else {
+          // A Subscription that was not deleted stays on the server, where another Session can
+          // transfer it until its lifetime runs out.
+          subscriptions.clear();
+        }
+      }
+    }
+  }
+
+  /**
+   * Take {@code subscription} off the server, if it is the one that the server has under {@code
+   * subscriptionId}. Nothing is called on the Subscription, so a closing Session can do this under
+   * the admission lock for a Subscription that another thread has locked.
+   */
+  private void withdraw(UInteger subscriptionId, Subscription subscription) {
+    server
+        .getSubscriptions()
+        .computeIfPresent(
+            subscriptionId, (id, registered) -> registered == subscription ? null : registered);
+  }
+
+  /**
+   * Keep the first of the failures of a close: {@code first} if there is one, with {@code later}
+   * attached to it as suppressed, and otherwise {@code later}.
+   */
+  private static @Nullable RuntimeException firstOf(
+      @Nullable RuntimeException first, @Nullable RuntimeException later) {
+
+    if (first == null) {
+      return later;
     }
 
-    Iterator<Subscription> iterator = subscriptions.values().iterator();
+    if (later != null && later != first) {
+      first.addSuppressed(later);
+    }
 
-    while (iterator.hasNext()) {
-      Subscription s = iterator.next();
+    return first;
+  }
 
-      if (deleteSubscriptions) {
-        s.setStateListener(null);
-        server.getInternalEventBus().post(new SubscriptionDeletedEvent(s));
+  /** Report a Subscription that the closing Session deleted, and release its items' quota. */
+  private void afterSessionDeleted(
+      Subscription subscription, List<BaseMonitoredItem<?>> deletedItems) {
 
-        List<BaseMonitoredItem<?>> deletedItems = s.deleteSubscription();
+    reportDeleted(subscription, deletedItems);
 
-        /*
-         * Notify AddressSpaces the items for this subscription are deleted.
-         */
+    monitoredItemCount.getAndUpdate(count -> count - deletedItems.size());
+  }
 
-        byMonitoredItemType(
-            deletedItems,
-            this::notifyDataItemsDeleted,
-            eventItems -> {
-              unregisterEventItems(eventItems);
-              server.getAddressSpaceManager().onEventItemsDeleted(eventItems);
-            });
+  /**
+   * Report a deleted Subscription, and release its items' share of the server's quota. The share of
+   * a Session that lists the Subscription is the caller's to release.
+   */
+  private void reportDeleted(Subscription subscription, List<BaseMonitoredItem<?>> deletedItems) {
+    server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
 
-        monitoredItemCount.getAndUpdate(count -> count - deletedItems.size());
-        server.getMonitoredItemCount().getAndUpdate(count -> count - deletedItems.size());
+    /*
+     * Notify AddressSpaces the items for this subscription are deleted.
+     */
+
+    byMonitoredItemType(
+        deletedItems,
+        this::notifyDataItemsDeleted,
+        eventItems -> {
+          unregisterEventItems(eventItems);
+          server.getAddressSpaceManager().onEventItemsDeleted(eventItems);
+        });
+
+    server.getMonitoredItemCount().getAndUpdate(count -> count - deletedItems.size());
+  }
+
+  /**
+   * Move {@code subscription} from the Session that owns it to this Session, as
+   * TransferSubscriptions does once it has made its checks.
+   *
+   * <p>The old Session is told of the transfer and gives the Subscription up, and this Session
+   * takes it with its lifetime renewed (Part 4 §5.14.7). The Sessions are told in that order, and
+   * this Session lists the Subscription only once it owns it.
+   *
+   * <p>A Session that has begun to close takes no more Subscriptions, so the transfer is refused
+   * before anything changes on the old Session. A Session that begins to close while the
+   * Subscription is on its way never lists it. One that keeps its Subscriptions leaves it on the
+   * server, as it leaves them. One that deletes them takes it off the server at once, and this
+   * method deletes it as the move ends. A Subscription that is deleted this way has left the server
+   * when this method returns, which tells the caller that there is nothing to hand over to this
+   * Session.
+   *
+   * <p>That holds for a move that fails as well, when a step of it throws after the old Session
+   * gave the Subscription up: the Subscription is deleted, and the failure is thrown. A move that
+   * fails earlier has changed nothing, so the Subscription stays with its old Session and is put
+   * back on the server.
+   *
+   * <p>The old Session is told of the transfer before it gives the Subscription up, and can delete
+   * the Subscription there, from a callback on this thread. That deletion stands: the Subscription
+   * is not moved, deleted again or put back on the server, whether or not the move fails next.
+   *
+   * <p>The deletion is reported once no lock on the Subscription is held: with the old Session's
+   * Publish responses, when the caller's {@link TransferPublishScope} closes, or, if the transfer
+   * runs inside one of the Subscription's publishing cycles, at the end of that cycle. A failure of
+   * the Subscription to close is thrown there, after the report, and not by this method. It fails
+   * the TransferSubscriptions call, or the publishing cycle around it. Where the move itself
+   * failed, the scope adds the Subscription's failure to the move's as suppressed.
+   *
+   * <p>This is a step of the SDK's TransferSubscriptions service, and only that service can call
+   * it. The caller holds the Subscription's lock, and has verified under it that the Subscription
+   * is on the server and belongs to the Session it expects. It also has a {@link
+   * TransferPublishScope} open for the old Session's Publish queue and the Subscription, which
+   * holds the old Session's Publish responses back until the caller has released the lock. Only the
+   * service can open one. A call that lacks the lock or the scope fails before anything changes, so
+   * a response callback never runs under the Subscription's lock, in the middle of the move.
+   *
+   * @param subscription the {@link Subscription} to move. It belongs to another Session.
+   * @param previousUserEpoch the {@linkplain Session#getUserEpoch() user epoch} of the old Session,
+   *     read before the caller compared the two Sessions' users.
+   * @param userEpoch the user epoch of this Session, read at the same time.
+   * @return {@code false} if nothing moved: this Session has begun to close, and nothing has
+   *     changed, or the old Session deleted the Subscription as it was told of the transfer, and
+   *     the Subscription has left the server.
+   * @throws IllegalStateException if the caller does not hold the Subscription's lock, has no
+   *     {@link TransferPublishScope} open for the old Session's Publish queue and the Subscription,
+   *     or the Subscription already belongs to this Session. Nothing has changed.
+   * @throws RuntimeException what a step of the move threw: the old Session's notification, or the
+   *     Subscription's setter, which can belong to the application.
+   */
+  public boolean transferSubscription(
+      Subscription subscription, long previousUserEpoch, long userEpoch) {
+
+    if (!Thread.holdsLock(subscription)) {
+      throw new IllegalStateException("the Subscription's lock is not held");
+    }
+
+    SubscriptionManager source = subscription.getSubscriptionManager();
+
+    if (source == this) {
+      throw new IllegalStateException("the Subscription already belongs to this Session");
+    }
+
+    if (!TransferPublishScope.isOpenFor(source.publishQueue, subscription)) {
+      throw new IllegalStateException("the old Session's Publish responses are not deferred");
+    }
+
+    // Read here, under the Subscription's lock. Nothing is called on a Subscription under the
+    // admission lock.
+    UInteger subscriptionId = subscription.getId();
+
+    synchronized (admissionLock) {
+      if (closed) {
+        return false;
       }
 
-      iterator.remove();
+      arriving.put(subscriptionId, subscription);
     }
+
+    Subscription released = null;
+    boolean left = false;
+    boolean moved = false;
+    boolean deleted;
+
+    try {
+      source.sendStatusChangeNotification(
+          subscription, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
+
+      // Telling the old Session can run a callback on this thread, which holds the
+      // Subscription's lock. If the old Session deleted the Subscription there, it has reported
+      // and counted that deletion, and nothing is left to move.
+      if (subscription.isClosed()) {
+        return false;
+      }
+
+      released = source.release(subscriptionId);
+      left = true;
+
+      subscription.setSubscriptionManager(this, previousUserEpoch, userEpoch);
+      subscription.resetLifetimeCounter();
+
+      moved = true;
+    } finally {
+      deleted = endArrival(subscriptionId, subscription, source, left, moved);
+    }
+
+    if (deleted) {
+      return true;
+    }
+
+    monitoredItemCount.addAndGet(subscription.getMonitoredItems().size());
+
+    setClosingStateListener(subscription);
+
+    // The move is complete before anything outside this class hears of it. A listener sees the
+    // Subscription leave the old Session before it joins this one.
+    if (released != null) {
+      server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
+    }
+
+    server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
+
+    return true;
+  }
+
+  /**
+   * End the move of {@code subscription} to this Session, however it ended: list the Subscription,
+   * or settle it with a Session that began to close during the move.
+   *
+   * <p>A Session that keeps its Subscriptions as it closes has let go of them, and does not list
+   * another. One that deletes them took this one off the server as it began to close, and left the
+   * rest to the thread that is moving the Subscription and holds its lock. If the old Session has
+   * given the Subscription up, that thread deletes it here, whether or not the move succeeded.
+   * Otherwise the move ended before it changed anything, and the Subscription goes back on the
+   * server, unless its old Session deleted it meanwhile.
+   *
+   * @param subscriptionId the Subscription's id, read before the move began.
+   * @param subscription the Subscription that was on its way. The caller holds its lock.
+   * @param source the manager of the Session that the Subscription came from.
+   * @param left whether the old Session has given the Subscription up.
+   * @param moved whether the move succeeded, so that the Subscription belongs to this Session.
+   * @return whether the Subscription was deleted.
+   */
+  private boolean endArrival(
+      UInteger subscriptionId,
+      Subscription subscription,
+      SubscriptionManager source,
+      boolean left,
+      boolean moved) {
+
+    boolean deleting;
+
+    synchronized (admissionLock) {
+      arriving.remove(subscriptionId);
+
+      if (moved && !closed) {
+        subscriptions.put(subscriptionId, subscription);
+      }
+
+      deleting = closed && deleteOnClose;
+    }
+
+    if (!deleting) {
+      return false;
+    }
+
+    if (left) {
+      deleteArrival(subscription, source);
+    } else if (!subscription.isClosed()) {
+      // The Subscription has not left its old Session, and has to be on the server for as long
+      // as it lives. One that the old Session deleted meanwhile stays off.
+      server.getSubscriptions().putIfAbsent(subscriptionId, subscription);
+    }
+
+    return left;
+  }
+
+  /**
+   * Delete a Subscription whose move to this Session ended after the Session began to close and
+   * delete its Subscriptions.
+   *
+   * <p>The close did not delete it. It does not wait for a Subscription that is on its way, whose
+   * lock the moving thread holds, and only took it off the server. That thread deletes the
+   * Subscription here, before it releases the lock and the old Session's Publish responses go out:
+   * the callback of one could otherwise transfer the Subscription to another Session. No Session
+   * lists the Subscription. Its old Session gave it up, and this one never took it.
+   *
+   * <p>The deletion is reported, and a failure of the Subscription to close is thrown, with those
+   * Publish responses, once no lock on the Subscription is held. Inside one of the Subscription's
+   * publishing cycles that is the end of the cycle, and the failure is thrown from the cycle
+   * instead of the transfer.
+   *
+   * @param subscription the Subscription that was on its way. The caller holds its lock.
+   * @param source the manager of the Session that the Subscription came from.
+   */
+  private void deleteArrival(Subscription subscription, SubscriptionManager source) {
+    Deletion deletion = unregisterAndClose(subscription, true);
+
+    Runnable report =
+        () -> {
+          // Only the server counted the Subscription's items: its old Session counted them out
+          // as it gave the Subscription up, and this one never counted them in.
+          reportDeleted(subscription, deletion.items());
+
+          RuntimeException failure = deletion.failure();
+
+          if (failure != null) {
+            throw failure;
+          }
+        };
+
+    // The transfer may itself run inside one of the Subscription's publishing cycles, which
+    // still holds the lock when the transfer lets go of it.
+    TransferPublishScope.afterTransfer(
+        source.publishQueue,
+        subscription,
+        () -> Subscription.afterPublishing(subscription, report));
   }
 
   /**
    * Add (transfer) {@code subscription} to this {@link SubscriptionManager}.
    *
+   * <p>This is one step of a move, and cannot refuse it. A Session that has begun to close does not
+   * list the Subscription, which then stays on the server until its lifetime runs out.
+   *
    * @param subscription the {@link Subscription} to add.
    */
   public void addSubscription(Subscription subscription) {
-    if (subscriptions.put(subscription.getId(), subscription) == null) {
-      monitoredItemCount.addAndGet(subscription.getMonitoredItems().size());
+    UInteger subscriptionId = subscription.getId();
+    int itemCount = subscription.getMonitoredItems().size();
+
+    boolean alreadyListed;
+
+    synchronized (admissionLock) {
+      alreadyListed = !closed && subscriptions.put(subscriptionId, subscription) != null;
+    }
+
+    if (!alreadyListed) {
+      monitoredItemCount.addAndGet(itemCount);
     }
 
     server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
@@ -1985,12 +2431,26 @@ public class SubscriptionManager {
    * @return the removed {@link Subscription}.
    */
   public @Nullable Subscription removeSubscription(UInteger subscriptionId) {
+    Subscription subscription = release(subscriptionId);
+
+    if (subscription != null) {
+      server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
+    }
+
+    return subscription;
+  }
+
+  /**
+   * Take the Subscription by {@code subscriptionId} from this manager and its Publish queue,
+   * without reporting it.
+   *
+   * @return the Subscription this manager gave up, or {@code null} if it did not list one.
+   */
+  private @Nullable Subscription release(UInteger subscriptionId) {
     Subscription subscription = subscriptions.remove(subscriptionId);
     publishQueue.removeSubscription(subscriptionId, subscription);
 
     if (subscription != null) {
-      server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
-
       subscription.setStateListener(null);
 
       monitoredItemCount.getAndUpdate(count -> count - subscription.getMonitoredItems().size());

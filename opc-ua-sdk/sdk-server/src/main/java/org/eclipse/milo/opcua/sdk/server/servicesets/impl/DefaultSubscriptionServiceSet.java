@@ -238,7 +238,14 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
    * Transfer the Subscription with {@code subscriptionId} to {@code session}.
    *
    * <p>A transfer that is refused moves nothing: the Subscription, its items and their queued
-   * values stay with the Session that owns them, which is not told of a transfer.
+   * values stay with the Session that owns them, which is not told of a transfer. A request made
+   * from a callback inside another transfer of the same Subscription, before that transfer has
+   * released the Subscription, is refused with {@code Bad_SubscriptionIdInvalid}.
+   *
+   * <p>A Subscription can be deleted as it arrives, when its new Session closes during the move and
+   * deletes its Subscriptions. That transfer has happened, so it is Good and counts in the
+   * Subscription's diagnostics, but nothing is handed over to the new Session and no sequence
+   * number is available.
    *
    * @return the result for this Subscription: Good with its available sequence numbers, or the
    *     status the transfer was refused with.
@@ -249,6 +256,14 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
     Subscription subscription = server.getSubscriptions().get(subscriptionId);
 
     if (subscription == null) {
+      return refused(StatusCodes.Bad_SubscriptionIdInvalid);
+    }
+
+    // A callback can ask for this Subscription from inside another transfer of it, on the thread
+    // that holds its lock and has yet to finish that transfer. The lock does not keep this
+    // thread out, and a second move would run in the middle of the first. On another thread the
+    // request would wait and find the Subscription where the first transfer put it.
+    if (TransferPublishScope.isOpenFor(subscription)) {
       return refused(StatusCodes.Bad_SubscriptionIdInvalid);
     }
 
@@ -367,16 +382,28 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
             return refused(StatusCodes.Bad_InternalError);
           }
 
-          otherSession
+          // The new Session may have begun to close while we checked access. It takes no more
+          // Subscriptions then, and the old Session keeps this one, untouched. The old Session
+          // can also delete the Subscription as it is told of the transfer, before it gives it
+          // up. Nothing moves then either, and the Subscription has left the server.
+          if (!session
               .getSubscriptionManager()
-              .sendStatusChangeNotification(
-                  subscription, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
-          otherSession.getSubscriptionManager().removeSubscription(subscriptionId);
+              .transferSubscription(subscription, otherUserEpoch, userEpoch)) {
 
-          subscription.setSubscriptionManager(
-              session.getSubscriptionManager(), otherUserEpoch, userEpoch);
-          subscription.resetLifetimeCounter();
-          session.getSubscriptionManager().addSubscription(subscription);
+            boolean deleted = server.getSubscriptions().get(subscriptionId) != subscription;
+
+            return refused(
+                deleted ? StatusCodes.Bad_SubscriptionIdInvalid : StatusCodes.Bad_SessionClosed);
+          }
+
+          // The new Session can close during the move and delete its Subscriptions, this one
+          // with them. The old Session was told of the transfer and gave the Subscription up,
+          // so the transfer has happened, but a Subscription that has left the server has no
+          // items, values or messages to hand over. One whose Session closed without deleting
+          // it is still on the server, and is handed over as usual.
+          if (server.getSubscriptions().get(subscriptionId) != subscription) {
+            return transferred(subscription, session, otherSession, new UInteger[0]);
+          }
 
           // Tells this transfer from a later one, once the lock is released.
           moves = subscription.getMoves();
@@ -477,6 +504,20 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
         logger.error("Uncaught Throwable in onDataItemsTransferred", t);
       }
     }
+
+    return transferred(subscription, session, otherSession, availableSequenceNumbers);
+  }
+
+  /**
+   * Count a transfer that has happened in the Subscription's diagnostics.
+   *
+   * @return the Good result, with {@code availableSequenceNumbers}.
+   */
+  private static TransferResult transferred(
+      Subscription subscription,
+      Session session,
+      Session otherSession,
+      UInteger[] availableSequenceNumbers) {
 
     subscription.getSubscriptionDiagnostics().getTransferRequestCount().increment();
 

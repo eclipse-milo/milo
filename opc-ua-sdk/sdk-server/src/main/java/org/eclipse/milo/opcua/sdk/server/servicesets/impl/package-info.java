@@ -37,7 +37,25 @@
  * Under the lock, before anything moves, the service verifies that the Subscription is still on the
  * server, that its owner has not changed, and that the check answered for every data item it holds.
  * An item added during the check sends the service back to check again, a bounded number of times.
- * A transfer refused at any of these points moves nothing, and the former Session is not told of a
- * transfer.
+ * The requesting Session can also close meanwhile, and its manager then refuses the Subscription
+ * with {@code Bad_SessionClosed}. A transfer refused at any of these points moves nothing, and the
+ * former Session is not told of a transfer.
+ *
+ * <p>The move runs callbacks under the Subscription's lock: the former Session is told of the
+ * transfer, and the Subscription's setter can belong to the application. A request for the same
+ * Subscription from one of them, on the thread that is moving it, is refused with {@code
+ * Bad_SubscriptionIdInvalid} before it does anything, since a second move would run in the middle
+ * of the first. If the former Session deletes the Subscription as it is told, nothing moves and the
+ * transfer returns {@code Bad_SubscriptionIdInvalid} as well.
+ *
+ * <p>The requesting Session can still close during the move, on another thread or from a callback
+ * on the same one, and delete its Subscriptions. Its manager then deletes the Subscription as the
+ * move ends. The former Session was told and gave the Subscription up, so the transfer is Good and
+ * counts in the Subscription's diagnostics. The service finds the Subscription off the server when
+ * the move returns, and stops there: it gives the items no new Session, sends no initial values,
+ * runs no rechecks, reports no available sequence numbers, and tells no listener of transferred
+ * items. A Subscription whose Session closed without deleting it is still on the server, and the
+ * transfer completes as usual. A move that throws fails the request. If the former Session had
+ * given the Subscription up by then, the manager has deleted it all the same.
  */
 package org.eclipse.milo.opcua.sdk.server.servicesets.impl;
