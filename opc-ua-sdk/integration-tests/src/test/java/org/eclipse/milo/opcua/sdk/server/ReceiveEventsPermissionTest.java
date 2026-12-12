@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.sdk.core.Reference;
+import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
@@ -31,16 +32,21 @@ import org.eclipse.milo.opcua.sdk.test.TestServer;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
+import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElement;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
+import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -55,6 +61,7 @@ class ReceiveEventsPermissionTest extends AbstractClientServerTest {
   private NodeId receivableSource;
   private NodeId unreceivableSource;
   private NodeId unreceivableEventType;
+  private NodeId writableSource;
 
   @Override
   protected TestServer createTestServer() throws Exception {
@@ -66,6 +73,7 @@ class ReceiveEventsPermissionTest extends AbstractClientServerTest {
     receivableSource = newNodeId("ReceiveEvents.ReceivableSource");
     unreceivableSource = newNodeId("ReceiveEvents.UnreceivableSource");
     unreceivableEventType = newNodeId("ReceiveEvents.UnreceivableEventType");
+    writableSource = newNodeId("ReceiveEvents.WritableSource");
 
     namespace.configure(
         (context, nodeManager) -> {
@@ -100,6 +108,22 @@ class ReceiveEventsPermissionTest extends AbstractClientServerTest {
                   NodeIds.BaseEventType.expanded(),
                   Reference.Direction.INVERSE));
           eventType.setRolePermissions(observerPermissions(PermissionType.Field.Browse));
+
+          UInteger rolePermissionsWritable = uint(WriteMask.RolePermissions.getValue());
+          UaObjectNode writable =
+              UaObjectNode.builder(context)
+                  .setNodeId(writableSource)
+                  .setBrowseName(newQualifiedName("WritableSource"))
+                  .setDisplayName(LocalizedText.english("WritableSource"))
+                  .setTypeDefinition(NodeIds.BaseObjectType)
+                  .buildAndAdd();
+          writable.setWriteMask(rolePermissionsWritable);
+          writable.setUserWriteMask(rolePermissionsWritable);
+          writable.setRolePermissions(
+              observerPermissions(
+                  PermissionType.Field.Browse,
+                  PermissionType.Field.ReceiveEvents,
+                  PermissionType.Field.WriteRolePermissions));
         });
   }
 
@@ -139,6 +163,67 @@ class ReceiveEventsPermissionTest extends AbstractClientServerTest {
       // The receivable Event is fired last, and one item's Events arrive in order.
       assertTrue(receivableDelivered.await(5, TimeUnit.SECONDS), "receivable Event delivered");
       assertEquals(List.of("receivable"), messages);
+    } finally {
+      subscription.delete();
+    }
+  }
+
+  // The bug: the server cached a Session's ReceiveEvents grant for a source, and a Write that
+  // revoked ReceiveEvents in that source's RolePermissions left the grant in place, so the
+  // source's Events kept reaching the Session. The Write service now invalidates the Node.
+  @Test
+  void aRolePermissionsWriteRevokesReceiveEventsForTheNextEvent() throws Exception {
+    var subscription = new OpcUaSubscription(client, 50.0);
+    subscription.create();
+
+    try {
+      var messages = new CopyOnWriteArrayList<String>();
+      var beforeDelivered = new CountDownLatch(1);
+      var markerDelivered = new CountDownLatch(1);
+
+      OpcUaMonitoredItem item = OpcUaMonitoredItem.newEventItem(NodeIds.Server, messageFilter());
+      item.setQueueSize(uint(10));
+      item.setEventValueListener(
+          (monitoredItem, eventFields) -> {
+            String message = ((LocalizedText) eventFields[0].value()).text();
+            messages.add(message);
+
+            if ("before".equals(message)) {
+              beforeDelivered.countDown();
+            } else if ("marker".equals(message)) {
+              markerDelivered.countDown();
+            }
+          });
+
+      subscription.addMonitoredItem(item);
+      subscription.synchronizeMonitoredItems();
+      assertTrue(item.getCreateResult().orElseThrow().isGood());
+
+      // The Session's grant for the writable source is decided and cached.
+      fireEvent(NodeIds.BaseEventType, writableSource, "before");
+      assertTrue(beforeDelivered.await(5, TimeUnit.SECONDS), "Event before the revocation");
+
+      StatusCode revoked =
+          client.write(
+                  List.of(
+                      new WriteValue(
+                          writableSource,
+                          AttributeId.RolePermissions.uid(),
+                          null,
+                          DataValue.valueOnly(
+                              new Variant(
+                                  observerPermissions(
+                                      PermissionType.Field.Browse,
+                                      PermissionType.Field.WriteRolePermissions))))))
+              .getResults()[0];
+      assertEquals(StatusCode.GOOD, revoked);
+
+      fireEvent(NodeIds.BaseEventType, writableSource, "after");
+      fireEvent(NodeIds.BaseEventType, receivableSource, "marker");
+
+      // The marker is fired last, and one item's Events arrive in order.
+      assertTrue(markerDelivered.await(5, TimeUnit.SECONDS), "marker Event delivered");
+      assertEquals(List.of("before", "marker"), messages);
     } finally {
       subscription.delete();
     }

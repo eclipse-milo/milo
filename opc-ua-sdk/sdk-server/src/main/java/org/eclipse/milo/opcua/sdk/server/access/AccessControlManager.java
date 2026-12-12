@@ -37,8 +37,10 @@ import org.slf4j.LoggerFactory;
  * read access or ReceiveEvents answer: a role mapping, a Node's {@code RolePermissions}, a
  * per-Session attribute filter, a Node removed and re-added under the same NodeId. It drops the
  * answers of both caches, since the same changes alter both. The SDK calls it for a Session whose
- * identity or endpoint changed and for a transferred Subscription, and drops a closed Session's
- * entries itself.
+ * identity or endpoint changed, for a transferred Subscription, and for the Nodes whose {@code
+ * RolePermissions} a Write service call changed, and drops a closed Session's entries itself.
+ * Changes made any other way, such as {@code setRolePermissions} on a Node, are the application's
+ * to report.
  *
  * <pre>{@code
  * node.setUserAccessLevel(AccessLevel.toValue(AccessLevel.NONE));

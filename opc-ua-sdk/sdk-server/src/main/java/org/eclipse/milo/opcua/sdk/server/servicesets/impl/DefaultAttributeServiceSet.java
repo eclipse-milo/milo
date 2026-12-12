@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server.servicesets.impl;
 import static java.util.Objects.requireNonNullElse;
 import static org.eclipse.milo.opcua.sdk.core.util.GroupMapCollate.groupMapCollate;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -32,15 +33,18 @@ import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
+import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsReadScope;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AbstractServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AttributeServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.Service;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteEventDetails;
@@ -331,12 +335,44 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
                   }
                 });
 
+    invalidateWrittenRolePermissions(nodesToWrite, results);
+
     DiagnosticInfo[] diagnosticInfos =
         diagnostics.encodeOperations(operationDiagnostics, results, Function.identity());
 
     ResponseHeader header = diagnostics.responseHeader(request);
 
     return new WriteResponse(header, results.toArray(StatusCode[]::new), diagnosticInfos);
+  }
+
+  /**
+   * Say that the access answers for each Node whose RolePermissions this Write changed may have
+   * changed, for every Session.
+   *
+   * <p>The server caches ReceiveEvents decisions for every event MonitoredItem, and read access
+   * decisions for samplers on the cached policy, until an invalidation drops them. A Write of
+   * RolePermissions is a change the server itself commits, so it invalidates here rather than leave
+   * it to the application: a revoked ReceiveEvents Permission then holds back the next Event, not
+   * only the Events of Sessions that never asked before.
+   */
+  private void invalidateWrittenRolePermissions(
+      List<WriteValue> nodesToWrite, List<StatusCode> results) {
+
+    var nodeIds = new ArrayList<NodeId>();
+
+    for (int i = 0; i < nodesToWrite.size(); i++) {
+      WriteValue writeValue = nodesToWrite.get(i);
+
+      if (AttributeId.RolePermissions.uid().equals(writeValue.getAttributeId())
+          && results.get(i).isGood()) {
+
+        nodeIds.add(writeValue.getNodeId());
+      }
+    }
+
+    if (!nodeIds.isEmpty()) {
+      server.getAccessControlManager().invalidateReadAccess(ReadAccessScope.nodes(nodeIds));
+    }
   }
 
   private HistoryUpdateResponse historyUpdate(HistoryUpdateRequest request, Session session)
