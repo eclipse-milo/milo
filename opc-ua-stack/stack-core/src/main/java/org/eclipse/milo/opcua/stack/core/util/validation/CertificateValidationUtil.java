@@ -25,6 +25,7 @@ import java.security.Security;
 import java.security.SignatureException;
 import java.security.cert.CertPath;
 import java.security.cert.CertPathBuilder;
+import java.security.cert.CertPathBuilderException;
 import java.security.cert.CertPathValidator;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertPathValidatorException.BasicReason;
@@ -140,6 +141,10 @@ public class CertificateValidationUtil {
    * BasicConstraints extension asserts cA; the KeyUsage keyCertSign bit alone is not enough. A
    * trusted self-signed certificate that is not a CA, such as an OPC UA self-signed application
    * certificate, is trusted only when it is the end-entity certificate of the presented chain.
+   *
+   * <p>The root CA's {@code pathLenConstraint} limits the number of non-self-issued intermediate
+   * CAs in the path. This applies to roots from either collection and to roots supplied by the
+   * peer, including when building a path to diagnose a validity error.
    *
    * <p>When no path to a root in the trust or issuer list can be built, or the path built contains
    * no trusted certificate, path building is retried with the presented chain's own self-signed
@@ -1164,12 +1169,71 @@ public class CertificateValidationUtil {
 
       CertPathBuilder builder = CertPathBuilder.getInstance("PKIX");
 
-      return (PKIXCertPathBuilderResult) builder.build(builderParams);
+      var result = (PKIXCertPathBuilderResult) builder.build(builderParams);
+      if (RootPathLengthChecker.permits(result)) {
+        return result;
+      }
+
+      return rebuildWithRootLimits(builder, builderParams, certificate, trustedCertificates);
     } catch (GeneralSecurityException e) {
       // Presented certificates are only path candidates. Their validity cannot establish why
       // construction failed, so preserve the builder's failure instead of guessing from the list.
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
     }
+  }
+
+  /**
+   * Searches for a shorter path to the same root or a path to another root after the first path
+   * exceeded its root's limit. Each search uses roots with the same limit because the PKIX checker
+   * receives only the certificates below the selected root.
+   */
+  private static PKIXCertPathBuilderResult rebuildWithRootLimits(
+      CertPathBuilder builder,
+      PKIXBuilderParameters parameters,
+      X509Certificate endEntity,
+      Collection<X509Certificate> trustedCertificates)
+      throws GeneralSecurityException {
+
+    // Limits above the builder's maximum are equivalent. A maximum of -1 means unlimited.
+    int maximum = parameters.getMaxPathLength();
+    Map<Integer, Set<TrustAnchor>> rootsByLimit = new HashMap<>();
+    for (TrustAnchor anchor : parameters.getTrustAnchors()) {
+      int limit = anchor.getTrustedCert().getBasicConstraints();
+      int effectiveLimit = maximum < 0 ? limit : Math.min(limit, maximum);
+      rootsByLimit.computeIfAbsent(effectiveLimit, k -> new HashSet<>()).add(anchor);
+    }
+
+    PKIXCertPathBuilderResult untrusted = null;
+    var failure =
+        new CertPathBuilderException("certificate path exceeds root CA pathLenConstraint");
+
+    for (Map.Entry<Integer, Set<TrustAnchor>> group : rootsByLimit.entrySet()) {
+      var retry = (PKIXBuilderParameters) parameters.clone();
+      retry.setTrustAnchors(group.getValue());
+
+      // On JDK 17, setMaxPathLength(0) stops the search before it can even consider a
+      // self-issued CA rollover. A checker lets PKIX backtrack only after it sees the path.
+      retry.addCertPathChecker(new RootPathLengthChecker(endEntity, group.getKey()));
+
+      try {
+        var result = (PKIXCertPathBuilderResult) builder.build(retry);
+        if (containsTrustedCertificate(result, trustedCertificates)) {
+          return result;
+        }
+
+        // A complete path with no trusted certificate still distinguishes an untrusted chain
+        // from a path-building failure, but another group may have a trusted path.
+        untrusted = result;
+      } catch (CertPathBuilderException e) {
+        failure.addSuppressed(e);
+      }
+    }
+
+    if (untrusted != null) {
+      return untrusted;
+    }
+
+    throw failure;
   }
 
   /**
