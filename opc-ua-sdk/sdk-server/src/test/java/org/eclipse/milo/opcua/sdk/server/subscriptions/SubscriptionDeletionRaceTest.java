@@ -261,6 +261,10 @@ class SubscriptionDeletionRaceTest {
     when(destination.getSubscriptionManager()).thenReturn(destinationManager);
 
     for (Session session : List.of(source, destination)) {
+      // Transfer reads the client description for diagnostics while a Publish or a second
+      // transfer can still be using the same Session mock.
+      session.getClientDescription();
+      session.getSessionDiagnostics();
       when(session.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
       when(session.isClosed()).thenAnswer(invocation -> closed.contains(session));
     }
@@ -945,14 +949,7 @@ class SubscriptionDeletionRaceTest {
           meet(step);
         });
 
-    // Made here, like the stubs in setUp: both threads reach them. Each transfer counts its
-    // request on the Session it moves to while the other one still reads that Session.
     ServiceRequestContext oppositeContext = contextOf(source);
-
-    for (Session session : List.of(source, destination)) {
-      session.getClientDescription();
-      session.getSessionDiagnostics();
-    }
 
     var transfer = new CompletableFuture<StatusCode>();
     var oppositeTransfer = new CompletableFuture<StatusCode>();
