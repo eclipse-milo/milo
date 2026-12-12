@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -27,6 +28,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceTypeTree;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -36,10 +38,15 @@ import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache;
+import org.eclipse.milo.opcua.sdk.server.conditions.ConditionManager;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
+import org.eclipse.milo.opcua.sdk.server.model.objects.ConditionTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.EventInstantiator;
+import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager;
+import org.eclipse.milo.opcua.sdk.server.util.RingBuffer;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -82,6 +89,11 @@ class MonitoredEventItemTest {
   private static final NodeId RECEIVABLE = new NodeId(1, "Receivable");
   private static final NodeId UNRECEIVABLE = new NodeId(1, "Unreceivable");
 
+  private static final NodeId FIRST = new NodeId(1, "First");
+  private static final NodeId SECOND = new NodeId(1, "Second");
+  private static final NodeId THIRD = new NodeId(1, "Third");
+  private static final NodeId FOURTH = new NodeId(1, "Fourth");
+
   private MonitoredEventItem item;
 
   @BeforeEach
@@ -99,19 +111,43 @@ class MonitoredEventItemTest {
     when(nodeContext.getServer()).thenReturn(server);
     when(eventNode.getNodeContext()).thenReturn(nodeContext);
 
-    item =
-        new MonitoredEventItem(
-            server,
-            mock(Session.class),
-            uint(1),
-            uint(1),
-            new ReadValueId(NodeIds.Server, AttributeId.EventNotifier.uid(), null, null),
-            MonitoringMode.Reporting,
-            TimestampsToReturn.Neither,
-            uint(1),
-            0.0,
-            uint(10),
-            true);
+    item = new TestEventItem(server);
+  }
+
+  /** An event item on a Session of its own, with room for ten Events. */
+  private static class TestEventItem extends MonitoredEventItem {
+
+    TestEventItem(OpcUaServer server) {
+      super(
+          server,
+          mock(Session.class),
+          uint(1),
+          uint(1),
+          new ReadValueId(NodeIds.Server, AttributeId.EventNotifier.uid(), null, null),
+          MonitoringMode.Reporting,
+          TimestampsToReturn.Neither,
+          uint(1),
+          0.0,
+          uint(10),
+          true);
+    }
+  }
+
+  /** What an item reports of one gather: the SourceNode of each Event, in order. */
+  private static class Origins implements MonitoredEventItem.OriginCollector {
+
+    final List<NodeId> sourceNodes = new ArrayList<>();
+    boolean unknown = false;
+
+    @Override
+    public void addOrigin(NodeId eventType, NodeId sourceNode) {
+      sourceNodes.add(sourceNode);
+    }
+
+    @Override
+    public void addUnknownOrigin() {
+      unknown = true;
+    }
   }
 
   @Nested
@@ -243,20 +279,26 @@ class MonitoredEventItemTest {
 
     /**
      * OPC 10000-4 §5.7.3.1: after a user identity change, the server re-evaluates the permissions
-     * of the Session's MonitoredItems. Events queued for the previous user must not be published
-     * before that, nor while it runs: the recheck checks the queue outside the item's lock, so a
-     * Publish can reach the item in the middle of it. Once it ends, the Events the new user may
+     * of the Session's MonitoredItems. Events queued before the change must not be published before
+     * that, nor while it runs: the recheck checks the queue outside the item's lock, so a Publish
+     * can reach the item in the middle of it. Once it ends, the Events the Session may still
      * receive are published, and only those.
+     *
+     * <p>The change here leaves the user the same: the same user activates the Session again and
+     * its permissions have changed, so only the access epoch moves. Until #2428 this test stood for
+     * a change to another user too. The Events queued for another user are now dropped whatever the
+     * new user may receive, which {@link
+     * #eventsQueuedForAnotherUserAreDroppedThoughTheUserMayReceiveThem} covers.
      */
     @Test
-    void eventsQueuedForThePreviousUserArePublishedOnlyAsTheRecheckDecides() throws Exception {
+    void eventsQueuedBeforeAReactivationArePublishedOnlyAsTheRecheckDecides() throws Exception {
       Session session = item.getSession();
       item.installFilter(eventFilter(where()));
       item.onEvent(event(RECEIVABLE, "receivable"));
       item.onEvent(event(UNRECEIVABLE, "unreceivable"));
 
-      // The new user may receive Events from RECEIVABLE only. Hold their checks until the item has
-      // been asked to publish.
+      // The Session may now receive Events from RECEIVABLE only. Hold their checks until the item
+      // has been asked to publish.
       var checking = new CountDownLatch(1);
       var finish = new CountDownLatch(1);
       when(accessController.checkReceiveEventsAccess(any(), any(), any()))
@@ -270,8 +312,8 @@ class MonitoredEventItemTest {
                     : AccessResult.DENIED_USER_ACCESS;
               });
 
-      // ActivateSession changes the user, which moves the Session's access epoch, then drops the
-      // Session's decisions and rechecks its items.
+      // ActivateSession moves the Session's access epoch, then drops the Session's decisions
+      // and rechecks its items.
       when(session.getAccessEpoch()).thenReturn(1L);
       assertEquals(List.of(), drainMessages(), "held back before the recheck");
 
@@ -291,6 +333,109 @@ class MonitoredEventItemTest {
       recheck.get(10, SECONDS);
 
       assertEquals(List.of("receivable"), drainMessages(), "released as the recheck decided");
+    }
+
+    /**
+     * An Event is queued for the user its Session had when it arrived: the where clause and the
+     * select clauses ran for that user. After a change of user the recheck released every queued
+     * Event the new user may receive, so the new user got Events built for the previous one
+     * (#2428). They are dropped now, though both users may receive them, and a switch back to the
+     * first user does not bring them back, because the Session's user epoch has moved twice.
+     *
+     * <p>The drop is by Event and not by queue. A ConditionRefresh marker tells the client about
+     * the item, so it stays (Part 9 §4.5), and so does an Event that arrived after the change and
+     * joined the queue before the recheck: it was checked for the user the Session has now.
+     */
+    @Test
+    void eventsQueuedForAnotherUserAreDroppedThoughTheUserMayReceiveThem() throws Exception {
+      Session session = item.getSession();
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(RECEIVABLE, "for the first user"));
+      item.onRefreshMarker(event(RECEIVABLE, "marker"));
+
+      // The Session switches to another user and back.
+      when(session.getAccessEpoch()).thenReturn(2L);
+      when(session.getUserEpoch()).thenReturn(2L);
+      item.onEvent(event(RECEIVABLE, "after the switch"));
+      assertEquals(List.of(), drainMessages(), "held back before the recheck");
+
+      item.recheckQueuedEvents(session);
+
+      assertEquals(List.of("marker", "after the switch"), drainMessages());
+    }
+
+    /**
+     * A dropped Event of a Condition leaves the client with a stale view of the Condition, as an
+     * overflow does, so the item asks for a RefreshRequired marker (Part 9 §5.11.4). It asks during
+     * the recheck: the drop can empty the queue, and an item with nothing queued is not drained, so
+     * a request left for the next drain would wait for an unrelated Event.
+     */
+    @Test
+    void aDroppedConditionEventAsksForARefreshRequiredMarker() throws Exception {
+      BaseEventTypeNode refreshRequired = event(RECEIVABLE, "refresh required");
+      ConditionManager conditionManager = mock(ConditionManager.class);
+      doAnswer(
+              invocation -> {
+                item.onRefreshMarker(refreshRequired);
+                return null;
+              })
+          .when(conditionManager)
+          .onConditionEventOverflow(item);
+      when(server.getConditionManager()).thenReturn(conditionManager);
+
+      Session session = item.getSession();
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(ConditionTypeNode.class, RECEIVABLE, "condition"));
+
+      when(session.getAccessEpoch()).thenReturn(1L);
+      when(session.getUserEpoch()).thenReturn(1L);
+      item.recheckQueuedEvents(session);
+
+      assertEquals(List.of("refresh required"), drainMessages());
+    }
+
+    /**
+     * The transfer compares the two users outside the Subscription's lock, so the Session the item
+     * leaves can change its user before the move commits. The comparison was made for the user
+     * before that change. Neither that user's Events nor those queued since for the next user are
+     * the new Session's: taking the old Session's current user for the compared one handed the new
+     * Session the Events of a user nobody compared it with.
+     */
+    @Test
+    void aTransferDropsTheEventsOfASessionWhoseUserChangedAfterTheComparison() throws Exception {
+      Session previous = item.getSession();
+      Session current = mock(Session.class);
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(RECEIVABLE, "for the user compared"));
+
+      when(previous.getAccessEpoch()).thenReturn(1L);
+      when(previous.getUserEpoch()).thenReturn(1L);
+      item.onEvent(event(RECEIVABLE, "for the user after the change"));
+
+      item.setSession(current, 0L, 0L);
+      item.recheckQueuedEvents(current);
+
+      assertEquals(List.of(), drainMessages());
+    }
+
+    /**
+     * The new Session can change its user after the transfer compared the two, even to another user
+     * and back before the item is checked for it. Its Identity then equals the one the Events were
+     * queued for, on the Session the item left, but it has had another user since. The item counts
+     * the user as the new Session's from the epoch the transfer read, so the change shows.
+     */
+    @Test
+    void aTransferDropsTheEventsForASessionWhoseUserChangedAfterTheComparison() throws Exception {
+      Session current = mock(Session.class);
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(RECEIVABLE, "for the user compared"));
+
+      when(current.getAccessEpoch()).thenReturn(2L);
+      when(current.getUserEpoch()).thenReturn(2L);
+      item.setSession(current, 0L, 0L);
+      item.recheckQueuedEvents(current);
+
+      assertEquals(List.of(), drainMessages());
     }
 
     // A timeout used to discard even a newer Event from the same origin that had already
@@ -331,6 +476,302 @@ class MonitoredEventItemTest {
       recheck.get(10, SECONDS);
 
       assertEquals(List.of("during"), drainMessages(), "the Event the recheck did not read stays");
+    }
+
+    /**
+     * A Subscription asks an event item where each Event it gathers came from, so the Event can be
+     * checked again when the Session behind a NotificationMessage kept for Republish changes. The
+     * item used to answer as it wrapped each Event, in a method a subclass can replace: such an
+     * item reported nothing, and its Events were republished without a check. The item records an
+     * Event as it takes the Event from the queue instead. A marker has no origin.
+     */
+    @Test
+    void theOriginsOfGatheredEventsDoNotDependOnHowASubclassWrapsThem() throws Exception {
+      item =
+          new TestEventItem(server) {
+            @Override
+            protected EventFieldList wrapQueueValue(QueuedEvent value) {
+              return new EventFieldList(uint(1), value.fields());
+            }
+          };
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(RECEIVABLE, "event"));
+      item.onRefreshMarker(event(UNRECEIVABLE, "marker"));
+
+      var notifications = new ArrayList<UaStructuredType>();
+      var origins = new Origins();
+      item.getNotifications(notifications, Integer.MAX_VALUE, origins);
+
+      assertEquals(2, notifications.size());
+      assertEquals(List.of(RECEIVABLE), origins.sourceNodes);
+      assertFalse(origins.unknown);
+    }
+
+    /**
+     * A client can have a Subscription take one notification per Publish from a queue of up to
+     * 65,535 Events. The item used to find out what a gather took by copying the queue before and
+     * after it, under its lock, so draining a queue cost the square of its length. A gather must
+     * not read the Events it leaves, and it answers for the Events it took and no others.
+     */
+    @Test
+    void aGatherReadsNoneOfTheEventsItLeavesInTheQueue() throws Exception {
+      var reads = new AtomicInteger();
+      item =
+          new TestEventItem(server) {
+            {
+              queue =
+                  new RingBuffer<QueuedEvent>(10) {
+                    @Override
+                    public QueuedEvent get(int index) {
+                      reads.incrementAndGet();
+
+                      return super.get(index);
+                    }
+                  };
+            }
+          };
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(FIRST, "first"));
+      item.onEvent(event(SECOND, "second"));
+      item.onEvent(event(THIRD, "third"));
+
+      var first = new Origins();
+      item.getNotifications(new ArrayList<>(), 1, first);
+      var second = new Origins();
+      item.getNotifications(new ArrayList<>(), 1, second);
+
+      assertEquals(List.of(FIRST), first.sourceNodes);
+      assertEquals(List.of(SECOND), second.sourceNodes);
+      assertEquals(0, reads.get(), "reads of Events still in the queue");
+    }
+
+    /**
+     * A subclass can gather from the item again, into another list, while it wraps an Event of a
+     * gather in progress. Each gather answers for the Events that went to its own list. The item
+     * used to answer from what had left the queue by the end of a gather, so the outer gather
+     * answered for the Events the inner ones took: a NotificationMessage kept for Republish was
+     * then checked for Events it does not hold. The item records each Event for the gather that
+     * takes it, and an inner gather that asks for no origins adds nothing to the outer one.
+     */
+    @Test
+    void aGatherStartedWhileAnotherWrapsAnEventAnswersForItsOwnEvents() throws Exception {
+      var inner = new ArrayList<UaStructuredType>();
+      var innerOrigins = new Origins();
+      var innerWithoutOrigins = new ArrayList<UaStructuredType>();
+
+      item =
+          new TestEventItem(server) {
+            private boolean nested = false;
+
+            @Override
+            protected EventFieldList wrapQueueValue(QueuedEvent value) {
+              if (!nested) {
+                nested = true;
+
+                getNotifications(inner, 1, innerOrigins);
+                getNotifications(innerWithoutOrigins, 1);
+              }
+
+              return super.wrapQueueValue(value);
+            }
+          };
+      item.installFilter(eventFilter(where()));
+      for (NodeId sourceNode : List.of(FIRST, SECOND, THIRD, FOURTH)) {
+        item.onEvent(event(sourceNode, "event"));
+      }
+
+      var outer = new ArrayList<UaStructuredType>();
+      var outerOrigins = new Origins();
+      item.getNotifications(outer, 2, outerOrigins);
+
+      assertEquals(
+          List.of(2, 1, 1), List.of(outer.size(), inner.size(), innerWithoutOrigins.size()));
+      assertEquals(List.of(FIRST, FOURTH), outerOrigins.sourceNodes);
+      assertEquals(List.of(SECOND), innerOrigins.sourceNodes);
+      assertFalse(outerOrigins.unknown);
+    }
+
+    /**
+     * The EventQueueOverflow Event never passes through the queue: the item makes it during a
+     * gather and adds it to the list itself. It is the item's own, like a marker, so the gather
+     * still accounts for everything in its list. Were it taken for a notification of unknown
+     * origin, the client would lose every kept NotificationMessage that reports an overflow the
+     * next time its Session is activated.
+     */
+    @Test
+    void theOverflowEventIsTheItemsOwnAndHasNoOrigin() throws Exception {
+      overflowEventQueue();
+
+      var notifications = new ArrayList<UaStructuredType>();
+      var origins = new Origins();
+      item.getNotifications(notifications, Integer.MAX_VALUE, origins);
+
+      assertEquals(11, notifications.size(), "the ten queued Events and the overflow Event");
+      assertEquals(10, origins.sourceNodes.size());
+      assertFalse(origins.unknown);
+    }
+
+    // A user change can empty the queue. The overflow Event is generated at gather time, so
+    // waiting for another queued Event can leave the client unaware of the loss indefinitely.
+    @Test
+    void overflowIsReportedEvenWhenTheUserChangeDiscardsEveryQueuedEvent() throws Exception {
+      overflowEventQueue();
+      Session session = item.getSession();
+      when(session.getAccessEpoch()).thenReturn(1L);
+      when(session.getUserEpoch()).thenReturn(1L);
+
+      assertFalse(item.hasNotifications());
+      item.recheckQueuedEvents(session);
+
+      item.setMonitoringMode(MonitoringMode.Sampling);
+      assertFalse(item.hasNotifications());
+      item.setMonitoringMode(MonitoringMode.Reporting);
+      assertTrue(item.hasNotifications());
+
+      // A second activation can intervene between the readiness check and the gather.
+      when(session.getAccessEpoch()).thenReturn(2L);
+      assertTrue(drainMessages().isEmpty());
+      item.recheckQueuedEvents(session);
+      assertEquals(List.of("overflow"), drainMessages());
+      assertFalse(item.hasNotifications());
+    }
+
+    private void overflowEventQueue() throws UaException {
+      BaseEventTypeNode overflow = event(NodeIds.Server, "overflow");
+      EventInstantiator eventInstantiator = mock(EventInstantiator.class);
+      when(eventInstantiator.createEvent(any(), any())).thenReturn(overflow);
+      when(server.getEventInstantiator()).thenReturn(eventInstantiator);
+      when(item.getSession().getSubscriptionManager()).thenReturn(mock(SubscriptionManager.class));
+
+      item.installFilter(eventFilter(where()));
+      for (int i = 0; i < 11; i++) {
+        item.onEvent(event(RECEIVABLE, "event"));
+      }
+    }
+
+    /**
+     * A transfer moves an item with the user epochs it compared the two Sessions at, through a
+     * method of its own. A subclass that overrides the one-argument setter to learn of the item's
+     * moves must still hear of a transfer, as it did when that setter was the only one. The move
+     * goes through it, and the Events queued for the same user are still kept: the one-argument
+     * setter alone would have them dropped.
+     *
+     * <p>The move is complete when the superclass returns, so an Event the subclass delivers right
+     * then is queued for the user the item has on its new Session. The item used to settle that
+     * user only after the subclass's setter had returned. An Event delivered inside it was queued
+     * for a user the item never had, and the recheck dropped it from a transfer between two
+     * Sessions of one user.
+     */
+    @Test
+    void aTransferMovesTheItemThroughTheOneArgumentSetter() throws Exception {
+      BaseEventTypeNode deliveredInTheSetter = event(RECEIVABLE, "delivered in the setter");
+      var moves = new ArrayList<Session>();
+      item =
+          new TestEventItem(server) {
+            @Override
+            public synchronized void setSession(Session session) {
+              moves.add(session);
+
+              super.setSession(session);
+
+              onEvent(deliveredInTheSetter);
+            }
+          };
+      Session current = mock(Session.class);
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(RECEIVABLE, "queued before the transfer"));
+
+      item.setSession(current, 0L, 0L);
+      item.recheckQueuedEvents(current);
+
+      assertEquals(List.of(current), moves);
+      assertEquals(
+          List.of("queued before the transfer", "delivered in the setter"), drainMessages());
+    }
+
+    /**
+     * A subclass can run code of its own in the one-argument setter before it calls the superclass,
+     * and the Session the item leaves can change its user meanwhile. The item reads that Session's
+     * user epoch as it makes the move, not when the transfer asks for the move. Read at the start,
+     * the epoch missed the change: an Event queued for the next user was counted one user ahead of
+     * the item, a single change of user on the new Session brought the item level with it, and that
+     * Session's next user got the Event.
+     */
+    @Test
+    void aTransferReadsTheUserOfTheSessionTheItemLeavesAsItMoves() throws Exception {
+      BaseEventTypeNode forTheNextUser = event(RECEIVABLE, "for the next user");
+      item =
+          new TestEventItem(server) {
+            @Override
+            public synchronized void setSession(Session session) {
+              // The Session the item is leaving changes its user, and an Event arrives for it.
+              Session previous = getSession();
+              when(previous.getAccessEpoch()).thenReturn(1L);
+              when(previous.getUserEpoch()).thenReturn(1L);
+              onEvent(forTheNextUser);
+
+              super.setSession(session);
+            }
+          };
+      Session current = mock(Session.class);
+      item.installFilter(eventFilter(where()));
+
+      item.setSession(current, 0L, 0L);
+
+      // The new Session changes its user once before the item is checked for it.
+      when(current.getAccessEpoch()).thenReturn(1L);
+      when(current.getUserEpoch()).thenReturn(1L);
+      item.recheckQueuedEvents(current);
+
+      assertEquals(List.of(), drainMessages());
+    }
+
+    /**
+     * The transfer compared the user of the Session the item was on with the user of the Session it
+     * asked for. A subclass that takes the item through a third Session on the way makes two moves
+     * nobody compared any users for, and the transfer's comparison must not be taken for either:
+     * the Events the item queued on the third Session are for that Session's user.
+     */
+    @Test
+    void aComparisonOfUsersIsNotTakenForAMoveFromAnotherSession() throws Exception {
+      Session third = mock(Session.class);
+      BaseEventTypeNode queuedOnTheThird = event(RECEIVABLE, "queued on the third Session");
+      item =
+          new TestEventItem(server) {
+            @Override
+            public synchronized void setSession(Session session) {
+              super.setSession(third);
+
+              onEvent(queuedOnTheThird);
+
+              super.setSession(session);
+            }
+          };
+      Session current = mock(Session.class);
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(RECEIVABLE, "queued before the moves"));
+
+      item.setSession(current, 0L, 0L);
+      item.recheckQueuedEvents(current);
+
+      assertEquals(List.of(), drainMessages());
+    }
+
+    /**
+     * Setting the Session the item is already on moves nothing, so the Events it has queued are
+     * still queued for the same user. Counting every call of the setter as a move to another user
+     * dropped them at the next recheck.
+     */
+    @Test
+    void settingTheSessionTheItemIsOnKeepsItsEvents() throws Exception {
+      Session session = item.getSession();
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(RECEIVABLE, "queued"));
+
+      item.setSession(session);
+      item.recheckQueuedEvents(session);
+
+      assertEquals(List.of("queued"), drainMessages());
     }
 
     /**
@@ -458,12 +899,20 @@ class MonitoredEventItemTest {
 
   /** An Event of BaseEventType from {@code sourceNode} whose Message is {@code message}. */
   private BaseEventTypeNode event(NodeId sourceNode, String message) throws UaException {
+    return event(BaseEventTypeNode.class, sourceNode, message);
+  }
+
+  /** An Event from {@code sourceNode} whose Message is {@code message}, of the given node class. */
+  private BaseEventTypeNode event(
+      Class<? extends BaseEventTypeNode> type, NodeId sourceNode, String message)
+      throws UaException {
+
     UaVariableNode messageNode = mock(UaVariableNode.class);
     when(messageNode.getNodeClass()).thenReturn(NodeClass.Variable);
     when(messageNode.readAttribute(any(), eq(AttributeId.Value)))
         .thenReturn(new DataValue(new Variant(LocalizedText.english(message))));
 
-    BaseEventTypeNode event = mock(BaseEventTypeNode.class);
+    BaseEventTypeNode event = mock(type);
     when(event.getNodeContext()).thenReturn(nodeContext);
     when(event.getEventType()).thenReturn(NodeIds.BaseEventType);
     when(event.getSourceNode()).thenReturn(sourceNode);

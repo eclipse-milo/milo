@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -46,9 +47,12 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.ServerDiagnosticsSummary;
 import org.eclipse.milo.opcua.sdk.server.identity.DefaultAnonymousIdentity;
+import org.eclipse.milo.opcua.sdk.server.identity.DefaultUsernameIdentity;
+import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
@@ -279,6 +283,40 @@ class SessionTest {
 
     assertNotEquals(initial, afterIdentity, "an identity change moves the epoch");
     assertNotEquals(afterIdentity, afterEndpoint, "an endpoint change moves the epoch");
+  }
+
+  // Issue #2428: the Session asks a new Identity whether it is the user the Session already has
+  // outside its monitor, since an application can supply the comparison, and another activation
+  // can commit meanwhile. The answer is then about an Identity the Session no longer has. Taking
+  // it would give "alice" the user epoch "bob" was activated at, or the one she had before him,
+  // and what the server built for "bob" would count as built for her.
+  @Test
+  void anActivationOvertakenDuringTheUserComparisonComparesAgain() {
+    Session session = newSession(Duration.ofMinutes(1));
+    var token = new AnonymousIdentityToken("anonymous");
+
+    session.setIdentity(new DefaultUsernameIdentity("alice"), token);
+    long epochBeforeBob = session.getUserEpoch();
+
+    var overtaken = new AtomicBoolean(false);
+
+    Identity alice =
+        new DefaultUsernameIdentity("alice") {
+          @Override
+          public boolean equalTo(Identity identity) {
+            // Stands in for an activation on another thread that commits during the comparison.
+            if (overtaken.compareAndSet(false, true)) {
+              session.setIdentity(new DefaultUsernameIdentity("bob"), token);
+            }
+
+            return super.equalTo(identity);
+          }
+        };
+
+    session.setIdentity(alice, token);
+
+    assertSame(alice, session.getIdentity());
+    assertEquals(epochBeforeBob + 2, session.getUserEpoch(), "to bob, and back to alice");
   }
 
   @Nested

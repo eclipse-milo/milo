@@ -188,6 +188,80 @@
  * queued samples even if a denial already follows them. It also withholds the last sample that
  * passed the filter, since a transfer can request initial values after Publish drains the queue.
  *
+ * <p>The NotificationMessages a Subscription keeps for Republish are held to the same boundary.
+ * Each was sent to the Session as it was at the time, and Republish would otherwise hand it to
+ * whoever holds the Session or the Subscription now. After a transfer or a change of identity or
+ * endpoint, the Subscription holds every kept message back from the moment the change commits:
+ * Republish answers {@code Bad_MessageNotAvailable} for it, and Publish and TransferSubscriptions
+ * leave it out of the available sequence numbers. {@link
+ * org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager#recheckRetainedMessages} then
+ * decides for the Session as it is now.
+ *
+ * <ul>
+ *   <li>A message sent to another user is discarded, even if the new user may read the same Nodes.
+ *       A change of user loses the messages the previous user had not acknowledged, and switching
+ *       back does not restore them: the Session counts its changes of user in its {@link
+ *       org.eclipse.milo.opcua.sdk.server.Session#getUserEpoch() user epoch}.
+ *   <li>For the same user, the recheck asks the AccessController about the Nodes the values in each
+ *       message came from, and takes the ReceiveEvents decision for the EventType and SourceNode of
+ *       each of its Events. Only a grant keeps a value: a Node the controller does not know counts
+ *       against the message, since a kept value cannot be read again. A data item's own report that
+ *       its Node may not be read counts as a value of that Node.
+ * </ul>
+ *
+ * <p>The user has to stay the same along the Subscription's whole way. A Subscription counts the
+ * changes of the user it publishes for: the changes of user of each Session while the Subscription
+ * is on it, and the moves that do not keep the user. A kept message is recoverable only at the
+ * count it was sent at. TransferSubscriptions reads the user epochs of both Sessions before it
+ * compares their users, and the move keeps the count only if the Session the Subscription leaves is
+ * still at the epoch read. A change of the new Session's user since its epoch was read counts as a
+ * change on that Session. So the messages that passed through a Session whose user changed are
+ * discarded even when the user changed back, or a later transfer returns the Subscription to the
+ * first user. A kept message records these counts and neither a Session nor a user identity, and
+ * the Subscription compares identities only through the transfer, outside its lock.
+ *
+ * <p>The transfer passes the two epochs to the three-argument {@code setSubscriptionManager} of the
+ * Subscription and {@code setSession} of each event item. Both make the move through the
+ * one-argument setter, so a subclass that overrides that setter still hears of every move. The
+ * one-argument setter settles the count as it makes the move: it reads the user epoch of the
+ * Session it leaves at that moment, and what a subclass builds once its call to the superclass has
+ * returned is built for the user of the new Session. The transfer's comparison is for that one
+ * move, from the owner the Subscription or item had when the transfer asked to the owner it asked
+ * for, and is gone when the three-argument call returns or throws. Called on its own, the
+ * one-argument setter moves to another Session without keeping the user, since nobody compared the
+ * two. Called with the owner the Subscription or item already has, it moves nothing and keeps what
+ * was built for the user.
+ *
+ * <p>The recheck discards the messages the Session may not have and makes the rest available again,
+ * so a client that activates its Session again, reconnects on another channel, or moves its
+ * Subscription to another Session of the same user can still recover what it missed (Part 4 §6.7).
+ * A message is kept or discarded whole, since it is recovered whole: one value or Event the Session
+ * may not receive costs it the other notifications in the message, and a message that holds an
+ * item's report that its Node may not be read is discarded for a Session that still may not read
+ * the Node. A message that holds a notification of unknown origin, which an event item reports for
+ * what a subclass of the item added on its own, is discarded as well, since nothing says what to
+ * check it against. TransferSubscriptions reports the available sequence numbers after this check
+ * (Part 4 §5.14.7.2), and none if another transfer has moved the Subscription since. Republish is
+ * answered only for the Session that owns the Subscription when the message is read.
+ *
+ * <p>The Events an event item has queued and not yet published follow the same rule. {@link
+ * org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem} counts the changes of user as a
+ * Subscription does, and {@link
+ * org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem#recheckQueuedEvents} drops the Events
+ * queued for another user without asking whether the new user may receive them. The same user keeps
+ * the queued Events the ReceiveEvents check allows, across an activation, a new channel, or a
+ * transfer. A one-time Event dropped this way is not sent again, so a client that changes the user
+ * of a Session should expect to miss the Events that were not yet published. The RefreshStart,
+ * RefreshEnd, RefreshRequired, and EventQueueOverflow Events describe the item and stay queued, and
+ * an item that may have dropped a Condition's Event asks for a RefreshRequired marker, so the
+ * client knows to call ConditionRefresh.
+ *
+ * <p>A kept message belongs to the Session as it was when the message was sent, whatever its values
+ * were queued for. A value an item queued before a change and published after it is in a message of
+ * the Session as it is after the change, so discarding the previous user's kept messages does not
+ * reach it. What an item may publish from its queue after a change is the item's decision,
+ * described above.
+ *
  * <p>A component that refreshes on its own schedule can learn of every data item on the server from
  * a {@link org.eclipse.milo.opcua.sdk.server.DataItemListener}, and of the events that change a
  * result between refreshes: {@link

@@ -140,12 +140,36 @@
  * leaves the Session's endpoint and security configuration unchanged during token validation.
  * Access checks can use both even when the validator itself fires an Event.
  *
+ * <p>The recheck drops an Event queued for another user without a check, even one the new user may
+ * receive, as a Subscription does with the NotificationMessages it keeps for Republish. The item
+ * tells a change of user from the Session's {@link
+ * org.eclipse.milo.opcua.sdk.server.Session#getUserEpoch() user epoch}, and a transfer keeps the
+ * user only while the users it compared are still the two Sessions' users. A one-time Event dropped
+ * this way is not sent again. The Events that describe the item itself belong to no user and stay
+ * queued, and an item that may have dropped a Condition's Event asks the ConditionManager for a
+ * RefreshRequired marker.
+ *
+ * <p>A NotificationMessage kept for Republish was sent to the Session as it was at the time. A
+ * Subscription makes a kept message available only while it was sent to, or has since been checked
+ * for, the Session the Subscription belongs to now, at that Session's current access epoch, so the
+ * same two changes hold the kept messages back the moment they commit. The SDK then calls {@link
+ * org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager#recheckRetainedMessages},
+ * outside any Subscription lock. It discards the messages sent to another user without a check, and
+ * for the rest asks {@link
+ * org.eclipse.milo.opcua.sdk.server.access.AccessController#checkReadAccess} about the Nodes each
+ * message's values came from and takes the ReceiveEvents decision for each of its Events. It
+ * discards the messages the Session may not receive and makes the others available again. A value
+ * is kept only on a grant; a Node the controller does not know counts against the message. A
+ * message is kept or discarded whole, so one value or Event the Session may not receive costs it
+ * the rest of that message.
+ *
  * <h2>Ownership</h2>
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.access.AccessControlManager}, one per {@link
  * org.eclipse.milo.opcua.sdk.server.OpcUaServer}, owns the controller, the caches, and the
  * listeners. When a Session's identity or endpoint changes or a Subscription is transferred, the
- * SDK invalidates cached decisions and rechecks the affected data items and queued Events.
+ * SDK invalidates cached decisions and rechecks the affected data items, queued Events, and
+ * NotificationMessages kept for Republish.
  *
  * <p>Successful Writes of {@code AccessLevel}, {@code AccessLevelEx}, {@code AccessRestrictions},
  * or {@code RolePermissions} invalidate both caches for the affected Nodes across all Sessions. The

@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
+import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
@@ -307,6 +308,7 @@ class SubscriptionKeepAliveTest {
 
     SubscriptionManager subscriptionManager = mock(SubscriptionManager.class);
     when(subscriptionManager.getServer()).thenReturn(server);
+    when(subscriptionManager.getSession()).thenReturn(mock(Session.class));
     when(subscriptionManager.getPublishQueue()).thenReturn(publishQueue);
 
     return new Subscription(subscriptionManager, uint(1), 1_000.0, keepAliveCount, 60, 0, true, 0);

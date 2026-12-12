@@ -15,9 +15,11 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import io.netty.buffer.ByteBuf;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -85,6 +87,16 @@ import org.slf4j.LoggerFactory;
  * identity or endpoint or a TransferSubscriptions that moves the item, the queue is held back from
  * that moment, without any call, until the server calls {@link #recheckQueuedEvents}. The recheck
  * drops the queued Events the Session may no longer receive and releases the rest.
+ *
+ * <p>Each queued Event also keeps the user it was queued for, as a count of the changes of user the
+ * item has seen. The recheck drops the Events queued for another user without asking whether the
+ * Session's user may receive them, so a client that changes the user of a Session loses the Events
+ * the item had not yet published, and a one-time Event among them is not sent again. A switch to
+ * another user and back loses them too. An activation by the same user, and a
+ * TransferSubscriptions, which moves the item between two Sessions of one user, keep them, subject
+ * to the ReceiveEvents check. The RefreshStart, RefreshEnd, RefreshRequired, and EventQueueOverflow
+ * Events belong to no user and are never dropped. If a dropped Event may have been a Condition's,
+ * the item asks for a RefreshRequired marker, as it does after an overflow.
  */
 public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.QueuedEvent>
     implements EventItem {
@@ -136,11 +148,32 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   private volatile long moves = 0L;
 
   /**
+   * What to add to the {@linkplain Session#getUserEpoch() user epoch} of this item's Session to get
+   * the item's {@linkplain #userGeneration(long) user generation}. A move sets it so that the
+   * generation carries on from the Session the item left. Written under this item's lock, together
+   * with the Session.
+   */
+  private volatile long userGenerationOffset = 0L;
+
+  /**
    * What every Event in the queue was checked for, or {@code null} before anything was queued. The
    * queue is published only while this is the {@linkplain #currentAuthorization() current
    * authorization}. Written under this item's lock.
    */
   private volatile @Nullable Authorization queueAuthorization;
+
+  /**
+   * The comparison of users that the {@link #setSession(Session, long, long)} call in progress was
+   * given, until the move it was made for has used it, or {@code null}. Guarded by this item's
+   * lock.
+   */
+  private @Nullable UserComparison userComparison;
+
+  /**
+   * What the {@link #getNotifications(List, int, OriginCollector)} call in progress has gathered,
+   * or {@code null} while there is none. Guarded by this item's lock.
+   */
+  private @Nullable Gather gather;
 
   public MonitoredEventItem(
       OpcUaServer server,
@@ -195,10 +228,10 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    * it.
    *
    * <p>The where clause, the access check, and the select clauses all run for the Session the item
-   * is on when the attempt starts, at that Session's access epoch, and the Event is queued only if
-   * the item is still on that Session at that epoch. Otherwise the answers may be for the Session
-   * as it was before a change, so the Event is checked again. After {@value #MAX_DELIVERY_ATTEMPTS}
-   * attempts overtaken like that, the Event is dropped.
+   * is on when the attempt starts, at that Session's access epoch, and the Event is queued, for the
+   * user the Session had then, only if the item is still on that Session at that epoch. Otherwise
+   * the answers may be for the Session as it was before a change, so the Event is checked again.
+   * After {@value #MAX_DELIVERY_ATTEMPTS} attempts overtaken like that, the Event is dropped.
    */
   private void deliver(BaseEventTypeNode eventNode, ContentFilter whereClause) throws UaException {
 
@@ -227,7 +260,9 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
       synchronized (this) {
         if (authorization.equals(currentAuthorization())) {
-          enqueueChecked(authorization, new QueuedEvent(fields, origin), conditionDerived);
+          var event = new QueuedEvent(fields, origin, authorization.userGeneration());
+
+          enqueueChecked(authorization, event, conditionDerived);
           return;
         }
       }
@@ -270,9 +305,9 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
-   * Check the Events queued on this item again for {@code session}, drop those it may not receive,
-   * and release the rest for publishing, if this item is on {@code session} when the recheck reads
-   * its queue.
+   * Check the Events queued on this item again for {@code session}, drop those queued for another
+   * user and those it may not receive, and release the rest for publishing, if this item is on
+   * {@code session} when the recheck reads its queue.
    *
    * <p>Each queued Event was checked for this item's Session as it was when the Event arrived. When
    * the Session behind the item changes, through an ActivateSession that changes its user identity
@@ -283,6 +318,13 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess}. An item
    * that has moved to another Session is left alone: its queued Events are that Session's concern,
    * and the move rechecks them.
+   *
+   * <p>An Event queued for another user is dropped without a check, even if the Session's user may
+   * receive it: the item's {@linkplain #userGeneration(long) user generation} has changed since the
+   * Event was queued. The Events queued since the change, for the user the Session has now, are
+   * checked like the rest. If a dropped Event may have been a Condition's, the client's view of the
+   * Condition is stale, as after an overflow, and the item asks the ConditionManager for a
+   * RefreshRequired marker.
    *
    * <p>The checks run outside this item's lock, so the item keeps taking Events and its
    * Subscription keeps publishing its other items meanwhile. If the Session changes again, or this
@@ -318,13 +360,17 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       }
     }
 
-    // Check each origin once. A newer Event can pass a fresh check for the same origin while
-    // this one is in flight. Only entries in the snapshot can be discarded by this recheck.
+    // Check each origin once, and only for the Events queued for the Session's user. A newer
+    // Event can pass a fresh check for the same origin while this one is in flight. Only
+    // entries in the snapshot can be discarded by this recheck.
+    long userGeneration = authorization.userGeneration();
     var decisions = new HashMap<EventOrigin, Boolean>();
     try {
       snapshot.removeIf(
           event ->
-              decisions.computeIfAbsent(event.origin, origin -> recheckOrigin(session, origin)));
+              event.userGeneration == userGeneration
+                  && decisions.computeIfAbsent(
+                      event.origin, origin -> recheckOrigin(session, origin)));
     } catch (RuntimeException e) {
       // Only verified entries have left the snapshot. Discard the rest.
       LOGGER.warn(
@@ -340,20 +386,33 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       }
 
       try {
+        boolean droppedForAnotherUser = false;
+
         if (!snapshot.isEmpty()) {
           int queued = queue.size();
           for (int i = 0; i < queued; i++) {
             QueuedEvent event = queue.remove();
             if (!snapshot.contains(event)) {
               queue.add(event);
+            } else if (event.userGeneration != userGeneration) {
+              droppedForAnotherUser = true;
             }
           }
         }
 
         queueAuthorization = authorization;
+
+        // The Session's user might have received what was dropped. Which entries derived from
+        // condition events is not tracked, as for an overflow, so this over-approximates too.
+        if (droppedForAnotherUser && queuedConditionEvents) {
+          conditionEventDiscarded = true;
+        }
       } catch (RuntimeException e) {
         discardUnreadableQueue(authorization, e);
       }
+
+      // Here and not on the next drain, which an emptied queue would not get.
+      requestRefreshRequired();
     }
   }
 
@@ -384,16 +443,88 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
-   * Move this item to {@code session}. The queue is held back until {@link #recheckQueuedEvents}
-   * has checked it for {@code session}.
+   * Move this item to {@code session}, without saying that it has the user of the Session the item
+   * leaves. The queue is held back until {@link #recheckQueuedEvents} has checked it for {@code
+   * session}, and that check drops the Events queued before the move, as queued for another user.
+   *
+   * <p>A call with the Session the item is already on moves nothing, so the queued Events stay
+   * queued for their user. The queue is still held back until the recheck, as it always was.
+   *
+   * <p>A TransferSubscriptions, which compares the users of the two Sessions, calls {@link
+   * #setSession(Session, long, long)}, and that method moves the item through this one. A subclass
+   * that overrides this method finds the item moved, for the user it has on {@code session}, as
+   * soon as its call to this method returns.
    *
    * @param session the Session this item is now on.
    */
   @Override
   public synchronized void setSession(Session session) {
-    super.setSession(session);
+    Session previous = this.session;
 
+    if (session != previous) {
+      // Read here, as the item moves: a subclass can run code of its own before it calls this.
+      long previousUserEpoch = previous.getUserEpoch();
+      long userGeneration = userGeneration(previousUserEpoch);
+
+      UserComparison comparison = this.userComparison;
+
+      if (comparison != null && comparison.isFor(previous, session)) {
+        // For this move, and no later one.
+        this.userComparison = null;
+
+        // The Session the item leaves has changed its user since the comparison, which was
+        // made for the user before the change.
+        if (previousUserEpoch != comparison.previousUserEpoch()) {
+          userGeneration++;
+        }
+
+        // The generation is the new Session's at the epoch it was compared at. A change of its
+        // user since then shows as a later generation.
+        userGenerationOffset = userGeneration - comparison.userEpoch();
+      } else {
+        // Past every generation so far, whatever the user epoch of the new Session is.
+        userGenerationOffset = userGeneration + 1;
+      }
+    }
+
+    super.setSession(session);
     moves++;
+  }
+
+  /**
+   * Move this item to {@code session}, which the caller found to have the user of the Session the
+   * item leaves. The queue is held back until {@link #recheckQueuedEvents} has checked it for
+   * {@code session}.
+   *
+   * <p>The caller reads the {@linkplain Session#getUserEpoch() user epoch} of each Session, then
+   * compares their users. The comparison holds for the two Sessions at those epochs. If the Session
+   * the item leaves is still at {@code previousUserEpoch}, the Events queued for its user stay
+   * queued for the user of {@code session} for as long as it stays at {@code userEpoch}. If either
+   * Session has changed its user since the caller read its epoch, even to another user and back,
+   * the check that follows the move drops them, as queued for another user.
+   *
+   * <p>The move itself is made by {@link #setSession(Session)}, so a subclass that overrides that
+   * method to learn of the item's moves is told of this one too. The comparison is used for one
+   * move only, from the Session the item is on when this is called to {@code session}, and only
+   * during this call. An exception discards any unused comparison. If the superclass setter has
+   * already moved the item, the move stands.
+   *
+   * @param session the Session this item is now on.
+   * @param previousUserEpoch the user epoch of the Session the item leaves, read before the users
+   *     were compared.
+   * @param userEpoch the user epoch of {@code session}, read before the users were compared.
+   */
+  public synchronized void setSession(Session session, long previousUserEpoch, long userEpoch) {
+    // A subclass can call this again from its setter. Each call has its own comparison, and the
+    // one of the call around it is back in place when the inner call is over.
+    UserComparison outer = this.userComparison;
+    this.userComparison = new UserComparison(this.session, session, previousUserEpoch, userEpoch);
+
+    try {
+      setSession(session);
+    } finally {
+      this.userComparison = outer;
+    }
   }
 
   /**
@@ -412,7 +543,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       Variant[] fields = selectEventFields(filterContext(session), eventNode);
 
       if (fields != null) {
-        enqueueChecked(currentAuthorization(), new QueuedEvent(fields, null), false);
+        enqueueChecked(currentAuthorization(), new QueuedEvent(fields), false);
       }
     }
   }
@@ -559,7 +690,9 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    */
   @Override
   public boolean hasNotifications() {
-    return super.hasNotifications() && isQueueAuthorized();
+    // The recheck can discard every queued Event. The overflow Event is generated at gather time.
+    boolean overflowReady = eventOverflow.get() && getMonitoringMode() == MonitoringMode.Reporting;
+    return (overflowReady || super.hasNotifications()) && isQueueAuthorized();
   }
 
   /**
@@ -568,27 +701,32 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    * <p>Gathers nothing, and reports the item done, while the queued Events wait for {@link
    * #recheckQueuedEvents} after a change of the Session; the Subscription publishes them on a later
    * cycle.
+   *
+   * <p>{@link #getNotifications(List, int, OriginCollector)} relies on the rule that an override
+   * only adds to the end of {@code notifications}: it accounts for what the list gained during the
+   * call, and for nothing the list held before.
    */
   @Override
   public synchronized boolean getNotifications(List<UaStructuredType> notifications, int max) {
-    if (!queue.isEmpty() && !isQueueAuthorized()) {
+    if ((!queue.isEmpty() || eventOverflow.get()) && !isQueueAuthorized()) {
       return true;
     }
 
     boolean more;
 
     if (eventOverflow.compareAndSet(true, false)) {
-      var overflowEvent = new QueuedEvent(generateOverflowEventFields(), null);
+      var overflowEvent = new QueuedEvent(generateOverflowEventFields());
 
       if (discardOldest) {
         // insert overflow event at beginning
-        notifications.add(wrapQueueValue(overflowEvent));
+        gatherUnqueued(overflowEvent, notifications);
 
         more = super.getNotifications(notifications, max);
       } else {
         // insert overflow event at end
         more = super.getNotifications(notifications, max);
-        notifications.add(wrapQueueValue(overflowEvent));
+
+        gatherUnqueued(overflowEvent, notifications);
       }
     } else {
       more = super.getNotifications(notifications, max);
@@ -598,6 +736,23 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       queuedConditionEvents = false;
     }
 
+    if (requestRefreshRequired()) {
+      // The marker (if any) is enqueued after super.getNotifications computed 'more'; reflect the
+      // now-pending marker so the subscription re-publishes it promptly rather than next interval.
+      more = more && queue.isEmpty();
+    }
+
+    return more;
+  }
+
+  /**
+   * Ask the ConditionManager for a RefreshRequired marker, if a notification that may have derived
+   * from a condition event was discarded and the queue has room for the marker. Called under this
+   * item's lock.
+   *
+   * @return {@code true} if the ConditionManager was asked.
+   */
+  private boolean requestRefreshRequired() {
     if (conditionEventDiscarded && queue.size() < queue.maxSize()) {
       conditionEventDiscarded = false;
 
@@ -605,12 +760,86 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       // no-op applies to managers that don't track condition state.
       server.getConditionManager().onConditionEventOverflow(this);
 
-      // The marker (if any) is enqueued after super.getNotifications computed 'more'; reflect the
-      // now-pending marker so the subscription re-publishes it promptly rather than next interval.
-      more = more && queue.isEmpty();
+      return true;
     }
 
-    return more;
+    return false;
+  }
+
+  /**
+   * Add {@code event}, which the item made for this gather and never queued, to {@code
+   * notifications}, as {@link #getNotifications(List, int)} adds a queued Event. Called under this
+   * item's lock.
+   */
+  private void gatherUnqueued(QueuedEvent event, List<UaStructuredType> notifications) {
+    EventFieldList notification = wrapQueueValue(event);
+
+    notifications.add(notification);
+    onGathered(event, notification, notifications);
+  }
+
+  @Override
+  void onGathered(
+      QueuedEvent event, UaStructuredType notification, List<UaStructuredType> notifications) {
+
+    Gather gather = this.gather;
+
+    // A subclass can start another gather on this item, into another list, while it wraps an
+    // Event of the one in progress. What that gather takes went to its own list.
+    if (gather != null && gather.notifications == notifications) {
+      gather.add(event, notification);
+    }
+  }
+
+  /**
+   * Gather this item's notifications as {@link #getNotifications(List, int)} does, and tell {@code
+   * origins} what the gathered Events were checked for.
+   *
+   * <p>A Subscription keeps the origins with the NotificationMessage it retains for Republish, so
+   * the Events in the message can be checked again for the Session as it is after a change. The
+   * RefreshStart, RefreshEnd, RefreshRequired, and EventQueueOverflow Events tell the client about
+   * this item and have no origin.
+   *
+   * <p>The item records each Event as the Event leaves the queue. The origins are therefore those
+   * of the Events this call gathered, however few of the queued Events that is and whatever a
+   * subclass does to wrap them, and a gather costs no more than the Events it takes. A gather that
+   * a subclass starts on this item while this one is in progress records its own Events. If {@code
+   * notifications} gained anything but the Events the item added to it, in the order it added them,
+   * a subclass put it there: the item cannot say what such a notification was checked for, and
+   * tells {@code origins} so.
+   *
+   * <p>The item looks only at what the list gained, from the size the list had when this call
+   * started, so that a gather costs nothing for the notifications already in the list. A subclass
+   * must therefore leave those as they were, in number, order, and content, and only add after
+   * them. A subclass that removes, replaces, or reorders an earlier entry is not found out, and the
+   * origins recorded for the list no longer describe it.
+   *
+   * @param notifications the list to add the gathered notifications to.
+   * @param max the largest number of queued Events to gather.
+   * @param origins told what the gathered Events were checked for, once the gather is over and this
+   *     call no longer holds this item's lock.
+   * @return {@code true} if this item has nothing more to gather in this publishing cycle.
+   */
+  public boolean getNotifications(
+      List<UaStructuredType> notifications, int max, OriginCollector origins) {
+
+    var gather = new Gather(notifications);
+    boolean gatheredAll;
+
+    synchronized (this) {
+      Gather outer = this.gather;
+      this.gather = gather;
+
+      try {
+        gatheredAll = getNotifications(notifications, max);
+      } finally {
+        this.gather = outer;
+      }
+    }
+
+    gather.report(origins);
+
+    return gatheredAll;
   }
 
   @NonNull
@@ -705,7 +934,22 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   private Authorization currentAuthorization() {
     Session session = this.session;
 
-    return new Authorization(session, moves, session.getAccessEpoch());
+    // The access epoch first. The Session changes it together with its user, so the user read
+    // after it is never older than it.
+    long accessEpoch = session.getAccessEpoch();
+
+    return new Authorization(session, moves, accessEpoch, userGeneration(session.getUserEpoch()));
+  }
+
+  /**
+   * Get a count of the changes of the user this item queues Events for, across the Sessions it has
+   * been on: the changes of user of each of those Sessions while the item was on it, and the moves
+   * that did not keep the user. An Event queued at another value was queued for another user.
+   *
+   * @param userEpoch the user epoch of the Session this item is on.
+   */
+  private long userGeneration(long userEpoch) {
+    return userGenerationOffset + userEpoch;
   }
 
   /**
@@ -727,11 +971,27 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   private record EventOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
 
   /**
-   * What a ReceiveEvents decision is made for: the Session this item is on, the count of its moves
-   * that tells one stay on that Session from another, and the Session's access epoch, which changes
-   * with its user identity and endpoint.
+   * What the caller of {@link #setSession(Session, long, long)} found: the user {@code previous}
+   * had at {@code previousUserEpoch} is the user {@code session} had at {@code userEpoch}. It says
+   * nothing of a move between any other two Sessions.
    */
-  private record Authorization(Session session, long moves, long accessEpoch) {}
+  private record UserComparison(
+      Session previous, Session session, long previousUserEpoch, long userEpoch) {
+
+    /** Whether this is a comparison of the users of the two Sessions of a move. */
+    private boolean isFor(Session previous, Session session) {
+      return this.previous == previous && this.session == session;
+    }
+  }
+
+  /**
+   * What a ReceiveEvents decision is made for: the Session this item is on, the count of its moves
+   * that tells one stay on that Session from another, the Session's access epoch, which changes
+   * with its user identity and endpoint, and the item's {@linkplain #userGeneration(long) user
+   * generation}, which changes with the user.
+   */
+  private record Authorization(
+      Session session, long moves, long accessEpoch, long userGeneration) {}
 
   /**
    * Evaluates an item's filter for one Session: the one an Event is checked for, so the where
@@ -752,6 +1012,86 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
+   * Told what the notifications of one {@linkplain #getNotifications(List, int, OriginCollector)
+   * gather} were checked for, so that whoever keeps the notifications can check them again.
+   */
+  public interface OriginCollector {
+
+    /**
+     * Add the origin of an Event that was checked for the ReceiveEvents Permission.
+     *
+     * @param eventType the EventType of the Event, or {@code null} if it has none.
+     * @param sourceNode the SourceNode of the Event, or {@code null} if it has none.
+     */
+    void addOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode);
+
+    /**
+     * Add the origin of a notification the item cannot account for: a subclass added it, and the
+     * item neither took it from its queue nor made it. Nothing says what to check it against, so it
+     * cannot be checked again.
+     */
+    void addUnknownOrigin();
+  }
+
+  /**
+   * What one {@link #getNotifications(List, int, OriginCollector)} call has added to its list: the
+   * Events, and the notification each became, in the order the item added them.
+   */
+  private static final class Gather {
+
+    private final List<UaStructuredType> notifications;
+    private final int first;
+
+    private final List<QueuedEvent> events = new ArrayList<>();
+    private final List<UaStructuredType> gathered = new ArrayList<>();
+
+    private Gather(List<UaStructuredType> notifications) {
+      this.notifications = notifications;
+      this.first = notifications.size();
+    }
+
+    private void add(QueuedEvent event, UaStructuredType notification) {
+      events.add(event);
+      gathered.add(notification);
+    }
+
+    /** Tell {@code origins} what this gather added to its list. Called once the gather is over. */
+    private void report(OriginCollector origins) {
+      for (QueuedEvent event : events) {
+        EventOrigin origin = event.origin;
+
+        if (origin != null) {
+          origins.addOrigin(origin.eventType(), origin.sourceNode());
+        }
+      }
+
+      if (!accountsForItsList()) {
+        origins.addUnknownOrigin();
+      }
+    }
+
+    /**
+     * Whether the list holds, from where this gather started, the notifications the item added to
+     * it, in that order, and nothing else.
+     */
+    private boolean accountsForItsList() {
+      if (notifications.size() - first != gathered.size()) {
+        return false;
+      }
+
+      Iterator<UaStructuredType> added = notifications.listIterator(first);
+
+      for (UaStructuredType notification : gathered) {
+        if (added.next() != notification) {
+          return false;
+        }
+      }
+
+      return true;
+    }
+  }
+
+  /**
    * An Event queued for publishing. Subclasses that override {@link
    * MonitoredEventItem#enqueue(QueuedEvent) enqueue} should pass the original entry to the
    * superclass so it retains its permission checks across queue resizes and Session changes.
@@ -760,10 +1100,20 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
     private final Variant[] fields;
     private final @Nullable EventOrigin origin;
+    private final long userGeneration;
 
-    private QueuedEvent(Variant[] fields, @Nullable EventOrigin origin) {
+    /** An Event checked for {@code origin} and queued for the user of {@code userGeneration}. */
+    private QueuedEvent(Variant[] fields, EventOrigin origin, long userGeneration) {
       this.fields = fields;
       this.origin = origin;
+      this.userGeneration = userGeneration;
+    }
+
+    /** An Event that tells the client about the item: it has no origin and belongs to no user. */
+    private QueuedEvent(Variant[] fields) {
+      this.fields = fields;
+      this.origin = null;
+      this.userGeneration = 0L;
     }
 
     /**

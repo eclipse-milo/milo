@@ -91,12 +91,28 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     this.queueSize = qs;
   }
 
+  /**
+   * Add up to {@code max} of this item's queued notifications to the end of {@code notifications}.
+   *
+   * <p>The Subscription that publishes the list tells what an item contributed by what the list
+   * gained during the call, and nothing looks again at what the list held before it. An override
+   * may therefore only add to the end of the list. The entries already there are other items', or
+   * an earlier call's, and must stay as they were, in number, order, and content.
+   *
+   * @param notifications the list to add the notifications to.
+   * @param max the largest number of queued values to take.
+   * @return {@code true} if this item has nothing more to gather in this publishing cycle.
+   */
   public synchronized boolean getNotifications(List<UaStructuredType> notifications, int max) {
     int queueSize = queue.size();
     int count = Math.min(queueSize, max);
 
     for (int i = 0; i < count; i++) {
-      notifications.add(wrapQueueValue(queue.remove()));
+      T value = queue.remove();
+      UaStructuredType notification = wrapQueueValue(value);
+
+      notifications.add(notification);
+      onGathered(value, notification, notifications);
     }
 
     boolean queueIsEmpty = queue.isEmpty();
@@ -107,6 +123,20 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
 
     return queueIsEmpty;
   }
+
+  /**
+   * Called under this item's lock each time {@link #getNotifications} has taken a value from the
+   * queue and added the notification it became to {@code notifications}.
+   *
+   * <p>An item that must know what it has gathered overrides this. It is told of each value as the
+   * value leaves the queue, so it neither has to read the queue to find out, which would cost a
+   * pass over the queue for every gather, nor depends on how a subclass wraps a value.
+   *
+   * @param value the value taken from the queue.
+   * @param notification the notification {@link #wrapQueueValue} made of it.
+   * @param notifications the list the notification was added to.
+   */
+  void onGathered(T value, UaStructuredType notification, List<UaStructuredType> notifications) {}
 
   public boolean hasNotifications() {
     int seq = queueResizeSeq;

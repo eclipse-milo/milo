@@ -29,6 +29,7 @@ import org.eclipse.milo.opcua.sdk.server.identity.Identity.AnonymousIdentity;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.servicesets.SubscriptionServiceSet;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -265,6 +266,13 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
       }
     }
 
+    // Read before the two Sessions' users are compared, so the comparison holds for the Sessions
+    // at these epochs. What was built for the old Session's user is carried to the new Session
+    // only while both are still at them: a change of either Session's user from here on shows
+    // as a change of its user epoch.
+    long otherUserEpoch = otherSession.getUserEpoch();
+    long userEpoch = session.getUserEpoch();
+
     if (!sessionsHaveSameUser(session, otherSession)) {
       return refused(StatusCodes.Bad_UserAccessDenied);
     }
@@ -287,9 +295,9 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
       }
     }
 
-    UInteger[] availableSequenceNumbers;
     List<DataItem> transferredDataItems;
     boolean overtaken;
+    long moves;
 
     for (int attempt = 1; ; attempt++) {
       // The items' read access results were checked for the old Session. Check them for the
@@ -365,11 +373,22 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
                   subscription, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
           otherSession.getSubscriptionManager().removeSubscription(subscriptionId);
 
-          subscription.setSubscriptionManager(session.getSubscriptionManager());
+          subscription.setSubscriptionManager(
+              session.getSubscriptionManager(), otherUserEpoch, userEpoch);
           subscription.resetLifetimeCounter();
           session.getSubscriptionManager().addSubscription(subscription);
 
-          subscription.getMonitoredItems().values().forEach(item -> item.setSession(session));
+          // Tells this transfer from a later one, once the lock is released.
+          moves = subscription.getMoves();
+
+          for (BaseMonitoredItem<?> item : subscription.getMonitoredItems().values()) {
+            if (item instanceof MonitoredEventItem eventItem) {
+              // Its queued Events stay queued for the same user, as the kept messages do.
+              eventItem.setSession(session, otherUserEpoch, userEpoch);
+            } else {
+              item.setSession(session);
+            }
+          }
 
           // A change to the new Session from here on finds the Subscription. Its
           // refresh reads the items after this lock is released. If the change committed
@@ -387,8 +406,6 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
               item.setReadAccessResult(result);
             }
           }
-
-          availableSequenceNumbers = subscription.getAvailableSequenceNumbers();
 
           if (sendInitialValues && !overtaken) {
             sendInitialValues(subscription);
@@ -409,6 +426,13 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
     // back from the moment it moved until this checks the queue for the new Session, outside
     // the Subscription's lock like the read access check above.
     session.getSubscriptionManager().recheckQueuedEvents(subscription);
+
+    // The NotificationMessages kept for Republish were sent to the old Session, and the
+    // Subscription has held them back since it moved. Report those the new Session may
+    // receive (Part 4 §5.14.7.2). If another transfer has moved the Subscription since this
+    // one committed, the messages are no longer this Session's to list.
+    UInteger[] availableSequenceNumbers =
+        session.getSubscriptionManager().recheckRetainedMessages(subscription, moves);
 
     // Every item carries its new Session now, so the server's DataItemListeners and then
     // the AddressSpace see the transfer complete. A failing callback must not fail a
