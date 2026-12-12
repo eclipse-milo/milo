@@ -18,6 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -26,6 +29,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -33,6 +37,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
+import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -43,7 +49,11 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class PublishQueueTest {
 
@@ -179,6 +189,97 @@ class PublishQueueTest {
     assertSame(second, queue.poll());
     assertSame(third, queue.poll());
     assertSame(fourth, queue.poll());
+  }
+
+  @Nested
+  class ReturnedRequests {
+
+    private final ExecutorService executor = mock(ExecutorService.class);
+    private final PublishQueue queue = new PublishQueue(executor);
+    private final CompletableFuture<Boolean> lockedAtDispatch = new CompletableFuture<>();
+    private Subscription first;
+    private Subscription second;
+
+    @BeforeEach
+    void setUp() {
+      SubscriptionManager manager = mock(SubscriptionManager.class, RETURNS_DEEP_STUBS);
+      when(manager.getServer().getConfig().getLimits())
+          .thenReturn(new OpcUaServerConfigLimits() {});
+      when(manager.getPublishQueue()).thenReturn(queue);
+
+      first = new Subscription(manager, uint(1), 1_000, 3, 60, 0, true, 0);
+      second = new Subscription(manager, uint(2), 1_000, 3, 60, 0, true, 0);
+    }
+
+    // The first Subscription can match two requests before either delivery runs. When the
+    // keep-alive's callback runs the delayed delivery, returning it inline used to take the
+    // second lock under the first. Two Subscriptions doing that in opposite directions deadlock.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void delayedDeliveryWaitsForTheOutermostCycleToUnlock(boolean reject) throws Exception {
+      Queue<Runnable> deliveries = new ArrayDeque<>();
+      doAnswer(call -> deliveries.add(call.getArgument(0))).when(executor).execute(any());
+
+      PendingPublish delayed = pendingPublish(1, 1);
+      PendingPublish keepAlive = pendingPublish(2, 1);
+      first.onPublishingTimer();
+      queue.addRequest(delayed);
+      first.onPublishingTimer();
+      queue.addRequest(keepAlive);
+      keepAlive.responseFuture.thenRun(deliveries.remove());
+
+      second.onPublishingTimer();
+      runInlineOrReject(reject);
+      deliveries.remove().run();
+
+      assertHandedToSecond(delayed);
+    }
+
+    // A timer can take a request, then gather nothing. Another Subscription can start
+    // waiting while the request is out of the queue.
+    @Test
+    void timerReturnsAnUnusedRequestAfterUnlocking() throws Exception {
+      queue.addRequest(pendingPublish(1, 1));
+      first.onPublishingTimer();
+
+      BaseMonitoredItem<?> item = mock(BaseMonitoredItem.class);
+      when(item.getId()).thenReturn(uint(1));
+      when(item.hasNotifications()).thenReturn(true);
+      when(item.getNotifications(anyList(), anyInt()))
+          .thenAnswer(
+              call -> {
+                second.onPublishingTimer();
+                return true;
+              });
+      first.addMonitoredItems(List.of(item));
+
+      PendingPublish unused = pendingPublish(2, 1);
+      queue.addRequest(unused);
+      runInlineOrReject(false);
+      first.onPublishingTimer();
+
+      assertHandedToSecond(unused);
+    }
+
+    private void runInlineOrReject(boolean reject) {
+      doAnswer(
+              call -> {
+                lockedAtDispatch.complete(Thread.holdsLock(first));
+                if (reject) {
+                  throw new RejectedExecutionException("saturated");
+                }
+                call.getArgument(0, Runnable.class).run();
+                return null;
+              })
+          .when(executor)
+          .execute(any());
+    }
+
+    private void assertHandedToSecond(PendingPublish pending) throws Exception {
+      assertEquals(
+          second.getId(), pending.responseFuture.get(5, TimeUnit.SECONDS).getSubscriptionId());
+      assertFalse(lockedAtDispatch.get(5, TimeUnit.SECONDS), "first Subscription still locked");
+    }
   }
 
   private static void awaitBlockedOrDone(Thread thread) {

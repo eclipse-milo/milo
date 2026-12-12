@@ -82,6 +82,11 @@
  * <p>The publishing timer is started again whatever a cycle throws, and each Publish request the
  * cycle took is answered, with a ServiceFault if the cycle failed before it responded.
  *
+ * <p>Returning an unused request to the Session's queue can start a publishing cycle for another
+ * Subscription on the same thread. Two Subscriptions could then each hold their own lock while
+ * waiting for the other. The outermost cycle returns requests only after releasing its lock,
+ * including requests from cycles that ran inside a response callback.
+ *
  * <p>The PublishQueue holds a bounded number of Publish requests per Session. The bound is {@link
  * org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits#getMaxPublishRequestsPerSession}, or
  * one more than the Session's Subscription count if that is larger. A request that arrives when the
