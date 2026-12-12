@@ -772,12 +772,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
             if (value instanceof UaStructuredType[] array) {
               ExtensionObject[] xos = new ExtensionObject[array.length];
               for (int i = 0; i < array.length; i++) {
-                UaStructuredType structValue = array[i];
-                xos[i] =
-                    structValue != null
-                        ? ExtensionObject.encode(
-                            context, structValue, OpcUaDefaultXmlEncoding.getInstance())
-                        : null;
+                xos[i] = wrapStructure(array[i]);
               }
               encodeBuiltinTypeArrayValue(xos, OpcUaDataType.ExtensionObject);
             }
@@ -844,12 +839,9 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
             UaEnumeratedType enumValue = (UaEnumeratedType) value;
             encodeBuiltinTypeValue(enumValue.getValue(), OpcUaDataType.Int32);
           }
-          case STRUCT -> {
-            UaStructuredType structValue = (UaStructuredType) value;
-            var xo =
-                ExtensionObject.encode(context, structValue, OpcUaDefaultXmlEncoding.getInstance());
-            encodeBuiltinTypeValue(xo, OpcUaDataType.ExtensionObject);
-          }
+          case STRUCT ->
+              encodeBuiltinTypeValue(
+                  wrapStructure((UaStructuredType) value), OpcUaDataType.ExtensionObject);
           case OPTION_SET -> {
             OptionSetUInteger<?> optionSet = (OptionSetUInteger<?>) value;
             encodeBuiltinTypeValue(optionSet.getValue(), dataType);
@@ -859,6 +851,11 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     } finally {
       namespaceStack.pop();
     }
+  }
+
+  // Part 6 §5.3.1.16 permits a Binary body when an ExtensionObject carries the structure.
+  private @Nullable ExtensionObject wrapStructure(@Nullable UaStructuredType value) {
+    return value == null ? null : OpcUaDefaultXmlEncoding.encode(context, value, true);
   }
 
   /**
@@ -1901,12 +1898,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
     Matrix transformed =
         value.transform(
-            e -> {
-              UaStructuredType struct = (UaStructuredType) e;
-              return struct != null
-                  ? ExtensionObject.encode(context, struct, OpcUaDefaultXmlEncoding.getInstance())
-                  : null;
-            },
+            e -> wrapStructure((UaStructuredType) e),
             ExtensionObject.class,
             OpcUaDataType.ExtensionObject);
 

@@ -62,11 +62,16 @@
  * element in the OPC UA Types.xsd namespace carries binary bytes; other payload elements remain XML
  * structures. The encoding id is retained for subsequent decoding with the context's codecs.
  *
- * <p>Structures inside Variants are carried as ExtensionObjects. Null elements of typed structure
- * arrays and Matrices use an {@code xsi:nil} ExtensionObject element; they are not passed to a
- * structure codec. Decoding retains these positions as null-valued ExtensionObjects. Matrices
- * passed to the Variant encoder need explicit data type metadata when their first element cannot
- * identify the structure type.
+ * <p>Structures inside Variants and structure Matrices are carried as ExtensionObjects. For each
+ * structure the encoder uses its Default XML encoding when the XML id and a codec that supports XML
+ * are available. Otherwise it writes a ByteString under the Default Binary encoding id. Failures
+ * from the selected codec propagate. An explicit request for Default XML always requires an XML
+ * codec. Binary and XML ExtensionObjects retain their body format.
+ *
+ * <p>Null elements of typed structure arrays and Matrices use an {@code xsi:nil} ExtensionObject
+ * element; they are not passed to a structure codec. Decoding retains these positions as
+ * null-valued ExtensionObjects. Matrices passed to the Variant encoder need explicit data type
+ * metadata when their first element cannot identify the structure type.
  *
  * <p>Matrix elements are written by the Matrix's built-in type, whether its flat array is
  * primitive, typed, or {@code Object[]} as generic codecs build it. An element of another class is

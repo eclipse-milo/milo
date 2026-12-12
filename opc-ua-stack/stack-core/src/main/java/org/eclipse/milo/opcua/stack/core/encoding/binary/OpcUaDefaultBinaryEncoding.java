@@ -54,12 +54,18 @@ public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
 
-    DataTypeCodec codec = context.getDataTypeManager().getCodec(encodingId);
+    DataTypeCodec codec =
+        encodingId.isNull() ? null : context.getDataTypeManager().getCodec(encodingId);
 
     if (codec == null) {
       throw new UaSerializationException(
           StatusCodes.Bad_EncodingError,
           "no codec registered for encodingId=" + encodingId.toParseableString());
+    }
+    if (!codec.supportsEncoding(ENCODING_NAME)) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "codec does not support Default Binary for encodingId=" + encodingId.toParseableString());
     }
 
     ByteBuf buffer = BufferUtil.pooledBuffer();

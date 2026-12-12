@@ -19,6 +19,12 @@
  * Default encoding managers have independent registries seeded with Binary and any optional XML and
  * JSON encodings visible to the manager's class loader at first initialization.
  *
+ * <p>An encoding id identifies a codec registration. A codec that can write only particular formats
+ * declares them through {@link
+ * org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec#supportsEncoding}. This lets an encoder
+ * choose an ExtensionObject body before it calls the codec. Once the codec starts writing, its
+ * errors propagate to the caller.
+ *
  * <p>Codecs use {@code encodeEncodingMask}/{@code decodeEncodingMask} for optional structures and
  * {@code encodeSwitchField}/{@code decodeSwitchField} for unions. Decoders receive optional-field
  * or union-member names in definition order. Binary and XML use numeric headers; other encodings
