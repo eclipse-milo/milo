@@ -241,9 +241,25 @@ public class Subscription {
       itemsById.remove(item.getId());
     }
 
+    // If every remaining item was deleted, the next Publish request must wait. Stop at the
+    // first survivor so that individual deletes don't repeatedly scan the entire batch.
+    if (lastIterator.hasNext()) {
+      PeekingIterator<BaseMonitoredItem<?>> remaining = Iterators.peekingIterator(lastIterator);
+      while (remaining.hasNext() && !isCurrent(remaining.peek())) {
+        remaining.next();
+      }
+
+      moreNotifications = remaining.hasNext();
+      lastIterator = moreNotifications ? remaining : Collections.emptyIterator();
+    }
+
     resetLifetimeCounter();
 
     LOGGER.debug("[id={}] deleted {} MonitoredItems.", subscriptionId, deletedItems.size());
+  }
+
+  private boolean isCurrent(BaseMonitoredItem<?> item) {
+    return itemsById.get(item.getId()) == item;
   }
 
   public synchronized Map<UInteger, BaseMonitoredItem<?>> getMonitoredItems() {
@@ -494,7 +510,12 @@ public class Subscription {
     int capacity = Math.max(16, (int) (estimatedReady / 0.75f) + 1);
     LinkedHashSet<BaseMonitoredItem<?>> items = new LinkedHashSet<>(capacity);
 
-    lastIterator.forEachRemaining(items::add);
+    while (lastIterator.hasNext()) {
+      BaseMonitoredItem<?> item = lastIterator.next();
+      if (isCurrent(item)) {
+        items.add(item);
+      }
+    }
 
     for (BaseMonitoredItem<?> item : itemsById.values()) {
       if (item.hasNotifications() || item.isTriggered()) {
