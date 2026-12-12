@@ -41,6 +41,7 @@ import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedEventItemParameters
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.events.internal.SessionFilterContext;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.sdk.server.items.EventItem;
@@ -486,18 +487,22 @@ public class SubscriptionManager {
       return failedUaFuture(StatusCodes.Bad_SubscriptionIdInvalid);
     }
 
-    subscription.modifySubscription(request);
+    synchronized (subscription) {
+      if (!isStillOwned(subscription)) {
+        return failedUaFuture(StatusCodes.Bad_SubscriptionIdInvalid);
+      }
 
-    ResponseHeader header = createResponseHeader(request);
+      subscription.modifySubscription(request);
 
-    var response =
-        new ModifySubscriptionResponse(
-            header,
-            subscription.getPublishingInterval(),
-            uint(subscription.getLifetimeCount()),
-            uint(subscription.getMaxKeepAliveCount()));
+      var response =
+          new ModifySubscriptionResponse(
+              createResponseHeader(request),
+              subscription.getPublishingInterval(),
+              uint(subscription.getLifetimeCount()),
+              uint(subscription.getMaxKeepAliveCount()));
 
-    return CompletableFuture.completedFuture(response);
+      return CompletableFuture.completedFuture(response);
+    }
   }
 
   public CompletableFuture<DeleteSubscriptionsResponse> deleteSubscriptions(
@@ -632,8 +637,14 @@ public class SubscriptionManager {
       if (subscription == null) {
         results[i] = new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid);
       } else {
-        subscription.setPublishingMode(request);
-        results[i] = StatusCode.GOOD;
+        synchronized (subscription) {
+          if (isStillOwned(subscription)) {
+            subscription.setPublishingMode(request);
+            results[i] = StatusCode.GOOD;
+          } else {
+            results[i] = new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid);
+          }
+        }
       }
     }
 
@@ -1194,7 +1205,7 @@ public class SubscriptionManager {
     }
   }
 
-  private MonitoringFilter validateEventItemFilter(Object filterObject) throws UaException {
+  private EventFilter validateEventItemFilter(Object filterObject) throws UaException {
     if (filterObject instanceof MonitoringFilter) {
       if (!(filterObject instanceof EventFilter)) {
         throw new UaException(StatusCodes.Bad_FilterNotAllowed);
@@ -1243,30 +1254,52 @@ public class SubscriptionManager {
 
     MonitoredItemModifyResult[] modifyResults = new MonitoredItemModifyResult[itemsToModify.length];
 
-    List<BaseMonitoredItem<?>> monitoredItems = new ArrayList<>();
-
+    // Let the AddressSpace revise parameters outside the lock. A transfer may finish during
+    // those calls, so commit the whole batch only after checking ownership again.
+    var changes = new ItemModification[itemsToModify.length];
     for (int i = 0; i < itemsToModify.length; i++) {
-      MonitoredItemModifyRequest modifyRequest = itemsToModify[i];
-
       try {
-        BaseMonitoredItem<?> monitoredItem =
-            modifyMonitoredItem(modifyRequest, timestamps, subscription, attributesMap);
-
-        monitoredItems.add(monitoredItem);
-
-        modifyResults[i] =
-            new MonitoredItemModifyResult(
-                StatusCode.GOOD,
-                monitoredItem.getSamplingInterval(),
-                uint(monitoredItem.getQueueSize()),
-                monitoredItem.getFilterResult());
+        changes[i] = prepareModification(itemsToModify[i], subscription, attributesMap);
       } catch (UaException e) {
         modifyResults[i] =
             new MonitoredItemModifyResult(e.getStatusCode(), 0.0, UInteger.MIN, null);
       }
     }
 
-    subscription.resetLifetimeCounter();
+    var monitoredItems = new ArrayList<BaseMonitoredItem<?>>();
+    synchronized (subscription) {
+      if (!isStillOwned(subscription)) {
+        throw new UaException(StatusCodes.Bad_SubscriptionIdInvalid);
+      }
+
+      for (int i = 0; i < changes.length; i++) {
+        ItemModification change = changes[i];
+        if (change == null) {
+          continue;
+        }
+
+        try {
+          BaseMonitoredItem<?> item = change.item();
+          if (subscription.getMonitoredItems().get(item.getId()) != item) {
+            throw new UaException(StatusCodes.Bad_MonitoredItemIdInvalid);
+          }
+
+          change.apply(timestamps);
+          monitoredItems.add(item);
+          modifyResults[i] =
+              new MonitoredItemModifyResult(
+                  StatusCode.GOOD,
+                  item.getSamplingInterval(),
+                  uint(item.getQueueSize()),
+                  item.getFilterResult());
+        } catch (UaException e) {
+          modifyResults[i] =
+              new MonitoredItemModifyResult(e.getStatusCode(), 0.0, UInteger.MIN, null);
+        }
+      }
+
+      subscription.resetLifetimeCounter();
+    }
 
     /*
      * Notify AddressSpaces of the items we just modified.
@@ -1275,10 +1308,7 @@ public class SubscriptionManager {
     byMonitoredItemType(
         monitoredItems,
         dataItems -> server.getAddressSpaceManager().onDataItemsModified(dataItems),
-        eventItems -> {
-          registerEventItems(eventItems);
-          server.getAddressSpaceManager().onEventItemsModified(eventItems);
-        });
+        eventItems -> server.getAddressSpaceManager().onEventItemsModified(eventItems));
 
     /*
      * AddressSpaces have been notified; send the response.
@@ -1289,9 +1319,31 @@ public class SubscriptionManager {
     return new ModifyMonitoredItemsResponse(header, modifyResults, new DiagnosticInfo[0]);
   }
 
-  private BaseMonitoredItem<?> modifyMonitoredItem(
+  private record ItemModification(
+      BaseMonitoredItem<?> item,
+      MonitoringParameters parameters,
+      double samplingInterval,
+      MonitoringFilter filter,
+      UInteger queueSize,
+      @Nullable Range euRange) {
+
+    void apply(TimestampsToReturn timestamps) throws UaException {
+      if (euRange != null && item instanceof MonitoredDataItem dataItem) {
+        dataItem.setEuRange(euRange);
+      }
+
+      item.modify(
+          timestamps,
+          parameters.getClientHandle(),
+          samplingInterval,
+          filter,
+          queueSize,
+          parameters.getDiscardOldest());
+    }
+  }
+
+  private ItemModification prepareModification(
       MonitoredItemModifyRequest request,
-      TimestampsToReturn timestamps,
       Subscription subscription,
       Map<NodeId, AttributesResponse> attributeResponses)
       throws UaException {
@@ -1319,7 +1371,7 @@ public class SubscriptionManager {
     }
 
     if (attributeId == AttributeId.EventNotifier) {
-      MonitoringFilter filter;
+      EventFilter filter;
 
       try {
         ExtensionObject filterXo = request.getRequestedParameters().getFilter();
@@ -1348,15 +1400,16 @@ public class SubscriptionManager {
         throw new UaException(StatusCodes.Bad_InternalError, t);
       }
 
-      monitoredItem.modify(
-          timestamps,
-          parameters.getClientHandle(),
+      return new ItemModification(
+          monitoredItem,
+          parameters,
           monitoredItem.getSamplingInterval(),
-          filter,
+          new SessionFilterContext(server, session).validate(filter),
           revisedParameters.revisedQueueSize(),
-          parameters.getDiscardOldest());
+          null);
     } else {
       MonitoringFilter filter = MonitoredDataItem.DEFAULT_FILTER;
+      Range euRange = null;
 
       try {
         ExtensionObject filterXo = request.getRequestedParameters().getFilter();
@@ -1381,13 +1434,12 @@ public class SubscriptionManager {
               AttributesResponse analogResponse = analogAttrs.get(nodeId);
 
               if (analogResponse instanceof AnalogItemAttributes analogItemAttributes) {
-                Range euRange = analogItemAttributes.euRange();
+                euRange = analogItemAttributes.euRange();
                 if (euRange == null) {
                   throw new UaException(
                       StatusCodes.Bad_MonitoredItemFilterUnsupported,
                       "Percent Deadband requires AnalogItemType with valid EURange property");
                 }
-                dataItem.setEuRange(euRange);
               } else if (analogResponse instanceof NegativeResponse negResp) {
                 throw new UaException(negResp.statusCode());
               } else {
@@ -1430,16 +1482,14 @@ public class SubscriptionManager {
         throw new UaException(StatusCodes.Bad_InternalError, t);
       }
 
-      monitoredItem.modify(
-          timestamps,
-          parameters.getClientHandle(),
+      return new ItemModification(
+          monitoredItem,
+          parameters,
           revisedParameters.revisedSamplingInterval(),
           filter,
           revisedParameters.revisedQueueSize(),
-          parameters.getDiscardOldest());
+          euRange);
     }
-
-    return monitoredItem;
   }
 
   private double getSamplingInterval(
@@ -1825,18 +1875,24 @@ public class SubscriptionManager {
     var results = new StatusCode[itemsToModify.length];
     var modified = new ArrayList<MonitoredItem>(itemsToModify.length);
 
-    for (int i = 0; i < itemsToModify.length; i++) {
-      UInteger itemId = itemsToModify[i];
-      BaseMonitoredItem<?> item = subscription.getMonitoredItems().get(itemId);
+    synchronized (subscription) {
+      if (!isStillOwned(subscription)) {
+        return failedUaFuture(StatusCodes.Bad_SubscriptionIdInvalid);
+      }
 
-      if (item != null) {
-        item.setMonitoringMode(monitoringMode);
+      for (int i = 0; i < itemsToModify.length; i++) {
+        UInteger itemId = itemsToModify[i];
+        BaseMonitoredItem<?> item = subscription.getMonitoredItems().get(itemId);
 
-        modified.add(item);
+        if (item != null) {
+          item.setMonitoringMode(monitoringMode);
 
-        results[i] = StatusCode.GOOD;
-      } else {
-        results[i] = new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
+          modified.add(item);
+
+          results[i] = StatusCode.GOOD;
+        } else {
+          results[i] = new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
+        }
       }
     }
 
@@ -1921,7 +1977,13 @@ public class SubscriptionManager {
               "Acknowledging sequenceNumber={} on subscriptionId={}",
               sequenceNumber,
               subscriptionId);
-          results[i] = subscription.acknowledge(sequenceNumber);
+          synchronized (subscription) {
+            // Only the owner may retire a message the next client can still Republish.
+            results[i] =
+                isStillOwned(subscription)
+                    ? subscription.acknowledge(sequenceNumber)
+                    : new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid);
+          }
         }
       }
     } else {
@@ -1994,6 +2056,10 @@ public class SubscriptionManager {
     StatusCode[] removeResults;
 
     synchronized (subscription) {
+      if (!isStillOwned(subscription)) {
+        return failedUaFuture(StatusCodes.Bad_SubscriptionIdInvalid);
+      }
+
       Map<UInteger, BaseMonitoredItem<?>> itemsById = subscription.getMonitoredItems();
 
       BaseMonitoredItem<?> triggerItem = itemsById.get(triggerId);
