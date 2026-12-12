@@ -528,6 +528,38 @@ class PublishQueueLifecycleTest {
     assertFailedWith(StatusCodes.Bad_NoSubscription, publish(5));
   }
 
+  // Part 4 §5.14.1.2, row 27. The timeout has claimed the second Publish when the first
+  // faults. A third Publish held for a possible retry is still queued and renews the waiter.
+  @Test
+  void onlyTheQueuedSurplusRenewsAWaitingSubscription() throws Exception {
+    CompletableFuture<PublishResponse> expired = matchExpired();
+    CompletableFuture<PublishResponse> reserved = match(2);
+    Subscription other = addWaiter(2, 1);
+    long before = other.getLifetimeCounter();
+    var lifetimes = new ArrayList<Long>();
+
+    CompletableFuture<PublishResponse> surplus =
+        expired
+            .handle(
+                (r, e) -> {
+                  other.onPublishingTimer();
+                  lifetimes.add(other.getLifetimeCounter());
+
+                  var next = publish(3);
+                  other.onPublishingTimer();
+                  lifetimes.add(other.getLifetimeCounter());
+                  return next;
+                })
+            .thenCompose(f -> f);
+
+    expire(subscription);
+    runDeliveries();
+
+    assertEquals(List.of(before - 1, other.getLifetimeCount()), lifetimes);
+    assertTimeoutNotification(reserved);
+    assertEquals(other.getId(), surplus.get(0, TimeUnit.SECONDS).getSubscriptionId());
+  }
+
   // Extra requests held for retry must not bypass the configured queue limit.
   // At capacity the oldest one is rejected (Part 4 §5.14.5.1).
   @Test

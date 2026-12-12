@@ -555,6 +555,18 @@ public class PublishQueue {
     return !isEmpty();
   }
 
+  // A valid request held for a possible status retry still counts toward the lifetime,
+  // even while canPoll() is false. A request reserved for a status has left the queue.
+  synchronized boolean hasValidQueuedRequest() {
+    for (PendingPublish pending : pendingQueue) {
+      if (canAnswer(pending, null)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   public synchronized boolean isWaitListEmpty() {
     for (WaitingSubscription waiting : waitList.values()) {
       if (waiting.isWaiting()) {
@@ -596,12 +608,15 @@ public class PublishQueue {
     return null;
   }
 
-  private boolean canAnswer(PendingPublish pending, Responses responses) {
+  // Only collect faults when removing a request. Pass null for a read-only check.
+  private boolean canAnswer(PendingPublish pending, @Nullable Responses responses) {
     if (pending.responseFuture.isDone()) {
       return false;
     }
     if (isStale(pending)) {
-      responses.fail(pending, StatusCodes.Bad_SecureChannelIdInvalid);
+      if (responses != null) {
+        responses.fail(pending, StatusCodes.Bad_SecureChannelIdInvalid);
+      }
       return false;
     }
 
@@ -610,13 +625,15 @@ public class PublishQueue {
     long elapsed =
         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - pending.context.receivedAtNanos());
     if (timeout > 0 && elapsed >= timeout) {
-      LOGGER.debug(
-          "Discarding expired PublishRequest requestHandle={}, timeoutHint={},"
-              + " millisSinceReceived={}",
-          header.getRequestHandle(),
-          timeout,
-          elapsed);
-      responses.fail(pending, StatusCodes.Bad_Timeout);
+      if (responses != null) {
+        LOGGER.debug(
+            "Discarding expired PublishRequest requestHandle={}, timeoutHint={},"
+                + " millisSinceReceived={}",
+            header.getRequestHandle(),
+            timeout,
+            elapsed);
+        responses.fail(pending, StatusCodes.Bad_Timeout);
+      }
       return false;
     }
     return true;
