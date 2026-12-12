@@ -17,6 +17,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,18 +57,24 @@ class ReceiveEventsAccessCacheTest {
   // otherwise invalidateReadAccess(sourceNode) would leave the Session's old answer in place.
   @Test
   void aNodeScopeDropsTheEntriesThatNameItAsTypeOrSource() {
-    cache.getOrCheck(session, typeA, sourceA);
-    cache.getOrCheck(session, typeB, sourceA);
-    cache.getOrCheck(session, typeA, sourceB);
-    cache.getOrCheck(session, typeB, sourceB);
-    cache.getOrCheck(otherSession, typeA, sourceB);
-    assertEquals(5, cache.size());
+    for (Session current : List.of(session, otherSession)) {
+      assertEquals(AccessResult.ALLOWED, cache.getOrCheck(current, typeA, sourceA));
+      assertEquals(AccessResult.ALLOWED, cache.getOrCheck(current, typeB, sourceA));
+    }
+    assertEquals(AccessResult.ALLOWED, cache.getOrCheck(session, typeB, sourceB));
+
+    when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+        .thenReturn(AccessResult.DENIED_USER_ACCESS);
 
     cache.invalidate(ReadAccessScope.node(typeA));
-    assertEquals(2, cache.size(), "every entry with typeA as its EventType, for every Session");
+    assertEquals(AccessResult.DENIED_USER_ACCESS, cache.getOrCheck(session, typeA, sourceA));
+    assertEquals(AccessResult.DENIED_USER_ACCESS, cache.getOrCheck(otherSession, typeA, sourceA));
+    assertEquals(AccessResult.ALLOWED, cache.getOrCheck(session, typeB, sourceA));
 
     cache.invalidate(ReadAccessScope.node(sourceA).forSession(session));
-    assertEquals(1, cache.size(), "the entry with sourceA as its SourceNode, for one Session");
+    assertEquals(AccessResult.DENIED_USER_ACCESS, cache.getOrCheck(session, typeB, sourceA));
+    assertEquals(AccessResult.ALLOWED, cache.getOrCheck(otherSession, typeB, sourceA));
+    assertEquals(AccessResult.ALLOWED, cache.getOrCheck(session, typeB, sourceB));
   }
 
   /**
