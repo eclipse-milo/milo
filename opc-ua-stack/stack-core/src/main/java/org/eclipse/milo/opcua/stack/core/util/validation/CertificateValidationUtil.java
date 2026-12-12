@@ -145,10 +145,10 @@ public class CertificateValidationUtil {
    * the presented chain's own self-signed root (the certificate itself when self-signed, or the
    * last CA certificate in a multi-certificate chain) as the trust anchor, after verifying its
    * self-signature. Certificates from both collections remain path candidates. A root the peer
-   * supplies completes the path but is never trusted itself, so the path is accepted only when it
-   * contains a trusted certificate, such as a trusted end-entity or intermediate CA certificate.
-   * Otherwise the chain is complete and validly signed but untrusted, and {@link
-   * StatusCodes#Bad_CertificateUntrusted} is thrown.
+   * supplies completes the path but is never trusted itself. Whichever root anchors it, the path is
+   * accepted only when it contains a trusted certificate, such as a trusted end-entity or
+   * intermediate CA certificate. Otherwise the chain is complete and validly signed but untrusted,
+   * and {@link StatusCodes#Bad_CertificateUntrusted} is thrown.
    *
    * <p>Otherwise, if the issuer of a certificate in the chain is in neither the presented chain nor
    * either collection, {@link StatusCodes#Bad_CertificateChainIncomplete} is thrown, naming that
@@ -156,10 +156,11 @@ public class CertificateValidationUtil {
    * key identifiers, by key identifier; its validity does not matter.
    *
    * <p>Otherwise, if the end-entity certificate is outside its validity period, the path is built
-   * again at a time inside that period: its notAfter if it has expired, or its notBefore if it is
-   * not yet valid. If that path contains a trusted certificate and its trust anchor is valid at
-   * that time too, {@link StatusCodes#Bad_CertificateTimeInvalid} is thrown. The certificate is
-   * rejected either way; the second build only identifies why. Any other failure throws {@link
+   * again, with the same roots, the presented chain's own included, at a time inside that period:
+   * its notAfter if it has expired, or its notBefore if it is not yet valid. If that path contains
+   * a trusted certificate and its trust anchor is valid at that time too, {@link
+   * StatusCodes#Bad_CertificateTimeInvalid} is thrown. The certificate is rejected either way; the
+   * second build only identifies why. Any other failure throws {@link
    * StatusCodes#Bad_SecurityChecksFailed}. All but {@link StatusCodes#Bad_CertificateUntrusted}
    * keep the path builder's exception as their cause.
    *
@@ -227,16 +228,9 @@ public class CertificateValidationUtil {
     PKIXCertPathBuilderResult certPathResult;
     try {
       certPathResult =
-          buildCertPath(certificateChain, trustedCertificates, issuerCertificates, trustAnchors);
+          buildPathToConfiguredOrPresentedRoot(
+              certificateChain, trustedCertificates, issuerCertificates, trustAnchors, null);
     } catch (UaException e) {
-      // No root from the trust or issuer list anchors the chain. Try the root the peer presented.
-      PKIXCertPathBuilderResult presentedRootResult =
-          buildPathToPresentedRoot(certificateChain, trustedCertificates, issuerCertificates);
-
-      if (presentedRootResult != null) {
-        return requireTrustedCertificate(presentedRootResult, trustedCertificates);
-      }
-
       // Only a failure of the path builder itself can be explained by a missing issuer or by the
       // end-entity certificate's validity period.
       if (e.getStatusCode().value() == StatusCodes.Bad_SecurityChecksFailed) {
@@ -297,6 +291,38 @@ public class CertificateValidationUtil {
   }
 
   /**
+   * Builds a path from the end-entity certificate to a root from the trust or issuer list, or, when
+   * none of them anchors the chain, to the presented chain's own self-signed root.
+   *
+   * @param date the time at which the certificates in the path must be valid, or {@code null} for
+   *     the current time.
+   * @throws UaException the failure to build a path to a root from the trust or issuer list, when
+   *     no path to the presented chain's root can be built either.
+   */
+  private static PKIXCertPathBuilderResult buildPathToConfiguredOrPresentedRoot(
+      List<X509Certificate> certificateChain,
+      Collection<X509Certificate> trustedCertificates,
+      Collection<X509Certificate> issuerCertificates,
+      Set<TrustAnchor> trustAnchors,
+      @Nullable Date date)
+      throws UaException {
+
+    try {
+      return buildCertPath(
+          certificateChain, trustedCertificates, issuerCertificates, trustAnchors, date);
+    } catch (UaException e) {
+      PKIXCertPathBuilderResult presentedRootResult =
+          buildPathToPresentedRoot(certificateChain, trustedCertificates, issuerCertificates, date);
+
+      if (presentedRootResult != null) {
+        return presentedRootResult;
+      }
+
+      throw e;
+    }
+  }
+
+  /**
    * Builds a path from the end-entity certificate to the presented chain's own self-signed root,
    * with the same path candidates as any other path.
    *
@@ -314,7 +340,8 @@ public class CertificateValidationUtil {
   private static @Nullable PKIXCertPathBuilderResult buildPathToPresentedRoot(
       List<X509Certificate> certificateChain,
       Collection<X509Certificate> trustedCertificates,
-      Collection<X509Certificate> issuerCertificates) {
+      Collection<X509Certificate> issuerCertificates,
+      @Nullable Date date) {
 
     X509Certificate candidateRoot = certificateChain.get(certificateChain.size() - 1);
 
@@ -338,7 +365,8 @@ public class CertificateValidationUtil {
           certificateChain,
           trustedCertificates,
           issuerCertificates,
-          Set.of(new TrustAnchor(candidateRoot, null)));
+          Set.of(new TrustAnchor(candidateRoot, null)),
+          date);
     } catch (UaException ignored) {
       return null;
     }
@@ -351,8 +379,9 @@ public class CertificateValidationUtil {
    * <p>The JDK path builder drops a certificate outside its validity period while it searches, so a
    * trusted chain with such an end-entity certificate fails the same way as an untrusted one.
    * Building the path again at the end-entity certificate's notAfter, or at its notBefore when it
-   * is not yet valid, tells the two apart. The CAs in that path, its trust anchor included, must be
-   * valid at that time too.
+   * is not yet valid, tells the two apart. That build tries the same roots as the first one, the
+   * presented chain's own included. The CAs in that path, its trust anchor included, must be valid
+   * at that time too.
    */
   private static boolean isTrustedOutsideValidityPeriod(
       List<X509Certificate> certificateChain,
@@ -375,7 +404,7 @@ public class CertificateValidationUtil {
 
     try {
       PKIXCertPathBuilderResult result =
-          buildCertPath(
+          buildPathToConfiguredOrPresentedRoot(
               certificateChain,
               trustedCertificates,
               issuerCertificates,
@@ -1039,17 +1068,6 @@ public class CertificateValidationUtil {
         }
       }
     }
-  }
-
-  private static PKIXCertPathBuilderResult buildCertPath(
-      List<X509Certificate> certificateChain,
-      Collection<X509Certificate> trustedCertificates,
-      Collection<X509Certificate> issuerCertificates,
-      Set<TrustAnchor> trustAnchors)
-      throws UaException {
-
-    return buildCertPath(
-        certificateChain, trustedCertificates, issuerCertificates, trustAnchors, null);
   }
 
   /**
