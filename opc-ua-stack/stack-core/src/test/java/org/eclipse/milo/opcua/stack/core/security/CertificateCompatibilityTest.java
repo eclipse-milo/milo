@@ -186,7 +186,7 @@ class CertificateCompatibilityTest {
                     NodeIds.EccCurve25519ApplicationCertificateType,
                     Certificates.X25519));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   // Likewise, Curve448 application identity is Ed448. X448 certificates must be rejected even if
@@ -203,7 +203,7 @@ class CertificateCompatibilityTest {
                     NodeIds.EccCurve448ApplicationCertificateType,
                     Certificates.X448));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   @Test
@@ -217,7 +217,7 @@ class CertificateCompatibilityTest {
                     NodeIds.EccNistP256ApplicationCertificateType,
                     Certificates.RSA_SHA256));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   @Test
@@ -231,7 +231,7 @@ class CertificateCompatibilityTest {
                     NodeIds.RsaSha256ApplicationCertificateType,
                     Certificates.NIST_P256));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   @Test
@@ -261,7 +261,7 @@ class CertificateCompatibilityTest {
                     NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
                     Certificates.NIST_P384));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   // NIST P-256 and Brainpool P-256 share the same coordinate size but different curve parameters;
@@ -277,7 +277,7 @@ class CertificateCompatibilityTest {
                     NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
                     Certificates.NIST_P256));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   @Test
@@ -291,7 +291,7 @@ class CertificateCompatibilityTest {
                     NodeIds.EccNistP256ApplicationCertificateType,
                     Certificates.BRAINPOOL_P256));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   // Certificate selection must reject the reverse mismatch too, otherwise a Brainpool identity
@@ -307,7 +307,7 @@ class CertificateCompatibilityTest {
                     NodeIds.EccNistP256ApplicationCertificateType,
                     Certificates.BRAINPOOL_P384));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   @Test

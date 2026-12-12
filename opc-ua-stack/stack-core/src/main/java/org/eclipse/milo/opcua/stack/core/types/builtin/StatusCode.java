@@ -42,6 +42,7 @@ public record StatusCode(long value) {
           StatusCodes.Bad_CertificateUriInvalid,
           StatusCodes.Bad_CertificateUntrusted,
           StatusCodes.Bad_CertificateTimeInvalid,
+          StatusCodes.Bad_CertificatePolicyCheckFailed,
           StatusCodes.Bad_CertificateRevoked,
           StatusCodes.Bad_CertificateRevocationUnknown,
           StatusCodes.Bad_CertificateIssuerUseNotAllowed,
