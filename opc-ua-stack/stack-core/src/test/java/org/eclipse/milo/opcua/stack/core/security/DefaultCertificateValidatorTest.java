@@ -608,6 +608,45 @@ class DefaultCertificateValidatorTest {
             StatusCodes.Bad_CertificateUseNotAllowed));
   }
 
+  // A trusted intermediate under a root that only the peer sends anchors a trusted path (Part 4
+  // §6.1.3). The build that diagnoses an expired end-entity certificate must try that root too, or
+  // the expired leaf is reported as Bad_SecurityChecksFailed instead of Bad_CertificateTimeInvalid.
+  // The server reports the validity error only because a trusted certificate is on the path; with
+  // nothing trusted, it must not tell an untrusted peer about its certificate's dates (CTT 033).
+  @ParameterizedTest
+  @MethodSource("expiredLeafUnderPeerSuppliedRootTrustLists")
+  void defaultValidatorsReportTimeInvalidUnderPeerSuppliedRootOnlyWhenTrusted(
+      List<X509Certificate> trustedCertificates, long expectedStatus) throws Exception {
+
+    X509Certificate certificate = createExpiredCaIssuedCertificate();
+    List<X509Certificate> chain = List.of(certificate, caIntermediate, caRoot);
+
+    var trustListManager = new MemoryTrustListManager();
+    trustListManager.setTrustedCertificates(trustedCertificates);
+
+    var serverValidator =
+        new DefaultServerCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+    var clientValidator =
+        new DefaultClientCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+
+    UaException serverError =
+        assertThrows(
+            UaException.class, () -> serverValidator.validateCertificateChain(chain, null, null));
+    UaException clientError =
+        assertThrows(
+            UaException.class, () -> clientValidator.validateCertificateChain(chain, null, null));
+
+    assertEquals(expectedStatus, serverError.getStatusCode().value(), "server");
+    assertEquals(expectedStatus, clientError.getStatusCode().value(), "client");
+  }
+
+  private static Stream<Arguments> expiredLeafUnderPeerSuppliedRootTrustLists() {
+    return Stream.of(
+        Arguments.of(List.of(caIntermediate), StatusCodes.Bad_CertificateTimeInvalid),
+        // Control: the same chain with nothing on it trusted keeps the path-building failure.
+        Arguments.of(List.of(), StatusCodes.Bad_SecurityChecksFailed));
+  }
+
   // Part 4 §6.1.3 recommends masking both missing-CRL errors in server responses (CTT 002/042/043).
   // The client must retain the detailed status so its application can diagnose its trust list.
   @ParameterizedTest

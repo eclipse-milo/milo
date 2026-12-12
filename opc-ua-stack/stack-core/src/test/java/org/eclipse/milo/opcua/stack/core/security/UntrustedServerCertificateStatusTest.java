@@ -21,8 +21,10 @@ import java.io.ByteArrayInputStream;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.cert.CertificateFactory;
+import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
@@ -40,6 +42,7 @@ import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.util.CrlTestUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.core.util.validation.CaSignedCertificateBuilder;
@@ -61,7 +64,8 @@ import org.junit.jupiter.params.provider.MethodSource;
  * the trust or issuer list. A server masks every path-building failure to {@code
  * Bad_SecurityChecksFailed}. Chains whose certificates are all available but cannot be built
  * (invalid signatures, expired intermediates, or non-CA roots) preserve {@code
- * Bad_SecurityChecksFailed} and the underlying cause on both sides.
+ * Bad_SecurityChecksFailed} and the underlying cause on both sides. A chain completed by a root
+ * that only the peer supplies is accepted on both sides when a trusted certificate is on its path.
  */
 @NullMarked
 class UntrustedServerCertificateStatusTest {
@@ -73,6 +77,7 @@ class UntrustedServerCertificateStatusTest {
   private static X509Certificate tamperedSelfSigned;
 
   private static X509Certificate caRoot;
+  private static PrivateKey caRootPrivateKey;
   private static X509Certificate caIntermediate;
   private static X509Certificate caSignedLeaf;
   private static X509Certificate tamperedCaSignedLeaf;
@@ -82,6 +87,8 @@ class UntrustedServerCertificateStatusTest {
   private static X509Certificate leafUnderNonCaRoot;
   private static X509Certificate rekeyedIntermediate;
   private static X509Certificate leafUnderRekeyedIntermediate;
+  private static X509Certificate otherCaRoot;
+  private static X509Certificate caIntermediateUnderOtherRoot;
 
   private static X509Certificate loopCaA;
   private static X509Certificate loopCaB;
@@ -118,6 +125,7 @@ class UntrustedServerCertificateStatusTest {
             .build();
 
     caRoot = buildCaRoot(rootKeyPair, "Test Root CA");
+    caRootPrivateKey = rootKeyPair.getPrivate();
     tamperedCaRoot = corruptSignature(caRoot);
 
     caIntermediate =
@@ -186,6 +194,12 @@ class UntrustedServerCertificateStatusTest {
             .setIsCa(false)
             .setKeyUsage(KeyUsage.digitalSignature)
             .build();
+
+    // The intermediate CA's name and key, certified by another root.
+    KeyPair otherRootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    otherCaRoot = buildCaRoot(otherRootKeyPair, "Other Root CA");
+    caIntermediateUnderOtherRoot =
+        buildCa(intermediateKeyPair, otherCaRoot, otherRootKeyPair, "Test Intermediate CA");
 
     // Two CAs that issue each other, with no root. The first "Loop CA A" only exists to issue
     // "Loop CA B"; the "Loop CA A" that B issues has the same name and key.
@@ -342,6 +356,77 @@ class UntrustedServerCertificateStatusTest {
     assertTrue(caQuarantine.getRejectedCertificates().isEmpty());
   }
 
+  static Stream<Arguments> trustedChainsCompletedByPeer() {
+    return Stream.of(
+        arguments(
+            "trusted leaf, peer-supplied intermediate and root",
+            List.of(caSignedLeaf, caIntermediate, caRoot),
+            trustList(caSignedLeaf)),
+        arguments(
+            "trusted intermediate, peer-supplied root",
+            List.of(caSignedLeaf, caIntermediate, caRoot),
+            trustList(caIntermediate)),
+        arguments(
+            "trusted intermediate not sent by the peer, peer-supplied root",
+            List.of(caSignedLeaf, caRoot),
+            trustList(caIntermediate)),
+        // The path builder prefers the untrusted certificate with the intermediate's name and key,
+        // because it leads to a root in the issuer list. A path to a configured root with nothing
+        // trusted on it must not stop the retry with the peer's root.
+        arguments(
+            "trusted intermediate, peer-supplied root, same-key CA under issuer-list root",
+            List.of(caSignedLeaf, caIntermediate, caRoot),
+            trustAndIssuerLists(
+                List.of(caIntermediate), List.of(caIntermediateUnderOtherRoot, otherCaRoot))));
+  }
+
+  // Part 4 §6.1.3: the certificates needed to determine trust "may be stored locally or they may
+  // be provided with the application Certificate". A root the peer supplies completes the path to
+  // a trusted certificate; it is never trusted itself.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("trustedChainsCompletedByPeer")
+  void trustedChainCompletedByPeerIsAcceptedOnBothSides(
+      String label, List<X509Certificate> chain, TrustListManager trustListManager) {
+
+    var clientQuarantine = new MemoryCertificateQuarantine();
+    var clientValidator = new DefaultClientCertificateValidator(trustListManager, clientQuarantine);
+    assertDoesNotThrow(() -> clientValidator.validateCertificateChain(chain, null, null));
+    assertTrue(clientQuarantine.getRejectedCertificates().isEmpty());
+
+    var serverQuarantine = new MemoryCertificateQuarantine();
+    var serverValidator = new DefaultServerCertificateValidator(trustListManager, serverQuarantine);
+    assertDoesNotThrow(() -> serverValidator.validateCertificateChain(chain, null, null));
+    assertTrue(serverQuarantine.getRejectedCertificates().isEmpty());
+  }
+
+  // Trusting an intermediate does not make it a trust anchor. The path still runs to the root the
+  // peer supplied and is validated like any other, so that root's CRL, found in the issuer list,
+  // revokes the trusted intermediate.
+  @Test
+  void trustedIntermediateRevokedUnderPeerSuppliedRootIsRejected() throws Exception {
+    X509CRL crl = CrlTestUtil.generateCrl(caRoot, caRootPrivateKey, caIntermediate);
+
+    var trustListManager = new MemoryTrustListManager();
+    trustListManager.setTrustedCertificates(List.of(caIntermediate));
+    trustListManager.setIssuerCrls(List.of(crl));
+
+    List<X509Certificate> chain = List.of(caSignedLeaf, caIntermediate, caRoot);
+
+    var clientValidator =
+        new DefaultClientCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+    UaException clientError =
+        assertThrows(
+            UaException.class, () -> clientValidator.validateCertificateChain(chain, null, null));
+    assertEquals(StatusCodes.Bad_CertificateIssuerRevoked, clientError.getStatusCode().value());
+
+    var serverValidator =
+        new DefaultServerCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+    UaException serverError =
+        assertThrows(
+            UaException.class, () -> serverValidator.validateCertificateChain(chain, null, null));
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, serverError.getStatusCode().value());
+  }
+
   static Stream<Arguments> missingIssuerChains() {
     return Stream.of(
         arguments(
@@ -433,16 +518,15 @@ class UntrustedServerCertificateStatusTest {
             "multi-cert chain anchored by non-CA self-signed cert",
             List.of(leafUnderNonCaRoot, selfSigned),
             trustList()),
-        // Every certificate is available, so the chain is not incomplete, even though Milo builds
-        // paths only to a root in its trust or issuer list.
+        // A trusted certificate does not excuse the rest of the path from any check.
         arguments(
-            "CA-issued chain with trusted leaf but unconfigured root",
-            List.of(caSignedLeaf, caIntermediate, caRoot),
-            trustList(caSignedLeaf)),
+            "trusted leaf under a peer-supplied non-CA root",
+            List.of(leafUnderNonCaRoot, selfSigned),
+            trustList(leafUnderNonCaRoot)),
         arguments(
-            "CA-issued chain with trusted intermediate but unconfigured root",
-            List.of(caSignedLeaf, caIntermediate, caRoot),
-            trustList(caIntermediate)),
+            "trusted leaf under a peer-supplied expired intermediate CA",
+            List.of(leafUnderExpiredIntermediate, expiredIntermediate, caRoot),
+            trustList(leafUnderExpiredIntermediate)),
         // The peer chooses the presented chain. Looking for issuers must end on CAs that issue
         // each other: no issuer is missing, and no root can be reached.
         arguments(

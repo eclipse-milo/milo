@@ -51,6 +51,24 @@
  * channel on that loop for the duration. Supplying complete CRLs through the trust list avoids the
  * retrieval entirely.
  *
+ * <p><b>Roots from the peer.</b> OPC 10000-4 §6.1.3 lets the certificates needed to determine trust
+ * be stored locally or provided with the application certificate. When no path to a root in the
+ * trust or issuer list can be built, or the path built has no trusted certificate on it, {@code
+ * buildTrustedCertPath} builds it again with the presented chain's own self-signed root (the
+ * certificate itself when self-signed, or the last CA certificate in a multi-certificate chain) as
+ * the trust anchor. The trust and issuer lists still supply path candidates. In a multi-certificate
+ * chain the root must assert cA, and keyCertSign when it has a KeyUsage extension. The peer's root
+ * completes the path but is never trusted itself: like any other path, this one is accepted only
+ * when a trusted certificate, such as the end-entity certificate or an intermediate CA, is on it,
+ * and only then does it replace an untrusted path to a root from either list. The JDK builder
+ * returns the first path it completes, so such an untrusted path can hide a trusted one: an
+ * issuer-list certificate with the same subject and key as a trusted intermediate CA, but another
+ * issuer, leads the builder past the trusted intermediate to a root from the issuer list. The
+ * accepted path is validated like any other, so revocation, validity, and usage checks apply to
+ * every certificate on it, and {@link
+ * org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck#VALIDITY} governs the peer's
+ * root as it governs any trust anchor.
+ *
  * <p><b>Validity.</b> Suppressing {@link
  * org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck#VALIDITY} affects only the
  * trust anchor, which Milo checks itself. The JDK enforces the validity period of every certificate
@@ -58,36 +76,33 @@
  * validation checks are consulted. The builder drops such a certificate without saying why, which
  * makes a trusted chain with an expired end-entity certificate fail like an untrusted one. To tell
  * them apart, {@code buildTrustedCertPath} builds the path again at a time inside the end-entity
- * certificate's validity period and reports {@code Bad_CertificateTimeInvalid} only if that path
- * contains a trusted certificate. The second build diagnoses the failure and never accepts the
- * chain. It runs only when the end-entity certificate is outside its validity period. A chain whose
- * end-entity certificate is valid but whose CA is not still reports {@code
- * Bad_SecurityChecksFailed}, unless that CA is a root that issued the end-entity certificate
- * directly: the builder leaves the dates of such a root alone, so {@code VALIDITY} decides whether
- * it is rejected. A chain whose CAs, the trust anchor included, are not valid at the time the
- * second build uses also keeps its original failure. Accepting a CA-issued certificate outside its
- * validity period would require a Milo-owned path validator, which this package deliberately does
- * not provide.
+ * certificate's validity period, with the same roots as before, the peer's own included, and
+ * reports {@code Bad_CertificateTimeInvalid} only if that path contains a trusted certificate. The
+ * second build diagnoses the failure and never accepts the chain. It runs only when the end-entity
+ * certificate is outside its validity period. A chain whose end-entity certificate is valid but
+ * whose CA is not still reports {@code Bad_SecurityChecksFailed}, unless that CA is a root that
+ * issued the end-entity certificate directly: the builder leaves the dates of such a root alone, so
+ * {@code VALIDITY} decides whether it is rejected. A chain whose CAs, the trust anchor included,
+ * are not valid at the time the second build uses also keeps its original failure. Accepting a
+ * CA-issued certificate outside its validity period would require a Milo-owned path validator,
+ * which this package deliberately does not provide.
  *
- * <p>When a path cannot be anchored in the trust or issuer list, {@code buildTrustedCertPath}
- * classifies the failure before it reports it. If the presented chain forms a complete, validly
- * signed chain anchored by its own self-signed root (the certificate itself when self-signed, or
- * the last CA certificate in a multi-certificate chain), it reports {@code
- * Bad_CertificateUntrusted}. Otherwise it looks for each certificate's issuer, starting at the end
- * entity, among the presented chain, the trusted certificates, and the issuer certificates. A
- * certificate counts as the issuer when its subject name equals the issuer name and, when both
- * certificates carry key identifiers, its subject key identifier equals the authority key
- * identifier. Validity and CA flags play no part in this search. A self-issued certificate, whose
- * subject and issuer names are equal, ends it, unless it is a CA key rollover certificate: one
- * whose authority key identifier names another key and whose own key rejects its signature. A
- * rollover certificate's issuer is looked up like any other. When no root can be reached because an
- * issuer is available nowhere, it reports {@code Bad_CertificateChainIncomplete} and names that
- * issuer in the message. When the end-entity certificate is outside its validity period and the
- * second build described above finds a trusted path, it reports {@code Bad_CertificateTimeInvalid}.
- * All other path-building failures, such as an invalid signature, an expired intermediate CA, or a
- * root that arrives only in the presented chain while a certificate in it is trusted, report {@code
- * Bad_SecurityChecksFailed}. All but {@code Bad_CertificateUntrusted} keep the original security
- * exception as their cause. {@link
+ * <p><b>Status codes.</b> A complete, validly signed path with no trusted certificate on it,
+ * whether a root from the issuer list or the peer's own root anchors it, reports {@code
+ * Bad_CertificateUntrusted}. When no path can be built, {@code buildTrustedCertPath} classifies the
+ * failure before it reports it. It looks for each certificate's issuer, starting at the end entity,
+ * among the presented chain, the trusted certificates, and the issuer certificates. A certificate
+ * counts as the issuer when its subject name equals the issuer name and, when both certificates
+ * carry key identifiers, its subject key identifier equals the authority key identifier. Validity
+ * and CA flags play no part in this search. A self-issued certificate, whose subject and issuer
+ * names are equal, ends it, unless it is a CA key rollover certificate: one whose authority key
+ * identifier names another key and whose own key rejects its signature. A rollover certificate's
+ * issuer is looked up like any other. When no root can be reached because an issuer is available
+ * nowhere, it reports {@code Bad_CertificateChainIncomplete} and names that issuer in the message.
+ * When the second build described under Validity finds a trusted path, it reports {@code
+ * Bad_CertificateTimeInvalid}. All other path-building failures, such as an invalid signature or an
+ * expired intermediate CA, report {@code Bad_SecurityChecksFailed}. All but {@code
+ * Bad_CertificateUntrusted} keep the original security exception as their cause. {@link
  * org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} masks every other
  * path-building failure, including {@code Bad_CertificateUntrusted} and {@code
  * Bad_CertificateChainIncomplete}, to {@code Bad_SecurityChecksFailed}; trust is established before
