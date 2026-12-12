@@ -188,6 +188,24 @@ class PublishQueueTransferTest {
     assertEquals(other.getId(), newest.get(0, TimeUnit.SECONDS).getSubscriptionId());
   }
 
+  // Part 4 §5.14.1.2, row 23. A client can recover a detached Subscription on its last
+  // tick. It must have a full lifetime to send its first Publish on the new Session.
+  @Test
+  void successfulTransferRenewsADetachedSubscriptionOnItsLastTick() {
+    previous.getSubscriptionManager().sessionClosed(false);
+    for (long tick = 1; tick < subscription.getLifetimeCount(); tick++) {
+      subscription.onPublishingTimer();
+    }
+    assertEquals(1, subscription.getLifetimeCounter());
+
+    transfer();
+
+    assertEquals(subscription.getLifetimeCount(), subscription.getLifetimeCounter());
+    subscription.onPublishingTimer();
+    assertEquals(
+        subscription, current.getSubscriptionManager().getSubscription(subscription.getId()));
+  }
+
   // Part 4 §5.14.7.4 and §5.14.1.2 row 22: the current owner only renews the lifetime.
   // Removing and reattaching the last Subscription used one Publish for a transfer status
   // and faulted the rest with Bad_NoSubscription.
