@@ -51,6 +51,10 @@
  * subclass's {@code getChannel()} future must be completed exceptionally when the transport reaches
  * a terminal or disconnected state rather than left forever pending.
  *
+ * <p>The transport observes the write promise before handing the request to the pipeline. A handler
+ * can fail a chunk and close the channel during the write itself. The write failure must reach the
+ * pending request before channel cleanup fails the other requests on that channel.
+ *
  * <p>A caller can also give a request up. The transport writes each request on its channel's event
  * loop, and checks the caller's response future in the same task, just before the write. If the
  * caller has completed or cancelled that future by then, the request is withdrawn: it is never

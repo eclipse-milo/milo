@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -24,6 +25,7 @@ import com.google.common.util.concurrent.MoreExecutors;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
@@ -147,6 +149,49 @@ class UascMessageListenerTest {
       ExecutionException failure = assertThrows(ExecutionException.class, future::get);
       UaException timeout = assertInstanceOf(UaException.class, failure.getCause());
       assertEquals(StatusCodes.Bad_Timeout, timeout.getStatusCode().value());
+    }
+  }
+
+  // Without a listener the last chunk used to complete the write even if an earlier chunk was
+  // still pending. Its later failure could only reach the pipeline through exceptionCaught.
+  @Test
+  void withoutListenerTheWriteWaitsForEveryChunk() throws Exception {
+    try (var fixture = Fixture.withoutListener()) {
+      fixture.chunkHold.armed = true;
+      ChannelFuture write = fixture.channel.writeAndFlush(new UascRequest(1, largeRead()));
+
+      ChannelPromise firstChunk = fixture.chunkHold.held;
+      assertNotNull(firstChunk);
+      assertFalse(write.isDone(), "the first chunk is still pending");
+
+      var failure = new IOException("first chunk not written");
+      firstChunk.setFailure(failure);
+      fixture.channel.runPendingTasks();
+
+      assertSame(failure, write.cause());
+      assertFalse(fixture.channel.isOpen(), "the partly written message closes the channel");
+    }
+  }
+
+  // An outbound handler can fail a chunk before writeAndFlush returns. If channelInactive gets
+  // to the request first, the caller sees Bad_ConnectionClosed instead of the write failure.
+  @Test
+  void synchronousChunkFailureReachesTheCallerBeforeChannelCleanup() throws Exception {
+    try (var fixture = new Fixture()) {
+      var failure = new IOException("first chunk not written");
+      fixture.chunkHold.armed = true;
+      fixture.chunkHold.immediateFailure = failure;
+
+      CompletableFuture<UaResponseMessageType> future =
+          fixture.transport.sendRequestMessage(largeRead());
+      fixture.channel.runPendingTasks();
+
+      ExecutionException thrown =
+          assertThrows(ExecutionException.class, () -> future.get(5, SECONDS));
+      assertSame(failure, thrown.getCause());
+      assertFalse(fixture.channel.isOpen());
+      assertEquals(List.of(), fixture.listener.written);
+      assertEquals(List.of(1L), fixture.listener.failedIds());
     }
   }
 
@@ -385,18 +430,23 @@ class UascMessageListenerTest {
   /**
    * Sits between the message handler and the channel's head. Once armed, it takes the first chunk
    * written and keeps its write promise, as a handler that finishes writes out of order would, so a
-   * test can complete that write after the chunks behind it.
+   * test can complete that write after the chunks behind it. Set {@code immediateFailure} to fail
+   * the first write before the handler returns instead.
    */
   private static final class ChunkHold extends ChannelOutboundHandlerAdapter {
 
     volatile boolean armed;
     volatile @Nullable ChannelPromise held;
+    volatile @Nullable IOException immediateFailure;
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
       if (armed && held == null) {
         ReferenceCountUtil.release(msg);
         held = promise;
+        if (immediateFailure != null) {
+          promise.setFailure(immediateFailure);
+        }
       } else {
         ctx.write(msg, promise);
       }
