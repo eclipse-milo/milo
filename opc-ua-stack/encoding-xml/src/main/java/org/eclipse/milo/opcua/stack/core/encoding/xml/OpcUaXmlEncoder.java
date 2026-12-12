@@ -25,6 +25,7 @@ import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
+import org.eclipse.milo.opcua.stack.core.encoding.Transcoding;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaDataType;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
@@ -608,14 +609,49 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
             .orElse(null);
 
     if (codec != null && codec.getType().isInstance(value)) {
-      return ExtensionObject.encode(context, value, OpcUaDefaultXmlEncoding.getInstance());
-    } else {
-      return UaEncoder.super.wrapStructure(value);
+      try {
+        return ExtensionObject.encode(context, value, OpcUaDefaultXmlEncoding.getInstance());
+      } catch (UaSerializationException e) {
+        if (e.getStatusCode().getValue() == StatusCodes.Bad_EncodingLimitsExceeded) {
+          throw e;
+        }
+        // For example, a codec that writes only UA Binary.
+      }
+    }
+
+    return UaEncoder.super.wrapStructure(value);
+  }
+
+  /**
+   * Decode a JSON body and wrap its value again with {@link #wrapStructure}, because an XML
+   * ExtensionObject carries an XML or Binary body (OPC 10000-6 §5.3.1.16).
+   *
+   * @throws UaSerializationException with {@code Bad_EncodingError} if the context can't decode the
+   *     body or encode its value, or with {@code Bad_EncodingLimitsExceeded} if the value exceeds
+   *     the context's limits.
+   */
+  private ExtensionObject xmlOrBinaryBody(ExtensionObject.Json value)
+      throws UaSerializationException {
+
+    try {
+      return wrapStructure(Transcoding.decodeJsonBody(context, value));
+    } catch (UaSerializationException e) {
+      if (e.getStatusCode().getValue() == StatusCodes.Bad_EncodingLimitsExceeded) {
+        throw e;
+      }
+
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "JSON ExtensionObject body can't be written as XML: " + e.getMessage());
     }
   }
 
   private void encodeExtensionObjectValue(
       String field, ExtensionObject value, boolean isArrayElement) throws UaSerializationException {
+
+    if (value instanceof ExtensionObject.Json json && !json.isNull()) {
+      value = xmlOrBinaryBody(json);
+    }
 
     if (beginField(field, value == null, true, isArrayElement)) {
       namespaceStack.push(Namespaces.OPC_UA_XSD);

@@ -39,6 +39,7 @@ import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
+import org.eclipse.milo.opcua.stack.core.encoding.Transcoding;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonEncoder.Encoding;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -871,7 +872,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
   /**
    * Hold a VERBOSE native body in the COMPACT form that {@link ExtensionObject#decode} reads. The
    * body is decoded with its DataType's codec and written again; a body this context can't decode
-   * is kept as it was read.
+   * is kept as it was read. A VERBOSE encoder writes the COMPACT form again in VERBOSE.
    */
   private ExtensionObject compactBody(ExtensionObject.Json value) {
     NodeId typeId = value.getEncodingOrTypeId();
@@ -885,7 +886,8 @@ public class OpcUaJsonDecoder implements UaDecoder {
     decoder.setEncoding(Encoding.VERBOSE);
 
     try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.encodeStruct(null, decoder.decodeStruct(null, codec), codec);
+      UaStructuredType decoded = Transcoding.decode(() -> decoder.decodeStruct(null, codec));
+      encoder.encodeStruct(null, decoded, codec);
 
       return ExtensionObject.of(encoder.getOutputString(), typeId);
     } catch (Exception e) {

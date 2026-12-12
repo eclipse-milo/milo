@@ -24,6 +24,11 @@
  * encoding maps null structured values back to null ExtensionObjects. Other structured values are
  * wrapped by the encoder's {@code wrapStructure}, so each encoding writes them in its own format.
  *
+ * <p>An encoder that decodes a body only to write it again runs a {@link
+ * org.eclipse.milo.opcua.stack.core.encoding.Transcoding} decode. While it runs, these codecs keep
+ * every ExtensionObject they read as it was read, including those in Variants, arrays, and
+ * matrices, and encode it back unchanged, so the encoder writes each nested body by its own rules.
+ *
  * <p>Structure definitions determine wire field order and optional-field mask positions. Omitting a
  * value does not change the position of any later optional field. Applications supply members by
  * name; codecs translate those members into the declared wire layout.

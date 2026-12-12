@@ -33,6 +33,13 @@
  * encoder chooses the body format: Binary by default, an XML body in XML, and a native body in
  * JSON.
  *
+ * <p>An encoder writes an ExtensionObject whose body its format can't carry by decoding the body
+ * and encoding the value again: Binary and XML write a JSON body as a Binary or XML body, and JSON
+ * writes a Binary body natively when it can. {@link
+ * org.eclipse.milo.opcua.stack.core.encoding.Transcoding} runs those decodes. While one runs,
+ * codecs that decode the ExtensionObjects in their fields eagerly keep them as read, so the encoder
+ * writes each nested body by its own rules and a lenient decoder never rewrites one.
+ *
  * <p>XML element namespaces are separate from NodeId namespaces. Applications and model libraries
  * supply authoritative model-to-schema mappings using {@code EncodingContext.withXmlNamespaceUris}.
  * The returned view owns an immutable snapshot of the mappings and delegates the other services to

@@ -24,6 +24,7 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
+import org.eclipse.milo.opcua.stack.core.encoding.Transcoding;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
@@ -66,7 +67,10 @@ class FieldUtil {
 
     Object value = _decodeFieldValue(decoder, definition, field, fieldHints);
 
-    if (value instanceof Variant v && v.getValue() != null) {
+    if (Transcoding.isActive()) {
+      // The value is only encoded again, and the encoder writes each ExtensionObject itself.
+      return value;
+    } else if (value instanceof Variant v && v.getValue() != null) {
       value = Variant.of(maybeEagerlyDecodeValue(decoder, field, v.getValue()));
     } else {
       value = maybeEagerlyDecodeValue(decoder, field, value);
@@ -151,11 +155,19 @@ class FieldUtil {
     return xo == null || xo.isNull() ? null : xo.decode(decoder.getEncodingContext());
   }
 
-  private static ExtensionObject encodeExtensionObject(
-      UaEncoder encoder, @Nullable UaStructuredType value) {
-    return value == null
-        ? ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE)
-        : encoder.wrapStructure(value);
+  /**
+   * Wrap the value of a Structure field for the encoder. A structure is wrapped by the encoder's
+   * {@code wrapStructure}. An ExtensionObject, which a field holds as read while transcoding, is
+   * returned as it is.
+   */
+  private static ExtensionObject encodeExtensionObject(UaEncoder encoder, @Nullable Object value) {
+    if (value == null) {
+      return ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
+    } else if (value instanceof ExtensionObject xo) {
+      return xo;
+    } else {
+      return encoder.wrapStructure((UaStructuredType) value);
+    }
   }
 
   private static Object _decodeFieldValue(
@@ -183,7 +195,7 @@ class FieldUtil {
         if (dataTypeId.equals(NodeIds.Structure) || fieldAllowsSubtyping(definition, field)) {
           ExtensionObject xo = decoder.decodeExtensionObject(fieldName);
 
-          return decodeExtensionObject(decoder, xo);
+          return Transcoding.isActive() ? xo : decodeExtensionObject(decoder, xo);
         } else {
           return decoder.decodeStruct(fieldName, dataTypeId);
         }
@@ -203,11 +215,13 @@ class FieldUtil {
         if (dataTypeId.equals(NodeIds.Structure) || fieldAllowsSubtyping(definition, field)) {
           ExtensionObject[] xos = decoder.decodeExtensionObjectArray(fieldName);
 
-          return xos == null
-              ? null
-              : Arrays.stream(xos)
-                  .map(xo -> decodeExtensionObject(decoder, xo))
-                  .toArray(UaStructuredType[]::new);
+          if (xos == null || Transcoding.isActive()) {
+            return xos;
+          }
+
+          return Arrays.stream(xos)
+              .map(xo -> decodeExtensionObject(decoder, xo))
+              .toArray(UaStructuredType[]::new);
         } else {
           return decoder.decodeStructArray(fieldName, dataTypeId);
         }
@@ -229,8 +243,8 @@ class FieldUtil {
         if (dataTypeId.equals(NodeIds.Structure) || fieldAllowsSubtyping(definition, field)) {
           Matrix matrix = decoder.decodeMatrix(fieldName, OpcUaDataType.ExtensionObject);
 
-          return matrix == null
-              ? null
+          return matrix == null || Transcoding.isActive()
+              ? matrix
               : matrix.transform(
                   o -> {
                     ExtensionObject xo = (ExtensionObject) o;
@@ -281,8 +295,7 @@ class FieldUtil {
         encoder.encodeEnum(fieldName, (UaEnumeratedType) value);
       } else if (fieldHint instanceof FieldHint.Struct) {
         if (dataTypeId.equals(NodeIds.Structure) || fieldAllowsSubtyping(definition, field)) {
-          UaStructuredType structValue = (UaStructuredType) value;
-          ExtensionObject xo = encodeExtensionObject(encoder, structValue);
+          ExtensionObject xo = encodeExtensionObject(encoder, value);
           encoder.encodeExtensionObject(fieldName, xo);
         } else {
           encoder.encodeStruct(fieldName, (UaStructuredType) value, dataTypeId);
@@ -308,7 +321,7 @@ class FieldUtil {
         encoder.encodeEnumArray(fieldName, (UaEnumeratedType[]) value);
       } else if (fieldHint instanceof FieldHint.Struct) {
         if (dataTypeId.equals(NodeIds.Structure) || fieldAllowsSubtyping(definition, field)) {
-          UaStructuredType[] structArray = (UaStructuredType[]) value;
+          Object[] structArray = (Object[]) value;
 
           ExtensionObject[] xoArray =
               structArray == null
@@ -348,10 +361,7 @@ class FieldUtil {
         if (dataTypeId.equals(NodeIds.Structure) || fieldAllowsSubtyping(definition, field)) {
           Matrix xoMatrix =
               matrix.transform(
-                  o -> {
-                    UaStructuredType structValue = (UaStructuredType) o;
-                    return encodeExtensionObject(encoder, structValue);
-                  },
+                  o -> encodeExtensionObject(encoder, o),
                   ExtensionObject.class,
                   OpcUaDataType.ExtensionObject);
 

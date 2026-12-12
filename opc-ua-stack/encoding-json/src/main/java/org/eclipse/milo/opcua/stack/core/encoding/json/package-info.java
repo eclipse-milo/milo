@@ -41,16 +41,22 @@
  *
  * <p>ExtensionObjects use the OPC UA 1.05 Compact/Verbose mapping. Native structure fields share an
  * object with {@code UaTypeId}. The encoder writes a Binary body this way, in its own mode, when
- * the context has a codec that decodes the body and writes it as JSON. XML bodies, which the XML
- * decoder would fill with defaults rather than reject when they don't match, and other Binary
- * bodies use {@code UaEncoding} and a base64 {@code UaBody}. XML bytes are UTF-8. For those bodies
- * the type manager translates between the envelope's data type id and the Binary/XML wrapper's
- * encoding id without decoding the body. Unresolved Binary/XML identities are errors; unknown
- * native types retain their JSON body for later decoding. {@code ExtensionObject.decode} reads a
- * native body as COMPACT, so a VERBOSE decoder rewrites a native body whose codec is registered in
- * COMPACT form, and {@code getBody()} returns that form. Messages use this same envelope. Legacy
- * nested native envelopes are not unwrapped, and legacy header aliases are not recognized. A native
- * field named {@code UaBody} remains a structure field and is never unwrapped.
+ * its id is the DataType's Default Binary encoding id, the context's codec reads every byte of it,
+ * and the codec writes it as JSON without a field named like an envelope header. XML bodies, which
+ * the XML decoder would fill with defaults rather than reject when they don't match, and other
+ * Binary bodies use {@code UaEncoding} and a base64 {@code UaBody}. XML bytes are UTF-8. For those
+ * bodies the type manager translates between the envelope's data type id and the Binary/XML
+ * wrapper's encoding id without decoding the body. Unresolved Binary/XML identities are errors;
+ * unknown native types retain their JSON body for later decoding. Messages use this same envelope.
+ * Legacy nested native envelopes are not unwrapped, and legacy header aliases are not recognized. A
+ * native field named {@code UaBody} remains a structure field and is never unwrapped.
+ *
+ * <p>A native body is held in COMPACT form, which {@code ExtensionObject.decode} reads. A VERBOSE
+ * decoder rewrites a native body whose codec is registered in COMPACT form, and {@code getBody()}
+ * returns that form; a VERBOSE encoder writes such a body again in VERBOSE. A body of an unknown
+ * type is held and written as it was read. Decoding a body only to write it again runs as a {@link
+ * org.eclipse.milo.opcua.stack.core.encoding.Transcoding} decode, so the ExtensionObjects nested in
+ * it keep their bodies: an XML body stays in {@code UaEncoding} and {@code UaBody} at any depth.
  *
  * <p>Buffered structures, ExtensionObject envelopes, and Variant bodies preserve numeric tokens and
  * reject duplicate names before a JSON tree could discard them. Built-in value decoders retain
@@ -74,7 +80,8 @@
  * <p>Variants carry structures as ExtensionObjects. A structure whose codec writes JSON becomes a
  * native body; any other structure keeps its Default Binary body. Null elements of typed structure
  * arrays and Matrices are JSON {@code null} in both modes, as required for array elements by OPC UA
- * Part 6, 5.4.5. Decoding returns ExtensionObject arrays with those null positions preserved;
- * callers decode non-null bodies using the context.
+ * Part 6, 5.4.5, and so is a null body under a null id in an ExtensionObject array. Decoding
+ * returns ExtensionObject arrays with those null positions preserved; callers decode non-null
+ * bodies using the context.
  */
 package org.eclipse.milo.opcua.stack.core.encoding.json;

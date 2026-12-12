@@ -13,9 +13,18 @@ package org.eclipse.milo.opcua.stack.core.encoding.xml;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
+import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
+import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
+import org.eclipse.milo.opcua.stack.core.types.DefaultDataTypeManager;
+import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.*;
+import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -70,6 +79,47 @@ class OpcUaXmlEncoderTest {
     maybePrintXml(diff, expected, actual);
 
     assertFalse(diff.hasDifferences(), diff.toString());
+  }
+
+  // A codec written for UA Binary alone, like dtd-core's BinaryDataTypeCodec, casts the encoder it
+  // is given, so it fails in XML with a ClassCastException. A structure it encodes keeps its
+  // Default Binary body, which an XML ExtensionObject can also carry.
+  @Test
+  void wrapsStructureInBinaryWhenItsCodecWritesOnlyBinary() throws Exception {
+    var codec = new Range.Codec();
+    DataTypeCodec binaryOnly =
+        new DataTypeCodec() {
+          @Override
+          public Class<?> getType() {
+            return Range.class;
+          }
+
+          @Override
+          public UaStructuredType decode(EncodingContext context, UaDecoder decoder) {
+            return codec.decode(context, (OpcUaBinaryDecoder) decoder);
+          }
+
+          @Override
+          public void encode(EncodingContext context, UaEncoder encoder, UaStructuredType value) {
+            codec.encode(context, (OpcUaBinaryEncoder) encoder, value);
+          }
+        };
+
+    var manager = new DefaultDataTypeManager();
+    manager.registerType(
+        new NodeId(0, 884), binaryOnly, new NodeId(0, 886), new NodeId(0, 885), null);
+    var localContext =
+        new DefaultEncodingContext() {
+          @Override
+          public DataTypeManager getDataTypeManager() {
+            return manager;
+          }
+        };
+
+    var range = new Range(5.0, 6.0);
+    try (var encoder = new OpcUaXmlEncoder(localContext)) {
+      assertEquals(ExtensionObject.encode(localContext, range), encoder.wrapStructure(range));
+    }
   }
 
   /**

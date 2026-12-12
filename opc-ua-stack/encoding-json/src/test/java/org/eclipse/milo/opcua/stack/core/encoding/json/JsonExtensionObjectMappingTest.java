@@ -23,6 +23,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.stream.JsonToken;
 import java.io.StringReader;
+import java.util.Arrays;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
@@ -47,6 +48,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.XmlElement;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ServerState;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.EUInformation;
+import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.RedundantServerDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
@@ -60,13 +62,17 @@ class JsonExtensionObjectMappingTest {
   private final EUInformation units =
       new EUInformation("urn:units", 42, LocalizedText.NULL_VALUE, LocalizedText.NULL_VALUE);
 
-  // Part 6 1.05.07 §5.4.2.16 inserts UaTypeId into the native structure object.
+  // Part 6 1.05.07 §5.4.2.16 inserts UaTypeId into the native structure object. A native body is
+  // held in COMPACT form, so VERBOSE writes it again with all its fields.
   @ParameterizedTest
   @EnumSource(Encoding.class)
   void encodesNativeBodyInline(Encoding mode) throws Exception {
     ExtensionObject value = OpcUaDefaultJsonEncoding.getInstance().encode(context, units);
     assertEquals(
-        "{\"UaTypeId\":\"i=887\",\"NamespaceUri\":\"urn:units\",\"UnitId\":42}",
+        mode == Encoding.COMPACT
+            ? "{\"UaTypeId\":\"i=887\",\"NamespaceUri\":\"urn:units\",\"UnitId\":42}"
+            : "{\"UaTypeId\":\"i=887\",\"NamespaceUri\":\"urn:units\",\"UnitId\":42,"
+                + "\"DisplayName\":null,\"Description\":null}",
         encode(value, mode));
   }
 
@@ -90,17 +96,14 @@ class JsonExtensionObjectMappingTest {
 
   // A structure in a Variant is written as a native body in the encoder's mode. VERBOSE writes
   // enums as strings, which ExtensionObject.decode can't read because it decodes native bodies as
-  // COMPACT, so a VERBOSE decoder must hold the bodies it reads in COMPACT form.
+  // COMPACT, so a VERBOSE decoder must hold the bodies it reads in COMPACT form. A VERBOSE encoder
+  // must write that form again in VERBOSE (§5.4.4): written as held, "ServerState":"Running_0"
+  // was dropped as COMPACT's default.
   @Test
-  void decodesVerboseNativeBodyWithEnumField() throws Exception {
+  void roundTripsVerboseNativeBodyWithEnumField() throws Exception {
     var value = new RedundantServerDataType("urn:a", ubyte(200), ServerState.Running);
 
-    String json;
-    try (var encoder = new OpcUaJsonEncoder(context)) {
-      encoder.setEncoding(Encoding.VERBOSE);
-      encoder.encodeVariant(null, new Variant(value));
-      json = encoder.getOutputString();
-    }
+    String json = encodeVerbose(new Variant(value));
     assertEquals(
         "{\"UaType\":22,\"Value\":{\"UaTypeId\":\"i=853\",\"ServerId\":\"urn:a\","
             + "\"ServiceLevel\":200,\"ServerState\":\"Running_0\"}}",
@@ -110,6 +113,37 @@ class JsonExtensionObjectMappingTest {
     decoder.setEncoding(Encoding.VERBOSE);
     var xo = assertInstanceOf(ExtensionObject.class, decoder.decodeVariant(null).value());
     assertEquals(value, xo.decode(context));
+
+    assertEquals(json, encodeVerbose(new Variant(xo)));
+  }
+
+  // A Binary body is written natively only when a decoder would read back exactly those bytes.
+  // Range's codec reads 16 bytes, so a 17th would be lost; the body keeps UaEncoding and UaBody.
+  @Test
+  void keepsBinaryBodyWithBytesItsCodecDoesNotRead() throws Exception {
+    ByteString range = (ByteString) ExtensionObject.encode(context, new Range(5.0, 6.0)).getBody();
+    byte[] withExtraByte = Arrays.copyOf(range.bytesOrEmpty(), range.length() + 1);
+    withExtraByte[range.length()] = 0x2a;
+
+    assertEquals(
+        "{\"UaTypeId\":\"i=884\",\"UaEncoding\":1,\"UaBody\":\"AAAAAAAAFEAAAAAAAAAYQCo=\"}",
+        encode(
+            ExtensionObject.of(ByteString.of(withExtraByte), new NodeId(0, 886)),
+            Encoding.COMPACT));
+  }
+
+  // A decoder gives a Binary body its DataType's Default Binary encoding id, so a body under any
+  // other id isn't decoded, even when its bytes would decode, and the envelope refuses it as it
+  // refuses any opaque body. i=884 is Range's DataType id and i=885 its XML encoding id.
+  @ParameterizedTest
+  @ValueSource(ints = {884, 885})
+  void refusesDecodableBinaryBodyUnderAnotherId(int id) {
+    ByteString range = (ByteString) ExtensionObject.encode(context, new Range(5.0, 6.0)).getBody();
+    ExtensionObject relabelled = ExtensionObject.of(range, new NodeId(0, id));
+
+    UaSerializationException error =
+        assertThrows(UaSerializationException.class, () -> encode(relabelled, Encoding.COMPACT));
+    assertEquals(StatusCodes.Bad_EncodingError, error.getStatusCode().getValue());
   }
 
   // A Binary body that doesn't decode keeps UaEncoding and UaBody, under the DataType id that
@@ -490,13 +524,18 @@ class JsonExtensionObjectMappingTest {
     }
   }
 
-  // Nested arrays and Variants use the same envelope, and must leave the following field intact.
+  // Nested arrays and Variants use the same envelope, in the encoder's mode, and must leave the
+  // following field intact.
   @ParameterizedTest
   @EnumSource(Encoding.class)
   void preservesEnvelopeInArraysAndVariantsAndConsumesFollowingField(Encoding mode)
       throws Exception {
     ExtensionObject value = OpcUaDefaultJsonEncoding.getInstance().encode(context, units);
-    String nativeJson = "{\"UaTypeId\":\"i=887\",\"NamespaceUri\":\"urn:units\",\"UnitId\":42}";
+    String nativeJson =
+        mode == Encoding.COMPACT
+            ? "{\"UaTypeId\":\"i=887\",\"NamespaceUri\":\"urn:units\",\"UnitId\":42}"
+            : "{\"UaTypeId\":\"i=887\",\"NamespaceUri\":\"urn:units\",\"UnitId\":42,"
+                + "\"DisplayName\":null,\"Description\":null}";
     String json;
     try (var encoder = new OpcUaJsonEncoder(context)) {
       encoder.setEncoding(mode);
@@ -592,6 +631,14 @@ class JsonExtensionObjectMappingTest {
         return new EncodingLimits(8196, 1, maxCharacters, maxDepth);
       }
     };
+  }
+
+  private String encodeVerbose(Variant value) throws Exception {
+    try (var encoder = new OpcUaJsonEncoder(context)) {
+      encoder.setEncoding(Encoding.VERBOSE);
+      encoder.encodeVariant(null, value);
+      return encoder.getOutputString();
+    }
   }
 
   private String encode(ExtensionObject value, Encoding mode) throws Exception {

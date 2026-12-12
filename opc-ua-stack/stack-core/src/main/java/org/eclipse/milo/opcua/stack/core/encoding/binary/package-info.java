@@ -25,7 +25,10 @@
  * Variant returns those ExtensionObjects; callers use the encoding context to decode non-null
  * bodies into structures. {@link
  * org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncoding} supplies this
- * structure-to-body conversion and resolves codecs by their encoding NodeIds.
+ * structure-to-body conversion and resolves codecs by their encoding NodeIds. A Binary
+ * ExtensionObject carries a Binary or XML body under its encoding id, so the encoder writes a JSON
+ * body as the Default Binary body of the value it decodes to, and fails with {@code
+ * Bad_EncodingError} if the context can't decode it.
  *
  * <p>The decoder never sizes an allocation from a decoded length alone. A length must fit the
  * {@link org.eclipse.milo.opcua.stack.core.channel.EncodingLimits} and, where each element has a

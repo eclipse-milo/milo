@@ -60,7 +60,9 @@
  *
  * <p>ExtensionObject decoding preserves the encoding identified by the Body payload. A ByteString
  * element in the OPC UA Types.xsd namespace carries binary bytes; other payload elements remain XML
- * structures. The encoding id is retained for subsequent decoding with the context's codecs.
+ * structures. The encoding id is retained for subsequent decoding with the context's codecs. The
+ * encoder writes a JSON body as the value it decodes to, wrapped as {@code wrapStructure} wraps a
+ * decoded structure: an XML body when the XML codec can write it, otherwise a Binary body.
  *
  * <p>Structures inside Variants are carried as ExtensionObjects. Null elements of typed structure
  * arrays and Matrices use an {@code xsi:nil} ExtensionObject element; they are not passed to a

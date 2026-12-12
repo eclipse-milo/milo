@@ -27,6 +27,7 @@ import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
+import org.eclipse.milo.opcua.stack.core.encoding.Transcoding;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -522,13 +523,35 @@ public class OpcUaBinaryEncoder implements UaEncoder {
         buffer.writeByte(2);
         encodeXmlElement(xo.getBody());
       } else if (value instanceof ExtensionObject.Json xo) {
-        encodeNodeId(xo.getEncodingOrTypeId());
-        buffer.writeByte(1);
-        encodeByteString(ByteString.of(xo.getBody().getBytes(StandardCharsets.UTF_8)));
+        // OPC 10000-6 §5.2.2.15: the body is Binary or XML, under its encoding id.
+        encodeExtensionObject(binaryBody(xo));
       } else {
         throw new UaSerializationException(
             StatusCodes.Bad_EncodingError, "unknown ExtensionObject type: " + value.getClass());
       }
+    }
+  }
+
+  /**
+   * Decode a JSON body and encode its value again in Default Binary.
+   *
+   * @throws UaSerializationException with {@code Bad_EncodingError} if the context can't decode the
+   *     body or encode its value in Default Binary, or with {@code Bad_EncodingLimitsExceeded} if
+   *     the value exceeds the context's limits.
+   */
+  private ExtensionObject binaryBody(ExtensionObject.Json value) throws UaSerializationException {
+    try {
+      UaStructuredType decoded = Transcoding.decodeJsonBody(context, value);
+
+      return OpcUaDefaultBinaryEncoding.getInstance().encode(context, decoded);
+    } catch (UaSerializationException e) {
+      if (e.getStatusCode().getValue() == StatusCodes.Bad_EncodingLimitsExceeded) {
+        throw e;
+      }
+
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "JSON ExtensionObject body can't be written as Binary: " + e.getMessage());
     }
   }
 

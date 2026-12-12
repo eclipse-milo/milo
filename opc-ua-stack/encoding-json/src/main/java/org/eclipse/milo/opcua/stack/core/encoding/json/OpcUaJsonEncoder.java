@@ -30,8 +30,8 @@ import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
+import org.eclipse.milo.opcua.stack.core.encoding.Transcoding;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
-import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncoding;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -763,6 +763,10 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   public void encodeExtensionObject(String field, ExtensionObject value)
       throws UaSerializationException {
 
+    if (isNullExtensionObject(value)) {
+      value = null;
+    }
+
     try {
       EncoderContext context = contextPeek();
       if (encoding == Encoding.VERBOSE || context == EncoderContext.BUILTIN || value != null) {
@@ -778,42 +782,13 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
             jsonWriter.nullValue();
           }
         } else {
-          // §5.4.2.16 describes the JSON form first. A Binary body keeps UaEncoding and UaBody
-          // only when this context can't decode it and write it again as JSON; an XML body always
-          // keeps them.
-          ExtensionObject.Json json =
-              value instanceof ExtensionObject.Json xo ? xo : transcodeToJson(value);
-          JsonObject body = json != null ? readNativeBody(json.getBody()) : null;
-          NodeId typeId = json != null ? json.getEncodingOrTypeId() : opaqueBodyDataTypeId(value);
-          if (typeId == null || typeId.isNull()) {
-            throw new UaSerializationException(
-                StatusCodes.Bad_EncodingError,
-                "ExtensionObject data type is unresolved: " + value.getEncodingOrTypeId());
-          }
+          NativeBody body = nativeBody(value);
 
-          jsonWriter.beginObject();
-          // Headers are required even when this value is a field of a COMPACT structure.
-          contextPush(EncoderContext.BUILTIN);
-          try {
-            encodeNodeId("UaTypeId", typeId);
-            if (body != null) {
-              for (var member : body.entrySet()) {
-                jsonWriter.name(member.getKey()).jsonValue(member.getValue().toString());
-              }
-            } else if (value instanceof ExtensionObject.Binary xo) {
-              jsonWriter.name("UaEncoding").value(1);
-              encodeByteString("UaBody", xo.getBody());
-            } else if (value instanceof ExtensionObject.Xml xo) {
-              jsonWriter.name("UaEncoding").value(2);
-              String xml = xo.getBody().getFragment();
-              encodeByteString(
-                  "UaBody",
-                  ByteString.of(xml == null ? null : xml.getBytes(StandardCharsets.UTF_8)));
-            }
-          } finally {
-            contextPop();
+          if (body != null) {
+            encodeNativeBody(body);
+          } else {
+            encodeOpaqueBody(value);
           }
-          jsonWriter.endObject();
         }
       }
     } catch (IOException e) {
@@ -823,53 +798,99 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
   /**
    * Wraps a structure in a JSON body written by its DataType's codec, which this encoder writes
-   * beside {@code UaTypeId} as the ExtensionObject's own fields (OPC 10000-6 §5.4.2.16). A
-   * structure with no codec that can write it as JSON keeps its Default Binary body.
+   * beside {@code UaTypeId} as the ExtensionObject's own fields (OPC 10000-6 §5.4.2.16). The body
+   * is COMPACT, the form {@link ExtensionObject#decode} reads; a VERBOSE encoder writes it again in
+   * VERBOSE. A structure with no codec that writes it as JSON keeps its Default Binary body.
    */
   @Override
   public ExtensionObject wrapStructure(UaStructuredType value) throws UaSerializationException {
-    ExtensionObject.Json json = encodeJsonBody(value);
+    NativeBody body = nativeBody(value, Encoding.COMPACT);
 
-    return json != null ? json : UaEncoder.super.wrapStructure(value);
+    if (body != null) {
+      return ExtensionObject.of(body.fields().toString(), body.typeId());
+    } else {
+      return UaEncoder.super.wrapStructure(value);
+    }
+  }
+
+  /** A structure's DataType id and the fields this encoder writes beside it as {@code UaTypeId}. */
+  private record NativeBody(NodeId typeId, JsonObject fields) {}
+
+  /**
+   * Choose the native form of an ExtensionObject's body. §5.4.2.16 describes the JSON form first.
+   *
+   * <ul>
+   *   <li>A JSON body is written as it is held, in COMPACT form. A VERBOSE encoder writes a body
+   *       its context can decode again in VERBOSE.
+   *   <li>A Binary body is written natively when its context decodes all of it, under the encoding
+   *       id a decoder gives it back, and its codec writes JSON.
+   *   <li>An XML body is never decoded. The XML decoder gives a field it can't find its default
+   *       value instead of failing, so an XML body that doesn't match its DataType would be written
+   *       as a structure of defaults, and its content would be lost.
+   * </ul>
+   *
+   * @return the native body, or {@code null} to keep the body in {@code UaEncoding} and {@code
+   *     UaBody}.
+   */
+  private @Nullable NativeBody nativeBody(ExtensionObject value) throws IOException {
+    if (value instanceof ExtensionObject.Json json) {
+      NodeId typeId = json.getEncodingOrTypeId();
+      if (typeId.isNull()) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingError, "ExtensionObject data type is unresolved: " + typeId);
+      }
+
+      NativeBody verbose = encoding == Encoding.VERBOSE ? verboseBody(json) : null;
+
+      return verbose != null ? verbose : new NativeBody(typeId, readNativeBody(json.getBody()));
+    } else if (value instanceof ExtensionObject.Binary binary) {
+      UaStructuredType decoded = Transcoding.decodeBinaryBody(encodingContext, binary);
+
+      return decoded != null ? nativeBody(decoded, encoding) : null;
+    } else {
+      return null;
+    }
   }
 
   /**
-   * Decode a Binary body with its registered codec and write the value again as a JSON body. The
-   * body is decoded through the Default Binary encoding rather than {@link ExtensionObject#decode},
-   * which may hold a value it decoded earlier with another context's codec.
+   * Decode a JSON body, held in COMPACT form, and write it again in VERBOSE.
    *
-   * <p>An XML body is not decoded. The XML decoder gives a field it can't find its default value
-   * instead of failing, so an XML body that doesn't match its DataType would be written as a
-   * structure of defaults, and its content would be lost.
-   *
-   * @return the JSON body, or {@code null} if the body isn't Binary or can't be decoded or written
-   *     as JSON.
+   * @return the VERBOSE body, or {@code null} if this context can't decode the body or write it
+   *     again.
    */
-  private ExtensionObject.Json transcodeToJson(ExtensionObject value) {
-    if (!(value instanceof ExtensionObject.Binary) || value.isNull()) {
+  private @Nullable NativeBody verboseBody(ExtensionObject.Json value) {
+    DataTypeCodec codec =
+        encodingContext.getDataTypeManager().getCodec(value.getEncodingOrTypeId());
+
+    if (codec == null) {
       return null;
     }
 
+    UaStructuredType decoded;
     try {
-      UaStructuredType decoded =
-          OpcUaDefaultBinaryEncoding.getInstance().decode(encodingContext, value);
+      var decoder = new OpcUaJsonDecoder(encodingContext, value.getBody());
 
-      return encodeJsonBody(decoded);
+      decoded = Transcoding.decode(() -> decoder.decodeStruct(null, codec));
     } catch (RuntimeException e) {
-      // A body that doesn't decode is written as it is.
       return null;
     }
+
+    return nativeBody(decoded, Encoding.VERBOSE);
   }
 
   /**
-   * Write a structure with its DataType's codec as the JSON body of an ExtensionObject, in this
-   * encoder's mode. The body is written apart from this encoder's output, so a codec that fails
-   * leaves that output untouched.
+   * Write a structure with its DataType's codec as the fields of a native body, in {@code mode}.
+   * The body is written apart from this encoder's output, so a codec that fails leaves that output
+   * untouched.
    *
-   * @return the JSON body, or {@code null} if no codec registered for the structure's DataType
-   *     writes it.
+   * @return the native body, or {@code null} if no codec registered for the structure's DataType
+   *     writes it as JSON, or the codec writes a field named like an envelope header.
+   * @throws UaSerializationException with {@code Bad_EncodingLimitsExceeded} if the structure
+   *     exceeds the context's limits.
    */
-  private ExtensionObject.Json encodeJsonBody(UaStructuredType value) {
+  private @Nullable NativeBody nativeBody(UaStructuredType value, Encoding mode)
+      throws UaSerializationException {
+
     NodeId typeId = value.getTypeId().toNodeId(encodingContext.getNamespaceTable()).orElse(null);
     DataTypeCodec codec =
         typeId != null ? encodingContext.getDataTypeManager().getCodec(typeId) : null;
@@ -879,14 +900,71 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     }
 
     try (var bodyEncoder = new OpcUaJsonEncoder(encodingContext)) {
-      bodyEncoder.setEncoding(encoding);
+      bodyEncoder.setEncoding(mode);
       bodyEncoder.encodeStruct(null, value, codec);
 
-      return (ExtensionObject.Json) ExtensionObject.of(bodyEncoder.getOutputString(), typeId);
+      return new NativeBody(typeId, readNativeBody(bodyEncoder.getOutputString()));
+    } catch (UaSerializationException e) {
+      if (e.getStatusCode().getValue() == StatusCodes.Bad_EncodingLimitsExceeded) {
+        throw e;
+      }
+
+      // For example, a codec that writes only UA Binary, or a field named UaEncoding.
+      return null;
     } catch (Exception e) {
-      // For example, a codec that writes only UA Binary.
       return null;
     }
+  }
+
+  private void encodeNativeBody(NativeBody body) throws IOException {
+    jsonWriter.beginObject();
+    // Headers are required even when this value is a field of a COMPACT structure.
+    contextPush(EncoderContext.BUILTIN);
+    try {
+      encodeNodeId("UaTypeId", body.typeId());
+      for (var member : body.fields().entrySet()) {
+        jsonWriter.name(member.getKey()).jsonValue(member.getValue().toString());
+      }
+    } finally {
+      contextPop();
+    }
+    jsonWriter.endObject();
+  }
+
+  private void encodeOpaqueBody(ExtensionObject value) throws IOException {
+    NodeId typeId = opaqueBodyDataTypeId(value);
+    if (typeId == null || typeId.isNull()) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "ExtensionObject data type is unresolved: " + value.getEncodingOrTypeId());
+    }
+
+    jsonWriter.beginObject();
+    // Headers are required even when this value is a field of a COMPACT structure.
+    contextPush(EncoderContext.BUILTIN);
+    try {
+      encodeNodeId("UaTypeId", typeId);
+      if (value instanceof ExtensionObject.Binary xo) {
+        jsonWriter.name("UaEncoding").value(1);
+        encodeByteString("UaBody", xo.getBody());
+      } else if (value instanceof ExtensionObject.Xml xo) {
+        jsonWriter.name("UaEncoding").value(2);
+        String xml = xo.getBody().getFragment();
+        encodeByteString(
+            "UaBody", ByteString.of(xml == null ? null : xml.getBytes(StandardCharsets.UTF_8)));
+      }
+    } finally {
+      contextPop();
+    }
+    jsonWriter.endObject();
+  }
+
+  /**
+   * Check for the null ExtensionObject, a null body under a null id, which dynamic codecs hold for
+   * a null Structure field. JSON writes it as null.
+   */
+  private static boolean isNullExtensionObject(@Nullable Object value) {
+    return value instanceof ExtensionObject xo && xo.isNull() && xo.getEncodingOrTypeId().isNull();
   }
 
   /**
@@ -1183,7 +1261,14 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
             // Part 6, 5.4.5: null array elements are JSON null in both encoding modes.
             jsonWriter.nullValue();
           } else {
-            encodeBuiltinTypeValue(null, typeId, wrapStructure(struct));
+            // Written in this encoder's mode, rather than wrapped in COMPACT and written again.
+            NativeBody body = nativeBody(struct, encoding);
+
+            if (body != null) {
+              encodeNativeBody(body);
+            } else {
+              encodeBuiltinTypeValue(null, typeId, UaEncoder.super.wrapStructure(struct));
+            }
           }
           break;
         }
@@ -1198,7 +1283,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
   private void encodeBuiltinTypeArrayElement(int typeId, Object value)
       throws UaSerializationException {
-    if (value == null
+    if ((value == null || isNullExtensionObject(value))
         && (typeId == OpcUaDataType.ExtensionObject.getTypeId()
             || typeId == OpcUaDataType.DiagnosticInfo.getTypeId())) {
       // Part 6, 5.4.5: null elements override these types' scalar empty-object defaults.
