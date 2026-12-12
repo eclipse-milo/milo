@@ -63,7 +63,7 @@ class CertificateValidatorTest {
                     null,
                     SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   // The insecure validator must skip everything, including certificate/profile compatibility. The

@@ -129,6 +129,12 @@
  * managers capture snapshots and apply updates atomically; custom managers should override those
  * two methods when they need the same guarantee.
  *
+ * <p>The trusted certificate list holds both applications and CAs. The default validators
+ * distinguish self-signed issuers from legacy applications using the URI subject alternative name
+ * and KeyUsage. Explicit approvals for ambiguous CA certificates belong to the validator and remain
+ * separate from trust-list updates. Approval allows only that exact certificate to act as an
+ * issuer. A path must still include a trusted certificate from the current snapshot.
+ *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.KeyStoreCertificateStore} persists local
  * identities with a read-modify-replace boundary. Each mutation incorporates KeyStore entries
  * committed before its disk read, including application-owned aliases, then atomically replaces the
@@ -170,11 +176,19 @@
  * already in progress.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} owns the
- * server's public certificate-error mapping. Failure to establish a trusted path is reported as
- * {@code Bad_SecurityChecksFailed}, even when the underlying path builder reports a validity error.
- * Revoked certificates and unavailable revocation information use the same public status. Detailed
- * causes remain in the validator's debug log. Validity errors found after trust is established
- * remain specific; client validation retains detailed certificate errors.
+ * server's public certificate-error mapping. When {@link CertificateCompatibility} rejects a public
+ * key family or curve for the security policy, the client validator reports {@code
+ * Bad_CertificatePolicyCheckFailed}. The server validator logs that status and reports {@code
+ * Bad_SecurityChecksFailed} to the peer, even for a trusted chain.
+ *
+ * <p>Both validators check the certificate path before checking policy compatibility. A KeyUsage or
+ * ExtendedKeyUsage failure on a directly trusted self-signed application certificate yields {@code
+ * Bad_CertificateUseNotAllowed}. For a CA-issued certificate, the same failure during PKIX path
+ * validation yields {@code Bad_SecurityChecksFailed}.
+ *
+ * <p>The server also reports {@code Bad_SecurityChecksFailed} when it cannot establish trust, a
+ * certificate is revoked, or revocation information is unavailable. Validity errors found after
+ * trust is established remain specific.
  *
  * <h2>Runtime boundaries</h2>
  *

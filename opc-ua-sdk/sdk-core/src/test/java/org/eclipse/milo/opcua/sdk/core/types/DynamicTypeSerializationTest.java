@@ -36,6 +36,7 @@ import com.digitalpetri.opcua.test.types.TestEnumType;
 import com.digitalpetri.opcua.test.types.UnionOfArray;
 import com.digitalpetri.opcua.test.types.UnionOfMatrix;
 import com.digitalpetri.opcua.test.types.UnionOfScalar;
+import java.io.StringReader;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Objects;
@@ -43,9 +44,14 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.core.types.DynamicUnionType.UnionValue;
+import org.eclipse.milo.opcua.sdk.core.types.codec.DynamicStructCodec;
+import org.eclipse.milo.opcua.sdk.core.types.util.AbstractDataType;
 import org.eclipse.milo.opcua.sdk.core.types.util.DynamicEncodingContext;
 import org.eclipse.milo.opcua.sdk.core.types.util.StaticEncodingContext;
+import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
+import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.xml.OpcUaDefaultXmlEncoding;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
@@ -67,16 +73,77 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.structured.AccessLevelExType;
 import org.eclipse.milo.opcua.stack.core.types.structured.AccessLevelType;
 import org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType;
+import org.eclipse.milo.opcua.stack.core.types.structured.ThreeDVector;
 import org.eclipse.milo.opcua.stack.core.types.structured.XVType;
+import org.eclipse.milo.opcua.stack.core.util.Namespaces;
+import org.eclipse.milo.opcua.stack.core.util.SecureXmlUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.w3c.dom.Element;
+import org.xml.sax.InputSource;
 
 class DynamicTypeSerializationTest {
 
   private static final DynamicEncodingContext dynamicEncodingContext = new DynamicEncodingContext();
   private static final StaticEncodingContext staticEncodingContext = new StaticEncodingContext();
+
+  // A dynamic value shares its Java class with other structures. The XML schema also uses
+  // ThreeDVector for the BrowseName "3DVector", so encoding the BrowseName alone is insufficient.
+  @ParameterizedTest
+  @MethodSource("standardStructures")
+  void dynamicStructureUsesSchemaElementName(UaStructuredType value, String xmlName)
+      throws Exception {
+    DynamicEncodingContext context = standardStructureContext();
+    var generated = new DefaultEncodingContext();
+
+    ExtensionObject binary = ExtensionObject.encode(generated, value);
+    var dynamic = assertInstanceOf(DynamicStructType.class, binary.decode(context));
+
+    var encoding = OpcUaDefaultXmlEncoding.getInstance();
+    var xml = assertInstanceOf(ExtensionObject.Xml.class, encoding.encode(context, dynamic));
+
+    Element root =
+        SecureXmlUtil.SHARED_DOCUMENT_BUILDER_FACTORY
+            .newDocumentBuilder()
+            .parse(new InputSource(new StringReader(xml.getBody().getFragmentOrEmpty())))
+            .getDocumentElement();
+
+    assertEquals(xmlName, root.getLocalName());
+    assertEquals(Namespaces.OPC_UA_XSD, root.getNamespaceURI());
+    assertEquals(value.getXmlEncodingId(), xml.getEncodingOrTypeId().expanded());
+    assertEquals(value, encoding.decode(generated, xml));
+  }
+
+  static Stream<Arguments> standardStructures() {
+    return Stream.of(
+        Arguments.of(new XVType(1.5, 2.5f), "XVType"),
+        Arguments.of(new ThreeDVector(1.0, 2.0, 3.0), "ThreeDVector"));
+  }
+
+  private static DynamicEncodingContext standardStructureContext() {
+    var context = new DynamicEncodingContext();
+    var vector =
+        new AbstractDataType(
+            NodeIds.ThreeDVector,
+            new QualifiedName(0, "3DVector"),
+            ThreeDVector.definition(context.namespaceTable),
+            false) {
+          @Override
+          public NodeId getXmlEncodingId() {
+            return NodeIds.ThreeDVector_Encoding_DefaultXml;
+          }
+        };
+    context.dataTypeManager.registerType(
+        vector.getNodeId(),
+        new DynamicStructCodec(vector, context.dataTypeTree),
+        NodeIds.ThreeDVector_Encoding_DefaultBinary,
+        vector.getXmlEncodingId(),
+        null);
+
+    return context;
+  }
 
   @Test
   void structWithScalarFields() {

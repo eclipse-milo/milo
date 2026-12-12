@@ -246,14 +246,24 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
   static String getXmlName(EncodingContext context, UaDataType dataType) {
     UShort namespaceIndex = dataType.getTypeId().getNamespaceIndex(context.getNamespaceTable());
-    if (UShort.MIN.equals(namespaceIndex)) {
-      // Only use `UaDataType::getTypeName` and apply the XML name encoding rules to types
-      // from namespaces. Types defined by OPC UA have their SymbolicName hardcoded in the
-      // XML schema file, and the SymbolicName was used to generate the Class name.
-      return dataType.getClass().getSimpleName();
-    } else {
+    if (!UShort.MIN.equals(namespaceIndex)) {
       return XmlSerializationUtil.encodeXmlName(dataType.getTypeName());
     }
+
+    if (dataType instanceof UaStructuredType) {
+      // Dynamic structures share a Java class. These BrowseNames have distinct SymbolicNames
+      // in Opc.Ua.Types.xsd that the usual XML name escaping cannot derive.
+      String name = dataType.getTypeName();
+      return switch (name) {
+        case "3DVector" -> "ThreeDVector";
+        case "3DCartesianCoordinates" -> "ThreeDCartesianCoordinates";
+        case "3DOrientation" -> "ThreeDOrientation";
+        case "3DFrame" -> "ThreeDFrame";
+        default -> XmlSerializationUtil.encodeXmlName(name);
+      };
+    }
+
+    return dataType.getClass().getSimpleName();
   }
 
   @Override
@@ -772,12 +782,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
             if (value instanceof UaStructuredType[] array) {
               ExtensionObject[] xos = new ExtensionObject[array.length];
               for (int i = 0; i < array.length; i++) {
-                UaStructuredType structValue = array[i];
-                xos[i] =
-                    structValue != null
-                        ? ExtensionObject.encode(
-                            context, structValue, OpcUaDefaultXmlEncoding.getInstance())
-                        : null;
+                xos[i] = wrapStructure(array[i]);
               }
               encodeBuiltinTypeArrayValue(xos, OpcUaDataType.ExtensionObject);
             }
@@ -844,12 +849,9 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
             UaEnumeratedType enumValue = (UaEnumeratedType) value;
             encodeBuiltinTypeValue(enumValue.getValue(), OpcUaDataType.Int32);
           }
-          case STRUCT -> {
-            UaStructuredType structValue = (UaStructuredType) value;
-            var xo =
-                ExtensionObject.encode(context, structValue, OpcUaDefaultXmlEncoding.getInstance());
-            encodeBuiltinTypeValue(xo, OpcUaDataType.ExtensionObject);
-          }
+          case STRUCT ->
+              encodeBuiltinTypeValue(
+                  wrapStructure((UaStructuredType) value), OpcUaDataType.ExtensionObject);
           case OPTION_SET -> {
             OptionSetUInteger<?> optionSet = (OptionSetUInteger<?>) value;
             encodeBuiltinTypeValue(optionSet.getValue(), dataType);
@@ -859,6 +861,11 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     } finally {
       namespaceStack.pop();
     }
+  }
+
+  // Part 6 §5.3.1.16 permits a Binary body when an ExtensionObject carries the structure.
+  private @Nullable ExtensionObject wrapStructure(@Nullable UaStructuredType value) {
+    return value == null ? null : OpcUaDefaultXmlEncoding.encode(context, value, true);
   }
 
   /**
@@ -1901,12 +1908,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
     Matrix transformed =
         value.transform(
-            e -> {
-              UaStructuredType struct = (UaStructuredType) e;
-              return struct != null
-                  ? ExtensionObject.encode(context, struct, OpcUaDefaultXmlEncoding.getInstance())
-                  : null;
-            },
+            e -> wrapStructure((UaStructuredType) e),
             ExtensionObject.class,
             OpcUaDataType.ExtensionObject);
 

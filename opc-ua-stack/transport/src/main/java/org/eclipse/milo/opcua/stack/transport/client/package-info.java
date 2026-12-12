@@ -51,6 +51,10 @@
  * subclass's {@code getChannel()} future must be completed exceptionally when the transport reaches
  * a terminal or disconnected state rather than left forever pending.
  *
+ * <p>The transport observes the write promise before handing the request to the pipeline. A handler
+ * can fail a chunk and close the channel during the write itself. The write failure must reach the
+ * pending request before channel cleanup fails the other requests on that channel.
+ *
  * <p>A caller can also give a request up. The transport writes each request on its channel's event
  * loop, and checks the caller's response future in the same task, just before the write. If the
  * caller has completed or cancelled that future by then, the request is withdrawn: it is never
@@ -64,7 +68,7 @@
  *
  * <h2>Observing requests and responses</h2>
  *
- * <p>A {@link org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener} in the TCP
+ * <p>A {@link org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener} in the UASC
  * transport's config follows requests through that lifecycle. The UASC message handler measures
  * each service message's chunks as it encodes a request or decodes a response, and passes the
  * measurements to the transport with the request and the response. The transport makes every

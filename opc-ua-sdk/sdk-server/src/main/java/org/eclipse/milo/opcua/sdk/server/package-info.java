@@ -94,7 +94,10 @@
  * additional header before committing identity, nonce, locale, or channel changes. A failed
  * negotiation therefore leaves an existing Session usable on its previous channel and leaves an
  * initial Session unactivated. Enhanced username-token keys consumed during validation remain
- * single-use even if later response preparation fails.
+ * single-use even if later response preparation fails. The validator receives the requesting
+ * endpoint and channel in an {@link
+ * org.eclipse.milo.opcua.sdk.server.identity.IdentityTokenChannel}. The Session exposes them only
+ * when activation commits.
  *
  * <p>Session timeout checks move from the scheduler to the configured server executor. Closing a
  * Session cancels its timer and prevents queued checks from replacing it. Only expiration that wins
@@ -107,8 +110,10 @@
  * reclaims the oldest continuation points from prior requests as needed while never evicting
  * entries allocated for earlier operations of the same request; a limit of zero imposes no cap.
  * BrowseNext updates multi-page continuation points in place under the same monitor so concurrent
- * Browse calls cannot claim a slot mid-page, and closing a Session clears any remaining
- * continuation points and prevents further allocations.
+ * Browse calls cannot claim a slot mid-page. Changing the Session's identity or endpoint clears the
+ * points and advances the access epoch under that monitor. Browse can only store points for the
+ * epoch it checked, so BrowseNext never resumes a previous user's Browse. Closing a Session clears
+ * any remaining points and prevents further allocations.
  *
  * <h2>Diagnostics returned to clients</h2>
  *

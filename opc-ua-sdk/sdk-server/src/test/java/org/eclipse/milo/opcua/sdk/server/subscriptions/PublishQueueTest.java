@@ -151,6 +151,36 @@ class PublishQueueTest {
     verify(subscription).onPublish(current);
   }
 
+  // Part 4 §5.14.5.1 requires rejecting the oldest request, even if it was out of the queue
+  // while another request arrived. Overlapping publishing cycles can return requests in any order.
+  @Test
+  void restoringRequestsPreservesArrivalOrderAcrossOverflow() {
+    var queue = new PublishQueue(mock(ExecutorService.class), () -> 3);
+    PendingPublish first = pendingPublish(1, 1);
+    PendingPublish second = pendingPublish(2, 1);
+    PendingPublish third = pendingPublish(3, 1);
+    PendingPublish fourth = pendingPublish(4, 1);
+    queue.addRequest(first);
+    queue.addRequest(second);
+    queue.addRequest(third);
+
+    PendingPublish takenFirst = queue.poll();
+    PendingPublish takenSecond = queue.poll();
+    PendingPublish takenThird = queue.poll();
+    queue.addRequest(fourth);
+    queue.restoreRequest(takenSecond);
+    queue.restoreRequest(takenThird);
+    queue.restoreRequest(takenFirst);
+
+    CompletionException e =
+        assertThrows(CompletionException.class, () -> first.responseFuture.getNow(null));
+    UaException cause = assertInstanceOf(UaException.class, e.getCause());
+    assertEquals(StatusCodes.Bad_TooManyPublishRequests, cause.getStatusCode().getValue());
+    assertSame(second, queue.poll());
+    assertSame(third, queue.poll());
+    assertSame(fourth, queue.poll());
+  }
+
   private static void awaitBlockedOrDone(Thread thread) {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
 

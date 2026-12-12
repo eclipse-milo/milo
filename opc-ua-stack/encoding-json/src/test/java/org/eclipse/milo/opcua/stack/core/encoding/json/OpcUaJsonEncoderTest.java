@@ -1139,12 +1139,17 @@ class OpcUaJsonEncoderTest {
       String encodedJson = encoder.getOutputString();
 
       assertEquals(expectedJson, encodedJson);
+      assertEquals(
+          struct,
+          new OpcUaJsonDecoder(context, encodedJson).decodeStruct(null, struct.getTypeId()));
     }
   }
 
   static Stream<Arguments> encodeStructCompactArguments() {
     return Stream.of(
         Arguments.of(new XVType(0.0, 0.0f), "{}"),
+        // Omitting negative zero changes its sign because missing fields decode as positive zero.
+        Arguments.of(new XVType(-0.0, -0.0f), "{\"X\":-0.0,\"Value\":-0.0}"),
         Arguments.of(new XVType(1.0, 0.0f), "{\"X\":1.0}"),
         Arguments.of(new XVType(0.0, 1.0f), "{\"Value\":1.0}"),
         Arguments.of(

@@ -34,7 +34,9 @@
  * continuation points required by a single Browse request to the {@link
  * org.eclipse.milo.opcua.sdk.server.Session} in one atomic call so prior-request reclamation,
  * single-request {@code Bad_NoContinuationPoints} enforcement, and concurrent {@code BrowseNext}
- * slot reuse share one lock.
+ * slot reuse share one lock. Browse reads the Session's access epoch before checking the starting
+ * Nodes. If the identity or endpoint changes before allocation, the Session has already cleared its
+ * old points and Browse cannot install more from those checks.
  *
  * <h2>Symmetric References</h2>
  *
@@ -64,6 +66,11 @@
  * Per OPC 10000-4 §5.9.2.2 Table 34, a zero {@code nodeClassMask} returns all targets, whereas a
  * non-zero mask ignores unknown {@code NodeClass} for remote targets only and excludes local
  * targets whose {@code NodeClass} is unknown.
+ *
+ * <p>When the result mask requests {@code TypeDefinition}, Browse checks local type Nodes in the
+ * same batch as local targets. A target without Browse permission is omitted. If only its type
+ * lacks permission, Browse keeps the Reference and returns a null {@code typeDefinition}. These
+ * checks happen before Browse splits the results into pages.
  *
  * <p>TranslateBrowsePathsToNodeIds resolves the targets it follows the same way, so a target
  * addressed by this server's own URI gets the same browse access check and BrowseName read as any

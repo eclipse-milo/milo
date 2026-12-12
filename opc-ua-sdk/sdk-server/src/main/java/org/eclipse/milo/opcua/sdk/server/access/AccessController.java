@@ -25,6 +25,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.HistoryReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.HistoryUpdateDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
+import org.jspecify.annotations.Nullable;
 
 public interface AccessController {
 
@@ -94,7 +95,9 @@ public interface AccessController {
    *
    * <p>Browse and TranslateBrowsePathsToNodeIds answer an operation whose starting Node is denied
    * with the status code of its denial. A denied Node that they reach through a Reference is left
-   * out of their results instead.
+   * out of their results instead. When requested, Browse also checks the local TypeDefinitions of
+   * Objects and Variables. If only the type is denied, Browse keeps the Reference and returns a
+   * null {@code typeDefinition}.
    *
    * @param session the Session to check access for.
    * @param nodeIds the {@link NodeId}s of Nodes to check access for.
@@ -163,6 +166,35 @@ public interface AccessController {
    */
   Map<DeleteReferencesItem, AccessResult> checkDeleteReferencesAccess(
       Session session, List<DeleteReferencesItem> referencesToDelete);
+
+  /**
+   * Check if the current Session may receive an Event whose EventType field is {@code eventType}
+   * and whose SourceNode field is {@code sourceNode}: the ReceiveEvents Permission (OPC 10000-3
+   * §8.55).
+   *
+   * <p>An event MonitoredItem asks before it delivers each Event its filter passes, live Events and
+   * the Condition Events ConditionRefresh replays alike, and holds back an Event whose result is a
+   * denial. It asks through {@link ReceiveEventsAccessCache}, which keeps the answer for the
+   * Session and the pair of Nodes until {@link AccessControlManager#invalidateReadAccess} drops it,
+   * so the answer must depend only on the Session and the two Nodes. The RefreshStart, RefreshEnd,
+   * RefreshRequired, and EventQueueOverflow Events tell a client about its own MonitoredItem and
+   * are delivered without asking.
+   *
+   * <p>The default implementation allows every Event, so a controller that does not override it
+   * delivers every Event, as before this check existed.
+   *
+   * @param session the Session to check access for.
+   * @param eventType the Node the Event's EventType field identifies, or {@code null} if the Event
+   *     has none.
+   * @param sourceNode the Node the Event's SourceNode field identifies, or {@code null} if the
+   *     Event has none.
+   * @return the {@link AccessResult} for the Event; anything but a denial delivers it.
+   */
+  default AccessResult checkReceiveEventsAccess(
+      Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+
+    return AccessResult.ALLOWED;
+  }
 
   /** The result of an access control check. */
   sealed interface AccessResult {

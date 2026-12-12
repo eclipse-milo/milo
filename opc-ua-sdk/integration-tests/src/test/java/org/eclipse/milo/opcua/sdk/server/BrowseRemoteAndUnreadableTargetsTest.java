@@ -53,6 +53,8 @@ import org.eclipse.milo.opcua.stack.core.util.Lists;
 import org.eclipse.milo.opcua.stack.core.util.Namespaces;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * End-to-end Browse tests verifying that references to remote servers (OPC 10000-4 §5.9.2.2, §7.16,
@@ -539,6 +541,40 @@ class BrowseRemoteAndUnreadableTargetsTest extends AbstractClientServerTest {
     assertFalse(accessController.checkedNodeIds.contains(NodeId.NULL_VALUE));
   }
 
+  // Part 3 §8.55 and Part 4 §7.29. Browse used to reveal the HasTypeDefinition target
+  // through a permitted instance even when the Session could not browse the type itself.
+  @ParameterizedTest
+  @EnumSource(
+      value = BrowseResultMask.class,
+      names = {"TypeDefinition", "All"})
+  void browseKeepsInstancesButHidesTypesWithoutBrowsePermission(BrowseResultMask mask)
+      throws UaException {
+    BrowseResult result =
+        client.browse(
+            new BrowseDescription(
+                NodeIds.Server,
+                BrowseDirection.Forward,
+                NodeIds.HierarchicalReferences,
+                true,
+                uint(0),
+                uint(mask.getValue())));
+
+    assertTrue(result.getStatusCode().isGood());
+    Map<ExpandedNodeId, ExpandedNodeId> types =
+        Lists.ofNullable(result.getReferences()).stream()
+            .collect(
+                Collectors.toMap(
+                    ReferenceDescription::getNodeId, ReferenceDescription::getTypeDefinition));
+
+    assertEquals(NodeIds.PropertyType.expanded(), types.get(NodeIds.Server_ServerArray.expanded()));
+    assertEquals(
+        ExpandedNodeId.NULL_VALUE,
+        types.get(NodeIds.Server_ServerCapabilities.expanded()),
+        "denied");
+    assertEquals(
+        ExpandedNodeId.NULL_VALUE, types.get(NodeIds.Server_ServerStatus.expanded()), "unanswered");
+  }
+
   private BrowseResult browse(NodeId nodeId, long nodeClassMask) throws UaException {
     return client.browse(
         new BrowseDescription(
@@ -551,8 +587,9 @@ class BrowseRemoteAndUnreadableTargetsTest extends AbstractClientServerTest {
   }
 
   /**
-   * Strict AccessController that denies {@link NodeId#NULL_VALUE} and {@link #DENIED_LOCAL_ID},
-   * recording every NodeId passed to {@link #checkBrowseAccess}.
+   * Records every NodeId passed to {@link #checkBrowseAccess}. Denies Browse on {@link
+   * NodeId#NULL_VALUE}, {@link #DENIED_LOCAL_ID} and ServerCapabilitiesType, and leaves
+   * ServerStatusType unanswered.
    */
   private static final class StrictNullDenyingAccessController extends DefaultAccessController {
 
@@ -573,6 +610,10 @@ class BrowseRemoteAndUnreadableTargetsTest extends AbstractClientServerTest {
       // Deny NodeId.NULL_VALUE to verify BrowseHelper skips checkBrowseAccess for non-local
       // targets rather than mapping them to NULL_VALUE.
       results.computeIfPresent(NodeId.NULL_VALUE, (id, r) -> AccessResult.DENIED_USER_ACCESS);
+
+      results.computeIfPresent(
+          NodeIds.ServerCapabilitiesType, (id, r) -> AccessResult.DENIED_USER_ACCESS);
+      results.remove(NodeIds.ServerStatusType);
 
       UShort namespaceIndex = server.getNamespaceTable().getIndex(TestNamespace.NAMESPACE_URI);
       if (namespaceIndex != null) {

@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server.subscriptions;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -32,7 +33,10 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
+import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
+import org.eclipse.milo.opcua.sdk.server.sampling.SamplingTestItems;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -50,6 +54,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataChangeNotification;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemNotification;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
@@ -69,7 +74,7 @@ class SubscriptionPublishFailureTest {
   private static final EncodingContext ENCODING_CONTEXT = new TestEncodingContext();
 
   private final List<Long> scheduledDelaysNanos = new ArrayList<>();
-  private final Subscription subscription = newSubscription(scheduledDelaysNanos);
+  private final Subscription subscription = newSubscription(scheduledDelaysNanos, 0);
 
   /**
    * Part 4 §5.14.1.2 restarts the publishing timer whenever it expires. A cycle that threw after
@@ -239,6 +244,90 @@ class SubscriptionPublishFailureTest {
         sent[0].getValue().statusCode());
   }
 
+  // A deleted item in the unfinished batch used to send its queued value to the next Session.
+  // The surviving item must still precede new samples from the item that reported first.
+  @Test
+  void transferredSubscriptionResumesWithOnlyTheSurvivingItems() {
+    Subscription limited = newSubscription(scheduledDelaysNanos, 1);
+    OpcUaServer server = limited.getSubscriptionManager().getServer();
+    Session original = limited.getSession();
+    List<MonitoredDataItem> items =
+        List.of(
+            SamplingTestItems.item(server, original, "a"),
+            SamplingTestItems.item(server, original, "b"),
+            SamplingTestItems.item(server, original, "c"));
+    limited.addMonitoredItems(List.copyOf(items));
+    items.forEach(item -> item.setValue(new DataValue(new Variant(1))));
+
+    PendingPublish first = newPendingPublish();
+    limited.onPublish(first);
+    limited.onPublishingTimer();
+
+    assertTrue(first.responseFuture.isDone());
+    PublishResponse response = first.responseFuture.join();
+    assertTrue(response.getMoreNotifications());
+    UInteger firstHandle = dataChanges(response)[0].getClientHandle();
+    MonitoredDataItem reported = (MonitoredDataItem) limited.getMonitoredItems().get(firstHandle);
+    List<MonitoredDataItem> waiting = items.stream().filter(item -> item != reported).toList();
+    limited.removeMonitoredItems(List.of(waiting.get(0)));
+
+    transfer(limited);
+    reported.setValue(new DataValue(new Variant(2)));
+
+    PendingPublish second = newPendingPublish();
+    limited.onPublish(second);
+    PendingPublish third = newPendingPublish();
+    limited.onPublish(third);
+
+    assertTrue(second.responseFuture.isDone());
+    assertTrue(third.responseFuture.isDone());
+    assertEquals(
+        waiting.get(1).getId(), dataChanges(second.responseFuture.join())[0].getClientHandle());
+    assertEquals(firstHandle, dataChanges(third.responseFuture.join())[0].getClientHandle());
+    assertFalse(third.responseFuture.join().getMoreNotifications());
+  }
+
+  // Deleting the last partially drained item must not turn the next Publish into an empty
+  // NotificationMessage that consumes a sequence number and enters the retransmission queue.
+  @Test
+  void deletingTheLastSavedItemLeavesTheNextRequestPending() {
+    Subscription limited = newSubscription(scheduledDelaysNanos, 1);
+    MonitoredDataItem item =
+        SamplingTestItems.item(
+            limited.getSubscriptionManager().getServer(), limited.getSession(), "a");
+    item.setValue(new DataValue(new Variant(1)));
+    item.setValue(new DataValue(new Variant(2)));
+    limited.addMonitoredItems(List.of(item));
+
+    PendingPublish first = newPendingPublish();
+    limited.onPublish(first);
+    limited.onPublishingTimer();
+    assertTrue(first.responseFuture.isDone());
+    assertTrue(first.responseFuture.join().getMoreNotifications());
+
+    limited.removeMonitoredItems(List.of(item));
+    transfer(limited);
+
+    PendingPublish next = newPendingPublish();
+    limited.onPublish(next);
+
+    assertFalse(next.responseFuture.isDone());
+    assertSame(next, limited.getSubscriptionManager().getPublishQueue().poll());
+    assertEquals(uint(1), limited.getUnacknowledgeMessageCount());
+  }
+
+  // TransferSubscriptions changes the Session only on items still in the Subscription.
+  private static void transfer(Subscription limited) {
+    Session destination = mock(Session.class);
+    SubscriptionManager manager = mock(SubscriptionManager.class);
+    OpcUaServer server = limited.getSubscriptionManager().getServer();
+    when(manager.getServer()).thenReturn(server);
+    when(manager.getSession()).thenReturn(destination);
+    when(manager.getPublishQueue()).thenReturn(new PublishQueue(mock(ExecutorService.class)));
+    limited.setSubscriptionManager(manager);
+    limited.getMonitoredItems().values().forEach(item -> item.setSession(destination));
+  }
+
   private static void assertAnsweredWith(long expectedStatus, PendingPublish publish) {
     assertTrue(
         publish.responseFuture.isCompletedExceptionally(), "the Publish request is answered");
@@ -277,7 +366,8 @@ class SubscriptionPublishFailureTest {
     return item;
   }
 
-  private static Subscription newSubscription(List<Long> scheduledDelaysNanos) {
+  private static Subscription newSubscription(
+      List<Long> scheduledDelaysNanos, int maxNotifications) {
     OpcUaServerConfigLimits limits = new OpcUaServerConfigLimits() {};
 
     OpcUaServerConfig config = mock(OpcUaServerConfig.class);
@@ -304,9 +394,11 @@ class SubscriptionPublishFailureTest {
 
     SubscriptionManager subscriptionManager = mock(SubscriptionManager.class);
     when(subscriptionManager.getServer()).thenReturn(server);
+    when(subscriptionManager.getSession()).thenReturn(mock(Session.class));
     when(subscriptionManager.getPublishQueue()).thenReturn(publishQueue);
 
-    return new Subscription(subscriptionManager, uint(1), 1_000.0, 3, 60, 0, true, 0);
+    return new Subscription(
+        subscriptionManager, uint(1), 1_000.0, 3, 60, maxNotifications, true, 0);
   }
 
   private static PendingPublish newPendingPublish() {

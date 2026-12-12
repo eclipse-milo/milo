@@ -365,7 +365,9 @@ public abstract class AbstractUascClientTransport
     // closes the channel, so a write that raced the failure either fails its write promise or is
     // failed by the channel's later channelInactive.
     if (pending.markWritten(channel)) {
-      channel.writeAndFlush(request).addListener(pending);
+      // A chunk can fail and close the channel before writeAndFlush returns. Observe the write
+      // failure before channelInactive can fail the request with Bad_ConnectionClosed.
+      channel.writeAndFlush(request, channel.newPromise().addListener(pending));
     } else {
       // Already terminated, or withdrawn by its caller: drop the entry and its timeout.
       removePendingRequest(request.getRequestId());

@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.stack.core.security;
 
+import static org.eclipse.milo.opcua.stack.core.util.validation.CertificateValidationUtil.buildTrustedCertPath;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -24,6 +25,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.cert.CertificateFactory;
+import java.security.cert.PKIXCertPathBuilderResult;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
@@ -89,11 +91,15 @@ class UntrustedServerCertificateStatusTest {
   private static X509Certificate leafUnderRekeyedIntermediate;
   private static X509Certificate otherCaRoot;
   private static X509Certificate caIntermediateUnderOtherRoot;
+  private static X509Certificate crossSignedRoot;
+  private static X509Certificate futureLeaf;
 
   private static X509Certificate loopCaA;
   private static X509Certificate loopCaB;
   private static X509Certificate leafUnderLoop;
 
+  private static X509Certificate previousRolloverCa;
+  private static X509Certificate intermediateUnderZeroLimit;
   private static X509Certificate rolloverCa;
   private static X509Certificate leafUnderRolloverCa;
   private static X509Certificate rootNamingAnotherKey;
@@ -124,7 +130,7 @@ class UntrustedServerCertificateStatusTest {
             .setApplicationUri("urn:milo:test:other")
             .build();
 
-    caRoot = buildCaRoot(rootKeyPair, "Test Root CA");
+    caRoot = buildCaRoot(rootKeyPair, "Test Root CA", new BasicConstraints(true));
     caRootPrivateKey = rootKeyPair.getPrivate();
     tamperedCaRoot = corruptSignature(caRoot);
 
@@ -197,9 +203,20 @@ class UntrustedServerCertificateStatusTest {
 
     // The intermediate CA's name and key, certified by another root.
     KeyPair otherRootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    otherCaRoot = buildCaRoot(otherRootKeyPair, "Other Root CA");
+    otherCaRoot = buildCaRoot(otherRootKeyPair, "Other Root CA", new BasicConstraints(1));
     caIntermediateUnderOtherRoot =
         buildCa(intermediateKeyPair, otherCaRoot, otherRootKeyPair, "Test Intermediate CA");
+
+    // The other root also certifies the first root. This gives the leaf a second path to
+    // the other root, with two intermediates where only one is allowed.
+    crossSignedRoot = buildCa(rootKeyPair, otherCaRoot, otherRootKeyPair, "Test Root CA");
+    futureLeaf =
+        new CaSignedCertificateBuilder(
+                leafKeyPair, caIntermediate, intermediateKeyPair.getPrivate())
+            .setCommonName("Future Leaf")
+            .setValidity(
+                Date.from(now.plus(1, ChronoUnit.DAYS)), Date.from(now.plus(2, ChronoUnit.DAYS)))
+            .build();
 
     // Two CAs that issue each other, with no root. The first "Loop CA A" only exists to issue
     // "Loop CA B"; the "Loop CA A" that B issues has the same name and key.
@@ -221,7 +238,14 @@ class UntrustedServerCertificateStatusTest {
     // and signed by its previous key.
     KeyPair previousRolloverKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     KeyPair rolloverKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate previousRolloverCa = buildCaRoot(previousRolloverKeyPair, "Rollover CA");
+    previousRolloverCa =
+        buildCaRoot(previousRolloverKeyPair, "Rollover CA", new BasicConstraints(0));
+    intermediateUnderZeroLimit =
+        buildCa(
+            intermediateKeyPair,
+            previousRolloverCa,
+            previousRolloverKeyPair,
+            "Test Intermediate CA");
     rolloverCa =
         buildCa(rolloverKeyPair, previousRolloverCa, previousRolloverKeyPair, "Rollover CA");
     leafUnderRolloverCa =
@@ -399,6 +423,28 @@ class UntrustedServerCertificateStatusTest {
     assertTrue(serverQuarantine.getRejectedCertificates().isEmpty());
   }
 
+  // RFC 5280 §4.2.1.9 excludes self-issued CAs from the limit. The rollover certificate
+  // changes keys without changing names, so a root with pathLenConstraint=0 still permits it.
+  @Test
+  void selfIssuedRolloverDoesNotCountAgainstRootPathLength() throws Exception {
+    List<X509Certificate> chain = List.of(leafUnderRolloverCa, rolloverCa);
+    PKIXCertPathBuilderResult result =
+        buildTrustedCertPath(chain, List.of(previousRolloverCa), List.of());
+
+    assertEquals(chain, result.getCertPath().getCertificates());
+  }
+
+  // The JDK can finish the longer path first. Discarding its root would also lose the
+  // conforming path through the same intermediate key certified directly by that root.
+  @Test
+  void shorterPathToTheSameRootRemainsUsable() throws Exception {
+    List<X509Certificate> chain = List.of(caSignedLeaf, caIntermediateUnderOtherRoot);
+    PKIXCertPathBuilderResult result =
+        buildTrustedCertPath(chain, List.of(otherCaRoot), List.of(caIntermediate, crossSignedRoot));
+
+    assertEquals(chain, result.getCertPath().getCertificates());
+  }
+
   // Trusting an intermediate does not make it a trust anchor. The path still runs to the root the
   // peer supplied and is validated like any other, so that root's CRL, found in the issuer list,
   // revokes the trusted intermediate.
@@ -527,6 +573,21 @@ class UntrustedServerCertificateStatusTest {
             "trusted leaf under a peer-supplied expired intermediate CA",
             List.of(leafUnderExpiredIntermediate, expiredIntermediate, caRoot),
             trustList(leafUnderExpiredIntermediate)),
+        // Part 6 §6.2.4 limits the number of intermediate CAs even when the root is a
+        // PKIX trust anchor. Only the path built at the future leaf's notBefore reaches
+        // that root, so it must enforce the same limit before diagnosing a date error.
+        arguments(
+            "trusted root permits no intermediate CAs",
+            List.of(caSignedLeaf, intermediateUnderZeroLimit),
+            trustList(previousRolloverCa)),
+        arguments(
+            "trusted intermediate, peer-supplied root permits only one intermediate",
+            List.of(caSignedLeaf, caIntermediate, crossSignedRoot, otherCaRoot),
+            trustList(caIntermediate)),
+        arguments(
+            "future leaf, issuer-list root permits only one intermediate",
+            List.of(futureLeaf, caIntermediate, crossSignedRoot),
+            trustAndIssuerLists(List.of(caIntermediate), List.of(otherCaRoot))),
         // The peer chooses the presented chain. Looking for issuers must end on CAs that issue
         // each other: no issuer is missing, and no root can be reached.
         arguments(
@@ -562,8 +623,10 @@ class UntrustedServerCertificateStatusTest {
     assertEquals(StatusCodes.Bad_SecurityChecksFailed, serverError.getStatusCode().value());
   }
 
-  private static X509Certificate buildCaRoot(KeyPair keyPair, String commonName) throws Exception {
-    return new SelfSignedCertificateBuilder(keyPair, new CaRootGenerator(keyPair.getPublic()))
+  private static X509Certificate buildCaRoot(
+      KeyPair keyPair, String commonName, BasicConstraints constraints) throws Exception {
+    return new SelfSignedCertificateBuilder(
+            keyPair, new CaRootGenerator(keyPair.getPublic(), constraints))
         .setCommonName(commonName)
         .setOrganization("Eclipse Milo")
         .build();
@@ -628,13 +691,19 @@ class UntrustedServerCertificateStatusTest {
   private static final class CaRootGenerator extends SelfSignedCertificateGenerator {
 
     private final PublicKey authorityKey;
+    private final BasicConstraints constraints;
 
     /**
      * @param authorityKey the key the root's authority key identifier names, normally the root's
      *     own.
      */
     CaRootGenerator(PublicKey authorityKey) {
+      this(authorityKey, new BasicConstraints(true));
+    }
+
+    CaRootGenerator(PublicKey authorityKey, BasicConstraints constraints) {
       this.authorityKey = authorityKey;
+      this.constraints = constraints;
     }
 
     @Override
@@ -652,7 +721,7 @@ class UntrustedServerCertificateStatusTest {
     protected void addBasicConstraints(
         X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
         throws CertIOException {
-      certificateBuilder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+      certificateBuilder.addExtension(Extension.basicConstraints, true, constraints);
     }
 
     @Override

@@ -32,7 +32,8 @@ public final class AnonymousIdentityValidator extends AbstractIdentityValidator 
       Session session,
       AnonymousIdentityToken token,
       UserTokenPolicy policy,
-      SignatureData signature) {
+      SignatureData signature,
+      IdentityTokenChannel channel) {
 
     return new DefaultAnonymousIdentity();
   }

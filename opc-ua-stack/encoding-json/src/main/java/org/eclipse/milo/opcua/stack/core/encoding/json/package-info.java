@@ -36,8 +36,9 @@
  * <p>For structures, {@link org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonDecoder}
  * buffers the current object and lets its codec select members by name. Each nested structure has
  * its own lookup scope, and the outer reader is restored when decoding succeeds or fails. Missing
- * members retain their type's default value; unread members are errors. Reset discards the previous
- * input and lookup state.
+ * members retain their type's default value. For Float and Double fields, COMPACT omits positive
+ * zero and writes negative zero as {@code -0.0} to preserve its sign. Unread members are errors.
+ * Reset discards the previous input and lookup state.
  *
  * <p>ExtensionObjects use the OPC UA 1.05 Compact/Verbose mapping. Native structure fields share an
  * object with {@code UaTypeId}; Binary and XML bodies use {@code UaEncoding} and a base64 {@code

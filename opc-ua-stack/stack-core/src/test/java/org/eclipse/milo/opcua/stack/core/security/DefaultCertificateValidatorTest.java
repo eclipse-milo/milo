@@ -137,6 +137,7 @@ class DefaultCertificateValidatorTest {
                 List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
   }
 
+  // Part 4 §6.1.3 assigns distinct statuses to the Security Policy and Certificate Usage checks.
   @Test
   void defaultClientValidatorRejectsRsaCertificateForEccProfile() {
     X509Certificate certificate = createRsaCertificate();
@@ -146,11 +147,17 @@ class DefaultCertificateValidatorTest {
             ValidationCheck.ALL_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
 
-    assertThrows(
-        UaException.class,
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateCertificateChain(
+                    List.of(certificate),
+                    null,
+                    null,
+                    SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   // The policy name says Curve25519, but the peer's application certificate must be Ed25519; X25519
@@ -177,7 +184,7 @@ class DefaultCertificateValidatorTest {
                     null,
                     SecurityPolicy.ECC_curve25519_ChaChaPoly.getProfile()));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   // Curve448 has the same certificate/key-agreement split: Ed448 authenticates the application, and
@@ -204,7 +211,7 @@ class DefaultCertificateValidatorTest {
                     null,
                     SecurityPolicy.ECC_curve448_ChaChaPoly.getProfile()));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   @Test
@@ -225,6 +232,7 @@ class DefaultCertificateValidatorTest {
                 List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
   }
 
+  // Part 4 §6.1.3 requires the server to mask a policy failure even after the trust check passes.
   @Test
   void defaultServerValidatorRejectsRsaCertificateForEccProfile() {
     X509Certificate certificate = createRsaCertificate();
@@ -234,11 +242,17 @@ class DefaultCertificateValidatorTest {
             ValidationCheck.ALL_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
 
-    assertThrows(
-        UaException.class,
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateCertificateChain(
+                    List.of(certificate),
+                    null,
+                    null,
+                    SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, exception.getStatusCode().value());
   }
 
   // Legacy RSA dev certs (e.g. openssl defaults) commonly omit the KeyUsage extension. The
@@ -324,6 +338,7 @@ class DefaultCertificateValidatorTest {
                 List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
   }
 
+  // Part 4 §6.1.3 leaves Certificate Usage errors visible to the client.
   @Test
   void defaultServerValidatorRejectsRsaCertificateWithoutKeyUsageWhenKeyUsageCheckEnabled() {
     X509Certificate certificate = createRsaCertificateWithoutKeyUsage();
@@ -333,11 +348,14 @@ class DefaultCertificateValidatorTest {
             Set.of(ValidationCheck.KEY_USAGE_END_ENTITY),
             new MemoryCertificateQuarantine());
 
-    assertThrows(
-        UaException.class,
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateCertificateChain(
+                    List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+
+    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().value());
   }
 
   // Certificate path construction and revocation checks must use the same trust-list generation.
@@ -605,7 +623,7 @@ class DefaultCertificateValidatorTest {
         Arguments.of(
             SecurityPolicy.ECC_nistP256_AesGcm,
             StatusCodes.Bad_SecurityChecksFailed,
-            StatusCodes.Bad_CertificateUseNotAllowed));
+            StatusCodes.Bad_CertificatePolicyCheckFailed));
   }
 
   // A trusted intermediate under a root that only the peer sends anchors a trusted path (Part 4

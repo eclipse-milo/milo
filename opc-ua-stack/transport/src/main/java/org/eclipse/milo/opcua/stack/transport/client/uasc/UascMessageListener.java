@@ -23,11 +23,12 @@ import org.jspecify.annotations.NullMarked;
  * that ends the request, together with what only the transport knows: each message's size and chunk
  * count, the SecureChannel and token that carried it, and when it was written or read.
  *
- * <p>Install a listener with {@link
+ * <p>For binary WebSocket connections, return the listener from {@link
+ * UascClientConfig#getMessageListener()}. For TCP, install it with {@link
  * org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfigBuilder#setMessageListener}.
- * Only the TCP transport reports to it. {@code OpcUaClient.create} and the static {@code
- * DiscoveryClient} methods apply the same transport configuration to the transports they build for
- * discovery, so one listener also sees GetEndpoints and FindServers:
+ * {@code OpcUaClient.create} and the static {@code DiscoveryClient} methods apply the same
+ * transport configuration to the transports they build for discovery, so one listener also sees
+ * GetEndpoints and FindServers:
  *
  * <pre>{@code
  * OpcUaClient client = OpcUaClient.create(

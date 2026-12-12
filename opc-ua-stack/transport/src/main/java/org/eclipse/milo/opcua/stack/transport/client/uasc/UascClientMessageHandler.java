@@ -341,7 +341,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     }
   }
 
-  private void writeChunks(
+  private static void writeChunks(
       ChannelHandlerContext ctx, List<ByteBuf> chunks, ChannelPromise promise) {
     int count = chunks.size();
     if (count == 0) {
@@ -353,44 +353,40 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       return;
     }
 
-    // Without a listener, the request's promise follows its last chunk, and an earlier chunk's
-    // failure reaches exceptionCaught, which closes the channel, through the void promise. With a
-    // listener, the transport reports the request as written when its promise succeeds, so the
-    // promise follows every chunk instead: it succeeds once they all have, and fails if any does.
-    // An earlier chunk's failure still reaches exceptionCaught.
-    @Nullable PromiseCombiner chunksWritten =
-        measureMessages ? new PromiseCombiner(ctx.executor()) : null;
+    var chunksWritten = new PromiseCombiner(ctx.executor());
 
-    for (int i = 0; i < count; i++) {
-      ByteBuf chunk = chunks.get(i);
-      boolean last = i == count - 1;
+    // The combiner waits for every write, even after one fails. Report any failure immediately
+    // because another chunk may still be pending indefinitely.
+    ChannelFutureListener failRequestOnError =
+        future -> {
+          if (!future.isSuccess()) {
+            promise.tryFailure(future.cause());
+          }
+        };
 
-      ChannelPromise chunkPromise;
-      if (chunksWritten == null) {
-        chunkPromise = last ? promise : ctx.voidPromise();
-      } else {
-        chunkPromise = ctx.newPromise();
-        if (!last) {
-          chunkPromise.addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+    int next = 0;
+    try {
+      while (next < count) {
+        ChannelFuture written = ctx.write(chunks.get(next++));
+        written.addListener(failRequestOnError);
+        chunksWritten.add(written);
+
+        if (next < count) {
+          // Fail the request first so channel cleanup cannot mask the original write error.
+          written.addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+          if (written.isDone() && !written.isSuccess()) {
+            break;
+          }
         }
       }
 
-      try {
-        ChannelFuture written = ctx.write(chunk, chunkPromise);
-
-        if (chunksWritten != null) {
-          chunksWritten.add(written);
-        }
-      } catch (Throwable t) {
-        for (int j = i + 1; j < count; j++) {
-          ReferenceCountUtil.safeRelease(chunks.get(j));
-        }
-        throw t;
-      }
-    }
-
-    if (chunksWritten != null) {
       chunksWritten.finish(promise);
+    } finally {
+      // A handler can throw or fail a write synchronously. Only the chunks already handed to
+      // write belong to the pipeline.
+      while (next < count) {
+        ReferenceCountUtil.safeRelease(chunks.get(next++));
+      }
     }
   }
 
