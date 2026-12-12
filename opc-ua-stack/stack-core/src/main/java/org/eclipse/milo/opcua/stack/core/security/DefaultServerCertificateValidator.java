@@ -172,12 +172,13 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
 
       LOGGER.debug("validateCertificateChain failed, underlying status: {}", e.getStatusCode(), e);
 
-      if (statusCode == StatusCodes.Bad_CertificateRevoked
+      if (statusCode == StatusCodes.Bad_CertificatePolicyCheckFailed
+          || statusCode == StatusCodes.Bad_CertificateRevoked
           || statusCode == StatusCodes.Bad_CertificateIssuerRevoked
           || statusCode == StatusCodes.Bad_CertificateRevocationUnknown
           || statusCode == StatusCodes.Bad_CertificateIssuerRevocationUnknown) {
-        // Part 4 §6.1.3 requires masking established revocation and recommends the same
-        // public status when revocation information is unavailable.
+        // Part 4 §6.1.3 requires masking policy failures and established revocation, and
+        // recommends the same public status when revocation information is unavailable.
 
         throw new UaException(StatusCodes.Bad_SecurityChecksFailed);
       } else {
