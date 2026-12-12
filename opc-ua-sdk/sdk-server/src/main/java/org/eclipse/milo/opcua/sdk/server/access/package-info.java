@@ -110,14 +110,13 @@
  * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess} that drops
  * read decisions drops the ReceiveEvents decisions for Events whose EventType or SourceNode the
  * scope covers, since a change to a role mapping or to a Node's {@code RolePermissions} can alter
- * both. The Write service invalidates the Nodes whose {@code RolePermissions} it changed. A
- * Subscription transferred to another Session asks that Session's own decisions. Each decision is
- * also tied to the {@link org.eclipse.milo.opcua.sdk.server.Session#getAccessEpoch() access epoch}
- * it was made at, which changes with the Session's identity and endpoint, so a decision for the
- * previous user or channel is never answered after the change, even before the SDK's invalidation
- * for it runs. The default controller resolves the Session's roles afresh for each check, even
- * inside a Read that memoizes them, because an Event can fire from within a Read and its decision
- * outlives that Read.
+ * both. A Subscription transferred to another Session asks that Session's own decisions. Each
+ * decision is also tied to the {@link org.eclipse.milo.opcua.sdk.server.Session#getAccessEpoch()
+ * access epoch} it was made at, which changes with the Session's identity and endpoint, so a
+ * decision for the previous user or channel is never answered after the change, even before the
+ * SDK's invalidation for it runs. The default controller resolves the Session's roles afresh for
+ * each check, even inside a Read that memoizes them, because an Event can fire from within a Read
+ * and its decision outlives that Read.
  *
  * <p>A queued Event was checked for the Session as it was when the Event arrived. An item publishes
  * its queue only while every Event in it was checked for the Session it is on now, at that
@@ -135,10 +134,13 @@
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.access.AccessControlManager}, one per {@link
  * org.eclipse.milo.opcua.sdk.server.OpcUaServer}, owns the controller, the caches, and the
- * listeners. The SDK invalidates, and re-checks the affected data items and queued Events, when a
- * Session's identity or endpoint changes and when a Subscription is transferred, and invalidates
- * the Nodes whose {@code RolePermissions} a Write changed; the application invalidates for its own
- * changes, after committing them.
+ * listeners. When a Session's identity or endpoint changes or a Subscription is transferred, the
+ * SDK invalidates cached decisions and rechecks the affected data items and queued Events.
+ *
+ * <p>Successful Writes of {@code AccessLevel}, {@code AccessLevelEx}, {@code AccessRestrictions},
+ * or {@code RolePermissions} invalidate both caches for the affected Nodes across all Sessions. The
+ * next sample or Event gets a fresh decision. Applications must invalidate after committing their
+ * own changes.
  *
  * <h2>Runtime boundaries</h2>
  *

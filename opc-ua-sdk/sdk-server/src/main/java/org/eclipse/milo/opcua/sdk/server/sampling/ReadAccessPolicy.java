@@ -71,10 +71,9 @@ public interface ReadAccessPolicy {
    *
    * <p>A hit costs a map lookup. The answers stay until {@link
    * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess} drops them,
-   * so a namespace on this policy must invalidate when its security configuration changes; the SDK
-   * invalidates for Session identity and endpoint changes and for transfers. A stale allowed entry
-   * exposes no more than the per-cycle policy did one cycle earlier, and a stale denied entry only
-   * withholds data.
+   * so a namespace on this policy must invalidate after changing its own security configuration.
+   * See {@link org.eclipse.milo.opcua.sdk.server.access.AccessControlManager} for the changes the
+   * SDK reports automatically.
    *
    * @return the cached policy.
    */

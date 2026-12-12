@@ -16,10 +16,9 @@ package org.eclipse.milo.opcua.sdk.server.access;
  * <p>{@link AccessControlManager#invalidateReadAccess(ReadAccessScope)} calls every listener added
  * with {@link AccessControlManager#addReadAccessListener} after the server's {@link
  * ReadAccessCache} has dropped the entries the scope covers, so a listener that re-checks items in
- * response sees the cache miss and fill with current answers. The SDK invalidates when a Session's
- * identity or endpoint changes and when a Subscription is transferred; an application invalidates,
- * through {@code invalidateReadAccess}, when something it knows about changes an answer, such as a
- * role mapping or a per-Session attribute filter.
+ * response sees the cache miss and fill with current answers. See {@link AccessControlManager} for
+ * the changes the SDK reports automatically. Applications call {@code invalidateReadAccess} after
+ * changing a role mapping or a per-Session attribute filter.
  *
  * <p>A listener is called on the thread that called {@code invalidateReadAccess}, so it should
  * record what changed and return; a re-check belongs on the listener's own executor. An exception

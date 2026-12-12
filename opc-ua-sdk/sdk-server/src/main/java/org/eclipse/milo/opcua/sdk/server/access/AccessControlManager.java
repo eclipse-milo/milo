@@ -36,11 +36,13 @@ import org.slf4j.LoggerFactory;
  * <p>Call {@link #invalidateReadAccess(ReadAccessScope)} after committing a change that can alter a
  * read access or ReceiveEvents answer: a role mapping, a Node's {@code RolePermissions}, a
  * per-Session attribute filter, a Node removed and re-added under the same NodeId. It drops the
- * answers of both caches, since the same changes alter both. The SDK calls it for a Session whose
- * identity or endpoint changed, for a transferred Subscription, and for the Nodes whose {@code
- * RolePermissions} a Write service call changed, and drops a closed Session's entries itself.
- * Changes made any other way, such as {@code setRolePermissions} on a Node, are the application's
- * to report.
+ * matching entries from both caches. The SDK invalidates for Session identity and endpoint changes
+ * and Subscription transfers. It also drops a closed Session's entries.
+ *
+ * <p>When the Write service successfully writes {@code AccessLevel}, {@code AccessLevelEx}, {@code
+ * AccessRestrictions}, or {@code RolePermissions}, the SDK invalidates the affected Nodes for every
+ * Session. Applications must report changes they make directly, such as calling {@code
+ * setRolePermissions} on a Node.
  *
  * <pre>{@code
  * node.setUserAccessLevel(AccessLevel.toValue(AccessLevel.NONE));
