@@ -45,8 +45,9 @@
  *
  * <p>The ready check is a hint. If an item becomes unavailable before the publishing cycle gathers
  * notifications, the cycle can collect nothing. It then answers with a keep-alive if due or returns
- * the request to the Session's queue. Neither path advances the sequence number or adds a message
- * for Republish.
+ * the request to the Session's queue in its original arrival order. Even if another request filled
+ * the queue during the gather, the oldest request is the one rejected. Neither path advances the
+ * sequence number or adds a message for Republish.
  *
  * <p>A value the server can't encode costs only its own item. When a cycle's notifications can't be
  * encoded together, they are written again one value at a time, and each value that fails is sent

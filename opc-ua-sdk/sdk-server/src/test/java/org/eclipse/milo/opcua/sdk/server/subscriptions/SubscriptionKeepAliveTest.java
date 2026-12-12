@@ -103,7 +103,10 @@ class SubscriptionKeepAliveTest {
         new UInteger[0], keepAlive.getAvailableSequenceNumbers(), "nothing kept for Republish");
 
     PendingPublish second = newPendingPublish(2);
-    subscription.onPublish(second);
+    PendingPublish third = newPendingPublish(3);
+    PublishQueue queue = subscription.getSubscriptionManager().getPublishQueue();
+    queue.addRequest(second);
+    queue.addRequest(third);
     subscription.onPublishingTimer();
     assertFalse(second.responseFuture.isDone(), "a keep-alive is not due yet");
 
@@ -117,6 +120,9 @@ class SubscriptionKeepAliveTest {
             });
     subscription.onPublishingTimer();
 
+    // The unused request must still precede a later one after the empty gather.
+    assertTrue(second.responseFuture.isDone());
+    assertFalse(third.responseFuture.isDone());
     NotificationMessage message =
         second.responseFuture.get(5, TimeUnit.SECONDS).getNotificationMessage();
     assertEquals(1, message.getNotificationData().length, "the notification is sent");

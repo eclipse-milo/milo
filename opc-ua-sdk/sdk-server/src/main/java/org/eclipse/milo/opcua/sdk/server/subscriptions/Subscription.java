@@ -1106,7 +1106,7 @@ public class Subscription {
 
   /** Hand a Publish request this cycle owns back to the queue, which owns it from then on. */
   private void requeue(PendingPublish pending) {
-    publishQueue().addRequest(pending);
+    publishQueue().restoreRequest(pending);
 
     ownedRequests.remove(pending);
   }
