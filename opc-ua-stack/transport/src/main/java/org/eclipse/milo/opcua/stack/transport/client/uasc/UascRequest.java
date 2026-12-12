@@ -11,11 +11,14 @@
 package org.eclipse.milo.opcua.stack.transport.client.uasc;
 
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
+import org.jspecify.annotations.Nullable;
 
 public final class UascRequest {
 
   private final long requestId;
   private final UaRequestMessageType requestMessage;
+
+  private volatile @Nullable MessageStats stats;
 
   public UascRequest(long requestId, UaRequestMessageType requestMessage) {
     this.requestId = requestId;
@@ -28,5 +31,25 @@ public final class UascRequest {
 
   public UaRequestMessageType getRequestMessage() {
     return requestMessage;
+  }
+
+  /**
+   * Get what the message handler measured as it encoded this request into chunks.
+   *
+   * @return the request's {@link MessageStats}, or {@code null} if it has not been encoded yet, or
+   *     the transport has no {@link UascMessageListener} to report them to.
+   */
+  public @Nullable MessageStats getStats() {
+    return stats;
+  }
+
+  /**
+   * Record what the message handler measured as it encoded this request into chunks, for the
+   * transport to report once the chunks are written.
+   *
+   * @param stats the request's {@link MessageStats}.
+   */
+  void setStats(MessageStats stats) {
+    this.stats = stats;
   }
 }

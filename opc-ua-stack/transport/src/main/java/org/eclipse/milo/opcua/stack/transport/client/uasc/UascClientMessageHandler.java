@@ -15,11 +15,14 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.ByteToMessageCodec;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.Timeout;
+import io.netty.util.concurrent.PromiseCombiner;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -46,6 +49,7 @@ import org.eclipse.milo.opcua.stack.core.channel.MessageEncodeException;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeyset;
 import org.eclipse.milo.opcua.stack.core.channel.headers.AsymmetricSecurityHeader;
+import org.eclipse.milo.opcua.stack.core.channel.headers.SecureMessageHeader;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder;
@@ -76,6 +80,7 @@ import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.SecureChannelHandshakeException;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -116,6 +121,9 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
   private final CompletableFuture<ClientSecureChannel> handshakeFuture;
   private final ChannelParameters channelParameters;
 
+  // Measure service messages only for a transport that has a listener to report them to.
+  private final boolean measureMessages;
+
   public UascClientMessageHandler(
       UascClientConfig config,
       ClientApplicationContext application,
@@ -129,6 +137,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     this.requestIdSupplier = requestIdSupplier;
     this.handshakeFuture = handshakeFuture;
     this.channelParameters = channelParameters;
+    this.measureMessages = config.getMessageListener() != null;
 
     binaryDecoder = new OpcUaBinaryDecoder(application.getEncodingContext());
     binaryEncoder = new OpcUaBinaryEncoder(application.getEncodingContext());
@@ -277,9 +286,14 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
       int maxSingleChunkBodySize = chunkEncoder.getMaxSymmetricSingleChunkBodySize(secureChannel);
 
+      // Measure the chunks before writing them; once written, they belong to the pipeline.
       if (bodySize > 0 && bodySize <= maxSingleChunkBodySize) {
         chunkEncoder.finishSymmetricSingleChunk(
             secureChannel, request.getRequestId(), buffer, MessageType.SecureMessage);
+
+        if (measureMessages) {
+          request.setStats(ChunkStats.of(List.of(buffer)).withBody(secureChannel, bodySize));
+        }
 
         ownershipTransferred = true;
         ctx.write(buffer, promise);
@@ -295,7 +309,13 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
             chunkEncoder.encodeSymmetric(
                 secureChannel, request.getRequestId(), buffer, MessageType.SecureMessage);
 
-        writeChunks(ctx, encodedMessage.getMessageChunks(), promise);
+        List<ByteBuf> chunks = encodedMessage.getMessageChunks();
+
+        if (measureMessages) {
+          request.setStats(ChunkStats.of(chunks).withBody(secureChannel, bodySize));
+        }
+
+        writeChunks(ctx, chunks, promise);
       }
     } catch (MessageEncodeException e) {
       LOGGER.error("Error encoding {}: {}", request, e.getMessage(), e);
@@ -321,7 +341,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     }
   }
 
-  private static void writeChunks(
+  private void writeChunks(
       ChannelHandlerContext ctx, List<ByteBuf> chunks, ChannelPromise promise) {
     int count = chunks.size();
     if (count == 0) {
@@ -332,16 +352,89 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       ctx.write(chunks.get(0), promise);
       return;
     }
+
+    // Without a listener, the request's promise follows its last chunk, and an earlier chunk's
+    // failure reaches exceptionCaught, which closes the channel, through the void promise. With a
+    // listener, the transport reports the request as written when its promise succeeds, so the
+    // promise follows every chunk instead: it succeeds once they all have, and fails if any does.
+    // An earlier chunk's failure still reaches exceptionCaught.
+    @Nullable PromiseCombiner chunksWritten =
+        measureMessages ? new PromiseCombiner(ctx.executor()) : null;
+
     for (int i = 0; i < count; i++) {
       ByteBuf chunk = chunks.get(i);
+      boolean last = i == count - 1;
+
+      ChannelPromise chunkPromise;
+      if (chunksWritten == null) {
+        chunkPromise = last ? promise : ctx.voidPromise();
+      } else {
+        chunkPromise = ctx.newPromise();
+        if (!last) {
+          chunkPromise.addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+        }
+      }
+
       try {
-        ctx.write(chunk, i == count - 1 ? promise : ctx.voidPromise());
+        ChannelFuture written = ctx.write(chunk, chunkPromise);
+
+        if (chunksWritten != null) {
+          chunksWritten.add(written);
+        }
       } catch (Throwable t) {
         for (int j = i + 1; j < count; j++) {
           ReferenceCountUtil.safeRelease(chunks.get(j));
         }
         throw t;
       }
+    }
+
+    if (chunksWritten != null) {
+      chunksWritten.finish(promise);
+    }
+  }
+
+  /**
+   * What a service message's chunks tell the message listener: the token that protected them, how
+   * many there are, and their size on the wire. Read before the chunks are written or decoded,
+   * which hands them on.
+   */
+  private record ChunkStats(long tokenId, int chunkCount, long wireBytes) {
+
+    /**
+     * Read the stats of {@code chunks}, each with its reader index at the start of its
+     * SecureMessageHeader.
+     */
+    static ChunkStats of(List<ByteBuf> chunks) {
+      long wireBytes = 0;
+      for (ByteBuf chunk : chunks) {
+        wireBytes += chunk.readableBytes();
+      }
+
+      return new ChunkStats(readTokenId(chunks.get(0)), chunks.size(), wireBytes);
+    }
+
+    /** Complete these stats with the size of the body the chunks carry, as of now. */
+    MessageStats withBody(ClientSecureChannel secureChannel, int bodyBytes) {
+      return new MessageStats(
+          secureChannel.getChannelId(),
+          tokenId,
+          bodyBytes,
+          chunkCount,
+          wireBytes,
+          System.nanoTime());
+    }
+
+    /**
+     * Read the TokenId from the symmetric security header of the chunk at {@code chunk}'s reader
+     * index, or return 0 if the chunk is too short to carry one.
+     */
+    private static long readTokenId(ByteBuf chunk) {
+      // The TokenId opens the symmetric security header, right after the SecureMessageHeader. A
+      // chunk too short to carry one fails the decoder's checks, so its message is never reported.
+      int offset = chunk.readerIndex() + SecureMessageHeader.SECURE_MESSAGE_HEADER_SIZE;
+
+      return chunk.writerIndex() >= offset + 4 ? chunk.getUnsignedIntLE(offset) : 0L;
     }
   }
 
@@ -409,9 +502,12 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     int savedWriterIndex = buffer.writerIndex();
     buffer.setIndex(frameStart, frameStart + messageLength);
 
+    // Measure before decoding, which moves the buffer's indices to the message body.
+    ChunkStats chunkStats = measureMessages ? ChunkStats.of(List.of(buffer)) : null;
+
     try {
       long requestId = chunkDecoder.decodeSymmetricSingleChunkInPlace(secureChannel, buffer);
-      decodeAndEmitResponse(requestId, buffer, out);
+      decodeAndEmitResponse(requestId, buffer, chunkStats, out);
     } catch (MessageAbortException e) {
       logMessageAbort(e);
 
@@ -441,6 +537,9 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       final List<ByteBuf> buffersToDecode = chunkBuffers;
       chunkBuffers = new ArrayList<>(Math.min(Math.max(getMaxChunkCount(), 0), 4));
 
+      // Measure before decoding, which takes ownership of the chunks.
+      ChunkStats chunkStats = measureMessages ? ChunkStats.of(buffersToDecode) : null;
+
       ByteBuf messageBuffer = null;
 
       try {
@@ -449,7 +548,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
         messageBuffer = decodedMessage.getMessage();
 
-        decodeAndEmitResponse(decodedMessage.getRequestId(), messageBuffer, out);
+        decodeAndEmitResponse(decodedMessage.getRequestId(), messageBuffer, chunkStats, out);
       } catch (MessageAbortException e) {
         logMessageAbort(e);
 
@@ -468,7 +567,17 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     }
   }
 
-  private void decodeAndEmitResponse(long requestId, ByteBuf messageBuffer, List<Object> out) {
+  /**
+   * Decode the response in {@code messageBuffer} and add it to {@code out} for the transport, as a
+   * response or as a failure of its request.
+   *
+   * @param chunkStats the stats of the chunks the response arrived in, or {@code null} if the
+   *     transport has no message listener to report them to.
+   */
+  private void decodeAndEmitResponse(
+      long requestId, ByteBuf messageBuffer, @Nullable ChunkStats chunkStats, List<Object> out) {
+
+    int bodyBytes = messageBuffer.readableBytes();
     UaMessageType message;
 
     try {
@@ -490,12 +599,18 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       return;
     }
 
-    if (message instanceof ServiceFault serviceFault) {
+    if (message instanceof ServiceFault serviceFault && !measureMessages) {
+      // Without a listener, a ServiceFault fails its request here, as it always has.
       UascResponse response =
           UascResponse.failure(requestId, new UaServiceFaultException(serviceFault));
       out.add(response);
     } else if (message instanceof UaResponseMessageType responseMessage) {
-      UascResponse response = UascResponse.success(requestId, responseMessage);
+      // With a listener, a ServiceFault is passed on as decoded, as a response with a Bad
+      // ServiceResult always is, for the transport to report before it fails the request.
+      MessageStats stats =
+          chunkStats != null ? chunkStats.withBody(secureChannel, bodyBytes) : null;
+
+      UascResponse response = UascResponse.success(requestId, responseMessage, stats);
       out.add(response);
     } else {
       UascResponse response =

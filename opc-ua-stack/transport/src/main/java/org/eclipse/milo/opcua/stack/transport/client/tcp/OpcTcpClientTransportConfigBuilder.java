@@ -21,6 +21,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.Consumer;
 import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener;
+import org.jspecify.annotations.Nullable;
 
 public class OpcTcpClientTransportConfigBuilder {
 
@@ -34,6 +36,7 @@ public class OpcTcpClientTransportConfigBuilder {
   private HashedWheelTimer wheelTimer;
   private Consumer<Bootstrap> bootstrapCustomizer = b -> {};
   private Consumer<ChannelPipeline> channelPipelineCustomizer = p -> {};
+  private @Nullable UascMessageListener messageListener;
 
   public OpcTcpClientTransportConfigBuilder setConnectTimeout(UInteger connectTimeout) {
     this.connectTimeout = connectTimeout;
@@ -109,6 +112,25 @@ public class OpcTcpClientTransportConfigBuilder {
     return this;
   }
 
+  /**
+   * Set a {@link UascMessageListener} that observes each service request the transport writes, and
+   * the response it reads or the failure that ends the request. None is set by default.
+   *
+   * <p>{@code OpcUaClient.create} and the static {@code DiscoveryClient} methods pass the same
+   * configuration to the transports they build for discovery, so the listener also sees
+   * GetEndpoints and FindServers. Each callback names the transport that sent the request, so one
+   * listener can tell those transports apart.
+   *
+   * @param messageListener the listener, or {@code null} for none.
+   * @return this {@link OpcTcpClientTransportConfigBuilder}.
+   */
+  public OpcTcpClientTransportConfigBuilder setMessageListener(
+      @Nullable UascMessageListener messageListener) {
+
+    this.messageListener = messageListener;
+    return this;
+  }
+
   public OpcTcpClientTransportConfig build() {
     if (executor == null) {
       executor = Stack.sharedExecutor();
@@ -132,7 +154,8 @@ public class OpcTcpClientTransportConfigBuilder {
         eventLoop,
         wheelTimer,
         bootstrapCustomizer,
-        channelPipelineCustomizer);
+        channelPipelineCustomizer,
+        messageListener);
   }
 
   static class OpcTcpClientTransportConfigImpl implements OpcTcpClientTransportConfig {
@@ -146,6 +169,7 @@ public class OpcTcpClientTransportConfigBuilder {
     private final HashedWheelTimer wheelTimer;
     private final Consumer<Bootstrap> bootstrapCustomizer;
     private final Consumer<ChannelPipeline> channelPipelineCustomizer;
+    private final @Nullable UascMessageListener messageListener;
 
     public OpcTcpClientTransportConfigImpl(
         UInteger connectTimeout,
@@ -156,7 +180,8 @@ public class OpcTcpClientTransportConfigBuilder {
         EventLoopGroup eventLoop,
         HashedWheelTimer wheelTimer,
         Consumer<Bootstrap> bootstrapCustomizer,
-        Consumer<ChannelPipeline> channelPipelineCustomizer) {
+        Consumer<ChannelPipeline> channelPipelineCustomizer,
+        @Nullable UascMessageListener messageListener) {
 
       this.connectTimeout = connectTimeout;
       this.acknowledgeTimeout = acknowledgeTimeout;
@@ -167,6 +192,7 @@ public class OpcTcpClientTransportConfigBuilder {
       this.wheelTimer = wheelTimer;
       this.bootstrapCustomizer = bootstrapCustomizer;
       this.channelPipelineCustomizer = channelPipelineCustomizer;
+      this.messageListener = messageListener;
     }
 
     @Override
@@ -212,6 +238,11 @@ public class OpcTcpClientTransportConfigBuilder {
     @Override
     public Consumer<ChannelPipeline> getChannelPipelineCustomizer() {
       return channelPipelineCustomizer;
+    }
+
+    @Override
+    public @Nullable UascMessageListener getMessageListener() {
+      return messageListener;
     }
   }
 }

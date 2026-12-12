@@ -20,6 +20,7 @@ import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
+import org.jspecify.annotations.Nullable;
 
 public abstract class InboundUascResponseHandler extends SimpleChannelInboundHandler<UascResponse>
     implements UascResponseHandler {
@@ -29,9 +30,12 @@ public abstract class InboundUascResponseHandler extends SimpleChannelInboundHan
     if (response.isSuccess()) {
       UaResponseMessageType responseMessage = response.getResponseMessage();
       assert responseMessage != null;
+      handleResponseRead(response.getRequestId(), responseMessage, response.getStats());
+
       ResponseHeader responseHeader = responseMessage.getResponseHeader();
 
-      if (responseHeader.getServiceResult().isGood()) {
+      if (responseHeader.getServiceResult().isGood()
+          && !(responseMessage instanceof ServiceFault)) {
         handleResponse(response.getRequestId(), responseMessage);
       } else {
         ServiceFault serviceFault;
@@ -77,6 +81,13 @@ public abstract class InboundUascResponseHandler extends SimpleChannelInboundHan
 
     public DelegatingUascResponseHandler(UascResponseHandler delegate) {
       this.delegate = delegate;
+    }
+
+    @Override
+    public void handleResponseRead(
+        long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
+
+      delegate.handleResponseRead(requestId, responseMessage, stats);
     }
 
     @Override

@@ -62,6 +62,27 @@
  * Channel, CompletableFuture)} and passes the caller's future along, so the commit point still sees
  * it.
  *
+ * <h2>Observing requests and responses</h2>
+ *
+ * <p>A {@link org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener} in the TCP
+ * transport's config follows requests through that lifecycle. The UASC message handler measures
+ * each service message's chunks as it encodes a request or decodes a response, and passes the
+ * measurements to the transport with the request and the response. The transport makes every
+ * report, so each carries the transport itself and the request's RequestId.
+ *
+ * <p>The transport reports a request as written once its write succeeds, on the channel's event
+ * loop. It reports a response on the event loop too, as soon as the response is decoded. First it
+ * marks the response's request as answered, so the request's timeout can no longer fail it while
+ * the listener runs. Then the response completes or fails the request through the same {@code
+ * UascResponseHandler} methods as without a listener; if an override of those methods throws before
+ * the response completes the request, its timeout still fails it. A ServiceFault, or a response
+ * with a Bad ServiceResult, is reported as read, and the failure it becomes is not reported again.
+ * Any other terminal state is reported as failed, on the executor, just before the request's future
+ * fails. Because writes and failures are reported on different threads, a request whose timeout
+ * races its write can be reported failed before it is reported written. A request that fails before
+ * the transport assigns it a RequestId is not reported. Neither is a request its caller withdraws
+ * before it is written.
+ *
  * <h2>Threading</h2>
  *
  * <p>Request futures complete on the transport config's executor. If that executor rejects work,

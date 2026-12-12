@@ -12,9 +12,26 @@ package org.eclipse.milo.opcua.stack.transport.client.uasc;
 
 import io.netty.channel.Channel;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.UaServiceFaultException;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
+import org.jspecify.annotations.Nullable;
 
 public interface UascResponseHandler {
+
+  /**
+   * A response for {@code requestId} arrived and was decoded.
+   *
+   * <p>{@link #handleResponse} or {@link #handleReceiveFailure} follows with the same response: a
+   * ServiceFault, or a response with a Bad ServiceResult, fails its request with a {@link
+   * UaServiceFaultException}. The default does nothing.
+   *
+   * @param requestId the RequestId the response carries.
+   * @param responseMessage the decoded response, as it arrived.
+   * @param stats what the message handler measured as it decoded the response, or {@code null} if
+   *     it measured nothing.
+   */
+  default void handleResponseRead(
+      long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {}
 
   // response successfully received and decoded
   void handleResponse(long requestId, UaResponseMessageType responseMessage);
