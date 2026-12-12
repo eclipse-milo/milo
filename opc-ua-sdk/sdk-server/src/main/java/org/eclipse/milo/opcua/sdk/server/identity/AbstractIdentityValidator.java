@@ -50,11 +50,14 @@ import org.eclipse.milo.opcua.stack.core.util.DigestUtil;
 public abstract class AbstractIdentityValidator implements IdentityValidator {
 
   /**
-   * Validate a token using the Session's current endpoint and security configuration. During
-   * activation the server calls the five-argument overload directly.
+   * Validate a token using the Session's current endpoint and security configuration.
+   *
+   * <p>This method is final because the server never calls it: during activation the server calls
+   * the five-argument overload directly. Put checks in that overload or in the protected {@code
+   * validate*Token} methods.
    */
   @Override
-  public Identity validateIdentityToken(
+  public final Identity validateIdentityToken(
       Session session, UserIdentityToken token, UserTokenPolicy policy, SignatureData signature)
       throws UaException {
 

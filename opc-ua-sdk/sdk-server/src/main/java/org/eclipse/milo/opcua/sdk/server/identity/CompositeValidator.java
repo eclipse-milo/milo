@@ -57,8 +57,15 @@ public class CompositeValidator implements IdentityValidator {
         validator -> validator.validateIdentityToken(session, token, policy, signature, channel));
   }
 
+  /**
+   * Try each delegate's four-argument method, for callers that have no {@link
+   * IdentityTokenChannel}.
+   *
+   * <p>This method is final because the server never calls it: during activation the server calls
+   * the five-argument overload directly. Put checks in that overload.
+   */
   @Override
-  public Identity validateIdentityToken(
+  public final Identity validateIdentityToken(
       Session session, UserIdentityToken token, UserTokenPolicy policy, SignatureData signature)
       throws UaException {
 
