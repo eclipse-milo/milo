@@ -1770,7 +1770,10 @@ public class SubscriptionManager {
    * @param subscription the {@link Subscription} to add.
    */
   public void addSubscription(Subscription subscription) {
-    subscriptions.put(subscription.getId(), subscription);
+    if (subscriptions.put(subscription.getId(), subscription) == null) {
+      monitoredItemCount.addAndGet(subscription.getMonitoredItems().size());
+    }
+
     server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
 
     setClosingStateListener(subscription);
