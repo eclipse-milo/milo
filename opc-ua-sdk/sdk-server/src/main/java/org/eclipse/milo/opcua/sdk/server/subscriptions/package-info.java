@@ -182,11 +182,55 @@
  * SDK applied for it. An item whose result is never refreshed is stale, not unsafe: it keeps
  * enforcing the result it was created with.
  *
- * <p>A sampler's read access check governs subsequent samples. After a transfer or a change of
- * identity or endpoint, the check also governs what the new Session or user may receive from the
- * old queue. On denial, {@link org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem} drops
- * queued samples even if a denial already follows them. It also withholds the last sample that
- * passed the filter, since a transfer can request initial values after Publish drains the queue.
+ * <p>A sampler's read access check governs subsequent samples. What a data item queued before a
+ * transfer or a change of identity or endpoint was sampled for the Session as it was, so {@link
+ * org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem} holds its queue back from Publish from
+ * the moment the change commits until the SDK has checked the item for the Session as it is now.
+ * ActivateSession, TransferSubscriptions, and a CreateMonitoredItems that such a change overtakes
+ * each make that check and apply its answer. Each reads the item's count of moves before its check,
+ * and the answer is applied only while the item is on that stay, so a check that two transfers
+ * overtook by moving the item away and back changes nothing. Two of these checks can also overlap
+ * on the same stay and at the same access epoch, such as a create's second check and the refresh of
+ * the change that overtook the create. Each begins with the item before it calls the
+ * AccessController, and the item keeps the decision of the check that began last, whichever answers
+ * first. A new item is bound to the Session as its create-time check saw it and enforces that
+ * check's denial from the start, also across a transfer. The denial is reported once the item has
+ * joined its Subscription, and only if the Session is still as the check saw it, so a denial is
+ * never queued for a Session the item was not on. Nothing is applied at that point, so a decision
+ * that reached the item meanwhile stands. A sampler's own refresh never releases the queue: on a
+ * cached policy it can still be answered from the previous user's entries. The answer decides what
+ * the queue keeps.
+ *
+ * <ul>
+ *   <li>Another user gets nothing the item queued, even one who may read the Node, as with the
+ *       NotificationMessages kept for Republish below. The item also forgets the last sample that
+ *       passed the filter, so neither a transfer's initial value nor a late result brings it back,
+ *       and the next sample is reported whatever its value. A source that samples periodically
+ *       delivers that sample within one sampling interval. A source that reports only changes
+ *       leaves the client without a value until the Node next changes. The user has to stay the
+ *       same along the item's whole way: each item records the Session and {@link
+ *       org.eclipse.milo.opcua.sdk.server.Session#getUserEpoch() user epoch} its queue was sampled
+ *       for, and a transfer hands that record on as it moves the item, and only if neither
+ *       Session's user has changed since it compared them. Values that passed through a Session
+ *       whose user changed are discarded even when a later transfer returns them to the first user.
+ *   <li>The same user, activated again, on another channel, or on another Session after a transfer,
+ *       keeps the queued samples the check allows, in order. On denial the item drops them, even if
+ *       a denial already follows them, and withholds the last sample that passed the filter, since
+ *       a transfer can request initial values after Publish drains the queue. That request moves
+ *       with each item, and the answer that releases the item's queue sends the initial value in
+ *       the same step. The value is sent once, whichever check answers first, and never after a
+ *       Publish has already sent the queue.
+ *   <li>A check that decides nothing, because it failed, left the item out, or does not know the
+ *       Node, discards the queued samples as a change of user does and releases the item, which
+ *       would otherwise publish nothing until the Session changed again. The item keeps the answer
+ *       it had and reports a denial it still enforces. A transfer's own check that a change of the
+ *       new Session overtook is not applied, whatever it answered. A denial from it moves with the
+ *       item, kept aside, and the item enforces it only here, when the first check to answer for
+ *       the Session as it is decides nothing, so it never goes on under the answer from its old
+ *       Session. That holds whether that check answers before the transfer has applied its own
+ *       answers or after. A decision stands instead, and the denial kept aside is never reported
+ *       and never comes back.
+ * </ul>
  *
  * <p>The NotificationMessages a Subscription keeps for Republish are held to the same boundary.
  * Each was sent to the Session as it was at the time, and Republish would otherwise hand it to

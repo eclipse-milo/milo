@@ -97,6 +97,15 @@
  * org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener}, for components that refresh results
  * on their own.
  *
+ * <p>A queued value was sampled for the Session as it was at the time. An ActivateSession that
+ * changes the Session's user identity or endpoint, or a TransferSubscriptions that moves the item,
+ * therefore holds the item's queue back the moment it commits, without telling the item, and the
+ * SDK's own {@link org.eclipse.milo.opcua.sdk.server.access.AccessController#checkReadAccess} for
+ * the change releases it. That check asks the controller directly, never the cache, which is keyed
+ * by Session and can still hold the previous user's answers until the invalidation for the change
+ * runs. Another user gets nothing the item queued; the same user gets what the check allows. See
+ * {@link org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem}.
+ *
  * <h2>ReceiveEvents for event MonitoredItems</h2>
  *
  * <p>Which Events an event MonitoredItem delivers depends on the Session as well as on the item's

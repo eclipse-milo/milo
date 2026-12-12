@@ -29,6 +29,7 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -102,6 +103,7 @@ public abstract class SamplingGroup {
   // Reused per-turn scratch buffers for refreshReadAccess (only one turn runs at a time).
   private Session[] checkedSessions = new Session[0];
   private long[] checkedEpochs = new long[0];
+  private long[] checkedMoves = new long[0];
 
   private final Set<DataItem> pendingInitialSample = new LinkedHashSet<>();
   private boolean itemsChanged = false;
@@ -454,6 +456,7 @@ public abstract class SamplingGroup {
       cachedTokens = new long[0];
       checkedSessions = new Session[0];
       checkedEpochs = new long[0];
+      checkedMoves = new long[0];
       membershipVersion++;
       pendingInitialSample.clear();
     }
@@ -817,20 +820,26 @@ public abstract class SamplingGroup {
     // Taken before the check, which resolves each item's Session itself. A transfer that moves an
     // item meanwhile, or an identity or endpoint change of its Session, applies a current answer
     // on its own, so this check's answer must not land over it, and the item is not read this turn.
+    // The count of moves shows a transfer that moved the item away and another that moved it back.
     Session[] sessions = checkedSessions;
     long[] epochs = checkedEpochs;
+    long[] moves = checkedMoves;
     if (sessions.length < count) {
       sessions = new Session[count];
       epochs = new long[count];
+      moves = new long[count];
       checkedSessions = sessions;
       checkedEpochs = epochs;
+      checkedMoves = moves;
     }
 
     try {
       for (int i = 0; i < count; i++) {
-        Session session = checked.get(i).getSession();
+        DataItem item = checked.get(i);
+        Session session = item.getSession();
         sessions[i] = session;
         epochs[i] = session.getAccessEpoch();
+        moves[i] = movesOf(item);
       }
 
       Map<DataItem, AccessResult> results;
@@ -868,19 +877,25 @@ public abstract class SamplingGroup {
             AccessResult result = results.get(item);
             Session expectedSession = sessions[i];
             long expectedEpoch = epochs[i];
+            long expectedMoves = moves[i];
 
             // A transfer or an identity or endpoint change moves the item or bumps the epoch, then
             // applies its own answer. The conditional setter compares and applies in one step, so
             // the answer for the Session as it was either lands first and is replaced, or is not
             // applied.
             boolean current;
-            if (result != null) {
-              current = item.setReadAccessResult(result, expectedSession, expectedEpoch);
-            } else {
+            if (result == null) {
               Session currentSession = item.getSession();
               current =
                   currentSession == expectedSession
-                      && currentSession.getAccessEpoch() == expectedEpoch;
+                      && currentSession.getAccessEpoch() == expectedEpoch
+                      && movesOf(item) == expectedMoves;
+            } else if (item instanceof MonitoredDataItem dataItem) {
+              current =
+                  dataItem.setReadAccessResult(
+                      result, expectedSession, expectedMoves, expectedEpoch);
+            } else {
+              current = item.setReadAccessResult(result, expectedSession, expectedEpoch);
             }
 
             if (!current) {
@@ -908,6 +923,14 @@ public abstract class SamplingGroup {
     } finally {
       Arrays.fill(sessions, 0, count, null);
     }
+  }
+
+  /**
+   * The count of {@code item}'s moves to another Session, which only a {@link MonitoredDataItem}
+   * keeps. Read without a lock.
+   */
+  private static long movesOf(DataItem item) {
+    return item instanceof MonitoredDataItem dataItem ? dataItem.getMoves() : 0L;
   }
 
   // endregion

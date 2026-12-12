@@ -541,6 +541,31 @@ class SamplingGroupTest {
     assertEquals(List.of(List.of(b)), group.samples, "the moved item is not read this turn");
   }
 
+  // Two transfers can move an item away and back while its check is in flight. The item is then
+  // on the Session, at the access epoch, the check was made for, so only its count of moves shows
+  // that the transfer that brought it back has applied an answer for that stay. The group's older
+  // answer must not land over it, and the item is not read this turn.
+  @Test
+  void aCheckOvertakenByTransfersAwayAndBackIsNotAppliedAndTheItemIsNotSampled() {
+    policy.results.put(a, AccessResult.ALLOWED);
+    policy.beforeRefresh =
+        () -> {
+          a.setSession(mock(Session.class));
+          a.setSession(session);
+          a.setReadAccessResult(AccessResult.DENIED_SECURITY_MODE);
+        };
+    group.addItems(List.of(a, b));
+    group.startup();
+
+    runCycle();
+
+    assertEquals(
+        AccessResult.DENIED_SECURITY_MODE,
+        a.getReadAccessResult(),
+        "the answer for the later stay stands");
+    assertEquals(List.of(List.of(b)), group.samples, "the item is not read on the older answer");
+  }
+
   // An identity or endpoint change of an item's Session while its check is in flight makes the
   // SDK re-check the item itself. The answer for the Session as it was must not land over that,
   // and the item is not read this turn on an answer for a user it no longer has.
