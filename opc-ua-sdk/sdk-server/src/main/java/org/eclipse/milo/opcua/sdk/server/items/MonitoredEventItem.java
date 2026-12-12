@@ -308,7 +308,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       try {
         for (int i = 0; i < queue.size(); i++) {
           QueuedEvent event = queue.get(i);
-          if (event.origin() != null) {
+          if (event.origin != null) {
             snapshot.add(event);
           }
         }
@@ -324,7 +324,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     try {
       snapshot.removeIf(
           event ->
-              decisions.computeIfAbsent(event.origin(), origin -> recheckOrigin(session, origin)));
+              decisions.computeIfAbsent(event.origin, origin -> recheckOrigin(session, origin)));
     } catch (RuntimeException e) {
       // Only verified entries have left the snapshot. Discard the rest.
       LOGGER.warn(
@@ -724,7 +724,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /** The EventType and SourceNode of an Event: the Nodes its ReceiveEvents check is made on. */
-  record EventOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
+  private record EventOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
 
   /**
    * What a ReceiveEvents decision is made for: the Session this item is on, the count of its moves
@@ -752,11 +752,27 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
-   * An Event's selected fields, as queued for publishing.
-   *
-   * @param fields the Event's selected fields.
-   * @param origin the Nodes the Event was checked on, or {@code null} for a marker or overflow
-   *     Event, which is delivered without a check.
+   * An Event queued for publishing. Subclasses that override {@link
+   * MonitoredEventItem#enqueue(QueuedEvent) enqueue} should pass the original entry to the
+   * superclass so it retains its permission checks across queue resizes and Session changes.
    */
-  record QueuedEvent(Variant[] fields, @Nullable EventOrigin origin) {}
+  public static final class QueuedEvent {
+
+    private final Variant[] fields;
+    private final @Nullable EventOrigin origin;
+
+    private QueuedEvent(Variant[] fields, @Nullable EventOrigin origin) {
+      this.fields = fields;
+      this.origin = origin;
+    }
+
+    /**
+     * Get the selected fields for this notification.
+     *
+     * @return the queued fields in select-clause order. Treat the array as read-only.
+     */
+    public Variant[] fields() {
+      return fields;
+    }
+  }
 }
