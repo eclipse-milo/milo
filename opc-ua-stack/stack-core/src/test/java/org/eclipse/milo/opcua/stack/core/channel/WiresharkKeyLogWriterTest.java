@@ -239,7 +239,7 @@ public class WiresharkKeyLogWriterTest {
   // drop the keysets still queued.
   //
   // A repeated close() then has no further effect, even for an interrupted caller.
-  // CountDownLatch.await() throws for an interrupted thread although the file is already closed.
+  // CountDownLatch.await() throws for an interrupted thread even when its count is zero.
   @Test
   void interruptedCloseStillWritesQueuedKeysetsAndClosesFile() throws Exception {
     var file = StalledFile.stallingFlush();
@@ -264,6 +264,9 @@ public class WiresharkKeyLogWriterTest {
 
     assertTrue(file.closed.await(5, TimeUnit.SECONDS), "the file was not closed");
     assertEquals(List.of("client_iv_7_1: 0304", "client_iv_7_2: 0304"), file.entries());
+
+    // The file signals from inside close(). The writer only signals completion after it returns.
+    assertTimeoutPreemptively(Duration.ofSeconds(5), writer::close, "the writer did not finish");
 
     Thread.currentThread().interrupt();
     try {
