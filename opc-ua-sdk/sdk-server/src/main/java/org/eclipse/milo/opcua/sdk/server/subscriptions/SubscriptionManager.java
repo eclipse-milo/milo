@@ -378,7 +378,7 @@ public class SubscriptionManager {
         server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
 
         List<BaseMonitoredItem<?>> deletedItems = subscription.deleteSubscription();
-        publishQueue.removeSubscription(subscriptionId);
+        publishQueue.removeSubscription(subscriptionId, subscription);
 
         /*
          * Notify AddressSpaces of the items we just deleted.
@@ -1624,6 +1624,10 @@ public class SubscriptionManager {
   public CompletableFuture<PublishResponse> publish(
       ServiceRequestContext context, PublishRequest request) {
 
+    if (session.isClosed()) {
+      return failedUaFuture(StatusCodes.Bad_SessionClosed);
+    }
+
     // ActivateSession may have moved the Session to another SecureChannel since getSession checked
     // this request's channel. Part 4 §5.7.3.1: reject it before it acknowledges anything or takes
     // a transfer status change meant for the client.
@@ -1772,6 +1776,18 @@ public class SubscriptionManager {
   }
 
   public void sessionClosed(boolean deleteSubscriptions) {
+    // Outstanding Publish requests belong to this Session even when its Subscriptions survive.
+    Runnable sendFaults = publishQueue.close();
+    try {
+      if (deleteSubscriptions) {
+        // A fault callback can try to transfer any of these Subscriptions to another Session.
+        // Remove all of them from transfer lookup before running the first callback.
+        subscriptions.keySet().forEach(server.getSubscriptions()::remove);
+      }
+    } finally {
+      sendFaults.run();
+    }
+
     Iterator<Subscription> iterator = subscriptions.values().iterator();
 
     while (iterator.hasNext()) {
@@ -1779,7 +1795,6 @@ public class SubscriptionManager {
 
       if (deleteSubscriptions) {
         s.setStateListener(null);
-        server.getSubscriptions().remove(s.getId());
         server.getInternalEventBus().post(new SubscriptionDeletedEvent(s));
 
         List<BaseMonitoredItem<?>> deletedItems = s.deleteSubscription();
@@ -1801,16 +1816,6 @@ public class SubscriptionManager {
       }
 
       iterator.remove();
-    }
-
-    if (deleteSubscriptions) {
-      while (publishQueue.isNotEmpty()) {
-        PendingPublish pending = publishQueue.poll();
-        if (pending != null) {
-          pending.responseFuture.completeExceptionally(
-              new UaException(StatusCodes.Bad_SessionClosed));
-        }
-      }
     }
   }
 
@@ -1838,7 +1843,7 @@ public class SubscriptionManager {
    */
   public @Nullable Subscription removeSubscription(UInteger subscriptionId) {
     Subscription subscription = subscriptions.remove(subscriptionId);
-    publishQueue.removeSubscription(subscriptionId);
+    publishQueue.removeSubscription(subscriptionId, subscription);
 
     if (subscription != null) {
       server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
@@ -1883,8 +1888,14 @@ public class SubscriptionManager {
     subscription.setStateListener(
         (s, ps, cs) -> {
           if (cs == State.Closing) {
-            subscriptions.remove(s.getId());
+            Runnable sendResponses;
+            synchronized (publishQueue) {
+              subscriptions.remove(s.getId());
+              sendResponses = publishQueue.expireSubscription(s);
+            }
+
             server.getSubscriptions().remove(s.getId());
+            Subscription.afterPublishing(s, sendResponses);
             server.getInternalEventBus().post(new SubscriptionDeletedEvent(s));
 
             /*

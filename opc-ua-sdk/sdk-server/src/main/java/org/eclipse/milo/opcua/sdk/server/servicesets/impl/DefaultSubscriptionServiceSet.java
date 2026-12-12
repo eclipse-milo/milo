@@ -290,59 +290,62 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
 
           Map<ReadValueId, AccessResult> readAccessResults = checked.get();
 
-          synchronized (subscription) {
-            // Another transfer may have committed while we checked access. Detaching from the
-            // old manager again would leave the Subscription registered with two managers.
-            if (subscription.getSession() != otherSession) {
-              results.add(
-                  new TransferResult(
-                      new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid), new UInteger[0]));
-              continue;
-            }
-
-            otherSession
-                .getSubscriptionManager()
-                .sendStatusChangeNotification(
-                    subscription, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
-            otherSession.getSubscriptionManager().removeSubscription(subscriptionId);
-
-            subscription.setSubscriptionManager(session.getSubscriptionManager());
-            session.getSubscriptionManager().addSubscription(subscription);
-
-            subscription.getMonitoredItems().values().forEach(item -> item.setSession(session));
-
-            // A change of the new Session that commits from here on finds the Subscription, and its
-            // refresh reads the items only after this block releases the Subscription's lock. One
-            // that committed during the check may have run its refresh before the Subscription was
-            // added, so the answers below are for the Session as it was, and the items are checked
-            // again after this block.
-            overtaken = session.getAccessEpoch() != accessEpoch;
-
-            transferredDataItems =
-                subscription.getMonitoredItems().values().stream()
-                    .filter(item -> item instanceof DataItem)
-                    .map(item -> (DataItem) item)
-                    .toList();
-
-            for (DataItem item : transferredDataItems) {
-              AccessResult result = readAccessResults.get(item.getReadValueId());
-
-              if (result == null) {
+          try (var ignored =
+              new TransferPublishScope(
+                  otherSession.getSubscriptionManager().getPublishQueue(), subscription)) {
+            synchronized (subscription) {
+              // Another transfer may have committed while we checked access. Detaching from the
+              // old manager again would leave the Subscription registered with two managers.
+              if (subscription.getSession() != otherSession) {
+                results.add(
+                    new TransferResult(
+                        new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid), new UInteger[0]));
                 continue;
               }
 
-              if (item instanceof MonitoredDataItem dataItem) {
-                // A denial also drops the values queued for the old Session.
-                dataItem.setReadAccessResultAfterSessionChange(result);
-              } else {
-                item.setReadAccessResult(result);
+              otherSession
+                  .getSubscriptionManager()
+                  .sendStatusChangeNotification(
+                      subscription, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
+              otherSession.getSubscriptionManager().removeSubscription(subscriptionId);
+
+              subscription.setSubscriptionManager(session.getSubscriptionManager());
+              session.getSubscriptionManager().addSubscription(subscription);
+
+              subscription.getMonitoredItems().values().forEach(item -> item.setSession(session));
+
+              // A change to the new Session from here on finds the Subscription. Its
+              // refresh reads the items after this lock is released. If the change committed
+              // during the access check it could have missed the Subscription, so check the
+              // items again after this block.
+              overtaken = session.getAccessEpoch() != accessEpoch;
+
+              transferredDataItems =
+                  subscription.getMonitoredItems().values().stream()
+                      .filter(item -> item instanceof DataItem)
+                      .map(item -> (DataItem) item)
+                      .toList();
+
+              for (DataItem item : transferredDataItems) {
+                AccessResult result = readAccessResults.get(item.getReadValueId());
+
+                if (result == null) {
+                  continue;
+                }
+
+                if (item instanceof MonitoredDataItem dataItem) {
+                  // A denial also drops the values queued for the old Session.
+                  dataItem.setReadAccessResultAfterSessionChange(result);
+                } else {
+                  item.setReadAccessResult(result);
+                }
               }
-            }
 
-            availableSequenceNumbers = subscription.getAvailableSequenceNumbers();
+              availableSequenceNumbers = subscription.getAvailableSequenceNumbers();
 
-            if (request.getSendInitialValues() && !overtaken) {
-              sendInitialValues(subscription);
+              if (request.getSendInitialValues() && !overtaken) {
+                sendInitialValues(subscription);
+              }
             }
           }
 

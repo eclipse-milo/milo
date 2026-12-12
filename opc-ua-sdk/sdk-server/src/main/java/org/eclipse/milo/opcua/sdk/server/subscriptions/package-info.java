@@ -109,6 +109,34 @@
  * Good_SubscriptionTransferred} once, then uses its requests for its remaining Subscriptions or
  * receives {@code Bad_NoSubscription} (Part 4 §5.14.7.1 and §5.14.5.3).
  *
+ * <p>The queue tracks outstanding requests on the executor and in publishing cycles as well as
+ * those still queued. A ready response or fault claims its request by removing it from that set
+ * under the queue lock. Closing the Session claims the entire remaining set for {@code
+ * Bad_SessionClosed} under the same lock, even when the Subscriptions survive for transfer (Part 4
+ * §5.7.4.1). Subscriptions selected for deletion leave transfer lookup before the first fault
+ * callback runs. Each winner completes its futures after releasing the queue lock.
+ *
+ * <p>A Subscription that expires on a live Session returns its delayed deliveries to the queue and
+ * leaves one {@code Bad_Timeout} status change for the oldest available request or the next
+ * Publish. The queue reserves requests in arrival order. A status can start only after the transfer
+ * or expiry has released its Subscription and the reserved request is ready. A nested callback may
+ * release a later reservation first. If an earlier request is cancelled or fails to encode its
+ * status, the next eligible request takes its place. Once encoding starts, another status can
+ * proceed independently.
+ *
+ * <p>Until all pending statuses have been sent, the queue holds the surplus within its usual limit.
+ * That leaves a request for a retry even if another Publish arrives during encoding. A successful
+ * response releases the surplus immediately, including for calls made by its completion callbacks.
+ * The same rule applies to new, returned and reclaimed requests. If the last Subscription has
+ * expired, the surplus receives {@code Bad_NoSubscription} (Part 4 §5.14.1.1 and §5.14.5.3). Expiry
+ * responses and faults from polling wait for the outermost publishing cycle to release its lock.
+ *
+ * <p>A Subscription keeps its place among waiters while its matched request is on the executor. If
+ * the request is cancelled, the delivery checks under the publishing lock whether the Subscription
+ * still needs a request from this Session. An earlier delivery may have already sent its
+ * keep-alive. Once the lock is released, the queue can match the next request in priority order
+ * without waiting for another publishing interval.
+ *
  * <h2>Ownership</h2>
  *
  * <p>The AddressSpace owns sampling: when and how a value is read. This package owns everything the

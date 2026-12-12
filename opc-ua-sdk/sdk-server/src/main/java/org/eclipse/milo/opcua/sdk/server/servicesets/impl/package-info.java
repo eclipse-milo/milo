@@ -28,6 +28,8 @@
  * Subscription on the server because its previous Session may have closed without deleting it. The
  * current owner can only renew its lifetime. For a different Session the service checks eligibility
  * and read access, then moves the Subscription under its lock. Each Session keeps its own {@link
- * org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue} throughout.
+ * org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue} throughout. The old queue reserves
+ * the transfer status and any remaining faults before the move. Their callbacks can start another
+ * transfer, so the service releases the Subscription lock before sending them.
  */
 package org.eclipse.milo.opcua.sdk.server.servicesets.impl;
