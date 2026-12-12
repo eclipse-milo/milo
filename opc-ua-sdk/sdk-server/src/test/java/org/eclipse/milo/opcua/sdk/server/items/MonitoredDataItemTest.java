@@ -38,8 +38,10 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.DataChangeTrigger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
+import org.eclipse.milo.opcua.stack.core.types.structured.DataChangeFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemNotification;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.junit.jupiter.api.BeforeEach;
@@ -211,15 +213,36 @@ class MonitoredDataItemTest {
     assertEquals(AccessResult.ALLOWED, item.getReadAccessResult());
   }
 
-  // A Session change that brings the same denial the item already enforced has nothing new to
-  // report, and the denial still queued for the client must not be dropped with the values.
+  // A sampler can queue a denial behind a readable value. The next user must only receive
+  // the pending denial, even when the access check returns the same result.
   @Test
   void aSessionChangeDenialTheItemAlreadyEnforcedKeepsTheQueuedDenial() {
+    item.setValue(new DataValue(new Variant(42)));
     item.setReadAccessResult(AccessResult.DENIED_USER_ACCESS);
 
     item.setReadAccessResultAfterSessionChange(AccessResult.DENIED_USER_ACCESS);
 
     assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(drain()));
+
+    item.setReadAccessResultAfterSessionChange(AccessResult.DENIED_USER_ACCESS);
+    assertTrue(drain().isEmpty(), "the client already received the denial");
+  }
+
+  // A Status filter can suppress a denial when a sample already had that status. A transfer
+  // with sendInitialValues must never replay the sample's payload to the new user.
+  @Test
+  void aStatusFilterCannotPreserveThePreviousUsersValueForTransfer() throws Exception {
+    item.installFilter(new DataChangeFilter(DataChangeTrigger.Status, uint(0), 0.0));
+    item.setValue(new DataValue(new Variant(42), new StatusCode(StatusCodes.Bad_UserAccessDenied)));
+    item.setReadAccessResult(AccessResult.DENIED_USER_ACCESS);
+    drain();
+
+    item.setReadAccessResultAfterSessionChange(AccessResult.DENIED_USER_ACCESS);
+    item.maybeSendLastValue();
+
+    List<DataValue> queued = drain();
+    assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(queued));
+    assertTrue(queued.get(0).value().isNull(), "the denial must carry no data");
   }
 
   /**

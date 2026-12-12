@@ -318,7 +318,7 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
               }
 
               if (item instanceof MonitoredDataItem dataItem) {
-                // A new denial also drops the values queued for the old Session.
+                // A denial also drops the values queued for the old Session.
                 dataItem.setReadAccessResultAfterSessionChange(result);
               } else {
                 item.setReadAccessResult(result);
@@ -458,7 +458,7 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
         boolean applied;
 
         // Under the item's lock, like the refresh this stands in for, so the answer of a change
-        // that overtook this check is never replaced. A new denial also drops the values queued
+        // that overtook this check is never replaced. A denial also drops the values queued
         // for the Session as it was.
         synchronized (dataItem) {
           applied = dataItem.getSession() == session && session.getAccessEpoch() == accessEpoch;

@@ -183,20 +183,32 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
    * a TransferSubscriptions moved the item to another Session, or an ActivateSession changed its
    * Session's user identity or endpoint.
    *
-   * <p>This is {@link #setReadAccessResult}, except that a denial this item did not already enforce
-   * also drops the values queued for the client. They were sampled and checked for the previous
-   * Session, user, or channel, and the client may no longer read them, for example because the new
-   * channel does not meet the Node's AccessRestrictions. The denial is queued in their place.
+   * <p>A denial discards samples queued for the previous Session, user, or channel, even if this
+   * item already enforced the same denial. A pending denial remains reportable. An unchanged denial
+   * that the client already received is not queued again.
    *
    * @param accessResult the result of the check for the changed Session.
    */
   public synchronized void setReadAccessResultAfterSessionChange(AccessResult accessResult) {
-    if (accessResult instanceof AccessResult.Denied
-        && !(readAccessResult instanceof AccessResult.Denied)) {
+    boolean replaceQueue = accessResult.isDenied() && !queue.isEmpty();
+    if (replaceQueue) {
       queue.clear();
     }
 
     setReadAccessResult(accessResult);
+
+    // A Status filter can leave a sample with the same status as the denial in lastValue.
+    // A transfer with sendInitialValues must never replay its payload.
+    if (accessResult instanceof AccessResult.Denied denied
+        && lastValue != null
+        && lastValue.value().isNotNull()) {
+      lastValue = new DataValue(denied.statusCode());
+    }
+
+    // setReadAccessResult suppresses an unchanged denial. Restore it only if still pending.
+    if (replaceQueue) {
+      maybeSendLastValue();
+    }
   }
 
   @Override

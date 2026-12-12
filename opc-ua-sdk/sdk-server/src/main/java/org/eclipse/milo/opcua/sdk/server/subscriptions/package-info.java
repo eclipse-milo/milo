@@ -120,6 +120,12 @@
  * SDK applied for it. An item whose result is never refreshed is stale, not unsafe: it keeps
  * enforcing the result it was created with.
  *
+ * <p>A sampler's read access check governs subsequent samples. After a transfer or a change of
+ * identity or endpoint, the check also governs what the new Session or user may receive from the
+ * old queue. On denial, {@link org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem} drops
+ * queued samples even if a denial already follows them. It also withholds the last sample that
+ * passed the filter, since a transfer can request initial values after Publish drains the queue.
+ *
  * <p>A component that refreshes on its own schedule can learn of every data item on the server from
  * a {@link org.eclipse.milo.opcua.sdk.server.DataItemListener}, and of the events that change a
  * result between refreshes: {@link

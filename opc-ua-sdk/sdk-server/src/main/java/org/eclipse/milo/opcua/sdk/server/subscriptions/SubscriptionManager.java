@@ -243,7 +243,7 @@ public class SubscriptionManager {
         if (item instanceof MonitoredDataItem dataItem) {
           // MonitoredDataItem applies results under its own lock, so a later change's refresh,
           // which bumps the epoch before it applies, either lands after this result or stops it.
-          // A new denial also drops the values queued for the previous user or channel.
+          // A denial also drops the values queued for the previous user or channel.
           synchronized (dataItem) {
             if (isCheckedFor(dataItem, accessEpoch)) {
               dataItem.setReadAccessResultAfterSessionChange(result);
