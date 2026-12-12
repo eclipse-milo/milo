@@ -17,6 +17,7 @@ import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.jspecify.annotations.Nullable;
 
@@ -34,8 +35,16 @@ import org.jspecify.annotations.Nullable;
  * <p>Entries stay until something drops them, as in the {@link ReadAccessCache}: {@link
  * AccessControlManager#invalidateReadAccess} for a change the application or the SDK knows about,
  * and the close of a Session for its entries. An invalidation drops an entry when its scope covers
- * the entry's Session and either of its Nodes. Grants and denials are kept alike; {@link
- * AccessResult#NODE_UNKNOWN} is no decision and is never stored.
+ * the entry's Session and either of its Nodes. Grants are kept, and so are the denials of a
+ * Permission the Session lacks. A denial for any other reason, such as an attribute lookup that
+ * failed, holds back the Event it was asked for and is not kept, so the next Event is checked
+ * again. {@link AccessResult#NODE_UNKNOWN} is no decision and is never stored.
+ *
+ * <p>Each decision is also for one {@link Session#getAccessEpoch() access epoch} of its Session: a
+ * decision made before the Session's identity or endpoint changed is never answered after the
+ * change, even before the SDK's invalidation for that change has dropped it. An event MonitoredItem
+ * relies on this when it holds back its queue until the Events in it are checked for the Session as
+ * it is now.
  *
  * <p>The key holds the Session object, not the user it represents, so a Subscription transferred to
  * another Session starts from that Session's own decisions. All methods are safe to call from any
@@ -45,19 +54,22 @@ public final class ReceiveEventsAccessCache {
 
   private record Key(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
 
-  /** The generations a check for one Session started under. */
-  private record Generation(long shared, long session) {}
+  /** A Session's decisions, all made at one of its access epochs. */
+  private record SessionDecisions(long accessEpoch, Map<Key, AccessResult> decisions) {}
+
+  /** The generations and the access epoch a check for one Session started under. */
+  private record Generation(long shared, long session, long accessEpoch) {}
 
   /** How many times a check is made before answers overtaken by invalidations are given up on. */
   private static final int MAX_CHECK_ATTEMPTS = 3;
 
-  private final Map<Session, Map<Key, AccessResult>> entries = new ConcurrentHashMap<>();
+  private final Map<Session, SessionDecisions> entries = new ConcurrentHashMap<>();
 
   // The same protocol as ReadAccessCache's. An invalidation bumps a generation under the write
   // lock: the Session's own for a scope with a Session, the shared one for a scope that covers
-  // every Session. A check reads both before it starts and stores its answer under the read lock,
-  // only if neither has moved since, so an answer an invalidation overtook is checked again rather
-  // than kept until the next invalidation.
+  // every Session. A check reads both, and the Session's access epoch, before it starts and stores
+  // its answer under the read lock, only if none has moved since, so an answer an invalidation or
+  // a change of the Session overtook is checked again rather than kept.
   private final ReadWriteLock lock = new ReentrantReadWriteLock();
   private volatile long sharedGeneration = 0;
   private final Map<Session, Long> sessionGenerations = new ConcurrentHashMap<>();
@@ -78,12 +90,13 @@ public final class ReceiveEventsAccessCache {
    * sourceNode}, checking a miss with the server's {@code AccessController} and storing the
    * decision it returns.
    *
-   * <p>An invalidation that covers {@code session} and arrives during the check says that its
-   * answer may already be wrong, so the check is made again, up to {@value #MAX_CHECK_ATTEMPTS}
-   * times in all; if invalidations keep arriving, the last answer is returned without being stored.
-   * Nothing is stored for a Session that has closed or for an answer that is not a decision ({@link
-   * AccessResult#NODE_UNKNOWN}). If the check throws, nothing is stored and the exception
-   * propagates.
+   * <p>A hit is answered only if it was decided at the Session's current access epoch. An
+   * invalidation that covers {@code session}, or a change of its identity or endpoint, that arrives
+   * during the check says that its answer may already be wrong, so the check is made again, up to
+   * {@value #MAX_CHECK_ATTEMPTS} times in all; if they keep arriving, the last answer is returned
+   * without being stored. Nothing is stored for a Session that has closed, for an answer that is
+   * not a decision ({@link AccessResult#NODE_UNKNOWN}), or for a denial that says the check could
+   * not decide. If the check throws, nothing is stored and the exception propagates.
    *
    * @param session the Session to decide for.
    * @param eventType the Node the Event's EventType field identifies, or {@code null} if the Event
@@ -100,11 +113,14 @@ public final class ReceiveEventsAccessCache {
     // A hit is used as found. Unlike a ReadAccessCache lookup, it is never combined with fresh
     // answers, so an invalidation racing with it only orders this Event's delivery before the
     // invalidation, as a check made a moment earlier would.
-    Map<Key, AccessResult> sessionEntries = entries.get(session);
-    AccessResult cached = sessionEntries == null ? null : sessionEntries.get(key);
+    SessionDecisions sessionDecisions = entries.get(session);
 
-    if (cached != null) {
-      return cached;
+    if (sessionDecisions != null && sessionDecisions.accessEpoch() == session.getAccessEpoch()) {
+      AccessResult cached = sessionDecisions.decisions().get(key);
+
+      if (cached != null) {
+        return cached;
+      }
     }
 
     for (int attempt = 1; ; attempt++) {
@@ -116,14 +132,15 @@ public final class ReceiveEventsAccessCache {
         return result;
       }
 
-      // Overtaken by an invalidation: the answer may describe the state before it.
+      // Overtaken: the answer may describe the state before an invalidation or a change.
     }
   }
 
   /**
-   * Store {@code result} for {@code session}, unless an invalidation that covers it has run since
-   * {@code before}, in which case nothing is stored. Nothing is stored for a closed Session either,
-   * and its answer is used as it is, since it receives nothing again.
+   * Store {@code result} for {@code session}, unless an invalidation that covers it, or a change of
+   * its identity or endpoint, has come since {@code before}, in which case nothing is stored.
+   * Nothing is stored for a closed Session either, and its answer is used as it is, since it
+   * receives nothing again.
    *
    * @return {@code true} if the answer stands, {@code false} if it was overtaken.
    */
@@ -140,8 +157,26 @@ public final class ReceiveEventsAccessCache {
         return false;
       }
 
-      if (result.isDecision()) {
-        entries.computeIfAbsent(session, s -> new ConcurrentHashMap<>()).put(key, result);
+      if (isKept(result)) {
+        entries.compute(
+            session,
+            (s, current) -> {
+              if (current != null && current.accessEpoch() > before.accessEpoch()) {
+                // The Session changed after this check passed and a newer decision is in: this
+                // one is for an epoch that is never answered again.
+                return current;
+              }
+
+              // Decisions from an earlier access epoch are never answered again.
+              SessionDecisions target =
+                  current != null && current.accessEpoch() == before.accessEpoch()
+                      ? current
+                      : new SessionDecisions(before.accessEpoch(), new ConcurrentHashMap<>());
+
+              target.decisions().put(key, result);
+
+              return target;
+            });
       }
 
       return true;
@@ -150,8 +185,26 @@ public final class ReceiveEventsAccessCache {
     }
   }
 
+  /**
+   * Whether {@code result} is a decision to keep: a grant, or a denial of a Permission the Session
+   * lacks, which is {@code Bad_UserAccessDenied}, or {@code Bad_SecurityModeInsufficient} for its
+   * channel. Any other denial says the check could not decide, such as an attribute lookup that
+   * timed out; kept, it would hold back every later Event of the pair.
+   */
+  private static boolean isKept(AccessResult result) {
+    if (result instanceof AccessResult.Denied denied) {
+      long code = denied.statusCode().getValue();
+
+      return code == StatusCodes.Bad_UserAccessDenied
+          || code == StatusCodes.Bad_SecurityModeInsufficient;
+    }
+
+    return result.isAllowed();
+  }
+
   private Generation generation(Session session) {
-    return new Generation(sharedGeneration, sessionGenerations.getOrDefault(session, 0L));
+    return new Generation(
+        sharedGeneration, sessionGenerations.getOrDefault(session, 0L), session.getAccessEpoch());
   }
 
   /**
@@ -181,10 +234,10 @@ public final class ReceiveEventsAccessCache {
         if (scope.coversAllNodes()) {
           entries.remove(session.get());
         } else {
-          Map<Key, AccessResult> sessionEntries = entries.get(session.get());
+          SessionDecisions sessionDecisions = entries.get(session.get());
 
-          if (sessionEntries != null) {
-            evict(sessionEntries, scope);
+          if (sessionDecisions != null) {
+            evict(sessionDecisions, scope);
           }
         }
       } else {
@@ -194,7 +247,7 @@ public final class ReceiveEventsAccessCache {
         if (scope.coversAllNodes()) {
           entries.clear();
         } else {
-          entries.values().forEach(sessionEntries -> evict(sessionEntries, scope));
+          entries.values().forEach(sessionDecisions -> evict(sessionDecisions, scope));
         }
       }
     } finally {
@@ -208,11 +261,12 @@ public final class ReceiveEventsAccessCache {
    * @return the number of cached decisions.
    */
   public int size() {
-    return entries.values().stream().mapToInt(Map::size).sum();
+    return entries.values().stream().mapToInt(d -> d.decisions().size()).sum();
   }
 
-  private static void evict(Map<Key, AccessResult> sessionEntries, ReadAccessScope scope) {
-    sessionEntries
+  private static void evict(SessionDecisions sessionDecisions, ReadAccessScope scope) {
+    sessionDecisions
+        .decisions()
         .keySet()
         .removeIf(key -> covers(scope, key.eventType()) || covers(scope, key.sourceNode()));
   }

@@ -1304,17 +1304,24 @@ public class DefaultAccessController implements AccessController {
    *
    * <p>When the Session has roles, the Event needs the ReceiveEvents permission in the {@code
    * UserRolePermissions} of its EventType Node and of its SourceNode, or the check denies with
-   * {@code Bad_UserAccessDenied}. A Node without {@code RolePermissions} or {@code
-   * UserRolePermissions} restricts nothing, and neither does a null NodeId or a Node the
-   * AddressSpace does not know. A Session without roles receives every Event.
+   * {@code Bad_UserAccessDenied}. A Node restricts Events only when it has {@code RolePermissions}
+   * or {@code UserRolePermissions}, or a {@link FallbackUserRolePermissionsFilter} supplies
+   * permissions for it. A null NodeId or a Node the AddressSpace does not know restricts nothing. A
+   * Session without roles receives every Event.
+   *
+   * <p>The check resolves the Session's roles and the Nodes' {@code RolePermissions} afresh, even
+   * when it runs inside a Read that has memoized them: an Event can fire from within a Read, and
+   * its answer is cached beyond that Read.
    */
   @Override
   public AccessResult checkReceiveEventsAccess(
       Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
 
-    var context = new DefaultAccessControlContext(server, session);
+    try (RolePermissionsReadScope ignored = RolePermissionsReadScope.open(session)) {
+      var context = new DefaultAccessControlContext(server, session);
 
-    return checkReceiveEventsAccess(context, eventType, sourceNode);
+      return checkReceiveEventsAccess(context, eventType, sourceNode);
+    }
   }
 
   static AccessResult checkReceiveEventsAccess(

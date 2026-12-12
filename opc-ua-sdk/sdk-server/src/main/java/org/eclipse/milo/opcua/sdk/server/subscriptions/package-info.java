@@ -32,9 +32,10 @@
  * not receive, as the server's {@link org.eclipse.milo.opcua.sdk.server.access.AccessController}
  * decides from the ReceiveEvents Permission on the Event's EventType and SourceNode (OPC 10000-3
  * §8.55); see {@link org.eclipse.milo.opcua.sdk.server.access}. When the user, channel, or Session
- * behind an event item changes, it drops the queued Events the Session as it is now may not
- * receive. The Subscription's publishing timer drains those queues into NotificationMessages and
- * completes queued Publish requests with them.
+ * behind an event item changes, the item holds its queue back until the queued Events are checked
+ * for the Session as it is now, and drops those it may not receive. The Subscription's publishing
+ * timer drains those queues into NotificationMessages and completes queued Publish requests with
+ * them.
  *
  * <p>New items join a Subscription under its lock, and only if it still belongs to the Session that
  * created them. A TransferSubscriptions holds the same lock while it moves the Subscription, so a

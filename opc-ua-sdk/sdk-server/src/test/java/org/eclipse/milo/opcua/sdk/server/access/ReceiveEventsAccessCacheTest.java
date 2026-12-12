@@ -71,6 +71,25 @@ class ReceiveEventsAccessCacheTest {
   }
 
   /**
+   * A decision is for the user and endpoint the Session had when it was made. The Session's access
+   * epoch moves the moment either changes, before the SDK's invalidation for the change drops the
+   * Session's decisions, and an Event that arrives in between must not be checked against the
+   * previous user's decisions: its event item would queue it as checked for the new user.
+   */
+  @Test
+  void aDecisionIsNotAnsweredAfterTheSessionsAccessEpochMoves() {
+    when(accessController.checkReceiveEventsAccess(eq(session), any(), any()))
+        .thenReturn(AccessResult.ALLOWED, AccessResult.DENIED_USER_ACCESS);
+
+    when(session.getAccessEpoch()).thenReturn(0L);
+    assertEquals(AccessResult.ALLOWED, cache.getOrCheck(session, typeA, sourceA));
+
+    when(session.getAccessEpoch()).thenReturn(1L);
+    assertEquals(AccessResult.DENIED_USER_ACCESS, cache.getOrCheck(session, typeA, sourceA));
+    assertEquals(AccessResult.DENIED_USER_ACCESS, cache.getOrCheck(session, typeA, sourceA));
+  }
+
+  /**
    * A check reads the Nodes' RolePermissions before the answer is stored. If they change and an
    * invalidation arrives in between, the answer describes the state before the change: stored, it
    * would decide every later Event of the pair until the next invalidation. The invalidation says

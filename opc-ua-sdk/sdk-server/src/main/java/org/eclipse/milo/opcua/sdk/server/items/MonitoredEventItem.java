@@ -76,11 +76,13 @@ import org.slf4j.LoggerFactory;
  * overflows. Those tell the client about the item, so they skip both the where clause and the
  * ReceiveEvents check.
  *
- * <p>Each queued Event keeps the EventType and SourceNode it was checked for. When the Session
- * behind the item changes, through an ActivateSession that changes its user identity or endpoint or
- * a TransferSubscriptions that moves the item, the server calls {@link #recheckQueuedEvents} or
- * {@link #recheckQueuedEventsBeforeTransfer} to drop the queued Events the Session may no longer
- * receive.
+ * <p>Each queued Event keeps the EventType and SourceNode it was checked for, and the queue as a
+ * whole is published only while the Events in it were checked for the Session as it is now: the
+ * Session the item is on, at that Session's current {@link Session#getAccessEpoch() access epoch}.
+ * When the Session behind the item changes, through an ActivateSession that changes its user
+ * identity or endpoint or a TransferSubscriptions that moves the item, the queue is held back from
+ * that moment, without any call, until the server calls {@link #recheckQueuedEvents}. The recheck
+ * drops the queued Events the Session may no longer receive and releases the rest.
  */
 public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.QueuedEvent>
     implements EventItem {
@@ -125,14 +127,18 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   private boolean conditionEventDiscarded = false;
 
   /**
-   * Counts the rechecks of the queued Events. A recheck bumps it, under this item's lock, as it
-   * reads the queue. A delivery reads it before its ReceiveEvents check and queues its Event only
-   * if it has not moved, so an Event checked for the Session as it was before a recheck is never
-   * queued after that recheck has read the queue.
+   * Counts this item's moves to another Session, so that an authorization from before a move never
+   * matches one from after it, even when the item moves back to a Session it was on. Written under
+   * this item's lock, together with the Session.
    */
-  private volatile long queueRechecks = 0L;
+  private volatile long moves = 0L;
 
-  private final FilterContext filterContext;
+  /**
+   * What every Event in the queue was checked for, or {@code null} before anything was queued. The
+   * queue is published only while this is the {@linkplain #currentAuthorization() current
+   * authorization}. Written under this item's lock.
+   */
+  private volatile @Nullable Authorization queueAuthorization;
 
   public MonitoredEventItem(
       OpcUaServer server,
@@ -159,19 +165,6 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
         samplingInterval,
         queueSize,
         discardOldest);
-
-    filterContext =
-        new FilterContext() {
-          @Override
-          public OpcUaServer getServer() {
-            return server;
-          }
-
-          @Override
-          public Optional<Session> getSession() {
-            return Optional.of(session);
-          }
-        };
   }
 
   /**
@@ -188,11 +181,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   public void onEvent(BaseEventTypeNode eventNode) {
     try {
       if (whereClauseGood) {
-        ContentFilter whereClause = filter.getWhereClause();
-
-        if (EventContentFilter.evaluate(filterContext, whereClause, eventNode)) {
-          deliver(eventNode);
-        }
+        deliver(eventNode, filter.getWhereClause());
       }
     } catch (Exception e) {
       LOGGER.error("Event filter or access check failed: {}", e.getMessage(), e);
@@ -200,33 +189,43 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
-   * Queue {@code eventNode} if this item's Session may receive it.
+   * Queue {@code eventNode} if it passes {@code whereClause} and this item's Session may receive
+   * it.
    *
-   * <p>If the item moves to another Session or rechecks its queue while the check runs, the answer
-   * may be for the Session as it was before, so the Event is checked again. After {@value
-   * #MAX_DELIVERY_ATTEMPTS} attempts overtaken like that, the Event is dropped.
+   * <p>The where clause, the access check, and the select clauses all run for the Session the item
+   * is on when the attempt starts, at that Session's access epoch, and the Event is queued only if
+   * the item is still on that Session at that epoch. Otherwise the answers may be for the Session
+   * as it was before a change, so the Event is checked again. After {@value #MAX_DELIVERY_ATTEMPTS}
+   * attempts overtaken like that, the Event is dropped.
    */
-  private void deliver(BaseEventTypeNode eventNode) {
+  private void deliver(BaseEventTypeNode eventNode, ContentFilter whereClause) throws UaException {
+
     var origin = new EventOrigin(eventNode.getEventType(), eventNode.getSourceNode());
     boolean conditionDerived = eventNode instanceof ConditionTypeNode;
 
     for (int attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt++) {
-      Session checkedSession = session;
-      long rechecks = queueRechecks;
+      Authorization authorization;
+      synchronized (this) {
+        authorization = currentAuthorization();
+      }
 
-      if (!mayReceive(checkedSession, origin)) {
+      Session session = authorization.session();
+      FilterContext context = filterContext(session);
+
+      if (!EventContentFilter.evaluate(context, whereClause, eventNode)
+          || !mayReceive(session, origin)) {
         return;
       }
 
-      Variant[] fields = selectEventFields(eventNode);
+      Variant[] fields = selectEventFields(context, eventNode);
 
       if (fields == null) {
         return;
       }
 
       synchronized (this) {
-        if (session == checkedSession && queueRechecks == rechecks) {
-          enqueueEvent(new QueuedEvent(fields, origin), conditionDerived);
+        if (authorization.equals(currentAuthorization())) {
+          enqueueChecked(authorization, new QueuedEvent(fields, origin), conditionDerived);
           return;
         }
       }
@@ -237,6 +236,21 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
             + " dropping the Event",
         subscriptionId,
         getClientHandle());
+  }
+
+  /**
+   * Queue {@code event}, checked for {@code authorization}, the current one, under this item's
+   * lock. An empty queue holds nothing checked for anything else, so it is released for {@code
+   * authorization}; otherwise the queue stays as it was, published or held back.
+   */
+  private void enqueueChecked(
+      Authorization authorization, QueuedEvent event, boolean conditionDerived) {
+
+    if (queue.isEmpty()) {
+      queueAuthorization = authorization;
+    }
+
+    enqueueEvent(event, conditionDerived);
   }
 
   /**
@@ -254,58 +268,39 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
-   * Drop the Events queued on this item that {@code session} may not receive, if this item is on
-   * {@code session} when the recheck reads its queue.
+   * Check the Events queued on this item again for {@code session}, drop those it may not receive,
+   * and release the rest for publishing, if this item is on {@code session} when the recheck reads
+   * its queue.
    *
-   * <p>Each queued Event was checked for this item's Session as it was when the Event arrived. The
-   * server calls this when that check may no longer hold: after an ActivateSession changes the
-   * Session's user identity or endpoint, and after a TransferSubscriptions moves this item to
-   * {@code session}. A caller whose change may have made the cached ReceiveEvents decisions wrong
-   * drops them first, with {@link
+   * <p>Each queued Event was checked for this item's Session as it was when the Event arrived. When
+   * the Session behind the item changes, through an ActivateSession that changes its user identity
+   * or endpoint or a TransferSubscriptions that moves this item, the queue is held back from that
+   * moment until this call releases it. The server calls it after each such change, once the change
+   * is committed. A caller whose change may have made the cached ReceiveEvents decisions wrong in
+   * other ways drops them first, with {@link
    * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess}. An item
    * that has moved to another Session is left alone: its queued Events are that Session's concern,
    * and the move rechecks them.
    *
-   * <p>The checks run outside this item's lock. An Event that arrives meanwhile is checked for the
-   * Session this item has by then, after this call has read the queue. If another recheck starts,
-   * or this item moves to another Session, before the checks finish, this call drops nothing and
-   * leaves the queue to the later recheck. RefreshStart, RefreshEnd, and RefreshRequired markers
+   * <p>The checks run outside this item's lock, so the item keeps taking Events and its
+   * Subscription keeps publishing its other items meanwhile. If the Session changes again, or this
+   * item moves, before the checks finish, this call changes nothing and leaves the queue held back
+   * for the recheck that follows that change. RefreshStart, RefreshEnd, and RefreshRequired markers
    * stay queued. An Event whose check throws is dropped.
    *
    * @param session the Session this item must be on, and the one the queued Events must be
    *     receivable by.
    */
   public void recheckQueuedEvents(Session session) {
-    recheck(session, session);
-  }
-
-  /**
-   * Drop the Events queued on this item that {@code destination} may not receive, if this item is
-   * still on {@code source} when the recheck reads its queue.
-   *
-   * <p>TransferSubscriptions calls this before it moves this item from {@code source} to {@code
-   * destination}, so nothing checked only for {@code source} is published to {@code destination},
-   * and calls {@link #recheckQueuedEvents} after the move for the Events that arrived meanwhile.
-   * The recheck works as that method's does.
-   *
-   * @param source the Session this item must be on.
-   * @param destination the Session the queued Events must be receivable by.
-   */
-  public void recheckQueuedEventsBeforeTransfer(Session source, Session destination) {
-    recheck(source, destination);
-  }
-
-  private void recheck(Session itemSession, Session session) {
-    long thisRecheck;
+    Authorization authorization;
     var origins = new HashSet<EventOrigin>();
 
     synchronized (this) {
-      if (this.session != itemSession) {
+      authorization = currentAuthorization();
+
+      if (authorization.session() != session) {
         return;
       }
-
-      //noinspection NonAtomicOperationOnVolatileField
-      thisRecheck = ++queueRechecks;
 
       for (int i = 0; i < queue.size(); i++) {
         EventOrigin origin = queue.get(i).origin();
@@ -334,25 +329,39 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       }
     }
 
-    if (denied.isEmpty()) {
-      return;
-    }
-
     synchronized (this) {
-      if (this.session != itemSession || queueRechecks != thisRecheck) {
+      if (!authorization.equals(currentAuthorization())) {
         return;
       }
 
-      int queued = queue.size();
+      // An Event queued since the queue was read was checked for this authorization too.
+      if (!denied.isEmpty()) {
+        int queued = queue.size();
 
-      for (int i = 0; i < queued; i++) {
-        QueuedEvent event = queue.remove();
+        for (int i = 0; i < queued; i++) {
+          QueuedEvent event = queue.remove();
 
-        if (event.origin() == null || !denied.contains(event.origin())) {
-          queue.add(event);
+          if (event.origin() == null || !denied.contains(event.origin())) {
+            queue.add(event);
+          }
         }
       }
+
+      queueAuthorization = authorization;
     }
+  }
+
+  /**
+   * Move this item to {@code session}. The queue is held back until {@link #recheckQueuedEvents}
+   * has checked it for {@code session}.
+   *
+   * @param session the Session this item is now on.
+   */
+  @Override
+  public synchronized void setSession(Session session) {
+    super.setSession(session);
+
+    moves++;
   }
 
   /**
@@ -368,10 +377,10 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    */
   public synchronized void onRefreshMarker(BaseEventTypeNode eventNode) {
     if (whereClauseGood) {
-      Variant[] fields = selectEventFields(eventNode);
+      Variant[] fields = selectEventFields(filterContext(session), eventNode);
 
       if (fields != null) {
-        enqueueEvent(new QueuedEvent(fields, null), false);
+        enqueueChecked(currentAuthorization(), new QueuedEvent(fields, null), false);
       }
     }
   }
@@ -387,14 +396,15 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    *
    * @return the event's fields, or {@code null} if the event can't be sent.
    */
-  private Variant @Nullable [] selectEventFields(BaseEventTypeNode eventNode) {
+  private Variant @Nullable [] selectEventFields(
+      FilterContext context, BaseEventTypeNode eventNode) {
     SimpleAttributeOperand[] selectClauses = filter.getSelectClauses();
 
     if (selectClauses == null) {
       return new Variant[0];
     }
 
-    Variant[] fields = EventContentFilter.select(filterContext, selectClauses, eventNode);
+    Variant[] fields = EventContentFilter.select(context, selectClauses, eventNode);
 
     for (int i = 0; i < selectClauses.length && i < fields.length; i++) {
       if (isRequiredField(selectClauses[i])) {
@@ -509,8 +519,30 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     }
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>An item whose queued Events were checked for the Session as it was before a change reports
+   * none until {@link #recheckQueuedEvents} has checked them for the Session as it is now.
+   */
+  @Override
+  public boolean hasNotifications() {
+    return super.hasNotifications() && isQueueAuthorized();
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Gathers nothing, and reports the item done, while the queued Events wait for {@link
+   * #recheckQueuedEvents} after a change of the Session; the Subscription publishes them on a later
+   * cycle.
+   */
   @Override
   public synchronized boolean getNotifications(List<UaStructuredType> notifications, int max) {
+    if (!queue.isEmpty() && !isQueueAuthorized()) {
+      return true;
+    }
+
     boolean more;
 
     if (eventOverflow.compareAndSet(true, false)) {
@@ -577,7 +609,8 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       overflowEvent.setMessage(LocalizedText.english("Event Queue Overflow"));
       overflowEvent.setSeverity(ushort(0));
 
-      return requireNonNullElse(selectEventFields(overflowEvent), new Variant[0]);
+      return requireNonNullElse(
+          selectEventFields(filterContext(session), overflowEvent), new Variant[0]);
     } catch (UaException e) {
       LOGGER.error("Error creating overflow event: {}", e.getMessage(), e);
 
@@ -599,7 +632,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     if (filter instanceof EventFilter eventFilter) {
       this.filter = eventFilter;
 
-      filterResult = EventContentFilter.validate(filterContext, this.filter);
+      filterResult = EventContentFilter.validate(filterContext(session), this.filter);
 
       ContentFilterElementResult[] elementResults =
           requireNonNullElse(
@@ -632,8 +665,59 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     return getMonitoringMode() != MonitoringMode.Disabled;
   }
 
+  /**
+   * The authorization an Event delivered now is checked for. Read under this item's lock, it is
+   * consistent; read without it, it may mix a move in progress with the state before it, which
+   * matches no authorization and only holds the queue back a little longer.
+   */
+  private Authorization currentAuthorization() {
+    Session session = this.session;
+
+    return new Authorization(session, moves, session.getAccessEpoch());
+  }
+
+  /**
+   * Whether the queued Events may be published: they were all checked for the current
+   * authorization. Read without the lock by {@link #hasNotifications()}, where a stale answer costs
+   * at most a publishing cycle, and under it by {@link #getNotifications}.
+   */
+  private boolean isQueueAuthorized() {
+    Authorization authorization = queueAuthorization;
+
+    return authorization != null && authorization.equals(currentAuthorization());
+  }
+
+  private FilterContext filterContext(Session session) {
+    return new SessionFilterContext(server, session);
+  }
+
   /** The EventType and SourceNode of an Event: the Nodes its ReceiveEvents check is made on. */
   record EventOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
+
+  /**
+   * What a ReceiveEvents decision is made for: the Session this item is on, the count of its moves
+   * that tells one stay on that Session from another, and the Session's access epoch, which changes
+   * with its user identity and endpoint.
+   */
+  private record Authorization(Session session, long moves, long accessEpoch) {}
+
+  /**
+   * Evaluates an item's filter for one Session: the one an Event is checked for, so the where
+   * clause, the select clauses, and the ReceiveEvents check all answer for the same Session.
+   */
+  private record SessionFilterContext(OpcUaServer server, Session session)
+      implements FilterContext {
+
+    @Override
+    public OpcUaServer getServer() {
+      return server;
+    }
+
+    @Override
+    public Optional<Session> getSession() {
+      return Optional.of(session);
+    }
+  }
 
   /**
    * An Event's selected fields, as queued for publishing.

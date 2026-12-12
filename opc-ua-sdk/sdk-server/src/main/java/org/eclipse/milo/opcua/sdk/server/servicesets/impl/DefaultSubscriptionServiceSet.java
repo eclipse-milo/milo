@@ -277,12 +277,6 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
 
           Map<ReadValueId, AccessResult> readAccessResults = checked.get();
 
-          // The queued Events were checked for the old Session too. Drop those the new one may not
-          // receive before the Subscription moves, outside its lock like the check above, so none
-          // is published to the new Session.
-          eventItems(subscription)
-              .forEach(item -> item.recheckQueuedEventsBeforeTransfer(otherSession, session));
-
           synchronized (subscription) {
             otherSession
                 .getSubscriptionManager()
@@ -336,9 +330,9 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
             recheckReadAccess(session, subscription, request.getSendInitialValues());
           }
 
-          // Events that arrived for the old Session during the check above were not checked for
-          // the new one, and a change of the new Session may have overtaken that check. Check the
-          // queue again; until this finishes, a publish can still carry those few Events.
+          // The queued Events were checked for the old Session. Each event item holds its queue
+          // back from the moment it moved until this checks the queue for the new Session, outside
+          // the Subscription's lock like the read access check above.
           eventItems(subscription).forEach(item -> item.recheckQueuedEvents(session));
 
           // Every item carries its new Session now, so the server's DataItemListeners and then

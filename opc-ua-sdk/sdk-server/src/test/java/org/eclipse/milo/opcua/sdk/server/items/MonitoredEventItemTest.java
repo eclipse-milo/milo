@@ -14,6 +14,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -218,10 +219,12 @@ class MonitoredEventItemTest {
       delivery.start();
       assertTrue(selecting.await(10, SECONDS), "the delivery passed its check");
 
-      // The Session's user changes to one who may not receive the Event.
+      // The Session's user changes to one who may not receive the Event, which moves its access
+      // epoch, and ActivateSession drops its decisions and rechecks its items.
       when(accessController.checkReceiveEventsAccess(any(), any(), any()))
           .thenReturn(AccessResult.DENIED_USER_ACCESS);
       Session session = item.getSession();
+      when(session.getAccessEpoch()).thenReturn(1L);
       server
           .getAccessControlManager()
           .getReceiveEventsAccessCache()
@@ -232,6 +235,53 @@ class MonitoredEventItemTest {
       delivery.join(10_000);
 
       assertEquals(0, drainNotifications().size(), "the Event was checked again and held back");
+    }
+
+    /**
+     * OPC 10000-4 §5.7.3.1: after a user identity change, the server re-evaluates the permissions
+     * of the Session's MonitoredItems. Events queued for the previous user must not be published
+     * before that, nor while it runs: the recheck checks the queue outside the item's lock, so a
+     * Publish can reach the item in the middle of it.
+     */
+    @Test
+    void eventsQueuedForThePreviousUserAreNotPublishedBeforeTheRecheckEnds() throws Exception {
+      Session session = item.getSession();
+      item.installFilter(eventFilter(where()));
+      item.onEvent(eventNode);
+
+      // The new user may not receive the Event. Hold their check until the item has been asked to
+      // publish.
+      var checking = new CountDownLatch(1);
+      var finish = new CountDownLatch(1);
+      when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                checking.countDown();
+                assertTrue(finish.await(10, SECONDS));
+                return AccessResult.DENIED_USER_ACCESS;
+              });
+
+      // ActivateSession changes the user, which moves the Session's access epoch, then drops the
+      // Session's decisions and rechecks its items.
+      when(session.getAccessEpoch()).thenReturn(1L);
+      assertEquals(0, drainNotifications().size(), "held back before the recheck");
+
+      server
+          .getAccessControlManager()
+          .getReceiveEventsAccessCache()
+          .invalidate(ReadAccessScope.session(session));
+
+      var recheck = new Thread(() -> item.recheckQueuedEvents(session));
+      recheck.start();
+      assertTrue(checking.await(10, SECONDS), "the recheck is checking the queue");
+
+      assertFalse(item.hasNotifications(), "nothing to publish while the recheck runs");
+      assertEquals(0, drainNotifications().size(), "held back while the recheck runs");
+
+      finish.countDown();
+      recheck.join(10_000);
+
+      assertEquals(0, drainNotifications().size(), "and dropped by it");
     }
 
     /**

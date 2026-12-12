@@ -197,15 +197,15 @@ public class SubscriptionManager {
    * previous user or channel whoever samples them (Part 4 §5.13.2.1). A {@link MonitoredDataItem}
    * the Session may no longer read also drops the values queued for the previous user or channel,
    * through {@link MonitoredDataItem#setReadAccessResultAfterSessionChange}. A {@link
-   * MonitoredEventItem} checks the Events it queued for the previous user or channel again, through
-   * {@link MonitoredEventItem#recheckQueuedEvents}, against the Session's ReceiveEvents decisions,
-   * so the caller drops those decisions first. It is called from ActivateSession after the change
-   * is committed, so it never throws: a failure is logged and leaves the items as they were. An
-   * item that a TransferSubscriptions moved to another Session meanwhile is skipped, since the
-   * transfer applies the answer for its new Session itself, and so is any data item this refresh
-   * reaches after the Session's identity or endpoint changed again, since that change runs a
-   * refresh of its own. An answer from this refresh never lands on an item after that later
-   * refresh's answer.
+   * MonitoredEventItem} has held back the Events it queued for the previous user or channel since
+   * the change; {@link MonitoredEventItem#recheckQueuedEvents} checks them against the Session's
+   * ReceiveEvents decisions as they are now and releases those the Session may receive. It is
+   * called from ActivateSession after the change is committed, so it never throws: a failure is
+   * logged and leaves the items as they were. An item that a TransferSubscriptions moved to another
+   * Session meanwhile is skipped, since the transfer applies the answer for its new Session itself,
+   * and so is any data item this refresh reaches after the Session's identity or endpoint changed
+   * again, since that change runs a refresh of its own. An answer from this refresh never lands on
+   * an item after that later refresh's answer.
    */
   public void refreshReadAccess() {
     refreshDataItems();
