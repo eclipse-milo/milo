@@ -21,20 +21,26 @@ import org.slf4j.LoggerFactory;
 
 /**
  * The server's authorization subsystem: the {@link AccessController} that decides, the {@link
- * ReadAccessCache} that remembers read decisions for samplers, and the invalidation that forgets
- * them and tells every {@link ReadAccessListener}.
+ * ReadAccessCache} that remembers read decisions for samplers, the {@link ReceiveEventsAccessCache}
+ * that remembers which Events each Session may receive, and the invalidation that forgets them and
+ * tells every {@link ReadAccessListener}.
  *
  * <p>{@link OpcUaServer} owns one instance, available from {@link
  * OpcUaServer#getAccessControlManager()}. The controller comes from the configuration's {@link
  * org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig#getAccessControllerFactory() factory}, or is
  * a {@link DefaultAccessController} when none is configured. The service implementations ask the
  * controller directly; samplers on the cached policy, and components that refresh read access
- * results on their own, go through the cache.
+ * results on their own, go through the read access cache; event MonitoredItems go through the
+ * ReceiveEvents cache.
  *
  * <p>Call {@link #invalidateReadAccess(ReadAccessScope)} after committing a change that can alter a
- * read access answer: a role mapping, a per-Session attribute filter, a Node removed and re-added
- * under the same NodeId. The SDK calls it for a Session whose identity or endpoint changed and for
- * a transferred Subscription, and drops a closed Session's entries itself.
+ * read access or ReceiveEvents answer: a role mapping, a Node's {@code RolePermissions}, a
+ * per-Session attribute filter, a Node removed and re-added under the same NodeId. It drops the
+ * answers of both caches, since the same changes alter both. The SDK calls it for a Session whose
+ * identity or endpoint changed, for a transferred Subscription, and for the Nodes whose {@code
+ * RolePermissions} a Write service call changed, and drops a closed Session's entries itself.
+ * Changes made any other way, such as {@code setRolePermissions} on a Node, are the application's
+ * to report.
  *
  * <pre>{@code
  * node.setUserAccessLevel(AccessLevel.toValue(AccessLevel.NONE));
@@ -42,7 +48,7 @@ import org.slf4j.LoggerFactory;
  * }</pre>
  *
  * <p>All methods are safe to call from any thread. Listeners are called on the invalidating thread,
- * after the cache has dropped the entries.
+ * after the caches have dropped the entries.
  */
 public final class AccessControlManager {
 
@@ -52,10 +58,11 @@ public final class AccessControlManager {
 
   private final AccessController accessController;
   private final ReadAccessCache readAccessCache;
+  private final ReceiveEventsAccessCache receiveEventsAccessCache;
 
   /**
    * Create the manager for {@code server}: its controller from the configured factory or the
-   * default, its cache, and the eviction of a closed Session's cached decisions.
+   * default, its caches, and the eviction of a closed Session's cached decisions.
    *
    * @param server the server this manager authorizes for. Its configuration and {@code
    *     SessionManager} must already exist.
@@ -69,8 +76,9 @@ public final class AccessControlManager {
             .orElseGet(() -> new DefaultAccessController(server));
 
     readAccessCache = new ReadAccessCache(accessController);
+    receiveEventsAccessCache = new ReceiveEventsAccessCache(accessController);
 
-    // A closed Session's read access decisions can never be asked for again.
+    // A closed Session's decisions can never be asked for again.
     server
         .getSessionManager()
         .addSessionListener(
@@ -78,6 +86,7 @@ public final class AccessControlManager {
               @Override
               public void onSessionClosed(Session session) {
                 readAccessCache.invalidate(ReadAccessScope.session(session));
+                receiveEventsAccessCache.invalidate(ReadAccessScope.session(session));
               }
             });
   }
@@ -106,6 +115,18 @@ public final class AccessControlManager {
   }
 
   /**
+   * Get the server-wide cache of ReceiveEvents decisions.
+   *
+   * <p>Event MonitoredItems ask it before they deliver each Event. Drop entries through {@link
+   * #invalidateReadAccess(ReadAccessScope)}, not on the cache directly.
+   *
+   * @return the {@link ReceiveEventsAccessCache}.
+   */
+  public ReceiveEventsAccessCache getReceiveEventsAccessCache() {
+    return receiveEventsAccessCache;
+  }
+
+  /**
    * Add a {@link ReadAccessListener} to be told, after every {@link
    * #invalidateReadAccess(ReadAccessScope)}, which read access answers may have changed.
    *
@@ -125,12 +146,14 @@ public final class AccessControlManager {
   }
 
   /**
-   * Say that the read access answers in {@code scope} may have changed.
+   * Say that the read access answers in {@code scope}, and the ReceiveEvents answers for Events
+   * whose EventType or SourceNode it covers, may have changed.
    *
-   * <p>Drops the cached decisions the scope covers and then tells every {@link ReadAccessListener},
-   * on the calling thread, so a component that refreshes read access results on its own can
-   * re-check the items the scope covers and see current answers. A listener that throws is logged
-   * and the remaining listeners are still called.
+   * <p>Drops the cached decisions the scope covers, in both caches, and then tells every {@link
+   * ReadAccessListener}, on the calling thread, so a component that refreshes read access results
+   * on its own can re-check the items the scope covers and see current answers. An event
+   * MonitoredItem asks again for the next Event the dropped decisions covered. A listener that
+   * throws is logged and the remaining listeners are still called.
    *
    * <pre>{@code
    * // Permissions on one device's Nodes changed for every user.
@@ -141,6 +164,7 @@ public final class AccessControlManager {
    */
   public void invalidateReadAccess(ReadAccessScope scope) {
     readAccessCache.invalidate(scope);
+    receiveEventsAccessCache.invalidate(scope);
 
     for (ReadAccessListener listener : readAccessListeners) {
       try {
@@ -152,7 +176,7 @@ public final class AccessControlManager {
   }
 
   /**
-   * Say that every read access answer for every Session may have changed.
+   * Say that every read access and ReceiveEvents answer for every Session may have changed.
    *
    * @see #invalidateReadAccess(ReadAccessScope)
    */
@@ -161,7 +185,7 @@ public final class AccessControlManager {
   }
 
   /**
-   * Say that every read access answer for {@code session} may have changed.
+   * Say that every read access and ReceiveEvents answer for {@code session} may have changed.
    *
    * @param session the Session whose answers may have changed.
    * @see #invalidateReadAccess(ReadAccessScope)
@@ -171,7 +195,8 @@ public final class AccessControlManager {
   }
 
   /**
-   * Say that every Session's read access answer for {@code nodeId} may have changed.
+   * Say that every Session's read access answers for {@code nodeId}, and its ReceiveEvents answers
+   * for Events whose EventType or SourceNode is {@code nodeId}, may have changed.
    *
    * @param nodeId the Node whose answers may have changed.
    * @see #invalidateReadAccess(ReadAccessScope)

@@ -112,6 +112,7 @@ class SubscriptionManagerDataItemListenerTest {
     manager = new SubscriptionManager(session, server);
 
     when(subscription.getId()).thenReturn(SUBSCRIPTION_ID);
+    when(subscription.getSubscriptionManager()).thenReturn(manager);
     when(subscription.getMonitoredItems()).thenReturn(ownedMonitoredItems);
     when(subscription.nextItemId()).thenReturn(1L);
     doAnswer(

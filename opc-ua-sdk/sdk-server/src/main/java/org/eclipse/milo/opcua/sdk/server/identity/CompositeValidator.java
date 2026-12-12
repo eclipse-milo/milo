@@ -26,7 +26,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * A composite {@link IdentityValidator} that tries its component {@link IdentityValidator}s in the
- * order provided.
+ * order provided. Each delegate receives the same arguments as the composite, including the
+ * requesting channel when supplied.
  */
 public class CompositeValidator implements IdentityValidator {
 
@@ -44,19 +45,38 @@ public class CompositeValidator implements IdentityValidator {
 
   @Override
   public Identity validateIdentityToken(
+      Session session,
+      UserIdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
+      throws UaException {
+
+    return tryValidators(
+        policy.getTokenType(),
+        validator -> validator.validateIdentityToken(session, token, policy, signature, channel));
+  }
+
+  @Override
+  public Identity validateIdentityToken(
       Session session, UserIdentityToken token, UserTokenPolicy policy, SignatureData signature)
       throws UaException {
 
+    return tryValidators(
+        policy.getTokenType(),
+        validator -> validator.validateIdentityToken(session, token, policy, signature));
+  }
+
+  private Identity tryValidators(UserTokenType tokenType, Validation validation)
+      throws UaException {
     Iterator<IdentityValidator> iterator =
-        validators.stream()
-            .filter(v -> v.getSupportedTokenTypes().contains(policy.getTokenType()))
-            .iterator();
+        validators.stream().filter(v -> v.getSupportedTokenTypes().contains(tokenType)).iterator();
 
     while (iterator.hasNext()) {
       IdentityValidator validator = iterator.next();
 
       try {
-        return validator.validateIdentityToken(session, token, policy, signature);
+        return validation.validate(validator);
       } catch (Exception e) {
         if (!iterator.hasNext()) {
           throw e;
@@ -74,5 +94,10 @@ public class CompositeValidator implements IdentityValidator {
     return validators.stream()
         .flatMap(v -> v.getSupportedTokenTypes().stream())
         .collect(Collectors.toSet());
+  }
+
+  @FunctionalInterface
+  private interface Validation {
+    Identity validate(IdentityValidator validator) throws UaException;
   }
 }

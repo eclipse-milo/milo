@@ -15,6 +15,7 @@ import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
 import java.util.Set;
+import org.eclipse.milo.opcua.sdk.server.SecurityConfiguration;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -52,7 +53,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
 
   @Override
   protected UsernameIdentity validateUsernameToken(
-      Session session, UserNameIdentityToken token, UserTokenPolicy policy, SignatureData signature)
+      Session session,
+      UserNameIdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
       throws UaException {
 
     String username = token.getUserName();
@@ -63,10 +68,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }
 
-    SecurityPolicy securityPolicy = getTokenSecurityPolicy(session, policy);
+    SecurityConfiguration configuration = channel.securityConfiguration();
+    SecurityPolicy securityPolicy = getTokenSecurityPolicy(configuration, policy);
 
     if (securityPolicy.getProfile().usesEnhancedUserTokenSecret()) {
-      return validateEnhancedUsernameToken(session, token, securityPolicy, username);
+      return validateEnhancedUsernameToken(session, token, securityPolicy, username, configuration);
     }
 
     SecurityAlgorithm algorithm;
@@ -172,7 +178,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
   }
 
   private UsernameIdentity validateEnhancedUsernameToken(
-      Session session, UserNameIdentityToken token, SecurityPolicy securityPolicy, String username)
+      Session session,
+      UserNameIdentityToken token,
+      SecurityPolicy securityPolicy,
+      String username,
+      SecurityConfiguration channel)
       throws UaException {
 
     // UA Part 4, Table 188: for SecureChannelEnhancement policies the client sets
@@ -205,7 +215,7 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
                         StatusCodes.Bad_IdentityTokenInvalid,
                         "missing enhanced user-token public key"));
 
-    X509Certificate clientCertificate = session.getSecurityConfiguration().getClientCertificate();
+    X509Certificate clientCertificate = channel.getClientCertificate();
 
     ByteString passwordBytes;
     try {
@@ -252,8 +262,8 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     }
   }
 
-  private SecurityPolicy getTokenSecurityPolicy(Session session, UserTokenPolicy policy)
-      throws UaException {
+  private SecurityPolicy getTokenSecurityPolicy(
+      SecurityConfiguration channel, UserTokenPolicy policy) throws UaException {
 
     String securityPolicyUri = policy.getSecurityPolicyUri();
     boolean explicitlySpecified = securityPolicyUri != null && !securityPolicyUri.isEmpty();
@@ -261,16 +271,16 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     SecurityPolicy securityPolicy;
 
     if (securityPolicyUri == null || securityPolicyUri.isEmpty()) {
-      securityPolicy = session.getSecurityConfiguration().getSecurityPolicy();
+      securityPolicy = channel.getSecurityPolicy();
     } else {
       securityPolicy = SecurityPolicy.fromUri(securityPolicyUri);
     }
 
     UserTokenSecurityPolicyRules.requireSecuredChannelForEnhancedSecret(
-        session.getSecurityConfiguration().getSecurityMode(), securityPolicy);
+        channel.getSecurityMode(), securityPolicy);
     UserTokenSecurityPolicyRules.requireSamePublicKeyAlgorithmAsChannel(
-        session.getSecurityConfiguration().getSecurityMode(),
-        session.getSecurityConfiguration().getSecurityPolicy(),
+        channel.getSecurityMode(),
+        channel.getSecurityPolicy(),
         securityPolicy,
         explicitlySpecified);
 

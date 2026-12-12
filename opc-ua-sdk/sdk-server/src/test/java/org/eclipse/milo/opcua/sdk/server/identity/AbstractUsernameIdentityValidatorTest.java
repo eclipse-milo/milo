@@ -489,6 +489,31 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals(1, validator.authenticateCount);
   }
 
+  // The token inherits the replacement channel's policy and uses its client certificate even
+  // while the Session still exposes the previous channel.
+  @Test
+  void reactivationVerifiesTheUsernameTokenOnTheReplacementChannel() throws Exception {
+    TokenFixture fixture = tokenFixture(SecurityPolicy.ECC_nistP256_AesGcm.getProfile());
+    Session session = session(fixture, SERVER_NONCE);
+    var channel =
+        new IdentityTokenChannel(
+            mock(EndpointDescription.class), session.getSecurityConfiguration());
+    SecurityConfiguration previous =
+        session(SecurityPolicy.Basic256Sha256).getSecurityConfiguration();
+    when(session.getSecurityConfiguration()).thenReturn(previous);
+
+    Identity identity =
+        new CompositeValidator(new TestUsernameValidator("password"))
+            .validateIdentityToken(
+                session,
+                fixture.token(),
+                new UserTokenPolicy("username", UserTokenType.UserName, null, null, null),
+                NO_SIGNATURE,
+                channel);
+
+    assertEquals("user", ((UsernameIdentity) identity).getUsername());
+  }
+
   // The validator is the server-side bridge from opaque enhanced token bytes to application auth.
   @ParameterizedTest
   @MethodSource("representativeEnhancedProfiles")
@@ -1266,7 +1291,8 @@ class AbstractUsernameIdentityValidatorTest {
 
     private UsernameIdentity validate(Session session, UserNameIdentityToken token)
         throws UaException {
-      return validateUsernameToken(session, token, ENCRYPTED_POLICY, NO_SIGNATURE);
+      return (UsernameIdentity)
+          validateIdentityToken(session, token, ENCRYPTED_POLICY, NO_SIGNATURE);
     }
 
     @Override
@@ -1310,7 +1336,7 @@ class AbstractUsernameIdentityValidatorTest {
               null,
               session.getSecurityConfiguration().getSecurityPolicy().getUri());
 
-      return validateUsernameToken(session, token, policy, NO_SIGNATURE);
+      return (UsernameIdentity) validateIdentityToken(session, token, policy, NO_SIGNATURE);
     }
 
     @Override

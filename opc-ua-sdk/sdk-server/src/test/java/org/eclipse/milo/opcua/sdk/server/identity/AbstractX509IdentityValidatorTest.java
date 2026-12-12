@@ -158,6 +158,31 @@ class AbstractX509IdentityValidatorTest {
     assertEquals(user.certificate(), ((Identity.X509UserIdentity) identity).getCertificate());
   }
 
+  // Part 4 §6.1.8 Table 101 binds the signature to the channel carrying ActivateSession.
+  @Test
+  void reactivationVerifiesTheUserSignatureOnTheReplacementChannel() throws Exception {
+    var server = cachedChainedServer;
+    SecurityPolicy tokenPolicy = SecurityPolicy.RSA_DH_AesGcm;
+    Session session = chainedSession(SecurityPolicy.None, server, null);
+    var channel =
+        new IdentityTokenChannel(
+            mock(EndpointDescription.class),
+            chainedSession(tokenPolicy, server, rsaClient.certificate())
+                .getSecurityConfiguration());
+    SignatureData signature =
+        ChannelBoundSignatureData.sign(
+            tokenPolicy,
+            rsaUser.keyPair().getPrivate(),
+            enhancedUserTokenSignatureData(true, server.leafBytes(), server, rsaClient));
+
+    Identity identity =
+        new TestX509Validator()
+            .validateIdentityToken(
+                session, token(rsaUser.certificate()), policy(tokenPolicy), signature, channel);
+
+    assertEquals(rsaUser.certificate(), ((Identity.X509UserIdentity) identity).getCertificate());
+  }
+
   // Part 4 §6.1.8 Table 101: channel-bound user-token signatures hash only the leaf of the
   // CreateSession server certificate, on a secured channel and in the reduced SecurityMode None
   // layout. A signature over the hash of the whole chain must be rejected.

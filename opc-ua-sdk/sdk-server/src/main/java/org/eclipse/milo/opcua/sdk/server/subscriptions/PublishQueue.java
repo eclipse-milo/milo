@@ -53,6 +53,8 @@ public class PublishQueue {
 
   private final LinkedList<PendingPublish> pendingQueue = new LinkedList<>();
 
+  private long nextArrivalOrder;
+
   private final LinkedHashMap<UInteger, WaitingSubscription> waitList = new LinkedHashMap<>();
 
   private final ExecutorService executor;
@@ -115,6 +117,22 @@ public class PublishQueue {
    * @param pending the Publish request to deliver or queue.
    */
   public synchronized void addRequest(PendingPublish pending) {
+    // Assign the position even when the request goes directly to a waiting Subscription.
+    pending.arrivalOrder = nextArrivalOrder++;
+    offer(pending);
+  }
+
+  /**
+   * Return an unused request to this queue ahead of every request that arrived after it. If that
+   * puts the queue over its limit, the oldest request is rejected, possibly this one.
+   *
+   * @param pending a request previously taken from this queue.
+   */
+  synchronized void restoreRequest(PendingPublish pending) {
+    offer(pending);
+  }
+
+  private void offer(PendingPublish pending) {
     if (isStale(pending)) {
       reject(pending);
       return;
@@ -179,14 +197,24 @@ public class PublishQueue {
     }
   }
 
-  /**
-   * Add {@code pending} to the queue, first answering the oldest queued requests with {@code
-   * Bad_TooManyPublishRequests} until there is room for it.
-   */
   private void enqueue(PendingPublish pending) {
     int maxSize = Math.max(1, maxQueuedRequests.getAsInt());
 
-    while (pendingQueue.size() >= maxSize) {
+    // Concurrent publishing cycles can return requests in any order. New arrivals always append.
+    if (pendingQueue.isEmpty() || pending.arrivalOrder >= pendingQueue.getLast().arrivalOrder) {
+      pendingQueue.addLast(pending);
+    } else {
+      var iterator = pendingQueue.listIterator();
+      while (iterator.hasNext()) {
+        if (iterator.next().arrivalOrder > pending.arrivalOrder) {
+          iterator.previous();
+          break;
+        }
+      }
+      iterator.add(pending);
+    }
+
+    while (pendingQueue.size() > maxSize) {
       PendingPublish oldest = pendingQueue.removeFirst();
 
       LOGGER.debug(
@@ -197,8 +225,6 @@ public class PublishQueue {
       oldest.responseFuture.completeExceptionally(
           new UaException(StatusCodes.Bad_TooManyPublishRequests));
     }
-
-    pendingQueue.add(pending);
   }
 
   /**
@@ -356,6 +382,8 @@ public class PublishQueue {
   }
 
   public static class PendingPublish {
+
+    private long arrivalOrder;
 
     public final CompletableFuture<PublishResponse> responseFuture = new CompletableFuture<>();
 

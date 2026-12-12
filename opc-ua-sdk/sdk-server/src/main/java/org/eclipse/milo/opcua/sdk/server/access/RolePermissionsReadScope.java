@@ -38,6 +38,7 @@ public final class RolePermissionsReadScope implements AutoCloseable {
   private final @Nullable RolePermissionsReadScope previous;
   private @Nullable Optional<List<NodeId>> cachedRoleIds;
   private @Nullable IdentityHashMap<UaNode, RolePermissionsResult> rolePermissionsByNode;
+  private @Nullable UaException rolePermissionsFailure;
   private boolean closed;
 
   private RolePermissionsReadScope(Session session, @Nullable RolePermissionsReadScope previous) {
@@ -138,7 +139,13 @@ public final class RolePermissionsReadScope implements AutoCloseable {
     RolePermissionsReadScope scope = CURRENT.get();
     if (scope != null && scope.session == session) {
       scope.rolePermissionsMap().put(node, new RolePermissionsResult.Failure(exception));
+      scope.rolePermissionsFailure = exception;
     }
+  }
+
+  // Derived UserRolePermissions are empty both on failure and when no Role grants access.
+  @Nullable UaException rolePermissionsFailure() {
+    return rolePermissionsFailure;
   }
 
   private IdentityHashMap<UaNode, RolePermissionsResult> rolePermissionsMap() {

@@ -277,6 +277,15 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
           Map<ReadValueId, AccessResult> readAccessResults = checked.get();
 
           synchronized (subscription) {
+            // Another transfer may have committed while we checked access. Detaching from the
+            // old manager again would leave the Subscription registered with two managers.
+            if (subscription.getSession() != otherSession) {
+              results.add(
+                  new TransferResult(
+                      new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid), new UInteger[0]));
+              continue;
+            }
+
             otherSession
                 .getSubscriptionManager()
                 .sendStatusChangeNotification(
@@ -328,6 +337,11 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
             // lock. The initial values wait for answers for the Session as it is.
             recheckReadAccess(session, subscription, request.getSendInitialValues());
           }
+
+          // The queued Events were checked for the old Session. Each event item holds its queue
+          // back from the moment it moved until this checks the queue for the new Session, outside
+          // the Subscription's lock like the read access check above.
+          session.getSubscriptionManager().recheckQueuedEvents(subscription);
 
           // Every item carries its new Session now, so the server's DataItemListeners and then
           // the AddressSpace see the transfer complete. A failing callback must not fail a

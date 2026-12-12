@@ -40,14 +40,19 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
 
   @Override
   protected X509UserIdentity validateX509Token(
-      Session session, X509IdentityToken token, UserTokenPolicy policy, SignatureData signature)
+      Session session,
+      X509IdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
       throws UaException {
 
     ByteString clientCertificateBs = token.getCertificateData();
     X509Certificate certificate =
         CertificateUtil.decodeCertificate(clientCertificateBs.bytesOrEmpty());
 
-    SecurityPolicy securityPolicy = resolveSecurityPolicy(session, policy);
+    SecurityConfiguration configuration = channel.securityConfiguration();
+    SecurityPolicy securityPolicy = resolveSecurityPolicy(configuration, policy);
 
     if (securityPolicy == SecurityPolicy.None) {
       // A Certificate user token must prove possession of the private key. A None-resolved policy
@@ -60,12 +65,12 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
     // Reject an enhanced (ECC/RSA-DH) user-token policy carried over a legacy secured channel
     // cleanly, before attempting verification (Part 4 §6.1.8 Table 101).
     ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
-        securityPolicy.getProfile(), session.getSecurityConfiguration().getSecurityPolicy());
+        securityPolicy.getProfile(), configuration.getSecurityPolicy());
 
     validateSignatureAlgorithm(securityPolicy, signature);
 
     try {
-      verifySignature(session, securityPolicy, signature, certificate);
+      verifySignature(session, configuration, securityPolicy, signature, certificate);
     } catch (UaException e) {
       throw new UaException(
           StatusCodes.Bad_IdentityTokenInvalid,
@@ -80,14 +85,14 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
    * Resolve the effective user-token security policy: the policy's own SecurityPolicy URI when set,
    * otherwise the SecureChannel's SecurityPolicy (Part 4 §7.41).
    */
-  private static SecurityPolicy resolveSecurityPolicy(Session session, UserTokenPolicy policy)
-      throws UaException {
+  private static SecurityPolicy resolveSecurityPolicy(
+      SecurityConfiguration channel, UserTokenPolicy policy) throws UaException {
 
     String securityPolicyUri = policy.getSecurityPolicyUri();
     SecurityPolicy securityPolicy;
 
     if (securityPolicyUri == null || securityPolicyUri.isEmpty()) {
-      securityPolicy = session.getSecurityConfiguration().getSecurityPolicy();
+      securityPolicy = channel.getSecurityPolicy();
     } else {
       securityPolicy = SecurityPolicy.fromUri(securityPolicyUri);
     }
@@ -145,13 +150,13 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
 
   private static void verifySignature(
       Session session,
+      SecurityConfiguration sc,
       SecurityPolicy securityPolicy,
       SignatureData tokenSignature,
       X509Certificate certificate)
       throws UaException {
 
     SecurityPolicyProfile profile = securityPolicy.getProfile();
-    SecurityConfiguration sc = session.getSecurityConfiguration();
 
     // Select the layout from whether the channel actually binds (a thumbprint exists), keeping the
     // server discriminator on the same physical signal as the client. The compatibility of an
