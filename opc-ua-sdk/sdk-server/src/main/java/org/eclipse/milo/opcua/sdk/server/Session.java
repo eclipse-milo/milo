@@ -276,6 +276,10 @@ public class Session {
    * {@link #releaseBrowseContinuationPoint(ByteString)}, which enforce per-session limits and
    * automatic reclamation atomically.
    *
+   * <p>Changing the identity or endpoint clears this map. To store results of a Browse access
+   * check, read {@link #getAccessEpoch()} before the check, then synchronize on this map and store
+   * the results only if the epoch is unchanged.
+   *
    * @return the synchronized map of active browse continuation points.
    */
   public Map<ByteString, ContinuationPoint> getBrowseContinuationPoints() {
@@ -474,9 +478,11 @@ public class Session {
   }
 
   public void setIdentity(Identity identity, UserIdentityToken identityToken) {
-    this.identity = identity;
-    this.identityToken = identityToken;
-    accessEpoch.incrementAndGet();
+    synchronized (synchronizedBrowseContinuationPoints) {
+      this.identity = identity;
+      this.identityToken = identityToken;
+      advanceAccessEpoch();
+    }
 
     synchronized (clientUserIdHistory) {
       clientUserIdHistory.addLast(getClientUserId(identityToken));
@@ -488,8 +494,17 @@ public class Session {
   }
 
   public void setEndpoint(EndpointDescription endpoint) {
-    this.endpoint = endpoint;
+    synchronized (synchronizedBrowseContinuationPoints) {
+      this.endpoint = endpoint;
+      advanceAccessEpoch();
+    }
+  }
+
+  // Called under the continuation point monitor so BrowseNext cannot take a page checked for
+  // the previous identity or endpoint once the new one is visible.
+  private void advanceAccessEpoch() {
     accessEpoch.incrementAndGet();
+    browseContinuationPoints.clear();
   }
 
   public void setSecurityConfiguration(SecurityConfiguration securityConfiguration) {

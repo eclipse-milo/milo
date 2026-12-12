@@ -20,8 +20,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
+import org.eclipse.milo.opcua.sdk.client.identity.AnonymousProvider;
+import org.eclipse.milo.opcua.sdk.client.identity.UsernameProvider;
+import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaFolderNode;
 import org.eclipse.milo.opcua.sdk.test.TestClient;
 import org.eclipse.milo.opcua.sdk.test.TestNamespace;
@@ -70,6 +76,8 @@ class BrowseContinuationPointsTest {
 
     private static final int MAX_CONTINUATION_POINTS = 2;
 
+    private final AtomicReference<Consumer<Session>> afterBrowseCheck = new AtomicReference<>();
+
     private TestServer testServer;
     private OpcUaServer server;
     private TestNamespace testNamespace;
@@ -100,7 +108,8 @@ class BrowseContinuationPointsTest {
             }
           };
 
-      testServer = TestServer.create(limits);
+      testServer =
+          TestServer.create(limits, b -> b.setAccessControllerFactory(BrowseAccessController::new));
       server = testServer.getServer();
       testNamespace = new TestNamespace(server);
       testNamespace.startup();
@@ -130,7 +139,87 @@ class BrowseContinuationPointsTest {
 
     @AfterEach
     void clearContinuationPoints() {
+      afterBrowseCheck.set(null);
       server.getSessionManager().getAllSessions().forEach(Session::clearBrowseContinuationPoints);
+    }
+
+    // BrowseNext returned references checked for the previous user. Changing identity must
+    // invalidate the point even after BrowseNext has advanced it to another page.
+    @Test
+    void changingIdentityInvalidatesRemainingPages() throws Exception {
+      NodeId sessionId =
+          client.changeIdentity(new UsernameProvider("user1", "password")).getSessionId();
+      BrowseResult second;
+      try {
+        BrowseResult first = browseSingle(multiChildFolderA, 1);
+        assertHasContinuationPoint(first);
+
+        second = browseNextSingle(first.getContinuationPoint(), false);
+        assertHasContinuationPoint(second);
+      } finally {
+        client.changeIdentity(AnonymousProvider.INSTANCE);
+      }
+
+      assertEquals(sessionId, client.getSession().getSessionId());
+
+      BrowseResult stale = browseNextSingle(second.getContinuationPoint(), false);
+      assertEquals(StatusCodes.Bad_ContinuationPointInvalid, stale.getStatusCode().value());
+      assertTrue(Lists.ofNullable(stale.getReferences()).isEmpty());
+      assertEquals(0, heldContinuationPoints());
+      assertEquals(4, drainRemainingPages(browseSingle(multiChildFolderA, 1)).size());
+    }
+
+    // Clearing the old points alone lets a Browse that already checked its starting Node
+    // install a stale point later, potentially evicting one from the new endpoint.
+    @Test
+    void browseOvertakenByEndpointChangeCannotReclaimNewPoints() throws Exception {
+      BrowseResult prior = browseSingle(multiChildFolderA, 1);
+      assertHasContinuationPoint(prior);
+
+      var current = new ContinuationPoint(List.of(), 1);
+      afterBrowseCheck.set(
+          session -> {
+            session.setEndpoint(session.getEndpoint());
+            session.addBrowseContinuationPoint(current, MAX_CONTINUATION_POINTS);
+          });
+
+      // Two new points would use both slots and evict the one allocated after the change.
+      BrowseResponse response =
+          client.browse(
+              EMPTY_VIEW,
+              uint(1),
+              List.of(forwardOrganizes(multiChildFolderB), forwardOrganizes(multiChildFolderC)));
+
+      List<BrowseResult> results = Lists.ofNullable(response.getResults());
+      assertEquals(2, results.size());
+      for (BrowseResult stale : results) {
+        assertEquals(StatusCodes.Bad_NoContinuationPoints, stale.getStatusCode().value());
+        assertTrue(stale.getContinuationPoint() == null || stale.getContinuationPoint().isNull());
+        assertTrue(Lists.ofNullable(stale.getReferences()).isEmpty());
+      }
+
+      BrowseResult expired = browseNextSingle(prior.getContinuationPoint(), false);
+      assertEquals(StatusCodes.Bad_ContinuationPointInvalid, expired.getStatusCode().value());
+      assertTrue(browseNextSingle(current.id(), false).getStatusCode().isGood());
+    }
+
+    private class BrowseAccessController extends DefaultAccessController {
+
+      BrowseAccessController(OpcUaServer server) {
+        super(server);
+      }
+
+      @Override
+      public Map<NodeId, AccessResult> checkBrowseAccess(Session session, List<NodeId> nodeIds) {
+        Map<NodeId, AccessResult> results = super.checkBrowseAccess(session, nodeIds);
+
+        Consumer<Session> action = afterBrowseCheck.getAndSet(null);
+        if (action != null) {
+          action.accept(session);
+        }
+
+        return results;
+      }
     }
 
     // A zero client limit must still use the server's page size through the final BrowseNext.

@@ -76,6 +76,7 @@ public class BrowseHelper {
 
     List<NodeId> nodeIds = pending.stream().map(pb -> pb.browseDescription.getNodeId()).toList();
 
+    long accessEpoch = session.getAccessEpoch();
     Map<NodeId, AccessResult> accessResults =
         server.getAccessController().checkBrowseAccess(session, nodeIds);
 
@@ -186,7 +187,7 @@ public class BrowseHelper {
                 clientLimit == 0 ? UInteger.MAX_VALUE : clientLimit,
                 serverLimit == 0 ? UInteger.MAX_VALUE : serverLimit));
 
-    return createBrowseResults(server, session, max, allReferenceDescriptionResults);
+    return createBrowseResults(server, session, accessEpoch, max, allReferenceDescriptionResults);
   }
 
   private static List<ReferenceDescriptionResult> createReferenceDescriptions(
@@ -309,6 +310,7 @@ public class BrowseHelper {
   private static List<BrowseResult> createBrowseResults(
       OpcUaServer server,
       Session session,
+      long accessEpoch,
       int max,
       List<ReferenceDescriptionResult> allReferenceDescriptionResults) {
 
@@ -357,8 +359,16 @@ public class BrowseHelper {
         continuationPoints.add(ContinuationPoint.ofRemaining(snapshot, max, max));
       }
 
-      int allocated =
-          session.addBrowseContinuationPoints(continuationPoints, maxBrowseContinuationPoints);
+      // An identity or endpoint change clears the Session's points under this same lock. A
+      // Browse already in progress must not put old results back or evict the new user's points.
+      int allocated;
+      synchronized (session.getBrowseContinuationPoints()) {
+        allocated =
+            session.getAccessEpoch() == accessEpoch
+                ? session.addBrowseContinuationPoints(
+                    continuationPoints, maxBrowseContinuationPoints)
+                : 0;
+      }
 
       for (int i = 0; i < pagedResults.size(); i++) {
         int resultIndex = pagedResults.get(i).index();

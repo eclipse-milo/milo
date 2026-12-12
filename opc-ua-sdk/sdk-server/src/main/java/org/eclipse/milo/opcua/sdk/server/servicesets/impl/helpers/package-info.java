@@ -34,7 +34,9 @@
  * continuation points required by a single Browse request to the {@link
  * org.eclipse.milo.opcua.sdk.server.Session} in one atomic call so prior-request reclamation,
  * single-request {@code Bad_NoContinuationPoints} enforcement, and concurrent {@code BrowseNext}
- * slot reuse share one lock.
+ * slot reuse share one lock. Browse reads the Session's access epoch before checking the starting
+ * Nodes. If the identity or endpoint changes before allocation, the Session has already cleared its
+ * old points and Browse cannot install more from those checks.
  *
  * <h2>Symmetric References</h2>
  *
