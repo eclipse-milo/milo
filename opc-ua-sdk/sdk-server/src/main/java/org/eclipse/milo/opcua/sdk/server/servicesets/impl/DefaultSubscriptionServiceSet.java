@@ -28,7 +28,6 @@ import org.eclipse.milo.opcua.sdk.server.identity.Identity.AnonymousIdentity;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
-import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.servicesets.SubscriptionServiceSet;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -278,6 +277,15 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
           Map<ReadValueId, AccessResult> readAccessResults = checked.get();
 
           synchronized (subscription) {
+            // Another transfer may have committed while we checked access. Detaching from the
+            // old manager again would leave the Subscription registered with two managers.
+            if (subscription.getSession() != otherSession) {
+              results.add(
+                  new TransferResult(
+                      new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid), new UInteger[0]));
+              continue;
+            }
+
             otherSession
                 .getSubscriptionManager()
                 .sendStatusChangeNotification(
@@ -333,7 +341,7 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
           // The queued Events were checked for the old Session. Each event item holds its queue
           // back from the moment it moved until this checks the queue for the new Session, outside
           // the Subscription's lock like the read access check above.
-          eventItems(subscription).forEach(item -> item.recheckQueuedEvents(session));
+          session.getSubscriptionManager().recheckQueuedEvents(subscription);
 
           // Every item carries its new Session now, so the server's DataItemListeners and then
           // the AddressSpace see the transfer complete. A failing callback must not fail a
@@ -467,13 +475,6 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
         dataItem.setReadAccessResult(result, session, accessEpoch);
       }
     }
-  }
-
-  private static List<MonitoredEventItem> eventItems(Subscription subscription) {
-    return subscription.getMonitoredItems().values().stream()
-        .filter(item -> item instanceof MonitoredEventItem)
-        .map(item -> (MonitoredEventItem) item)
-        .toList();
   }
 
   private static void sendInitialValues(Subscription subscription) {

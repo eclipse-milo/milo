@@ -15,7 +15,9 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import io.netty.buffer.ByteBuf;
 import java.nio.ByteBuffer;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -286,47 +288,50 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    * Subscription keeps publishing its other items meanwhile. If the Session changes again, or this
    * item moves, before the checks finish, this call changes nothing and leaves the queue held back
    * for the recheck that follows that change. RefreshStart, RefreshEnd, and RefreshRequired markers
-   * stay queued. An Event whose check throws is dropped.
+   * stay queued. An Event whose check throws is dropped. The result applies only to the entries
+   * read at the start of the check. If the queue itself cannot be read, the item discards it and
+   * resumes with new Events.
    *
    * @param session the Session this item must be on, and the one the queued Events must be
    *     receivable by.
    */
   public void recheckQueuedEvents(Session session) {
     Authorization authorization;
-    var origins = new HashSet<EventOrigin>();
+    Set<QueuedEvent> snapshot = Collections.newSetFromMap(new IdentityHashMap<>());
 
     synchronized (this) {
       authorization = currentAuthorization();
-
       if (authorization.session() != session) {
         return;
       }
 
-      for (int i = 0; i < queue.size(); i++) {
-        EventOrigin origin = queue.get(i).origin();
-
-        if (origin != null) {
-          origins.add(origin);
+      try {
+        for (int i = 0; i < queue.size(); i++) {
+          QueuedEvent event = queue.get(i);
+          if (event.origin() != null) {
+            snapshot.add(event);
+          }
         }
+      } catch (RuntimeException e) {
+        discardUnreadableQueue(authorization, e);
+        return;
       }
     }
 
-    var denied = new HashSet<EventOrigin>();
-
-    for (EventOrigin origin : origins) {
-      try {
-        if (!mayReceive(session, origin)) {
-          denied.add(origin);
-        }
-      } catch (Exception e) {
-        LOGGER.warn(
-            "[id={}] clientHandle={}: access check of a queued Event failed; dropping it",
-            subscriptionId,
-            getClientHandle(),
-            e);
-
-        denied.add(origin);
-      }
+    // Check each origin once. A newer Event can pass a fresh check for the same origin while
+    // this one is in flight. Only entries in the snapshot can be discarded by this recheck.
+    var decisions = new HashMap<EventOrigin, Boolean>();
+    try {
+      snapshot.removeIf(
+          event ->
+              decisions.computeIfAbsent(event.origin(), origin -> recheckOrigin(session, origin)));
+    } catch (RuntimeException e) {
+      // Only verified entries have left the snapshot. Discard the rest.
+      LOGGER.warn(
+          "[id={}] clientHandle={}: incomplete queue recheck",
+          subscriptionId,
+          getClientHandle(),
+          e);
     }
 
     synchronized (this) {
@@ -334,21 +339,48 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
         return;
       }
 
-      // An Event queued since the queue was read was checked for this authorization too.
-      if (!denied.isEmpty()) {
-        int queued = queue.size();
-
-        for (int i = 0; i < queued; i++) {
-          QueuedEvent event = queue.remove();
-
-          if (event.origin() == null || !denied.contains(event.origin())) {
-            queue.add(event);
+      try {
+        if (!snapshot.isEmpty()) {
+          int queued = queue.size();
+          for (int i = 0; i < queued; i++) {
+            QueuedEvent event = queue.remove();
+            if (!snapshot.contains(event)) {
+              queue.add(event);
+            }
           }
         }
-      }
 
-      queueAuthorization = authorization;
+        queueAuthorization = authorization;
+      } catch (RuntimeException e) {
+        discardUnreadableQueue(authorization, e);
+      }
     }
+  }
+
+  private boolean recheckOrigin(Session session, EventOrigin origin) {
+    try {
+      return mayReceive(session, origin);
+    } catch (Exception e) {
+      LOGGER.warn(
+          "[id={}] clientHandle={}: queued Event access check failed",
+          subscriptionId,
+          getClientHandle(),
+          e);
+      return false;
+    }
+  }
+
+  // Under the item lock. A queue we cannot inspect must never publish its old contents or
+  // prevent this item from publishing new Events. Other items can finish their own rechecks.
+  private void discardUnreadableQueue(Authorization authorization, RuntimeException failure) {
+    queue.clear();
+    queuedConditionEvents = false;
+    queueAuthorization = authorization;
+    LOGGER.warn(
+        "[id={}] clientHandle={}: discarded unreadable Event queue",
+        subscriptionId,
+        getClientHandle(),
+        failure);
   }
 
   /**

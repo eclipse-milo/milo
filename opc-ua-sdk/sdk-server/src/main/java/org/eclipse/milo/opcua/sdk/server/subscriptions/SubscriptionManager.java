@@ -209,7 +209,7 @@ public class SubscriptionManager {
    */
   public void refreshReadAccess() {
     refreshDataItems();
-    recheckQueuedEvents();
+    subscriptions.values().forEach(this::recheckQueuedEvents);
   }
 
   private void refreshDataItems() {
@@ -258,20 +258,27 @@ public class SubscriptionManager {
     }
   }
 
-  private void recheckQueuedEvents() {
-    try {
-      List<MonitoredEventItem> eventItems =
-          subscriptions.values().stream()
-              .flatMap(subscription -> subscription.getMonitoredItems().values().stream())
-              .filter(item -> item instanceof MonitoredEventItem)
-              .map(item -> (MonitoredEventItem) item)
-              .toList();
-
-      for (MonitoredEventItem item : eventItems) {
-        item.recheckQueuedEvents(session);
+  /**
+   * Recheck the queued Events of the items still on this Session after a change of identity,
+   * channel, or Subscription owner. Call outside the Subscription lock.
+   *
+   * @param subscription the Subscription whose event items to refresh.
+   */
+  public void recheckQueuedEvents(Subscription subscription) {
+    for (BaseMonitoredItem<?> item : subscription.getMonitoredItems().values()) {
+      if (item instanceof MonitoredEventItem eventItem) {
+        try {
+          eventItem.recheckQueuedEvents(session);
+        } catch (Throwable t) {
+          // The move has committed. Even an unexpected failure in one item must not abort
+          // the transfer or leave the remaining items waiting for their recheck.
+          LOGGER.warn(
+              "Queued Event recheck failed for item {} of Session {}",
+              item.getId(),
+              session.getSessionId(),
+              t);
+        }
       }
-    } catch (Throwable t) {
-      LOGGER.warn("Queued Event recheck failed for Session {}", session.getSessionId(), t);
     }
   }
 
@@ -665,7 +672,8 @@ public class SubscriptionManager {
    */
   private boolean addIfStillOwned(Subscription subscription, List<BaseMonitoredItem<?>> items) {
     synchronized (subscription) {
-      if (subscriptions.get(subscription.getId()) != subscription) {
+      if (subscription.getSubscriptionManager() != this
+          || subscriptions.get(subscription.getId()) != subscription) {
         return false;
       }
 

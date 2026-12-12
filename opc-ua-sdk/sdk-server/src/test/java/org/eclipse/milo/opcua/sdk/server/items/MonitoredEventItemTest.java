@@ -24,6 +24,7 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceTypeTree;
@@ -42,6 +43,7 @@ import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
@@ -76,6 +78,9 @@ class MonitoredEventItemTest {
   private final BaseEventTypeNode eventNode = mock(BaseEventTypeNode.class);
   private final UaNodeContext nodeContext = mock(UaNodeContext.class);
   private final AccessController accessController = mock(AccessController.class);
+
+  private static final NodeId RECEIVABLE = new NodeId(1, "Receivable");
+  private static final NodeId UNRECEIVABLE = new NodeId(1, "Unreceivable");
 
   private MonitoredEventItem item;
 
@@ -210,13 +215,12 @@ class MonitoredEventItemTest {
               invocation -> {
                 if (paused.compareAndSet(false, true)) {
                   selecting.countDown();
-                  proceed.await(10, SECONDS);
+                  assertTrue(proceed.await(10, SECONDS));
                 }
                 return nodeContext;
               });
 
-      var delivery = new Thread(() -> item.onEvent(eventNode));
-      delivery.start();
+      CompletableFuture<Void> delivery = CompletableFuture.runAsync(() -> item.onEvent(eventNode));
       assertTrue(selecting.await(10, SECONDS), "the delivery passed its check");
 
       // The Session's user changes to one who may not receive the Event, which moves its access
@@ -232,7 +236,7 @@ class MonitoredEventItemTest {
       item.recheckQueuedEvents(session);
 
       proceed.countDown();
-      delivery.join(10_000);
+      delivery.get(10, SECONDS);
 
       assertEquals(0, drainNotifications().size(), "the Event was checked again and held back");
     }
@@ -241,47 +245,92 @@ class MonitoredEventItemTest {
      * OPC 10000-4 §5.7.3.1: after a user identity change, the server re-evaluates the permissions
      * of the Session's MonitoredItems. Events queued for the previous user must not be published
      * before that, nor while it runs: the recheck checks the queue outside the item's lock, so a
-     * Publish can reach the item in the middle of it.
+     * Publish can reach the item in the middle of it. Once it ends, the Events the new user may
+     * receive are published, and only those.
      */
     @Test
-    void eventsQueuedForThePreviousUserAreNotPublishedBeforeTheRecheckEnds() throws Exception {
+    void eventsQueuedForThePreviousUserArePublishedOnlyAsTheRecheckDecides() throws Exception {
       Session session = item.getSession();
       item.installFilter(eventFilter(where()));
-      item.onEvent(eventNode);
+      item.onEvent(event(RECEIVABLE, "receivable"));
+      item.onEvent(event(UNRECEIVABLE, "unreceivable"));
 
-      // The new user may not receive the Event. Hold their check until the item has been asked to
-      // publish.
+      // The new user may receive Events from RECEIVABLE only. Hold their checks until the item has
+      // been asked to publish.
       var checking = new CountDownLatch(1);
       var finish = new CountDownLatch(1);
       when(accessController.checkReceiveEventsAccess(any(), any(), any()))
           .thenAnswer(
               invocation -> {
                 checking.countDown();
-                assertTrue(finish.await(10, SECONDS));
-                return AccessResult.DENIED_USER_ACCESS;
+                assertTrue(finish.await(10, SECONDS), "the test let the check finish");
+
+                return RECEIVABLE.equals(invocation.getArgument(2, NodeId.class))
+                    ? AccessResult.ALLOWED
+                    : AccessResult.DENIED_USER_ACCESS;
               });
 
       // ActivateSession changes the user, which moves the Session's access epoch, then drops the
       // Session's decisions and rechecks its items.
       when(session.getAccessEpoch()).thenReturn(1L);
-      assertEquals(0, drainNotifications().size(), "held back before the recheck");
+      assertEquals(List.of(), drainMessages(), "held back before the recheck");
 
       server
           .getAccessControlManager()
           .getReceiveEventsAccessCache()
           .invalidate(ReadAccessScope.session(session));
 
-      var recheck = new Thread(() -> item.recheckQueuedEvents(session));
-      recheck.start();
+      CompletableFuture<Void> recheck =
+          CompletableFuture.runAsync(() -> item.recheckQueuedEvents(session));
       assertTrue(checking.await(10, SECONDS), "the recheck is checking the queue");
 
       assertFalse(item.hasNotifications(), "nothing to publish while the recheck runs");
-      assertEquals(0, drainNotifications().size(), "held back while the recheck runs");
+      assertEquals(List.of(), drainMessages(), "held back while the recheck runs");
 
       finish.countDown();
-      recheck.join(10_000);
+      recheck.get(10, SECONDS);
 
-      assertEquals(0, drainNotifications().size(), "and dropped by it");
+      assertEquals(List.of("receivable"), drainMessages(), "released as the recheck decided");
+    }
+
+    // A timeout used to discard even a newer Event from the same origin that had already
+    // passed a fresh check while the recheck was in flight.
+    @Test
+    void aRecheckDropsOnlyTheEventsItRead() throws Exception {
+      Session session = item.getSession();
+      item.installFilter(eventFilter(where()));
+      item.onEvent(event(RECEIVABLE, "before"));
+
+      // The new user's first check times out, held until an Event checked after it is queued.
+      // Every later check grants.
+      var firstCheck = new AtomicBoolean(true);
+      var checking = new CountDownLatch(1);
+      var finish = new CountDownLatch(1);
+      when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+          .thenAnswer(
+              invocation -> {
+                if (firstCheck.compareAndSet(true, false)) {
+                  checking.countDown();
+                  assertTrue(finish.await(10, SECONDS), "the test let the check finish");
+
+                  return new AccessResult.Denied(StatusCodes.Bad_Timeout);
+                }
+
+                return AccessResult.ALLOWED;
+              });
+
+      when(session.getAccessEpoch()).thenReturn(1L);
+
+      CompletableFuture<Void> recheck =
+          CompletableFuture.runAsync(() -> item.recheckQueuedEvents(session));
+      assertTrue(checking.await(10, SECONDS), "the recheck is checking the queue");
+
+      item.onEvent(event(RECEIVABLE, "during"));
+
+      finish.countDown();
+      recheck.get(10, SECONDS);
+
+      assertEquals(List.of("during"), drainMessages(), "the Event the recheck did not read stays");
     }
 
     /**
@@ -405,6 +454,30 @@ class MonitoredEventItemTest {
 
       assertEquals(1, drainNotifications().size());
     }
+  }
+
+  /** An Event of BaseEventType from {@code sourceNode} whose Message is {@code message}. */
+  private BaseEventTypeNode event(NodeId sourceNode, String message) throws UaException {
+    UaVariableNode messageNode = mock(UaVariableNode.class);
+    when(messageNode.getNodeClass()).thenReturn(NodeClass.Variable);
+    when(messageNode.readAttribute(any(), eq(AttributeId.Value)))
+        .thenReturn(new DataValue(new Variant(LocalizedText.english(message))));
+
+    BaseEventTypeNode event = mock(BaseEventTypeNode.class);
+    when(event.getNodeContext()).thenReturn(nodeContext);
+    when(event.getEventType()).thenReturn(NodeIds.BaseEventType);
+    when(event.getSourceNode()).thenReturn(sourceNode);
+    when(event.findNode(eq(new QualifiedName(0, "Message")), any(), any()))
+        .thenReturn(Optional.of(messageNode));
+
+    return event;
+  }
+
+  /** Publish the item's queue, if it is not held back, and return each Event's Message. */
+  private List<String> drainMessages() {
+    return drainNotifications().stream()
+        .map(n -> ((LocalizedText) ((EventFieldList) n).getEventFields()[0].value()).text())
+        .toList();
   }
 
   private EventFilterResult decodeFilterResult() {

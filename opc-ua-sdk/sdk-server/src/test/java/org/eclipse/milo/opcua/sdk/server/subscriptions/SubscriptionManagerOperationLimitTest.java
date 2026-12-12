@@ -122,6 +122,7 @@ class SubscriptionManagerOperationLimitTest {
 
     Subscription subscription = mock(Subscription.class);
     when(subscription.getId()).thenReturn(SUBSCRIPTION_ID);
+    when(subscription.getSubscriptionManager()).thenReturn(manager);
     when(subscription.getMonitoredItems()).thenReturn(new HashMap<>());
     subscriptions(manager).put(SUBSCRIPTION_ID, subscription);
 
