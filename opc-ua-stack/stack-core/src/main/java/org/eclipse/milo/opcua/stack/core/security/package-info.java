@@ -170,11 +170,15 @@
  * already in progress.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} owns the
- * server's public certificate-error mapping. A public key whose family or curve does not match the
- * security policy fails with {@code Bad_CertificatePolicyCheckFailed}. The client validator reports
- * that status directly. The server validator logs it and reports {@code Bad_SecurityChecksFailed}
- * to the peer, even for a trusted chain. KeyUsage and ExtendedKeyUsage failures remain {@code
- * Bad_CertificateUseNotAllowed} on both sides.
+ * server's public certificate-error mapping. When {@link CertificateCompatibility} rejects a public
+ * key family or curve for the security policy, the client validator reports {@code
+ * Bad_CertificatePolicyCheckFailed}. The server validator logs that status and reports {@code
+ * Bad_SecurityChecksFailed} to the peer, even for a trusted chain.
+ *
+ * <p>Both validators check the certificate path before checking policy compatibility. A KeyUsage or
+ * ExtendedKeyUsage failure on a directly trusted self-signed application certificate yields {@code
+ * Bad_CertificateUseNotAllowed}. For a CA-issued certificate, the same failure during PKIX path
+ * validation yields {@code Bad_SecurityChecksFailed}.
  *
  * <p>The server also reports {@code Bad_SecurityChecksFailed} when it cannot establish trust, a
  * certificate is revoked, or revocation information is unavailable. Validity errors found after
