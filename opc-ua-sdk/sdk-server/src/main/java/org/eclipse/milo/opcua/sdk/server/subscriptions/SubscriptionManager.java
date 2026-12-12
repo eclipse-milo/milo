@@ -888,7 +888,7 @@ public class SubscriptionManager {
         monitoredItems,
         this::notifyDataItemsCreated,
         eventItems -> {
-          registerEventItems(eventItems);
+          eventItems.forEach(item -> updateEventRegistration(subscription, item));
           server.getAddressSpaceManager().onEventItemsCreated(eventItems);
         });
 
@@ -1275,10 +1275,7 @@ public class SubscriptionManager {
     byMonitoredItemType(
         monitoredItems,
         dataItems -> server.getAddressSpaceManager().onDataItemsModified(dataItems),
-        eventItems -> {
-          registerEventItems(eventItems);
-          server.getAddressSpaceManager().onEventItemsModified(eventItems);
-        });
+        eventItems -> server.getAddressSpaceManager().onEventItemsModified(eventItems));
 
     /*
      * AddressSpaces have been notified; send the response.
@@ -1847,13 +1844,7 @@ public class SubscriptionManager {
 
     for (MonitoredItem item : modified) {
       if (item instanceof EventItem eventItem) {
-        updateEventRegistration(eventItem);
-
-        // Deletion can unregister the item while this registration is in progress.
-        // A transfer alone leaves the same item on the same Subscription.
-        if (subscription.isClosed() || subscription.getMonitoredItems().get(item.getId()) != item) {
-          server.getEventNotifier().unregister(eventItem);
-        }
+        updateEventRegistration(subscription, eventItem);
       }
     }
 
@@ -2543,17 +2534,9 @@ public class SubscriptionManager {
   }
 
   /**
-   * Register or unregister {@code eventItems} with the Server's {@link
-   * org.eclipse.milo.opcua.sdk.server.EventNotifier} according to each item's sampling state.
-   *
-   * <p>Registration is SDK-owned and idempotent, for items from all namespaces; the {@code
-   * AddressSpace.onEventItems*} callbacks are lifecycle notifications only.
+   * Keep listener registration in sync with sampling, even when notifier calls finish out of order.
    */
-  private void registerEventItems(List<EventItem> eventItems) {
-    eventItems.forEach(this::updateEventRegistration);
-  }
-
-  private void updateEventRegistration(EventItem item) {
+  private void updateEventRegistration(Subscription subscription, EventItem item) {
     // A concurrent mode change can finish its notifier call first. If the mode changed
     // during ours, apply the new sampling state without holding a lock across the call.
     boolean enabled;
@@ -2565,6 +2548,14 @@ public class SubscriptionManager {
         server.getEventNotifier().unregister(item);
       }
     } while (enabled != item.isSamplingEnabled());
+
+    // Deletion can unregister the item while this registration is in progress.
+    // A transfer alone leaves the same item on the same Subscription.
+    if (enabled
+        && (subscription.isClosed()
+            || subscription.getMonitoredItems().get(item.getId()) != item)) {
+      server.getEventNotifier().unregister(item);
+    }
   }
 
   /** Unregister {@code eventItems} from the Server's EventNotifier. */

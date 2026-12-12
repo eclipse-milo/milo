@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -73,8 +74,10 @@ import org.eclipse.milo.opcua.stack.core.types.structured.DeleteMonitoredItemsRe
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteSubscriptionsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilterResult;
+import org.eclipse.milo.opcua.stack.core.types.structured.ModifyMonitoredItemsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemCreateRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemCreateResult;
+import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemModifyRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoringParameters;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
@@ -297,6 +300,88 @@ class SubscriptionManagerEventItemTest {
         item.isSamplingEnabled(),
         registered.contains(item),
         "listener does not match the final mode");
+  }
+
+  // Creation can be unregistering a disabled item when another request enables and
+  // deletes it. Applying the newer mode afterward used to bring the listener back.
+  @Test
+  void creationCannotRestoreADeletedEventListener() throws Exception {
+    var registered = enableAndDeleteDuringUnregister();
+    var params = new MonitoringParameters(uint(2), 0d, badOperandEventFilter(), uint(1), true);
+    var item = new MonitoredItemCreateRequest(itemToMonitor, MonitoringMode.Disabled, params);
+
+    var response = manager.createMonitoredItems(context, createRequest(item));
+
+    assertEquals(StatusCode.GOOD, requireNonNull(response.getResults())[0].getStatusCode());
+    assertTrue(subscription.getMonitoredItems().isEmpty());
+    assertTrue(registered.isEmpty(), "a deleted Event listener was registered again");
+  }
+
+  // Modification used to repeat registration despite leaving the mode unchanged.
+  // That extra call could race an enable and deletion just as creation could.
+  @Test
+  void modificationCannotRestoreADeletedEventListener() throws Exception {
+    UInteger id = createReportingItem();
+    changeMode(id, MonitoringMode.Disabled);
+    var registered = enableAndDeleteDuringUnregister();
+
+    when(addressSpaceManager.onModifyEventItem(itemToMonitor, uint(1)))
+        .thenReturn(new RevisedEventItemParameters(uint(1)));
+
+    // If Modify leaves registration alone, run the same two requests from its callback.
+    doAnswer(
+            invocation -> {
+              enableAndDeleteIfPresent(id);
+              return null;
+            })
+        .when(addressSpaceManager)
+        .onEventItemsModified(anyList());
+
+    var params = new MonitoringParameters(uint(2), 0d, badOperandEventFilter(), uint(1), true);
+    var change = new MonitoredItemModifyRequest(id, params);
+    var request =
+        new ModifyMonitoredItemsRequest(
+            requestHeader(),
+            SUBSCRIPTION_ID,
+            TimestampsToReturn.Both,
+            new MonitoredItemModifyRequest[] {change});
+    var response = manager.modifyMonitoredItems(context, request);
+
+    assertEquals(StatusCode.GOOD, requireNonNull(response.getResults())[0].getStatusCode());
+    assertTrue(subscription.getMonitoredItems().isEmpty());
+    assertTrue(registered.isEmpty(), "a deleted Event listener was registered again");
+  }
+
+  private Set<EventListener> enableAndDeleteDuringUnregister() {
+    var registered = new HashSet<EventListener>();
+    doAnswer(
+            invocation -> {
+              registered.add(invocation.getArgument(0));
+              return null;
+            })
+        .when(eventNotifier)
+        .register(any());
+    doAnswer(
+            invocation -> {
+              MonitoredEventItem item = invocation.getArgument(0);
+              enableAndDeleteIfPresent(item.getId());
+              registered.remove(item);
+              return null;
+            })
+        .when(eventNotifier)
+        .unregister(any());
+
+    return registered;
+  }
+
+  private void enableAndDeleteIfPresent(UInteger id) throws Exception {
+    if (subscription.getMonitoredItems().containsKey(id)) {
+      changeMode(id, MonitoringMode.Reporting);
+      var request =
+          new DeleteMonitoredItemsRequest(requestHeader(), SUBSCRIPTION_ID, new UInteger[] {id});
+      var deleted = manager.deleteMonitoredItems(context, request).get(5, TimeUnit.SECONDS);
+      assertEquals(StatusCode.GOOD, requireNonNull(deleted.getResults())[0]);
+    }
   }
 
   private UInteger createReportingItem() throws Exception {
