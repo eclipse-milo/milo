@@ -129,6 +129,12 @@
  * managers capture snapshots and apply updates atomically; custom managers should override those
  * two methods when they need the same guarantee.
  *
+ * <p>The trusted certificate list holds both applications and CAs. The default validators
+ * distinguish self-signed issuers from legacy applications using the URI subject alternative name
+ * and KeyUsage. Explicit approvals for ambiguous CA certificates belong to the validator and remain
+ * separate from trust-list updates. Approval allows only that exact certificate to act as an
+ * issuer. A path must still include a trusted certificate from the current snapshot.
+ *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.KeyStoreCertificateStore} persists local
  * identities with a read-modify-replace boundary. Each mutation incorporates KeyStore entries
  * committed before its disk read, including application-owned aliases, then atomically replaces the

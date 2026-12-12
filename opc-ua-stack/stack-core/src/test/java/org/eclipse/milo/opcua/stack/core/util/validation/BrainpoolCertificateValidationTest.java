@@ -99,7 +99,7 @@ class BrainpoolCertificateValidationTest {
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(selfSigned));
     assertDoesNotThrow(
         () ->
-            serverValidator(selfSigned)
+            serverValidator(selfSigned, Set.of())
                 .validateCertificateChain(List.of(selfSigned), null, null, BRAINPOOL_P384_PROFILE));
   }
 
@@ -114,7 +114,7 @@ class BrainpoolCertificateValidationTest {
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(selfSigned));
     assertDoesNotThrow(
         () ->
-            serverValidator(selfSigned)
+            serverValidator(selfSigned, Set.of())
                 .validateCertificateChain(List.of(selfSigned), null, null, BRAINPOOL_P384_PROFILE));
   }
 
@@ -130,7 +130,7 @@ class BrainpoolCertificateValidationTest {
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(chain.root()));
     assertDoesNotThrow(
         () ->
-            serverValidator(chain.root())
+            serverValidator(chain.root(), Set.of(chain.root()))
                 .validateCertificateChain(
                     List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
   }
@@ -143,7 +143,7 @@ class BrainpoolCertificateValidationTest {
 
     assertDoesNotThrow(
         () ->
-            serverValidator(chain.root())
+            serverValidator(chain.root(), Set.of(chain.root()))
                 .validateCertificateChain(
                     List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
   }
@@ -181,9 +181,11 @@ class BrainpoolCertificateValidationTest {
 
   private static void validateChain(BrainpoolChain chain, X509CRL crl, Set<ValidationCheck> checks)
       throws UaException {
+    // This root has a URI and permits digitalSignature. Approving its use as a CA must still
+    // leave signature verification and revocation checking in force.
     PKIXCertPathBuilderResult path =
         CertificateValidationUtil.buildTrustedCertPath(
-            List.of(chain.leaf()), Set.of(chain.root()), Set.of());
+            List.of(chain.leaf()), Set.of(chain.root()), Set.of(), Set.of(chain.root()));
 
     CertificateValidationUtil.validateTrustedCertPath(
         path.getCertPath(), path.getTrustAnchor(), List.of(crl), checks, true, chain.profile());
@@ -228,14 +230,18 @@ class BrainpoolCertificateValidationTest {
     }
   }
 
-  private static DefaultServerCertificateValidator serverValidator(X509Certificate trusted) {
+  private static DefaultServerCertificateValidator serverValidator(
+      X509Certificate trusted, Set<X509Certificate> approvedUriIssuers) {
     MemoryTrustListManager trustListManager = new MemoryTrustListManager();
     trustListManager.addTrustedCertificate(trusted);
 
     // NO_OPTIONAL_CHECKS mirrors the default server validator: it isolates the signature/trust-path
     // verification under test rather than failing on absent CRLs for the CA-signed chain.
     return new DefaultServerCertificateValidator(
-        trustListManager, ValidationCheck.NO_OPTIONAL_CHECKS, new MemoryCertificateQuarantine());
+        trustListManager,
+        ValidationCheck.NO_OPTIONAL_CHECKS,
+        new MemoryCertificateQuarantine(),
+        approvedUriIssuers);
   }
 
   private static X509Certificate generateSelfSignedBrainpoolP384() throws Exception {

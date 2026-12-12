@@ -38,6 +38,7 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
   private final TrustListManager trustListManager;
   private final Set<ValidationCheck> validationChecks;
   private final CertificateQuarantine certificateQuarantine;
+  private final Set<X509Certificate> approvedUriIssuers;
 
   /**
    * Create a {@link DefaultServerCertificateValidator} that performs no optional validation checks.
@@ -64,9 +65,34 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
       Set<ValidationCheck> validationChecks,
       CertificateQuarantine certificateQuarantine) {
 
+    this(trustListManager, validationChecks, certificateQuarantine, Set.of());
+  }
+
+  /**
+   * Creates a validator with explicit approval for self-signed CAs whose URI subject alternative
+   * name and KeyUsage would otherwise identify them as possible application certificates.
+   *
+   * <p>Use this only for known CAs. Approval applies to the exact certificate, including its
+   * encoding, and must be renewed when the CA certificate changes. The CA must still be supplied by
+   * the trust list, issuer list or peer. The path must contain a trusted certificate and pass all
+   * other checks. See {@link CertificateValidationUtil#buildTrustedCertPath(List, Collection,
+   * Collection, Set)}.
+   *
+   * @param trustListManager the configured trust list manager.
+   * @param validationChecks the optional validation checks to perform.
+   * @param certificateQuarantine the quarantine for rejected certificates.
+   * @param approvedUriIssuers the exact CA certificates to approve, copied at construction.
+   */
+  public DefaultServerCertificateValidator(
+      TrustListManager trustListManager,
+      Set<ValidationCheck> validationChecks,
+      CertificateQuarantine certificateQuarantine,
+      Set<X509Certificate> approvedUriIssuers) {
+
     this.trustListManager = trustListManager;
     this.validationChecks = Set.copyOf(validationChecks);
     this.certificateQuarantine = certificateQuarantine;
+    this.approvedUriIssuers = Set.copyOf(approvedUriIssuers);
   }
 
   @Override
@@ -131,7 +157,8 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
           buildTrustedCertPath(
               certificateChain,
               trustListSnapshot.trustedCertificates(),
-              trustListSnapshot.issuerCertificates());
+              trustListSnapshot.issuerCertificates(),
+              approvedUriIssuers);
     } catch (UaException e) {
       certificateChain.forEach(certificateQuarantine::addRejectedCertificate);
 
