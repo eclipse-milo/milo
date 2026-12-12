@@ -39,10 +39,12 @@ import org.eclipse.milo.opcua.stack.core.types.DefaultDataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
+import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.XmlElement;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ServerState;
@@ -52,6 +54,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.RedundantServerDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.StatusResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -144,6 +147,22 @@ class JsonExtensionObjectMappingTest {
     UaSerializationException error =
         assertThrows(UaSerializationException.class, () -> encode(relabelled, Encoding.COMPACT));
     assertEquals(StatusCodes.Bad_EncodingError, error.getStatusCode().getValue());
+  }
+
+  // §5.4.2.12 omits a StatusCode's Code only when it is 0. A structure field omitted Good_Clamped
+  // and the other nonzero Good codes, so a Binary body written as fields, or a VERBOSE body held
+  // in COMPACT form, came back as Good.
+  @ParameterizedTest
+  @EnumSource(Encoding.class)
+  void keepsNonzeroGoodStatusCodeInNativeBody(Encoding mode) throws Exception {
+    var value =
+        new StatusResult(new StatusCode(StatusCodes.Good_Clamped), DiagnosticInfo.NULL_VALUE);
+    String json = encode(ExtensionObject.encode(context, value), mode);
+
+    var decoder = new OpcUaJsonDecoder(context, json);
+    decoder.setEncoding(mode);
+    var read = (StatusResult) decoder.decodeExtensionObject(null).decode(context);
+    assertEquals(value.getStatusCode(), read.getStatusCode());
   }
 
   // A Binary body that doesn't decode keeps UaEncoding and UaBody, under the DataType id that

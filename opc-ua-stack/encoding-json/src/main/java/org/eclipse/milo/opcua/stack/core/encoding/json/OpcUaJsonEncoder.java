@@ -660,7 +660,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       EncoderContext context = contextPeek();
       if (encoding == Encoding.VERBOSE
           || context == EncoderContext.BUILTIN
-          || (value != null && !value.isGood())) {
+          || (value != null && value.value() != 0L)) {
 
         long code = value == null ? 0L : value.value();
 
