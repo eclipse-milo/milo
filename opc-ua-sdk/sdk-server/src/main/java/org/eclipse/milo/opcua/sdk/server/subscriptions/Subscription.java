@@ -420,7 +420,8 @@ public class Subscription {
 
   /**
    * Renew this Subscription's lifetime after a service request that references it, including a
-   * TransferSubscriptions request from its current Session (Part 4 §5.14.1.2, row 22).
+   * transfer to its current Session or a successful transfer to another Session (Part 4 §5.14.1.2,
+   * rows 22 and 23).
    */
   public synchronized void resetLifetimeCounter() {
     lifetimeCounter = lifetimeCount;

@@ -366,6 +366,7 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
           otherSession.getSubscriptionManager().removeSubscription(subscriptionId);
 
           subscription.setSubscriptionManager(session.getSubscriptionManager());
+          subscription.resetLifetimeCounter();
           session.getSubscriptionManager().addSubscription(subscription);
 
           subscription.getMonitoredItems().values().forEach(item -> item.setSession(session));
