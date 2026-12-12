@@ -24,6 +24,13 @@
  * application certificates set keyCertSign without cA, so trusting one trusts that certificate when
  * it is presented as the end entity, and nothing signed with its key.
  *
+ * <p><b>Path length.</b> The JDK checks the BasicConstraints of intermediate CAs but treats a root
+ * as an input to path validation (RFC 5280 §6.1). Milo applies the root's {@code pathLenConstraint}
+ * to the path the JDK built, regardless of where the root came from. Only non-self-issued
+ * intermediate CAs count. If the path is too long, Milo asks the builder to search again with the
+ * root limits in force, so it can find a shorter path to the same root or use another root. The
+ * same rule applies when diagnosing an end-entity validity error.
+ *
  * <p>The default validators run both steps on one trust-list snapshot, and their {@code
  * validateCertificateChainAndGetPath} methods return the path and trust anchor that passed. A
  * caller that needs the accepted anchor should use that result rather than build the path again: a
@@ -100,9 +107,10 @@
  * issuer is looked up like any other. When no root can be reached because an issuer is available
  * nowhere, it reports {@code Bad_CertificateChainIncomplete} and names that issuer in the message.
  * When the second build described under Validity finds a trusted path, it reports {@code
- * Bad_CertificateTimeInvalid}. All other path-building failures, such as an invalid signature or an
- * expired intermediate CA, report {@code Bad_SecurityChecksFailed}. All but {@code
- * Bad_CertificateUntrusted} keep the original security exception as their cause. {@link
+ * Bad_CertificateTimeInvalid}. All other path-building failures, such as an invalid signature, an
+ * expired intermediate CA, or a path that exceeds the root's limit, report {@code
+ * Bad_SecurityChecksFailed}. All but {@code Bad_CertificateUntrusted} keep the original security
+ * exception as their cause. {@link
  * org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} masks every other
  * path-building failure, including {@code Bad_CertificateUntrusted} and {@code
  * Bad_CertificateChainIncomplete}, to {@code Bad_SecurityChecksFailed}; trust is established before
