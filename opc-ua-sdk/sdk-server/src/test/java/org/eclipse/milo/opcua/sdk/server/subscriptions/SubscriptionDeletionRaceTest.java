@@ -1217,6 +1217,37 @@ class SubscriptionDeletionRaceTest {
     assertEquals(0, monitoredItemCount.get());
   }
 
+  // Once the old Session releases the Subscription, a throwing setter used to leave no listener
+  // to take it off the server and release its monitored item quota when its lifetime ran out.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void anUnclaimedSubscriptionStillExpiresAfterTheMoveFails(boolean afterMove) throws Exception {
+    var failure = new IllegalStateException("move");
+    (afterMove ? onMove : beforeMove)
+        .set(
+            () -> {
+              throw failure;
+            });
+
+    UaException thrown = assertThrows(UaException.class, this::transfer);
+    assertSame(failure, thrown.getCause());
+    assertSame(subscription, registry.get(ID));
+    assertNull(source.getSubscriptionManager().getSubscription(ID));
+    assertNull(destination.getSubscriptionManager().getSubscription(ID));
+
+    for (long i = 0; i < subscription.getLifetimeCount(); i++) {
+      subscription.onPublishingTimer();
+    }
+
+    assertTrue(subscription.isClosed());
+    assertTrue(
+        subscription.getSubscriptionManager().getPublishQueue().isWaitListEmpty(),
+        "an expired Subscription still waits for Publish");
+    assertNull(registry.get(ID), "expired Subscription still on the server");
+    assertEquals(0, monitoredItemCount.get(), "expired item still counted");
+    verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
+  }
+
   // The move sends the old Session's Publish responses. TransferSubscriptions holds them back
   // until it has released the Subscription's lock, with a scope that only it can open. A caller
   // without one would run the response callbacks under that lock, in the middle of the move,

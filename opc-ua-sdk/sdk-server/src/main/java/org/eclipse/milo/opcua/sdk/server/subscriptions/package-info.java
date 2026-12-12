@@ -100,6 +100,10 @@
  * without a live owner. A transfer whose arrival was deleted has still happened and answers Good,
  * but hands nothing over to the closed Session.
  *
+ * <p>If the Subscription's setter throws after the old manager lets go and the new Session does not
+ * delete the Subscription, neither Session lists it. Another Session can still transfer it. Until
+ * then the server alone counts its items and releases them when the lifetime runs out.
+ *
  * <p>{@code SubscriptionManager.transferSubscription} makes the whole move: the old Session is told
  * and gives the Subscription up, and the new Session lists it only once it owns it. The manager's
  * map is read without the Subscription's lock, so an earlier entry would be acted on. The method
