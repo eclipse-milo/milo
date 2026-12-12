@@ -69,6 +69,7 @@ import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.InboundUascResponseHandler.DelegatingUascResponseHandler;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientConfig;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -351,9 +352,6 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
                       .pipeline()
                       .addLast(new WebSocketFrameAggregator(encodingLimits.getMaxMessageSize()));
 
-                  // TODO when/where does the InboundUascResponseHandler get added?
-                  // OpcClientWebSocketFrameCodec adds UascClientAcknowledgeHandler when the WS
-                  // upgrade is done.
                   var codec =
                       new OpcClientWebSocketBinaryFrameCodec(
                           config,
@@ -361,6 +359,12 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
                           OpcWebSocketClientTransport.this::nextRequestId,
                           handshakeFuture);
                   channel.pipeline().addLast(codec);
+
+                  // Acknowledge inserts the UASC message handler just before the response handler,
+                  // so both OpenSecureChannel and service messages pass through the frame codec.
+                  channel
+                      .pipeline()
+                      .addLast(new DelegatingUascResponseHandler(OpcWebSocketClientTransport.this));
                 }
               });
 

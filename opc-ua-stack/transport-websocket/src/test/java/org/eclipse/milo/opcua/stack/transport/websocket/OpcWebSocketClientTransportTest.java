@@ -14,16 +14,35 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.netty.bootstrap.Bootstrap;
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.socket.SocketChannel;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.codec.MessageToMessageCodec;
+import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.util.HashedWheelTimer;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.security.KeyPair;
+import java.security.cert.X509Certificate;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -35,13 +54,17 @@ import java.util.function.Consumer;
 import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.security.CertificateIdentity;
+import org.eclipse.milo.opcua.stack.core.security.CertificateManager;
 import org.eclipse.milo.opcua.stack.core.security.CertificateValidator;
+import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
+import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -51,19 +74,74 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.GetEndpointsRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.GetEndpointsResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
+import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable.ChannelState;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable.TransitionListener;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
+import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
+import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
+import org.eclipse.milo.opcua.stack.transport.server.tcp.OpcTcpServerTransportConfig;
+import org.eclipse.milo.opcua.stack.transport.server.uasc.UascServerHelloHandler;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
-/**
- * Milo has no WebSocket Server, so these tests cover the transport's channel state without a
- * channel ever becoming ready: each connects to a local port where nothing listens.
- */
 class OpcWebSocketClientTransportTest {
+
+  // OpenSecureChannel bypassed WebSocket framing and no handler delivered service responses
+  // (#2430).
+  @Test
+  void getEndpointsOverWebSocket() throws Exception {
+    getEndpoints("opc.ws", null);
+  }
+
+  // The same misplaced handler also bypassed TLS on a secure WebSocket (#2430).
+  @Test
+  void getEndpointsOverSecureWebSocket() throws Exception {
+    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    X509Certificate certificate =
+        new SelfSignedCertificateBuilder(keyPair).setCommonName("localhost").build();
+    SslContext tls = SslContextBuilder.forServer(keyPair.getPrivate(), certificate).build();
+
+    getEndpoints("opc.wss", tls);
+  }
+
+  private static void getEndpoints(String scheme, @Nullable SslContext tls) throws Exception {
+    var transport = new OpcWebSocketClientTransport(new TestTransportConfig());
+    var lastMessage = new CompletableFuture<MessageType>();
+    Channel server = startServer(scheme, tls, lastMessage);
+
+    try {
+      EndpointDescription endpoint = endpoint(scheme, (InetSocketAddress) server.localAddress());
+      transport.connect(new TestApplicationContext(endpoint)).get(10, SECONDS);
+
+      var header =
+          new RequestHeader(
+              NodeId.NULL_VALUE, DateTime.now(), uint(42), uint(0), null, uint(5_000), null);
+      var request = new GetEndpointsRequest(header, endpoint.getEndpointUrl(), null, null);
+
+      GetEndpointsResponse response =
+          assertInstanceOf(
+              GetEndpointsResponse.class, transport.sendRequestMessage(request).get(10, SECONDS));
+
+      assertEquals(header.getRequestHandle(), response.getResponseHeader().getRequestHandle());
+    } finally {
+      try {
+        transport.disconnect().get(10, SECONDS);
+      } finally {
+        server.close().sync();
+      }
+    }
+
+    // Disconnect must send CloseSecureChannel through the same pipeline before closing the socket.
+    assertEquals(MessageType.CloseSecureChannel, lastMessage.get(10, SECONDS));
+  }
 
   // The client abandons a Session over a DISCONNECTED transport instead of reactivating it, and
   // reports no failed attempt over it. A transport that keeps reconnecting on its own after a
@@ -230,17 +308,19 @@ class OpcWebSocketClientTransportTest {
   /** An endpoint at a local port that was free a moment ago, so a connection to it is refused. */
   private static EndpointDescription endpointNothingListensAt() throws Exception {
     InetAddress loopback = InetAddress.getLoopbackAddress();
-    int port;
     try (var socket = new ServerSocket(0, 1, loopback)) {
-      port = socket.getLocalPort();
+      return endpoint("opc.ws", (InetSocketAddress) socket.getLocalSocketAddress());
     }
-    String host =
-        loopback instanceof Inet6Address
-            ? "[" + loopback.getHostAddress() + "]"
-            : loopback.getHostAddress();
+  }
+
+  private static EndpointDescription endpoint(String scheme, InetSocketAddress address) {
+    String host = address.getAddress().getHostAddress();
+    if (address.getAddress() instanceof Inet6Address) {
+      host = "[" + host + "]";
+    }
 
     return new EndpointDescription(
-        "opc.ws://%s:%d/".formatted(host, port),
+        "%s://%s:%d/".formatted(scheme, host, address.getPort()),
         null,
         ByteString.NULL_VALUE,
         MessageSecurityMode.None,
@@ -248,6 +328,117 @@ class OpcWebSocketClientTransportTest {
         null,
         TransportProfile.WSS_UASC_UABINARY.getUri(),
         ubyte(0));
+  }
+
+  // Milo has no WebSocket server transport. Use Netty for the upgrade and binary frames, then
+  // hand the payloads to the same server handlers that negotiate and serve a UASC connection.
+  private static Channel startServer(
+      String scheme, @Nullable SslContext tls, CompletableFuture<MessageType> lastMessage)
+      throws InterruptedException {
+    return new ServerBootstrap()
+        .group(Stack.sharedEventLoop())
+        .channel(NioServerSocketChannel.class)
+        .childHandler(
+            new ChannelInitializer<SocketChannel>() {
+              @Override
+              protected void initChannel(SocketChannel channel) {
+                ChannelPipeline pipeline = channel.pipeline();
+                if (tls != null) {
+                  pipeline.addLast(tls.newHandler(channel.alloc()));
+                }
+
+                pipeline.addLast(new HttpServerCodec(), new HttpObjectAggregator(8192));
+                pipeline.addLast(new WebSocketServerProtocolHandler("/", "opcua+cp", false));
+                pipeline.addLast(new ServerFrameCodec(lastMessage));
+                pipeline.addLast(
+                    new UascServerHelloHandler(
+                        OpcTcpServerTransportConfig.newBuilder().build(),
+                        new TestServerContext(endpoint(scheme, channel.localAddress())),
+                        TransportProfile.WSS_UASC_UABINARY));
+              }
+            })
+        .bind(InetAddress.getLoopbackAddress(), 0)
+        .sync()
+        .channel();
+  }
+
+  private static final class ServerFrameCodec
+      extends MessageToMessageCodec<BinaryWebSocketFrame, ByteBuf> {
+
+    private final CompletableFuture<MessageType> lastMessage;
+    private MessageType lastType;
+
+    ServerFrameCodec(CompletableFuture<MessageType> lastMessage) {
+      this.lastMessage = lastMessage;
+    }
+
+    @Override
+    protected void encode(ChannelHandlerContext ctx, ByteBuf message, List<Object> out) {
+      out.add(new BinaryWebSocketFrame(message.retain()));
+    }
+
+    @Override
+    protected void decode(ChannelHandlerContext ctx, BinaryWebSocketFrame frame, List<Object> out)
+        throws UaException {
+      ByteBuf message = frame.content();
+      lastType = MessageType.fromMediumInt(message.getMediumLE(message.readerIndex()));
+      out.add(message.retain());
+    }
+
+    @Override
+    public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+      lastMessage.complete(lastType);
+      super.channelInactive(ctx);
+    }
+  }
+
+  private record TestServerContext(EndpointDescription endpoint)
+      implements ServerApplicationContext {
+
+    @Override
+    public List<EndpointDescription> getEndpointDescriptions() {
+      return List.of(endpoint);
+    }
+
+    @Override
+    public CertificateManager getCertificateManager() {
+      return new DefaultCertificateManager();
+    }
+
+    @Override
+    public EncodingContext getEncodingContext() {
+      return DefaultEncodingContext.INSTANCE;
+    }
+
+    @Override
+    public Long getNextSecureChannelId() {
+      return 1L;
+    }
+
+    @Override
+    public Long getNextSecureChannelTokenId() {
+      return 1L;
+    }
+
+    @Override
+    public CompletableFuture<UaResponseMessageType> handleServiceRequest(
+        ServiceRequestContext context, UaRequestMessageType request) {
+
+      if (!(request instanceof GetEndpointsRequest)) {
+        return CompletableFuture.failedFuture(new UaException(StatusCodes.Bad_ServiceUnsupported));
+      }
+
+      var header =
+          new ResponseHeader(
+              DateTime.now(),
+              request.getRequestHeader().getRequestHandle(),
+              StatusCode.GOOD,
+              null,
+              null,
+              null);
+      return CompletableFuture.completedFuture(
+          new GetEndpointsResponse(header, new EndpointDescription[0]));
+    }
   }
 
   private static final class TestTransportConfig implements OpcWebSocketClientTransportConfig {

@@ -62,6 +62,9 @@ public class OpcClientWebSocketBinaryFrameCodec
 
         ctx.pipeline().addLast(acknowledgeHandler);
       }
+    } else {
+      // The transport sends CloseSecureChannel to the UASC message handler as a user event.
+      ctx.fireUserEventTriggered(event);
     }
   }
 

@@ -64,7 +64,7 @@
  *
  * <h2>Observing requests and responses</h2>
  *
- * <p>A {@link org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener} in the TCP
+ * <p>A {@link org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener} in the UASC
  * transport's config follows requests through that lifecycle. The UASC message handler measures
  * each service message's chunks as it encodes a request or decodes a response, and passes the
  * measurements to the transport with the request and the response. The transport makes every
