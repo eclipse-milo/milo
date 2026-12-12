@@ -14,14 +14,23 @@ import static java.util.Objects.requireNonNull;
 
 import java.util.*;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.jspecify.annotations.Nullable;
 
 public class AttributeFilterChain {
 
   private static final AttributeFilter[] EMPTY_FILTERS = new AttributeFilter[0];
+  private static final AttributeFilter DERIVED_FILTER =
+      RolePermissionsSupport.derivedUserRolePermissionsFilter();
+
+  // Keep this snapshot canonical. The built-in filter only derives session reads and delegates
+  // every write to the raw setter, which also notifies observers.
+  private static final AttributeFilter[] DEFAULT_FILTERS = {DERIVED_FILTER};
 
   private volatile AttributeFilter[] filters = EMPTY_FILTERS;
 
@@ -34,7 +43,7 @@ public class AttributeFilterChain {
    * @param filter the filter to add.
    */
   public AttributeFilterChain(AttributeFilter filter) {
-    filters = new AttributeFilter[] {requireNonNull(filter)};
+    filters = singleFilter(filter);
   }
 
   /**
@@ -43,13 +52,21 @@ public class AttributeFilterChain {
    * @param filters the filters to add.
    */
   public AttributeFilterChain(List<AttributeFilter> filters) {
-    if (!filters.isEmpty()) {
+    if (filters.size() == 1) {
+      this.filters = singleFilter(filters.get(0));
+    } else if (!filters.isEmpty()) {
       AttributeFilter[] copy = filters.toArray(new AttributeFilter[0]);
       for (AttributeFilter filter : copy) {
         requireNonNull(filter);
       }
       this.filters = copy;
     }
+  }
+
+  private static AttributeFilter[] singleFilter(AttributeFilter filter) {
+    return filter == DERIVED_FILTER
+        ? DEFAULT_FILTERS
+        : new AttributeFilter[] {requireNonNull(filter)};
   }
 
   /**
@@ -59,6 +76,11 @@ public class AttributeFilterChain {
    */
   public boolean isEmpty() {
     return filters.length == 0;
+  }
+
+  /** Returns whether the node's built-in permission filter is the only installed filter. */
+  public boolean hasDefaultFilters() {
+    return filters == DEFAULT_FILTERS;
   }
 
   /**
@@ -88,6 +110,11 @@ public class AttributeFilterChain {
     if (current.length == 0) {
       return node.getAttribute(attributeId);
     }
+    if (current == DEFAULT_FILTERS) {
+      return session == null
+          ? node.getAttribute(attributeId)
+          : RolePermissionsSupport.getDefaultAttribute(this, session, node, attributeId);
+    }
 
     var ctx = new AttributeFilterContext(session, node, current, 1);
 
@@ -116,6 +143,11 @@ public class AttributeFilterChain {
 
     if (current.length == 0) {
       return node.getAttribute(attributeId);
+    }
+    if (current == DEFAULT_FILTERS) {
+      return session == null
+          ? node.getAttribute(attributeId)
+          : RolePermissionsSupport.getDefaultAttribute(this, session, node, attributeId);
     }
 
     var ctx = new AttributeFilterContext(session, node, current, 1);
@@ -153,7 +185,7 @@ public class AttributeFilterChain {
 
     AttributeFilter[] current = filters;
 
-    if (current.length == 0) {
+    if (current.length == 0 || current == DEFAULT_FILTERS) {
       node.setAttribute(attributeId, value);
       return;
     }
@@ -178,7 +210,7 @@ public class AttributeFilterChain {
 
     AttributeFilter[] current = filters;
 
-    if (current.length == 0) {
+    if (current.length == 0 || current == DEFAULT_FILTERS) {
       node.setAttribute(attributeId, value);
       return;
     }
@@ -197,6 +229,11 @@ public class AttributeFilterChain {
   public synchronized AttributeFilterChain addFirst(AttributeFilter attributeFilter) {
     requireNonNull(attributeFilter);
     AttributeFilter[] current = filters;
+    if (current.length == 0) {
+      filters = singleFilter(attributeFilter);
+      return this;
+    }
+
     AttributeFilter[] updated = new AttributeFilter[current.length + 1];
     updated[0] = attributeFilter;
     System.arraycopy(current, 0, updated, 1, current.length);
@@ -242,6 +279,11 @@ public class AttributeFilterChain {
   public synchronized AttributeFilterChain addLast(AttributeFilter attributeFilter) {
     requireNonNull(attributeFilter);
     AttributeFilter[] current = filters;
+    if (current.length == 0) {
+      filters = singleFilter(attributeFilter);
+      return this;
+    }
+
     AttributeFilter[] updated = Arrays.copyOf(current, current.length + 1);
     updated[current.length] = attributeFilter;
     filters = updated;
@@ -258,6 +300,9 @@ public class AttributeFilterChain {
   public synchronized AttributeFilterChain addLast(AttributeFilter... attributeFilters) {
     if (attributeFilters.length == 0) {
       return this;
+    }
+    if (attributeFilters.length == 1) {
+      return addLast(attributeFilters[0]);
     }
     for (AttributeFilter filter : attributeFilters) {
       requireNonNull(filter);
@@ -303,6 +348,8 @@ public class AttributeFilterChain {
     if (index >= 0) {
       if (current.length == 1) {
         filters = EMPTY_FILTERS;
+      } else if (current.length == 2) {
+        filters = singleFilter(current[1 - index]);
       } else {
         AttributeFilter[] updated = new AttributeFilter[current.length - 1];
         System.arraycopy(current, 0, updated, 0, index);
@@ -311,6 +358,36 @@ public class AttributeFilterChain {
       }
     }
     return this;
+  }
+
+  /**
+   * Returns whether a fallback permission filter other than {@code excluded} is installed. Pass
+   * {@code null} to include every filter. Exclusion uses identity.
+   */
+  public boolean hasFallbackUserRolePermissionsFilter(@Nullable AttributeFilter excluded) {
+    for (AttributeFilter filter : filters) {
+      if (filter != excluded && filter instanceof FallbackUserRolePermissionsFilter) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns the first non-null policy from the fallback filters in chain order, or {@code null} if
+   * none applies. Changes to the chain take effect on the next traversal.
+   */
+  public RolePermissionType @Nullable [] getFallbackUserRolePermissions(
+      Session session, UaNode node) {
+    for (AttributeFilter filter : filters) {
+      if (filter instanceof FallbackUserRolePermissionsFilter fallback) {
+        RolePermissionType[] permissions = fallback.getFallbackUserRolePermissions(session, node);
+        if (permissions != null) {
+          return permissions;
+        }
+      }
+    }
+    return null;
   }
 
   /**

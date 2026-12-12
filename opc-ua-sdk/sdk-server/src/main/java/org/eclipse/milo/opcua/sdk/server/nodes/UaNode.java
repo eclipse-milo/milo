@@ -35,11 +35,9 @@ import org.eclipse.milo.opcua.sdk.server.AccessContext;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.NodeManager;
 import org.eclipse.milo.opcua.sdk.server.Session;
-import org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter;
 import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsReadScope;
 import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.model.variables.PropertyTypeNode;
-import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterChain;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -946,16 +944,9 @@ public abstract class UaNode implements UaServerNode {
         return hasReadRolePermissions(session, fallbackRolePermissions);
       }
 
-      for (AttributeFilter filter : getFilterChain().getFilters()) {
-        if (filter instanceof FallbackUserRolePermissionsFilter fallbackFilter) {
-          RolePermissionType[] permissions =
-              fallbackFilter.getFallbackUserRolePermissions(session, this);
-          if (permissions != null) {
-            return hasReadRolePermissions(session, permissions);
-          }
-        }
-      }
-      return true;
+      RolePermissionType[] permissions =
+          getFilterChain().getFallbackUserRolePermissions(session, this);
+      return permissions == null || hasReadRolePermissions(session, permissions);
     } finally {
       active.remove(key);
       if (created) {
@@ -965,12 +956,7 @@ public abstract class UaNode implements UaServerNode {
   }
 
   private boolean hasFallbackUserRolePermissionsFilter() {
-    for (AttributeFilter filter : getFilterChain().getFilters()) {
-      if (filter instanceof FallbackUserRolePermissionsFilter) {
-        return true;
-      }
-    }
-    return false;
+    return getFilterChain().hasFallbackUserRolePermissionsFilter(null);
   }
 
   private static boolean hasReadRolePermissions(

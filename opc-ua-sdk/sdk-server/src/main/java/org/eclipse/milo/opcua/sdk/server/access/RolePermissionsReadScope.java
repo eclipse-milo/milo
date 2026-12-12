@@ -31,6 +31,8 @@ import org.jspecify.annotations.Nullable;
  */
 public final class RolePermissionsReadScope implements AutoCloseable {
 
+  private static final RolePermissionsResult.Value ABSENT = new RolePermissionsResult.Value(null);
+
   private static final ThreadLocal<@Nullable RolePermissionsReadScope> CURRENT =
       new ThreadLocal<>();
 
@@ -122,7 +124,9 @@ public final class RolePermissionsReadScope implements AutoCloseable {
   public static void putRolePermissionsValue(Session session, UaNode node, @Nullable Object value) {
     RolePermissionsReadScope scope = CURRENT.get();
     if (scope != null && scope.session == session) {
-      scope.rolePermissionsMap().put(node, new RolePermissionsResult.Value(value));
+      scope
+          .rolePermissionsMap()
+          .put(node, value == null ? ABSENT : new RolePermissionsResult.Value(value));
     }
   }
 
