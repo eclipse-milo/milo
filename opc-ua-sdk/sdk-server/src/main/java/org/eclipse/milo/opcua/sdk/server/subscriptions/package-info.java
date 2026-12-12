@@ -53,6 +53,11 @@
  * over the new limit is sent as a StatusCode. Data change values get no per-value check; one over
  * the limit makes its Publish response too large.
  *
+ * <p>When a NotificationMessage reaches its notification limit, the Subscription resumes with the
+ * remaining MonitoredItems before it takes newly ready items. Only items that still belong to the
+ * Subscription keep their place. A deleted item's queued values must never follow the Subscription
+ * to another Session, since TransferSubscriptions checks only the items it moves.
+ *
  * <p>The publishing timer is started again whatever a cycle throws, and each Publish request the
  * cycle took is answered, with a ServiceFault if the cycle failed before it responded.
  *
