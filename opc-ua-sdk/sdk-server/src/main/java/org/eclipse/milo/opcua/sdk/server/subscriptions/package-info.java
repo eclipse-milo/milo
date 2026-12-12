@@ -47,7 +47,10 @@
  * from. An overtaken transfer or creation returns {@code Bad_SubscriptionIdInvalid} for the
  * affected operations. A failed creation also releases its reserved quota. An item that joins while
  * a transfer checks read access for the new Session is checked for that Session before the
- * Subscription moves.
+ * Subscription moves. DeleteMonitoredItems makes the same check under the lock before it removes
+ * anything. A request that looked the Subscription up before a transfer, a deletion or the end of
+ * the lifetime returns {@code Bad_SubscriptionIdInvalid}, so it neither deletes another Session's
+ * items nor counts items out a second time.
  *
  * <p>A Subscription is deleted under the same lock. DeleteSubscriptions, and a Session that closes
  * and deletes its Subscriptions, verify that the Session still owns the Subscription, then take it

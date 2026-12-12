@@ -904,8 +904,7 @@ public class SubscriptionManager {
    */
   private boolean addIfStillOwned(Subscription subscription, List<BaseMonitoredItem<?>> items) {
     synchronized (subscription) {
-      if (subscription.getSubscriptionManager() != this
-          || subscriptions.get(subscription.getId()) != subscription) {
+      if (!isStillOwned(subscription)) {
         return false;
       }
 
@@ -913,6 +912,19 @@ public class SubscriptionManager {
 
       return true;
     }
+  }
+
+  /**
+   * Whether {@code subscription} is still one of this Session's Subscriptions: it belongs to this
+   * manager, and this manager lists it.
+   *
+   * <p>A request looks its Subscription up without a lock. Call this under the Subscription's lock
+   * before acting on the Subscription. A transfer, a deletion and the end of the lifetime each
+   * change the answer under that lock.
+   */
+  private boolean isStillOwned(Subscription subscription) {
+    return subscription.getSubscriptionManager() == this
+        && subscriptions.get(subscription.getId()) == subscription;
   }
 
   private boolean hasPercentDeadbandFilter(MonitoredItemCreateRequest request) {
@@ -1737,6 +1749,13 @@ public class SubscriptionManager {
     Set<UInteger> deletedItemIds = new HashSet<>();
 
     synchronized (subscription) {
+      // The Subscription may have moved to another Session, been deleted, or expired since the
+      // lookup above. Its items are then the other Session's, or have already been counted out
+      // and reported. Answer as if the request had arrived afterwards.
+      if (!isStillOwned(subscription)) {
+        return failedUaFuture(StatusCodes.Bad_SubscriptionIdInvalid);
+      }
+
       for (int i = 0; i < itemsToDelete.length; i++) {
         UInteger itemId = itemsToDelete[i];
         BaseMonitoredItem<?> item = subscription.getMonitoredItems().get(itemId);
@@ -1933,9 +1952,7 @@ public class SubscriptionManager {
     synchronized (subscription) {
       // A transfer may have moved the Subscription since the lookup above. Its kept messages
       // are then the new Session's, whatever it has made available for itself.
-      if (subscription.getSubscriptionManager() != this
-          || subscriptions.get(subscriptionId) != subscription) {
-
+      if (!isStillOwned(subscription)) {
         return failedUaFuture(StatusCodes.Bad_SubscriptionIdInvalid);
       }
 
