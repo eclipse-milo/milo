@@ -14,7 +14,7 @@
  * OpenSecureChannel and symmetric service traffic share the directional sequence stream across
  * token renewals.
  *
- * <p>A connection starts in {@link
+ * <p>The UASC handshake starts in {@link
  * org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientAcknowledgeHandler}, which sends
  * {@code Hello} and waits for {@code Acknowledge}, then installs {@link
  * org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientMessageHandler} to open the
@@ -23,6 +23,10 @@
  * org.eclipse.milo.opcua.stack.transport.client.SecureChannelHandshakeException} and one before it
  * is not. A reply that either handler cannot decode fails the handshake with a {@link
  * org.eclipse.milo.opcua.stack.core.UaException}, never with Netty's decoder wrapper.
+ *
+ * <p>The transport installs a response handler before the handshake. It both marks where the
+ * message handler belongs in the pipeline and passes decoded responses back to the transport. The
+ * message handler goes immediately before it, after any transport framing and TLS handlers.
  *
  * <p>Intermediate response chunks remain retained until a final or Abort chunk arrives. The core
  * decoder then validates security and sequence state and takes ownership of those buffers. An
