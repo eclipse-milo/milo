@@ -30,11 +30,13 @@ public abstract class InboundUascResponseHandler extends SimpleChannelInboundHan
     if (response.isSuccess()) {
       UaResponseMessageType responseMessage = response.getResponseMessage();
       assert responseMessage != null;
+      handleResponseRead(response.getRequestId(), responseMessage, response.getStats());
+
       ResponseHeader responseHeader = responseMessage.getResponseHeader();
 
       if (responseHeader.getServiceResult().isGood()
           && !(responseMessage instanceof ServiceFault)) {
-        handleResponse(response.getRequestId(), responseMessage, response.getStats());
+        handleResponse(response.getRequestId(), responseMessage);
       } else {
         ServiceFault serviceFault;
 
@@ -44,11 +46,7 @@ public abstract class InboundUascResponseHandler extends SimpleChannelInboundHan
           serviceFault = new ServiceFault(responseHeader);
         }
 
-        handleServiceFault(
-            response.getRequestId(),
-            responseMessage,
-            new UaServiceFaultException(serviceFault),
-            response.getStats());
+        handleReceiveFailure(response.getRequestId(), new UaServiceFaultException(serviceFault));
       }
     } else {
       handleReceiveFailure(response.getRequestId(), response.getException());
@@ -86,25 +84,15 @@ public abstract class InboundUascResponseHandler extends SimpleChannelInboundHan
     }
 
     @Override
-    public void handleResponse(long requestId, UaResponseMessageType responseMessage) {
-      delegate.handleResponse(requestId, responseMessage);
-    }
-
-    @Override
-    public void handleResponse(
+    public void handleResponseRead(
         long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
 
-      delegate.handleResponse(requestId, responseMessage, stats);
+      delegate.handleResponseRead(requestId, responseMessage, stats);
     }
 
     @Override
-    public void handleServiceFault(
-        long requestId,
-        UaResponseMessageType responseMessage,
-        UaServiceFaultException exception,
-        @Nullable MessageStats stats) {
-
-      delegate.handleServiceFault(requestId, responseMessage, exception, stats);
+    public void handleResponse(long requestId, UaResponseMessageType responseMessage) {
+      delegate.handleResponse(requestId, responseMessage);
     }
 
     @Override

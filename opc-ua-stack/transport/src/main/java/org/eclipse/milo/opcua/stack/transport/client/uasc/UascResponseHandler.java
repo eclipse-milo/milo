@@ -18,51 +18,28 @@ import org.jspecify.annotations.Nullable;
 
 public interface UascResponseHandler {
 
-  // response successfully received and decoded
-  void handleResponse(long requestId, UaResponseMessageType responseMessage);
-
   /**
-   * A response with a Good ServiceResult arrived and was decoded.
+   * A response for {@code requestId} arrived and was decoded.
    *
-   * <p>The default ignores {@code stats} and calls {@link #handleResponse(long,
-   * UaResponseMessageType)}.
-   *
-   * @param requestId the RequestId the response carries.
-   * @param responseMessage the decoded response.
-   * @param stats what the message handler measured as it decoded the response, or {@code null} if
-   *     it measured nothing.
-   */
-  default void handleResponse(
-      long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
-
-    handleResponse(requestId, responseMessage);
-  }
-
-  /**
-   * A ServiceFault, or a response with a Bad ServiceResult, arrived and was decoded.
-   *
-   * <p>The default ignores {@code responseMessage} and {@code stats} and calls {@link
-   * #handleReceiveFailure(long, UaException)} with {@code exception}.
+   * <p>{@link #handleResponse} or {@link #handleReceiveFailure} follows with the same response: a
+   * ServiceFault, or a response with a Bad ServiceResult, fails its request with a {@link
+   * UaServiceFaultException}. The default does nothing.
    *
    * @param requestId the RequestId the response carries.
    * @param responseMessage the decoded response, as it arrived.
-   * @param exception the failure made from {@code responseMessage}, to fail the request with.
    * @param stats what the message handler measured as it decoded the response, or {@code null} if
    *     it measured nothing.
    */
-  default void handleServiceFault(
-      long requestId,
-      UaResponseMessageType responseMessage,
-      UaServiceFaultException exception,
-      @Nullable MessageStats stats) {
+  default void handleResponseRead(
+      long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {}
 
-    handleReceiveFailure(requestId, exception);
-  }
+  // response successfully received and decoded
+  void handleResponse(long requestId, UaResponseMessageType responseMessage);
 
   // failed while sending request
   void handleSendFailure(long requestId, UaException exception);
 
-  // failed while decoding response, aborted, decode exception
+  // failed while decoding response, aborted, decode exception, ServiceFault
   void handleReceiveFailure(long requestId, UaException exception);
 
   /**

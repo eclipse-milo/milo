@@ -24,7 +24,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
-import org.eclipse.milo.opcua.stack.core.UaServiceFaultException;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
@@ -403,6 +402,25 @@ public abstract class AbstractUascClientTransport
     return true;
   }
 
+  /**
+   * Fail the pending request identified by {@code requestId} with {@code exception}, as {@link
+   * #failPendingRequest} does, unless its response has already been read: then the response
+   * completes it.
+   *
+   * @param requestId identifies the pending request that timed out.
+   * @param exception the exception to complete the request's future with.
+   */
+  private void timeOutPendingRequest(long requestId, UaException exception) {
+    PendingRequest pending = pendingRequests.get(requestId);
+
+    if (pending != null && pending.tryTimeOut()) {
+      pendingRequests.remove(requestId);
+
+      pending.failure = exception;
+      execute(pending);
+    }
+  }
+
   private void execute(Runnable command) {
     RejectedExecutionFallback.execute(config.getExecutor(), command);
   }
@@ -422,7 +440,7 @@ public abstract class AbstractUascClientTransport
                           StatusCodes.Bad_Timeout,
                           String.format("requestId=%s timed out after %sms", reqId, timeoutHint));
 
-                  failPendingRequest(reqId, exception);
+                  timeOutPendingRequest(reqId, exception);
                 },
                 timeoutHint,
                 TimeUnit.MILLISECONDS);
@@ -433,26 +451,40 @@ public abstract class AbstractUascClientTransport
     }
   }
 
-  @Override
-  public void handleResponse(long requestId, UaResponseMessageType responseMessage) {
-    handleResponse(requestId, responseMessage, null);
-  }
-
   /**
    * {@inheritDoc}
    *
-   * <p>Reports the response to the message listener, if {@code stats} is not {@code null}, after
-   * matching it to its request and before completing the request's future.
+   * <p>Reports the response to the message listener, if there is one and {@code stats} is not
+   * {@code null}. First it marks the response's request as answered, so the request's timeout can
+   * no longer fail it while the listener runs, and a failure made from the response is not reported
+   * to the listener again. The response then completes or fails its request through {@link
+   * #handleResponse} or {@link #handleReceiveFailure}, as it would without a listener.
    */
   @Override
-  public void handleResponse(
+  public void handleResponseRead(
       long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
 
-    // Take the request before the listener runs, so its timeout can't fail a request whose
-    // response has already arrived.
-    PendingRequest pending = removePendingRequest(requestId);
+    UascMessageListener listener = messageListener;
+    if (listener == null || stats == null) {
+      return;
+    }
 
-    notifyResponseRead(requestId, responseMessage, stats);
+    // A request that already timed out is not marked, and its late response is still reported.
+    PendingRequest pending = pendingRequests.get(requestId);
+    if (pending != null) {
+      pending.markResponseRead();
+    }
+
+    try {
+      listener.onResponseRead(this, requestId, responseMessage, stats);
+    } catch (Throwable t) {
+      logger.warn("Message listener failed, requestId={}", requestId, t);
+    }
+  }
+
+  @Override
+  public void handleResponse(long requestId, UaResponseMessageType responseMessage) {
+    PendingRequest pending = removePendingRequest(requestId);
 
     if (pending != null) {
       pending.response = responseMessage;
@@ -470,34 +502,6 @@ public abstract class AbstractUascClientTransport
   public void handleSendFailure(long requestId, UaException exception) {
     if (!failPendingRequest(requestId, exception)) {
       logger.warn("Send failed for unknown request, requestId={}", requestId);
-    }
-  }
-
-  /**
-   * {@inheritDoc}
-   *
-   * <p>Reports the response to the message listener, if {@code stats} is not {@code null}, after
-   * matching it to its request and before failing the request's future. The failure is not reported
-   * to the listener again.
-   */
-  @Override
-  public void handleServiceFault(
-      long requestId,
-      UaResponseMessageType responseMessage,
-      UaServiceFaultException exception,
-      @Nullable MessageStats stats) {
-
-    // Take the request before the listener runs, as handleResponse does.
-    PendingRequest pending = removePendingRequest(requestId);
-
-    notifyResponseRead(requestId, responseMessage, stats);
-
-    if (pending != null) {
-      pending.failure = exception;
-      pending.responseRead = true;
-      execute(pending);
-    } else {
-      logger.warn("Received response for unknown request, requestId={}", requestId);
     }
   }
 
@@ -538,21 +542,6 @@ public abstract class AbstractUascClientTransport
         });
   }
 
-  private void notifyResponseRead(
-      long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
-
-    UascMessageListener listener = messageListener;
-    if (listener == null || stats == null) {
-      return;
-    }
-
-    try {
-      listener.onResponseRead(this, requestId, responseMessage, stats);
-    } catch (Throwable t) {
-      logger.warn("Message listener failed, requestId={}", requestId, t);
-    }
-  }
-
   /**
    * State for one in-flight request: the caller's response future, the timeout backing it, and the
    * channel it was written to, if any. The record guards its own state transitions with
@@ -578,8 +567,9 @@ public abstract class AbstractUascClientTransport
     @Nullable UaResponseMessageType response;
     @Nullable Throwable failure;
 
-    // Set when the failure was made from a response the listener has already been told about.
-    boolean responseRead;
+    // Set once the request's response has been read and reported to the message listener. From
+    // then on only the response completes the request, and its failure is not reported again.
+    private boolean responseRead;
 
     /**
      * @param observedRequest the request, if the transport has a message listener to report it to.
@@ -663,11 +653,33 @@ public abstract class AbstractUascClientTransport
     }
 
     /**
-     * Whether the caller gave the request up before it was written, by completing or cancelling its
-     * future. Such a request is never written.
+     * Record that the request's response has been read, unless the request has already completed.
      */
-    synchronized boolean isWithdrawn() {
-      return channel == null && future.isDone();
+    synchronized void markResponseRead() {
+      if (!completed) {
+        responseRead = true;
+      }
+    }
+
+    /**
+     * Attempt the transition to completed for the request's timeout.
+     *
+     * @return {@code true} if the timeout won the transition; {@code false} if the request already
+     *     completed or its response has been read.
+     */
+    synchronized boolean tryTimeOut() {
+      return !responseRead && tryComplete();
+    }
+
+    /**
+     * Whether the request's failure is news to the message listener. It is not if the failure was
+     * made from a response the listener has seen, or if the caller gave the request up before it
+     * was written, by completing or cancelling its future: such a request is never written.
+     */
+    synchronized boolean isFailureReportable() {
+      boolean withdrawn = channel == null && future.isDone();
+
+      return !responseRead && !withdrawn;
     }
 
     @Override
@@ -689,7 +701,7 @@ public abstract class AbstractUascClientTransport
     public void run() {
       Throwable ex = this.failure;
       if (ex != null) {
-        if (!responseRead && !isWithdrawn()) {
+        if (isFailureReportable()) {
           notifyRequestFailed(ex);
         }
         future.completeExceptionally(ex);

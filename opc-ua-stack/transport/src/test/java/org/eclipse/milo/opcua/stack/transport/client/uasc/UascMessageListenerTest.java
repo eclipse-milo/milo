@@ -38,6 +38,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaServiceFaultException;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelParameters;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelSecurity;
@@ -135,6 +136,24 @@ class UascMessageListenerTest {
           List.of(undecodableId),
           fixture.listener.failedIds(),
           "only the undecodable response's request is reported failed");
+    }
+  }
+
+  // A transport subclass that overrides handleResponse or handleReceiveFailure still sees every
+  // response when a listener is installed: reporting a response must not take a path around them.
+  @Test
+  void responsesStillReachTheTransportsResponseMethods() throws Exception {
+    try (var fixture = new Fixture()) {
+      fixture.transport.sendRequestMessage(read(0));
+      fixture.transport.sendRequestMessage(read(0));
+
+      fixture.receive(fixture.listener.written.get(0).requestId(), encode(readResponse()));
+      fixture.receive(fixture.listener.written.get(1).requestId(), encode(serviceFault()));
+
+      List<Object> handled = fixture.transport.handled;
+      assertEquals(2, handled.size(), "each response reaches the transport's response methods");
+      assertInstanceOf(ReadResponse.class, handled.get(0));
+      assertInstanceOf(UaServiceFaultException.class, handled.get(1));
     }
   }
 
@@ -477,12 +496,29 @@ class UascMessageListenerTest {
     }
   }
 
+  /**
+   * A transport whose channel is the fixture's, and which records the responses and receive
+   * failures passed to its response methods, as a subclass that observes them would.
+   */
   private static final class Transport extends AbstractUascClientTransport {
 
     final CompletableFuture<Channel> channelReady = new CompletableFuture<>();
+    final List<Object> handled = new CopyOnWriteArrayList<>();
 
     Transport(OpcClientTransportConfig config) {
       super(config);
+    }
+
+    @Override
+    public void handleResponse(long requestId, UaResponseMessageType responseMessage) {
+      handled.add(responseMessage);
+      super.handleResponse(requestId, responseMessage);
+    }
+
+    @Override
+    public void handleReceiveFailure(long requestId, UaException exception) {
+      handled.add(exception);
+      super.handleReceiveFailure(requestId, exception);
     }
 
     @Override
