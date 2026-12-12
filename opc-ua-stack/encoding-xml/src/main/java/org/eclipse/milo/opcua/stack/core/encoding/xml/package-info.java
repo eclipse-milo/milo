@@ -58,6 +58,11 @@
  * not as the original Matrix. Such a Matrix that still has elements is an encoding error.
  * Structured values are delegated to the codecs registered in the context.
  *
+ * <p>Namespace-zero structure elements use the names declared in {@code Opc.Ua.Types.xsd}.
+ * Generated and dynamic values share the same element name, including cases where the schema uses a
+ * SymbolicName such as {@code ThreeDVector} for the BrowseName {@code 3DVector}. Other namespaces
+ * use the XML-escaped data type name.
+ *
  * <p>ExtensionObject decoding preserves the encoding identified by the Body payload. A ByteString
  * element in the OPC UA Types.xsd namespace carries binary bytes; other payload elements remain XML
  * structures. The encoding id is retained for subsequent decoding with the context's codecs.

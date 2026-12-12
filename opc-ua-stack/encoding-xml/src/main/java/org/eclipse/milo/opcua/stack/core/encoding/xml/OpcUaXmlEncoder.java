@@ -246,14 +246,24 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
   static String getXmlName(EncodingContext context, UaDataType dataType) {
     UShort namespaceIndex = dataType.getTypeId().getNamespaceIndex(context.getNamespaceTable());
-    if (UShort.MIN.equals(namespaceIndex)) {
-      // Only use `UaDataType::getTypeName` and apply the XML name encoding rules to types
-      // from namespaces. Types defined by OPC UA have their SymbolicName hardcoded in the
-      // XML schema file, and the SymbolicName was used to generate the Class name.
-      return dataType.getClass().getSimpleName();
-    } else {
+    if (!UShort.MIN.equals(namespaceIndex)) {
       return XmlSerializationUtil.encodeXmlName(dataType.getTypeName());
     }
+
+    if (dataType instanceof UaStructuredType) {
+      // Dynamic structures share a Java class. These BrowseNames have distinct SymbolicNames
+      // in Opc.Ua.Types.xsd that the usual XML name escaping cannot derive.
+      String name = dataType.getTypeName();
+      return switch (name) {
+        case "3DVector" -> "ThreeDVector";
+        case "3DCartesianCoordinates" -> "ThreeDCartesianCoordinates";
+        case "3DOrientation" -> "ThreeDOrientation";
+        case "3DFrame" -> "ThreeDFrame";
+        default -> XmlSerializationUtil.encodeXmlName(name);
+      };
+    }
+
+    return dataType.getClass().getSimpleName();
   }
 
   @Override
