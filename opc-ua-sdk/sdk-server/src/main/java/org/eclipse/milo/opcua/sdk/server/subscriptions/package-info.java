@@ -38,9 +38,15 @@
  * them.
  *
  * <p>New items join a Subscription under its lock, and only if it still belongs to the Session that
- * created them. A TransferSubscriptions holds the same lock while it moves the Subscription, so a
- * CreateMonitoredItems that it overtakes answers {@code Bad_SubscriptionIdInvalid} for those items,
- * as it would had it arrived after the transfer, and releases their quota.
+ * created them. The manager's map and the Subscription's owner must agree. TransferSubscriptions
+ * takes the same lock and verifies that the owner it checked still owns the Subscription before
+ * moving it. An overtaken transfer or creation returns {@code Bad_SubscriptionIdInvalid} for the
+ * affected operations. A failed creation also releases its reserved quota.
+ *
+ * <p>The ready check is a hint. If an item becomes unavailable before the publishing cycle gathers
+ * notifications, the cycle can collect nothing. It then answers with a keep-alive if due or returns
+ * the request to the Session's queue. Neither path advances the sequence number or adds a message
+ * for Republish.
  *
  * <p>A value the server can't encode costs only its own item. When a cycle's notifications can't be
  * encoded together, they are written again one value at a time, and each value that fails is sent

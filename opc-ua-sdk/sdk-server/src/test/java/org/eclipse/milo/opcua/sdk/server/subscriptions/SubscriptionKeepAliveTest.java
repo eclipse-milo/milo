@@ -12,10 +12,13 @@ package org.eclipse.milo.opcua.sdk.server.subscriptions;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -31,12 +34,20 @@ import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
+import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
+import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.structured.EventFieldList;
 import org.eclipse.milo.opcua.stack.core.types.structured.ModifySubscriptionRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.NotificationMessage;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SubscriptionAcknowledgement;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
@@ -62,6 +73,54 @@ class SubscriptionKeepAliveTest {
 
     assertTrue(secondPublish.responseFuture.isDone());
     assertTrue(secondPublish.responseFuture.join().getResponseHeader().getServiceResult().isGood());
+  }
+
+  // Part 4 §5.14.1. An Event item can become gated between readiness and gathering. The empty
+  // message used to consume a sequence number and occupy a retransmission slot without an
+  // acknowledgement.
+  @Test
+  void aCycleThatGathersNothingUsesNoSequenceNumber() throws Exception {
+    Subscription subscription = newSubscription(null, 3);
+
+    BaseMonitoredItem<?> item = mock(BaseMonitoredItem.class);
+    when(item.getId()).thenReturn(uint(1));
+    when(item.hasNotifications()).thenReturn(true);
+    when(item.getNotifications(anyList(), anyInt())).thenReturn(true);
+    subscription.addMonitoredItems(List.of(item));
+
+    PendingPublish first = newPendingPublish(1);
+    subscription.onPublish(first);
+    subscription.onPublishingTimer();
+
+    PublishResponse keepAlive = first.responseFuture.get(5, TimeUnit.SECONDS);
+    assertEquals(
+        0,
+        keepAlive.getNotificationMessage().getNotificationData().length,
+        "the cycle answered with a keep-alive");
+    assertEquals(
+        uint(1), keepAlive.getNotificationMessage().getSequenceNumber(), "the next number");
+    assertArrayEquals(
+        new UInteger[0], keepAlive.getAvailableSequenceNumbers(), "nothing kept for Republish");
+
+    PendingPublish second = newPendingPublish(2);
+    subscription.onPublish(second);
+    subscription.onPublishingTimer();
+    assertFalse(second.responseFuture.isDone(), "a keep-alive is not due yet");
+
+    // Once the item is released the same request carries the first real notification.
+    when(item.getNotifications(anyList(), anyInt()))
+        .thenAnswer(
+            invocation -> {
+              List<UaStructuredType> notifications = invocation.getArgument(0);
+              notifications.add(new EventFieldList(uint(1), new Variant[0]));
+              return true;
+            });
+    subscription.onPublishingTimer();
+
+    NotificationMessage message =
+        second.responseFuture.get(5, TimeUnit.SECONDS).getNotificationMessage();
+    assertEquals(1, message.getNotificationData().length, "the notification is sent");
+    assertEquals(uint(1), message.getSequenceNumber(), "with the number the keep-alive carried");
   }
 
   @Test
@@ -126,7 +185,7 @@ class SubscriptionKeepAliveTest {
   @Test
   void modifySubscriptionResetsPublishTargetAndSchedulesModifiedInterval() {
     List<Long> scheduledDelaysNanos = new ArrayList<>();
-    Subscription subscription = newSubscription(scheduledDelaysNanos);
+    Subscription subscription = newSubscription(scheduledDelaysNanos, 1);
 
     // Initial 1,000 ms schedule sets nextPublishTargetNanos = T + 1,000 ms.
     subscription.startPublishingTimer();
@@ -152,10 +211,10 @@ class SubscriptionKeepAliveTest {
   }
 
   private static Subscription newSubscription() {
-    return newSubscription(null);
+    return newSubscription(null, 1);
   }
 
-  private static Subscription newSubscription(List<Long> scheduledDelaysNanos) {
+  private static Subscription newSubscription(List<Long> scheduledDelaysNanos, int keepAliveCount) {
     OpcUaServerConfigLimits limits = new OpcUaServerConfigLimits() {};
 
     OpcUaServerConfig config = mock(OpcUaServerConfig.class);
@@ -181,6 +240,7 @@ class SubscriptionKeepAliveTest {
 
     OpcUaServer server = mock(OpcUaServer.class);
     when(server.getConfig()).thenReturn(config);
+    when(server.getEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getScheduledExecutorService()).thenReturn(scheduledExecutor);
 
     ExecutorService executor = mock(ExecutorService.class);
@@ -190,7 +250,7 @@ class SubscriptionKeepAliveTest {
     when(subscriptionManager.getServer()).thenReturn(server);
     when(subscriptionManager.getPublishQueue()).thenReturn(publishQueue);
 
-    return new Subscription(subscriptionManager, uint(1), 1_000.0, 1, 60, 0, true, 0);
+    return new Subscription(subscriptionManager, uint(1), 1_000.0, keepAliveCount, 60, 0, true, 0);
   }
 
   private static PendingPublish newPendingPublish(long requestHandle) {

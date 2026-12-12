@@ -466,7 +466,8 @@ public class Subscription {
         sequenceNumber);
   }
 
-  private void returnNotifications(PendingPublish pending) {
+  /** Return false if no item supplied a notification and the caller still owns the request. */
+  private boolean returnNotifications(PendingPublish pending) {
     int estimatedReady = Math.min(itemsById.size(), Math.max(16, lastReadyItemCount));
 
     if (!lastIterator.hasNext()) {
@@ -484,10 +485,10 @@ public class Subscription {
       PeekingIterator<BaseMonitoredItem<?>> iterator =
           Iterators.peekingIterator(readyItems.iterator());
 
-      gatherAndSend(iterator, pending, readyCount);
+      boolean sent = gatherAndSend(iterator, pending, readyCount);
 
       lastIterator = iterator.hasNext() ? iterator : Collections.emptyIterator();
-      return;
+      return sent;
     }
 
     int capacity = Math.max(16, (int) (estimatedReady / 0.75f) + 1);
@@ -506,18 +507,14 @@ public class Subscription {
 
     PeekingIterator<BaseMonitoredItem<?>> iterator = Iterators.peekingIterator(items.iterator());
 
-    gatherAndSend(iterator, pending, readyCount);
+    boolean sent = gatherAndSend(iterator, pending, readyCount);
 
     lastIterator = iterator.hasNext() ? iterator : Collections.emptyIterator();
+    return sent;
   }
 
-  /**
-   * Gather {@link MonitoredItemNotification}s and send them using {@code service}.
-   *
-   * @param iterator a {@link PeekingIterator} over the current {@link BaseMonitoredItem}s.
-   * @param pending a {@link PendingPublish}.
-   */
-  private void gatherAndSend(
+  /** Return whether this request was answered, continuing with queued requests if needed. */
+  private boolean gatherAndSend(
       PeekingIterator<BaseMonitoredItem<?>> iterator, PendingPublish pending, int expectedItems) {
     var notifications =
         new ArrayList<UaStructuredType>(
@@ -540,17 +537,33 @@ public class Subscription {
 
     moreNotifications = iterator.hasNext();
 
+    // An item can become unavailable after the readiness check. An empty message would look
+    // like a keep-alive but consume its sequence number and enter the retransmission queue.
+    if (notifications.isEmpty()) {
+      return false;
+    }
+
+    if (state.get() != State.Normal) {
+      setState(State.Normal);
+    }
+    subscriptionDiagnostics.getPublishRequestCount().increment();
+    resetLifetimeCounter();
+    resetKeepAliveCounter();
     sendNotifications(pending, notifications);
 
     if (moreNotifications) {
       PendingPublish next = takeRequest();
 
       if (next != null) {
-        gatherAndSend(iterator, next, expectedItems);
+        if (!gatherAndSend(iterator, next, expectedItems)) {
+          requeue(next);
+        }
       } else {
         publishQueue().addSubscription(this);
       }
     }
+
+    return true;
   }
 
   private boolean gather(
@@ -1268,47 +1281,25 @@ public class Subscription {
 
   private class PublishHandler {
     private void whenNormal(PendingPublish pending) {
-      boolean publishingEnabled = Subscription.this.publishingEnabled;
-
-      if (!publishingEnabled || (publishingEnabled && !moreNotifications)) {
-        /* Subscription State Table Row 4 */
+      /* Subscription State Table Rows 4 and 5 */
+      if (!publishingEnabled || !moreNotifications || !returnNotifications(pending)) {
         requeue(pending);
-      } else if (publishingEnabled && moreNotifications) {
-        subscriptionDiagnostics.getPublishRequestCount().increment();
-
-        /* Subscription State Table Row 5 */
-        resetLifetimeCounter();
-        resetKeepAliveCounter();
-        returnNotifications(pending);
-      } else {
-        throw new IllegalStateException("unhandled subscription state");
       }
     }
 
     private void whenLate(PendingPublish pending) {
-      boolean publishingEnabled = Subscription.this.publishingEnabled;
-      boolean notificationsAvailable = notificationsAvailable();
-
-      if (publishingEnabled && (notificationsAvailable || moreNotifications)) {
-        subscriptionDiagnostics.getPublishRequestCount().increment();
-
-        /* Subscription State Table Row 10 */
-        setState(State.Normal);
-        resetLifetimeCounter();
-        resetKeepAliveCounter();
-        returnNotifications(pending);
-      } else if (!publishingEnabled
-          || (publishingEnabled && !notificationsAvailable && !moreNotifications)) {
-        subscriptionDiagnostics.getPublishRequestCount().increment();
-
-        /* Subscription State Table Row 11 */
-        setState(State.KeepAlive);
-        resetLifetimeCounter();
-        resetKeepAliveCounter();
-        returnKeepAlive(pending);
-      } else {
-        throw new IllegalStateException("unhandled subscription state");
+      /* Subscription State Table Rows 10 and 11 */
+      if (publishingEnabled
+          && (notificationsAvailable() || moreNotifications)
+          && returnNotifications(pending)) {
+        return;
       }
+
+      subscriptionDiagnostics.getPublishRequestCount().increment();
+      setState(State.KeepAlive);
+      resetLifetimeCounter();
+      resetKeepAliveCounter();
+      returnKeepAlive(pending);
     }
 
     private void whenKeepAlive(PendingPublish pending) {
@@ -1330,6 +1321,26 @@ public class Subscription {
   }
 
   private class TimerHandler {
+    // As for a tick with no ready items, the first response and an expired counter call for a
+    // keep-alive (Part 4 §5.14.1). Otherwise leave the request available to any Subscription.
+    private void onEmptyGather(PendingPublish pending) {
+      if (messageSent) {
+        if (state.get() == State.Normal) {
+          setState(State.KeepAlive);
+          resetKeepAliveCounter();
+        }
+        if (--keepAliveCounter > 0) {
+          requeue(pending);
+          return;
+        }
+      }
+
+      subscriptionDiagnostics.getPublishRequestCount().increment();
+      resetLifetimeCounter();
+      resetKeepAliveCounter();
+      returnKeepAlive(pending);
+    }
+
     private void whenNormal() {
       boolean publishRequestQueued = publishQueue().isNotEmpty();
       boolean publishingEnabled = Subscription.this.publishingEnabled;
@@ -1340,11 +1351,9 @@ public class Subscription {
         PendingPublish pending = takeRequest();
 
         if (pending != null) {
-          subscriptionDiagnostics.getPublishRequestCount().increment();
-
-          resetLifetimeCounter();
-          resetKeepAliveCounter();
-          returnNotifications(pending);
+          if (!returnNotifications(pending)) {
+            onEmptyGather(pending);
+          }
         } else {
           whenNormal();
         }
@@ -1415,12 +1424,9 @@ public class Subscription {
         PendingPublish pending = takeRequest();
 
         if (pending != null) {
-          subscriptionDiagnostics.getPublishRequestCount().increment();
-
-          setState(State.Normal);
-          resetLifetimeCounter();
-          resetKeepAliveCounter();
-          returnNotifications(pending);
+          if (!returnNotifications(pending)) {
+            onEmptyGather(pending);
+          }
         } else {
           whenKeepAlive();
         }
