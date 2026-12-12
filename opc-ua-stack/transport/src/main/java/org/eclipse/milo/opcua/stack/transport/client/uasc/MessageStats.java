@@ -22,13 +22,13 @@ package org.eclipse.milo.opcua.stack.transport.client.uasc;
  * @param chunkCount the number of chunks the message was sent or received in.
  * @param wireBytes the size of all the message's chunks, including their headers, padding, and
  *     signatures.
- * @param nanoTime the {@link System#nanoTime()} when the transport wrote the message's chunks, or
- *     decoded the message from its final chunk.
+ * @param nanoTime the {@link System#nanoTime()} when the transport finished encoding the request
+ *     into chunks, or decoding the response from them.
  */
 public record MessageStats(
     long secureChannelId,
     long tokenId,
     int bodyBytes,
     int chunkCount,
-    int wireBytes,
+    long wireBytes,
     long nanoTime) {}

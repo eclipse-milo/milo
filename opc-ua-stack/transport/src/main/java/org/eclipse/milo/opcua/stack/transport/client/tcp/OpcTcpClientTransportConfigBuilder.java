@@ -118,7 +118,8 @@ public class OpcTcpClientTransportConfigBuilder {
    *
    * <p>{@code OpcUaClient.create} and the static {@code DiscoveryClient} methods pass the same
    * configuration to the transports they build for discovery, so the listener also sees
-   * GetEndpoints and FindServers.
+   * GetEndpoints and FindServers. Each callback names the transport that sent the request, so one
+   * listener can tell those transports apart.
    *
    * @param messageListener the listener, or {@code null} for none.
    * @return this {@link OpcTcpClientTransportConfigBuilder}.

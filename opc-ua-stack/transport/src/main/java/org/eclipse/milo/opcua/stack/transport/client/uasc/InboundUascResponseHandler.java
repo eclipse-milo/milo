@@ -20,6 +20,7 @@ import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
+import org.jspecify.annotations.Nullable;
 
 public abstract class InboundUascResponseHandler extends SimpleChannelInboundHandler<UascResponse>
     implements UascResponseHandler {
@@ -31,8 +32,9 @@ public abstract class InboundUascResponseHandler extends SimpleChannelInboundHan
       assert responseMessage != null;
       ResponseHeader responseHeader = responseMessage.getResponseHeader();
 
-      if (responseHeader.getServiceResult().isGood()) {
-        handleResponse(response.getRequestId(), responseMessage);
+      if (responseHeader.getServiceResult().isGood()
+          && !(responseMessage instanceof ServiceFault)) {
+        handleResponse(response.getRequestId(), responseMessage, response.getStats());
       } else {
         ServiceFault serviceFault;
 
@@ -42,7 +44,11 @@ public abstract class InboundUascResponseHandler extends SimpleChannelInboundHan
           serviceFault = new ServiceFault(responseHeader);
         }
 
-        handleReceiveFailure(response.getRequestId(), new UaServiceFaultException(serviceFault));
+        handleServiceFault(
+            response.getRequestId(),
+            responseMessage,
+            new UaServiceFaultException(serviceFault),
+            response.getStats());
       }
     } else {
       handleReceiveFailure(response.getRequestId(), response.getException());
@@ -82,6 +88,23 @@ public abstract class InboundUascResponseHandler extends SimpleChannelInboundHan
     @Override
     public void handleResponse(long requestId, UaResponseMessageType responseMessage) {
       delegate.handleResponse(requestId, responseMessage);
+    }
+
+    @Override
+    public void handleResponse(
+        long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
+
+      delegate.handleResponse(requestId, responseMessage, stats);
+    }
+
+    @Override
+    public void handleServiceFault(
+        long requestId,
+        UaResponseMessageType responseMessage,
+        UaServiceFaultException exception,
+        @Nullable MessageStats stats) {
+
+      delegate.handleServiceFault(requestId, responseMessage, exception, stats);
     }
 
     @Override

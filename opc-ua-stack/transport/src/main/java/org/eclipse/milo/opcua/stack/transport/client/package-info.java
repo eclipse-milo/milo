@@ -64,17 +64,21 @@
  *
  * <h2>Observing requests and responses</h2>
  *
- * <p>A {@link org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener} in a UASC
- * transport's config follows requests through that lifecycle, reported from two places. The UASC
- * message handler reports a request once its chunks are written and a response once it is decoded,
- * on the channel's event loop, with what it read from the chunks. The transport reports a request
- * that reaches any other terminal state as failed, on the executor, just before its future fails.
- * The two meet at a response decoded as a ServiceFault or with a Bad ServiceResult: the handler
- * reports it as read, and the transport does not report the failure the response becomes. Because
- * they run on different threads, a request whose timeout races its write can be reported failed
- * before it is reported written. Each report carries the request's RequestId, so a request that
- * fails before the transport assigns one is not reported. Neither is a request its caller withdraws
- * before it is written.
+ * <p>A {@link org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener} in the TCP
+ * transport's config follows requests through that lifecycle. The UASC message handler measures
+ * each service message's chunks as it encodes a request or decodes a response, and passes the
+ * measurements to the transport with the request and the response. The transport makes every
+ * report, so each carries the transport itself and the request's RequestId.
+ *
+ * <p>The transport reports a request as written once its write succeeds, on the channel's event
+ * loop. It reports a response on the event loop too, after it has taken the response's request from
+ * its pending requests, so a timeout can no longer fail that request, and before it completes the
+ * request's future. A ServiceFault, or a response with a Bad ServiceResult, is reported as read,
+ * and the failure it becomes is not reported again. Any other terminal state is reported as failed,
+ * on the executor, just before the request's future fails. Because writes and failures are reported
+ * on different threads, a request whose timeout races its write can be reported failed before it is
+ * reported written. A request that fails before the transport assigns it a RequestId is not
+ * reported. Neither is a request its caller withdraws before it is written.
  *
  * <h2>Threading</h2>
  *

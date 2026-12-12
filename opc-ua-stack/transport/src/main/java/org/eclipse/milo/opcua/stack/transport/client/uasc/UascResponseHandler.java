@@ -12,17 +12,57 @@ package org.eclipse.milo.opcua.stack.transport.client.uasc;
 
 import io.netty.channel.Channel;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.UaServiceFaultException;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
+import org.jspecify.annotations.Nullable;
 
 public interface UascResponseHandler {
 
   // response successfully received and decoded
   void handleResponse(long requestId, UaResponseMessageType responseMessage);
 
+  /**
+   * A response with a Good ServiceResult arrived and was decoded.
+   *
+   * <p>The default ignores {@code stats} and calls {@link #handleResponse(long,
+   * UaResponseMessageType)}.
+   *
+   * @param requestId the RequestId the response carries.
+   * @param responseMessage the decoded response.
+   * @param stats what the message handler measured as it decoded the response, or {@code null} if
+   *     it measured nothing.
+   */
+  default void handleResponse(
+      long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
+
+    handleResponse(requestId, responseMessage);
+  }
+
+  /**
+   * A ServiceFault, or a response with a Bad ServiceResult, arrived and was decoded.
+   *
+   * <p>The default ignores {@code responseMessage} and {@code stats} and calls {@link
+   * #handleReceiveFailure(long, UaException)} with {@code exception}.
+   *
+   * @param requestId the RequestId the response carries.
+   * @param responseMessage the decoded response, as it arrived.
+   * @param exception the failure made from {@code responseMessage}, to fail the request with.
+   * @param stats what the message handler measured as it decoded the response, or {@code null} if
+   *     it measured nothing.
+   */
+  default void handleServiceFault(
+      long requestId,
+      UaResponseMessageType responseMessage,
+      UaServiceFaultException exception,
+      @Nullable MessageStats stats) {
+
+    handleReceiveFailure(requestId, exception);
+  }
+
   // failed while sending request
   void handleSendFailure(long requestId, UaException exception);
 
-  // failed while decoding response, aborted, decode exception, ServiceFault
+  // failed while decoding response, aborted, decode exception
   void handleReceiveFailure(long requestId, UaException exception);
 
   /**

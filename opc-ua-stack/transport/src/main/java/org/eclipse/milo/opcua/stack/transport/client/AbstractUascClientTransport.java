@@ -32,6 +32,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.util.ExecutionQueue;
 import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.MessageStats;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientConfig;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascRequest;
@@ -61,9 +62,11 @@ public abstract class AbstractUascClientTransport
   /**
    * Create a transport with the resources in {@code config}.
    *
-   * <p>If {@code config} is also a {@link UascClientConfig}, as the configs of Milo's UASC
-   * transports are, this transport reports its failed requests to that config's {@link
-   * UascClientConfig#getMessageListener() message listener}.
+   * <p>If {@code config} is also a {@link UascClientConfig} with a {@link
+   * UascClientConfig#getMessageListener() message listener}, this transport reports its service
+   * requests to that listener. Writes and responses are reported only from a pipeline whose message
+   * handler measures them and hands responses to this transport, as the TCP transport's pipeline
+   * does.
    *
    * @param config the transport configuration.
    */
@@ -304,7 +307,13 @@ public abstract class AbstractUascClientTransport
     long timeoutHint = getTimeoutHint(request);
 
     long reqId = request.getRequestId();
-    var pending = new PendingRequest(reqId, request.getRequestMessage(), result, timeoutHint > 0);
+    var pending =
+        new PendingRequest(
+            reqId,
+            request.getRequestMessage().getClass().getSimpleName(),
+            messageListener != null ? request : null,
+            result,
+            timeoutHint > 0);
 
     pendingRequests.put(reqId, pending);
 
@@ -384,23 +393,12 @@ public abstract class AbstractUascClientTransport
    * @return {@code true} if a pending request was found and failed.
    */
   private boolean failPendingRequest(long requestId, Throwable exception) {
-    return failPendingRequest(requestId, exception, false);
-  }
-
-  /**
-   * Fail a pending request as {@link #failPendingRequest(long, Throwable)} does.
-   *
-   * @param responseRead {@code true} if {@code exception} was made from a response the message
-   *     listener has already seen, so the failure is not reported to it again.
-   */
-  private boolean failPendingRequest(long requestId, Throwable exception, boolean responseRead) {
     PendingRequest pending = removePendingRequest(requestId);
     if (pending == null) {
       return false;
     }
 
     pending.failure = exception;
-    pending.responseRead = responseRead;
     execute(pending);
     return true;
   }
@@ -437,7 +435,24 @@ public abstract class AbstractUascClientTransport
 
   @Override
   public void handleResponse(long requestId, UaResponseMessageType responseMessage) {
+    handleResponse(requestId, responseMessage, null);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Reports the response to the message listener, if {@code stats} is not {@code null}, after
+   * matching it to its request and before completing the request's future.
+   */
+  @Override
+  public void handleResponse(
+      long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
+
+    // Take the request before the listener runs, so its timeout can't fail a request whose
+    // response has already arrived.
     PendingRequest pending = removePendingRequest(requestId);
+
+    notifyResponseRead(requestId, responseMessage, stats);
 
     if (pending != null) {
       pending.response = responseMessage;
@@ -458,13 +473,37 @@ public abstract class AbstractUascClientTransport
     }
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Reports the response to the message listener, if {@code stats} is not {@code null}, after
+   * matching it to its request and before failing the request's future. The failure is not reported
+   * to the listener again.
+   */
+  @Override
+  public void handleServiceFault(
+      long requestId,
+      UaResponseMessageType responseMessage,
+      UaServiceFaultException exception,
+      @Nullable MessageStats stats) {
+
+    // Take the request before the listener runs, as handleResponse does.
+    PendingRequest pending = removePendingRequest(requestId);
+
+    notifyResponseRead(requestId, responseMessage, stats);
+
+    if (pending != null) {
+      pending.failure = exception;
+      pending.responseRead = true;
+      execute(pending);
+    } else {
+      logger.warn("Received response for unknown request, requestId={}", requestId);
+    }
+  }
+
   @Override
   public void handleReceiveFailure(long requestId, UaException exception) {
-    // A UaServiceFaultException here was made from a ServiceFault, or a response with a Bad
-    // ServiceResult, that the message handler decoded and reported to the message listener.
-    boolean responseRead = exception instanceof UaServiceFaultException;
-
-    if (!failPendingRequest(requestId, exception, responseRead)) {
+    if (!failPendingRequest(requestId, exception)) {
       logger.warn("Receive failed for unknown request, requestId={}", requestId);
     }
   }
@@ -499,6 +538,21 @@ public abstract class AbstractUascClientTransport
         });
   }
 
+  private void notifyResponseRead(
+      long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
+
+    UascMessageListener listener = messageListener;
+    if (listener == null || stats == null) {
+      return;
+    }
+
+    try {
+      listener.onResponseRead(this, requestId, responseMessage, stats);
+    } catch (Throwable t) {
+      logger.warn("Message listener failed, requestId={}", requestId, t);
+    }
+  }
+
   /**
    * State for one in-flight request: the caller's response future, the timeout backing it, and the
    * channel it was written to, if any. The record guards its own state transitions with
@@ -508,8 +562,11 @@ public abstract class AbstractUascClientTransport
   private final class PendingRequest implements ChannelFutureListener, Runnable {
 
     final long requestId;
-    final UaRequestMessageType requestMessage;
+    final String requestTypeName;
     final CompletableFuture<UaResponseMessageType> future;
+
+    // The request as written, kept only for the message listener.
+    private final @Nullable UascRequest observedRequest;
 
     private final boolean hasTimeout;
 
@@ -520,9 +577,12 @@ public abstract class AbstractUascClientTransport
     // Written once by the thread that wins tryComplete(), before submitting this Runnable.
     @Nullable UaResponseMessageType response;
     @Nullable Throwable failure;
+
+    // Set when the failure was made from a response the listener has already been told about.
     boolean responseRead;
 
     /**
+     * @param observedRequest the request, if the transport has a message listener to report it to.
      * @param future the caller's response future; completing or cancelling it before the write
      *     withdraws the request.
      * @param hasTimeout {@code true} if the request has a timeout hint, i.e. a timeout is or will
@@ -531,12 +591,14 @@ public abstract class AbstractUascClientTransport
      */
     PendingRequest(
         long requestId,
-        UaRequestMessageType requestMessage,
+        String requestTypeName,
+        @Nullable UascRequest observedRequest,
         CompletableFuture<UaResponseMessageType> future,
         boolean hasTimeout) {
 
       this.requestId = requestId;
-      this.requestMessage = requestMessage;
+      this.requestTypeName = requestTypeName;
+      this.observedRequest = observedRequest;
       this.future = future;
       this.hasTimeout = hasTimeout;
     }
@@ -612,10 +674,14 @@ public abstract class AbstractUascClientTransport
     public void operationComplete(ChannelFuture f) {
       if (!f.isSuccess()) {
         if (failPendingRequest(requestId, f.cause())) {
-          logger.debug("Write failed, request={}, requestId={}", requestTypeName(), requestId);
+          logger.debug("Write failed, request={}, requestId={}", requestTypeName, requestId);
         }
-      } else if (logger.isTraceEnabled()) {
-        logger.trace("Write succeeded, request={}, requestId={}", requestTypeName(), requestId);
+      } else {
+        notifyRequestWritten();
+
+        if (logger.isTraceEnabled()) {
+          logger.trace("Write succeeded, request={}, requestId={}", requestTypeName, requestId);
+        }
       }
     }
 
@@ -632,21 +698,40 @@ public abstract class AbstractUascClientTransport
       }
     }
 
-    private void notifyRequestFailed(Throwable failure) {
+    private void notifyRequestWritten() {
       UascMessageListener listener = messageListener;
-      if (listener == null) {
+      UascRequest request = observedRequest;
+      if (listener == null || request == null) {
+        return;
+      }
+
+      // Absent if the message handler failed to encode the request; the failure is reported.
+      MessageStats stats = request.getStats();
+      if (stats == null) {
         return;
       }
 
       try {
-        listener.onRequestFailed(requestId, requestMessage, failure);
+        listener.onRequestWritten(
+            AbstractUascClientTransport.this, requestId, request.getRequestMessage(), stats);
       } catch (Throwable t) {
         logger.warn("Message listener failed, requestId={}", requestId, t);
       }
     }
 
-    private String requestTypeName() {
-      return requestMessage.getClass().getSimpleName();
+    private void notifyRequestFailed(Throwable failure) {
+      UascMessageListener listener = messageListener;
+      UascRequest request = observedRequest;
+      if (listener == null || request == null) {
+        return;
+      }
+
+      try {
+        listener.onRequestFailed(
+            AbstractUascClientTransport.this, requestId, request.getRequestMessage(), failure);
+      } catch (Throwable t) {
+        logger.warn("Message listener failed, requestId={}", requestId, t);
+      }
     }
   }
 }

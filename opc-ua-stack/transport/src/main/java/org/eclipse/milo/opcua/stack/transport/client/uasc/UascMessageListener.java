@@ -15,6 +15,8 @@ import org.eclipse.milo.opcua.stack.core.UaServiceFaultException;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
+import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransport;
+import org.jspecify.annotations.NullMarked;
 
 /**
  * Observes each service request a client transport writes, and the response it reads or the failure
@@ -23,9 +25,9 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
  *
  * <p>Install a listener with {@link
  * org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfigBuilder#setMessageListener}.
- * {@code OpcUaClient.create} and the static {@code DiscoveryClient} methods apply the same
- * transport configuration to the transports they build for discovery, so one listener also sees
- * GetEndpoints and FindServers:
+ * Only the TCP transport reports to it. {@code OpcUaClient.create} and the static {@code
+ * DiscoveryClient} methods apply the same transport configuration to the transports they build for
+ * discovery, so one listener also sees GetEndpoints and FindServers:
  *
  * <pre>{@code
  * OpcUaClient client = OpcUaClient.create(
@@ -35,50 +37,96 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
  *     config -> {});
  * }</pre>
  *
- * <p>Each method receives the UASC RequestId the transport assigned to the request. It is unique
- * among requests in flight, and every chunk of the response carries it back, so it matches a
- * response or failure to its request. The RequestHandle in the request header can't do this: a
- * client chooses its own, and a response that can't be decoded has no header.
+ * <h2>Matching requests to responses</h2>
+ *
+ * <p>Each method receives the transport that sent the request and the UASC RequestId that transport
+ * assigned to it. Every chunk of the response carries the RequestId back. A RequestId is unique
+ * only among one transport's requests in flight: each transport numbers its requests from 1, and a
+ * listener installed as above sees requests from several transports. Match a response or failure to
+ * its request on the transport and the RequestId together:
+ *
+ * <pre>{@code
+ * record InFlight(OpcClientTransport transport, long requestId) {}
+ *
+ * Map<InFlight, MessageStats> written = new ConcurrentHashMap<>();
+ *
+ * public void onRequestWritten(
+ *     OpcClientTransport transport,
+ *     long requestId,
+ *     UaRequestMessageType request,
+ *     MessageStats stats) {
+ *
+ *   written.put(new InFlight(transport, requestId), stats);
+ * }
+ * }</pre>
+ *
+ * <p>A client's own requests come from the transport {@code OpcUaClient.getTransport()} returns,
+ * and each discovery call's from a transport of its own. The RequestHandle in the request header
+ * can't match requests to responses: a client chooses its own, and a response that can't be decoded
+ * has no header.
+ *
+ * <h2>What is reported</h2>
  *
  * <p>Every service request is reported, including Publish, the SDK's keep-alive Read, discovery,
  * and the Session's CreateSession and ActivateSession. OpenSecureChannel and CloseSecureChannel are
  * not, so no channel nonces or keys reach the listener, and their RequestIds leave gaps in the
  * sequence the listener sees.
  *
+ * <h2>Threading</h2>
+ *
  * <p>The methods run on the transport's event loop and executor threads, and must not block. Milo
- * logs anything they throw and carries on. Messages arrive as sent and received: an
- * ActivateSessionRequest carries its user identity token.
+ * logs anything they throw and carries on. They can run concurrently, even for the same request: a
+ * request can time out, and be reported to {@link #onRequestFailed} on the executor, while {@link
+ * #onRequestWritten} runs on the event loop. A listener must be thread-safe.
+ *
+ * <h2>Shared messages</h2>
+ *
+ * <p>The requests, responses, and failures a listener receives are the same objects the transport
+ * sends, and the application receives. Treat them, and the arrays inside them, as read-only. A
+ * listener that logs asynchronously should copy what it needs before the method returns. Messages
+ * arrive as sent and received: an ActivateSessionRequest carries its user identity token.
  */
+@NullMarked
 public interface UascMessageListener {
 
   /**
-   * Called once the transport has encoded {@code request} and handed its chunks to the channel.
+   * Called once the transport has written {@code request}'s chunks to the channel.
    *
-   * <p>Runs on the channel's event loop. A written request can still fail, if its write fails, its
-   * channel closes, or it times out. A request refused before it is written, such as one over the
-   * server's MaxMessageSize, is reported only to {@link #onRequestFailed}.
+   * <p>Runs on the channel's event loop. A written request can still fail, if its channel closes or
+   * it times out. A request refused or not written, such as one over the server's MaxMessageSize or
+   * one whose write fails, is reported only to {@link #onRequestFailed}.
    *
-   * @param requestId the RequestId the transport assigned to the request.
+   * @param transport the transport that sent the request.
+   * @param requestId the RequestId {@code transport} assigned to the request.
    * @param request the request, as encoded.
-   * @param stats the request's size, chunks, SecureChannel, token, and write time.
+   * @param stats the request's size, chunks, SecureChannel, token, and encoding time.
    */
-  default void onRequestWritten(long requestId, UaRequestMessageType request, MessageStats stats) {}
+  default void onRequestWritten(
+      OpcClientTransport transport,
+      long requestId,
+      UaRequestMessageType request,
+      MessageStats stats) {}
 
   /**
-   * Called once the transport has decoded {@code response}, before the response completes its
-   * request.
+   * Called once the transport has decoded {@code response} and matched it to its request, before
+   * the response completes the request.
    *
    * <p>Runs on the channel's event loop. The response is reported as decoded: a {@link
    * ServiceFault} as itself, and a response with a Bad ServiceResult as that response. The
    * request's future then fails with a {@link UaServiceFaultException}, which is not reported again
    * to {@link #onRequestFailed}. A response that arrives after its request timed out is still
-   * reported.
+   * reported, so a listener can see both this and {@link #onRequestFailed} for one request.
    *
+   * @param transport the transport that sent the request.
    * @param requestId the RequestId the response carries.
    * @param response the decoded response.
-   * @param stats the response's size, chunks, SecureChannel, token, and read time.
+   * @param stats the response's size, chunks, SecureChannel, token, and decoding time.
    */
-  default void onResponseRead(long requestId, UaResponseMessageType response, MessageStats stats) {}
+  default void onResponseRead(
+      OpcClientTransport transport,
+      long requestId,
+      UaResponseMessageType response,
+      MessageStats stats) {}
 
   /**
    * Called when a request ends without a response read: it timed out, no channel arrived to carry
@@ -94,10 +142,15 @@ public interface UascMessageListener {
    * sent with {@code sendRequestMessageOn} on a channel that is no longer active. Nor for a request
    * whose caller completes or cancels its future before the transport writes it.
    *
-   * @param requestId the RequestId the transport assigned to the request.
+   * @param transport the transport that sent the request.
+   * @param requestId the RequestId {@code transport} assigned to the request.
    * @param request the request.
    * @param failure the failure the request's future fails with: usually a {@link UaException}, or
    *     the I/O error that failed the write.
    */
-  default void onRequestFailed(long requestId, UaRequestMessageType request, Throwable failure) {}
+  default void onRequestFailed(
+      OpcClientTransport transport,
+      long requestId,
+      UaRequestMessageType request,
+      Throwable failure) {}
 }
