@@ -114,7 +114,7 @@ public class Subscription {
   private final List<PendingPublish> ownedRequests = new ArrayList<>();
 
   private int publishingLockDepth;
-  private @Nullable List<ReturnedRequest> returnedRequests;
+  private @Nullable List<Runnable> deferredActions;
 
   private volatile ScheduledFuture<?> publishingTimer;
   private boolean hasNextPublishTarget = false;
@@ -392,14 +392,22 @@ public class Subscription {
   }
 
   /**
-   * Check whether this Subscription still takes its Publish requests from {@code queue}: it is not
-   * Closed, and no TransferSubscriptions call has moved it to another Session.
+   * Check whether this Subscription still accepts requests from {@code queue}. An expired
+   * Subscription leaves its final status with the queue and no longer accepts deliveries.
    *
    * @param queue the PublishQueue to check.
    * @return {@code true} if this Subscription takes its Publish requests from {@code queue}.
    */
   synchronized boolean takesRequestsFrom(PublishQueue queue) {
-    return state.get() != State.Closed && publishQueue() == queue;
+    State current = state.get();
+    return current != State.Closed && current != State.Closing && publishQueue() == queue;
+  }
+
+  synchronized boolean needsPublishFrom(PublishQueue queue) {
+    State current = state.get();
+    return publishQueue() == queue
+        && (current == State.Late
+            || (current == State.Normal && publishingEnabled && moreNotifications));
   }
 
   private long currentSequenceNumber() {
@@ -448,8 +456,9 @@ public class Subscription {
             acknowledgeResults,
             new DiagnosticInfo[0]);
 
-    pending.responseFuture.complete(response);
-    messageSent = true;
+    if (pending.complete(response)) {
+      messageSent = true;
+    }
 
     LOGGER.debug(
         "[id={}] returned keep-alive NotificationMessage sequenceNumber={}.",
@@ -457,16 +466,19 @@ public class Subscription {
         sequenceNumber);
   }
 
-  void publishStatusChangeNotification(PendingPublish pending, StatusCode status) {
-    StatusChangeNotification statusChange = new StatusChangeNotification(status, null);
+  boolean publishStatusChangeNotification(PendingPublish pending, StatusCode status) {
+    if (status.value() == StatusCodes.Bad_Timeout) {
+      subscriptionDiagnostics.getPublishRequestCount().increment();
+    }
 
+    var statusChange = new StatusChangeNotification(status, null);
+    ExtensionObject encoded = ExtensionObject.encode(encodingContext, statusChange);
+
+    // A failed encoding leaves the notification for another request. Only the message
+    // we can send consumes a sequence number (Part 4 §5.14.1.1).
     UInteger sequenceNumber = uint(nextSequenceNumber());
-
     NotificationMessage notificationMessage =
-        new NotificationMessage(
-            sequenceNumber,
-            DateTime.now(),
-            new ExtensionObject[] {ExtensionObject.encode(encodingContext, statusChange)});
+        new NotificationMessage(sequenceNumber, DateTime.now(), new ExtensionObject[] {encoded});
 
     ResponseHeader header = createResponseHeader(pending.request);
 
@@ -480,13 +492,17 @@ public class Subscription {
             pending.acknowledgeResults,
             new DiagnosticInfo[0]);
 
-    pending.responseFuture.complete(response);
+    if (!pending.complete(response)) {
+      return false;
+    }
 
     LOGGER.debug(
         "[id={}] returned StatusChangeNotification ({}) sequenceNumber={}.",
         subscriptionId,
         status,
         sequenceNumber);
+
+    return true;
   }
 
   /** Return false if no item supplied a notification and the caller still owns the request. */
@@ -678,8 +694,9 @@ public class Subscription {
             acknowledgeResults,
             EMPTY_DIAGNOSTIC_INFOS);
 
-    pending.responseFuture.complete(response);
-    messageSent = true;
+    if (pending.complete(response)) {
+      messageSent = true;
+    }
 
     if (LOGGER.isDebugEnabled()) {
       LOGGER.debug(
@@ -1025,9 +1042,9 @@ public class Subscription {
   }
 
   // A response callback can start another cycle on this thread. Only the outermost cycle
-  // releases the monitor, so it must also return the requests from any nested cycles.
+  // releases the monitor, so it also runs deferred work from any nested cycles.
   static void withPublishingLock(Subscription subscription, Runnable action) {
-    List<ReturnedRequest> returned = null;
+    List<Runnable> deferred = null;
     try {
       synchronized (subscription) {
         subscription.publishingLockDepth++;
@@ -1035,15 +1052,28 @@ public class Subscription {
           action.run();
         } finally {
           if (--subscription.publishingLockDepth == 0) {
-            returned = subscription.returnedRequests;
-            subscription.returnedRequests = null;
+            deferred = subscription.deferredActions;
+            subscription.deferredActions = null;
           }
         }
       }
     } finally {
-      if (returned != null) {
-        returned.forEach(ReturnedRequest::restore);
+      if (deferred != null) {
+        deferred.forEach(Runnable::run);
       }
+    }
+  }
+
+  // Completing a fault can transfer the Subscription or run a delivery for another one.
+  // Neither should interrupt the cycle that took a request or hold its lock across dispatch.
+  static void afterPublishing(Subscription subscription, Runnable action) {
+    if (Thread.holdsLock(subscription) && subscription.publishingLockDepth > 0) {
+      if (subscription.deferredActions == null) {
+        subscription.deferredActions = new ArrayList<>();
+      }
+      subscription.deferredActions.add(action);
+    } else {
+      action.run();
     }
   }
 
@@ -1076,9 +1106,7 @@ public class Subscription {
         publishHandler.whenKeepAlive(pending);
       } else if (state == State.Late) {
         publishHandler.whenLate(pending);
-      } else if (state == State.Closing) {
-        publishHandler.whenClosing(pending);
-      } else if (state == State.Closed) {
+      } else if (state == State.Closing || state == State.Closed) {
         publishHandler.whenClosed(pending);
       } else {
         throw new RuntimeException("Unhandled subscription state: " + state);
@@ -1150,7 +1178,7 @@ public class Subscription {
    * @return the request, or {@code null} if none is queued.
    */
   private @Nullable PendingPublish takeRequest() {
-    PendingPublish pending = publishQueue().poll();
+    PendingPublish pending = publishQueue().poll(this);
 
     if (pending != null) {
       ownedRequests.add(pending);
@@ -1161,32 +1189,26 @@ public class Subscription {
 
   /** Give up this cycle's claim before its cleanup can fault the unused request. */
   private void requeue(PendingPublish pending) {
-    deferReturn(publishQueue(), pending);
+    deferReturn(pending.originOr(publishQueue()), pending);
     ownedRequests.remove(pending);
   }
 
   // Called under the publishing lock. A transfer can change the owner as soon as the lock
   // is released, so remember the queue that supplied the request.
   void deferReturn(PublishQueue queue, PendingPublish pending) {
-    if (returnedRequests == null) {
-      returnedRequests = new ArrayList<>();
-    }
-    returnedRequests.add(new ReturnedRequest(queue, pending));
+    afterPublishing(this, () -> restoreRequest(queue, pending));
   }
 
-  private record ReturnedRequest(PublishQueue queue, PendingPublish pending) {
-    void restore() {
-      try {
-        queue.restoreRequest(pending);
-      } catch (RuntimeException e) {
-        // A failed return must not leave this request or any later one unanswered.
-        pending.responseFuture.completeExceptionally(
-            new UaException(statusOf(e, StatusCodes.Bad_InternalError), e));
-        LOGGER.error(
-            "Failed to restore PublishRequest requestHandle={}",
-            pending.request.getRequestHeader().getRequestHandle(),
-            e);
-      }
+  private static void restoreRequest(PublishQueue queue, PendingPublish pending) {
+    try {
+      queue.restoreRequest(pending);
+    } catch (RuntimeException e) {
+      // A failed return must not leave this request or any later one unanswered.
+      pending.fail(new UaException(statusOf(e, StatusCodes.Bad_InternalError), e));
+      LOGGER.error(
+          "Failed to restore PublishRequest requestHandle={}",
+          pending.request.getRequestHeader().getRequestHandle(),
+          e);
     }
   }
 
@@ -1207,8 +1229,7 @@ public class Subscription {
 
     for (PendingPublish pending : requests) {
       if (!pending.responseFuture.isDone()) {
-        pending.responseFuture.completeExceptionally(
-            failure != null ? new UaException(status, failure) : new UaException(status));
+        pending.fail(failure != null ? new UaException(status, failure) : new UaException(status));
       }
     }
   }
@@ -1309,8 +1330,13 @@ public class Subscription {
     if (lifetimeCounter < 1) {
       LOGGER.debug("[id={}] lifetime expired.", subscriptionId);
 
+      // The manager reserves the timeout notification as it removes this Subscription.
       setState(State.Closing);
-      publishQueue().addSubscription(this);
+      // Only the final status may still be sent. Do not retain the retransmission queue or
+      // the last batch of items while waiting for a Publish to carry it.
+      availableMessages.clear();
+      lastIterator = Collections.emptyIterator();
+      setState(State.Closed);
     } else {
       publishingTimer =
           subscriptionManager
@@ -1386,14 +1412,6 @@ public class Subscription {
       requeue(pending);
     }
 
-    private void whenClosing(PendingPublish pending) {
-      subscriptionDiagnostics.getPublishRequestCount().increment();
-
-      publishStatusChangeNotification(pending, new StatusCode(StatusCodes.Bad_Timeout));
-
-      setState(State.Closed);
-    }
-
     private void whenClosed(PendingPublish pending) {
       requeue(pending);
     }
@@ -1421,7 +1439,7 @@ public class Subscription {
     }
 
     private void whenNormal() {
-      boolean publishRequestQueued = publishQueue().isNotEmpty();
+      boolean publishRequestQueued = publishQueue().canPoll();
       boolean publishingEnabled = Subscription.this.publishingEnabled;
       boolean notificationsAvailable = notificationsAvailable();
 
@@ -1496,7 +1514,7 @@ public class Subscription {
     private void whenKeepAlive() {
       boolean publishingEnabled = Subscription.this.publishingEnabled;
       boolean notificationsAvailable = notificationsAvailable();
-      boolean publishRequestQueued = publishQueue().isNotEmpty();
+      boolean publishRequestQueued = publishQueue().canPoll();
 
       if (publishingEnabled && notificationsAvailable && publishRequestQueued) {
         /* Subscription State Table Row 14 */
