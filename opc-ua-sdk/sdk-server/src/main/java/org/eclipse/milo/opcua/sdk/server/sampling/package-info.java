@@ -73,6 +73,10 @@
  *       group between turns, and a check whose item moved to another Session, or whose Session's
  *       identity or endpoint changed, while it ran is not applied, so an item is checked and read
  *       for its Session as it is now.
+ *   <li>The default AddressSpace sampler discards a Read result if the Session changed users or the
+ *       item moved during the Read, even if it moved back. The next cycle samples the item for its
+ *       current Session. A same-user reactivation leaves the Read valid. Custom samplers that read
+ *       user-specific values must also check which user a result belongs to before delivering it.
  *   <li>A group runs one refresh-and-sample at a time, holding its turn until the sample's stage
  *       completes, and applies a check's results only to items still in the group, so no two checks
  *       for an item are in flight and a result from before an item moved to another group cannot

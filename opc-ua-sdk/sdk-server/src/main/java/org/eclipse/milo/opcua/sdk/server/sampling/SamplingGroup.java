@@ -929,7 +929,7 @@ public abstract class SamplingGroup {
    * The count of {@code item}'s moves to another Session, which only a {@link MonitoredDataItem}
    * keeps. Read without a lock.
    */
-  private static long movesOf(DataItem item) {
+  static long movesOf(DataItem item) {
     return item instanceof MonitoredDataItem dataItem ? dataItem.getMoves() : 0L;
   }
 
