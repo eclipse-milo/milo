@@ -77,6 +77,7 @@ public class WiresharkKeyLogWriterTest {
     assertEquals("server_siglen_" + suffix + ": 32", lines.get(5));
   }
 
+  // A new writer appends to an existing key log, so keys from an earlier run stay in the file.
   @Test
   void appendMode() throws IOException {
     Path keyLogFile = tempDir.resolve("keys.log");
@@ -87,10 +88,13 @@ public class WiresharkKeyLogWriterTest {
     SecurityKeyset keyset1 = new SecurityKeyset(100L, 1L, key, iv, key, iv, 20);
     SecurityKeyset keyset2 = new SecurityKeyset(100L, 2L, key, iv, key, iv, 20);
 
-    var writer = new WiresharkKeyLogWriter(keyLogFile);
-    writer.onSecurityKeysCreated(keyset1);
-    writer.onSecurityKeysCreated(keyset2);
-    writer.close();
+    var firstWriter = new WiresharkKeyLogWriter(keyLogFile);
+    firstWriter.onSecurityKeysCreated(keyset1);
+    firstWriter.close();
+
+    var secondWriter = new WiresharkKeyLogWriter(keyLogFile);
+    secondWriter.onSecurityKeysCreated(keyset2);
+    secondWriter.close();
 
     List<String> lines = Files.readAllLines(keyLogFile);
     assertEquals(12, lines.size());
@@ -212,19 +216,18 @@ public class WiresharkKeyLogWriterTest {
                 writer.close();
                 return null;
               });
-      file.stalled.await();
+      assertTrue(file.stalled.await(5, TimeUnit.SECONDS), "close() did not reach the file");
 
-      try {
-        assertTimeoutPreemptively(
-            Duration.ofSeconds(5),
-            () -> writer.onSecurityKeysCreated(keysetWithToken(1)),
-            "the callback waited for the file to close");
-      } finally {
-        file.released.countDown();
-      }
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(5),
+          () -> writer.onSecurityKeysCreated(keysetWithToken(1)),
+          "the callback waited for the file to close");
 
+      file.released.countDown();
       closing.get(5, TimeUnit.SECONDS);
     } finally {
+      // Let a stalled close finish even when an assertion failed.
+      file.released.countDown();
       closer.shutdownNow();
     }
 
@@ -234,23 +237,54 @@ public class WiresharkKeyLogWriterTest {
   // close() promises that an interrupted caller loses no accepted keysets: the writer thread still
   // writes them and then closes the file. Closing the file as soon as the wait is interrupted would
   // drop the keysets still queued.
+  //
+  // A repeated close() then has no further effect, even for an interrupted caller.
+  // CountDownLatch.await() throws for an interrupted thread although the file is already closed.
   @Test
   void interruptedCloseStillWritesQueuedKeysetsAndClosesFile() throws Exception {
     var file = StalledFile.stallingFlush();
     var writer = new WiresharkKeyLogWriter(file, 2);
 
-    writer.onSecurityKeysCreated(keysetWithToken(1));
-    writer.onSecurityKeysCreated(keysetWithToken(2));
-    file.stalled.await();
+    try {
+      writer.onSecurityKeysCreated(keysetWithToken(1));
+      writer.onSecurityKeysCreated(keysetWithToken(2));
+      assertTrue(file.stalled.await(5, TimeUnit.SECONDS), "the writer thread did not stall");
 
-    Thread.currentThread().interrupt();
-    assertThrows(InterruptedIOException.class, writer::close);
-    assertTrue(Thread.interrupted(), "close() did not restore the interrupt flag");
-
-    file.released.countDown();
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(5),
+          () -> {
+            Thread.currentThread().interrupt();
+            assertThrows(InterruptedIOException.class, writer::close);
+            assertTrue(Thread.interrupted(), "close() did not restore the interrupt flag");
+          },
+          "close() did not return when interrupted");
+    } finally {
+      file.released.countDown();
+    }
 
     assertTrue(file.closed.await(5, TimeUnit.SECONDS), "the file was not closed");
     assertEquals(List.of("client_iv_7_1: 0304", "client_iv_7_2: 0304"), file.entries());
+
+    Thread.currentThread().interrupt();
+    try {
+      writer.close();
+    } finally {
+      assertTrue(Thread.interrupted(), "close() cleared the interrupt flag");
+    }
+  }
+
+  // An Error that ends the writer thread must not leave close() waiting forever for that thread
+  // to close the file.
+  @Test
+  void closeReturnsAfterAnErrorEndsTheWriterThread() throws Exception {
+    var file = new FailingFile();
+    var writer = new WiresharkKeyLogWriter(file, 1);
+
+    writer.onSecurityKeysCreated(keysetWithToken(1));
+    assertTrue(file.failed.await(5, TimeUnit.SECONDS), "the writer thread did not write");
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(5), writer::close, "close() waited for the ended writer thread");
   }
 
   // On Java 17, a writer from Channels.newWriter ignores the rest of a partial channel write, so an
@@ -300,6 +334,28 @@ public class WiresharkKeyLogWriterTest {
   private static byte[] hexToBytes(String hex) {
     return HexFormat.of().parseHex(hex);
   }
+
+  /** A key log file whose flush() throws an {@link Error}. */
+  private static class FailingFile extends BufferedWriter {
+
+    final CountDownLatch failed = new CountDownLatch(1);
+
+    private FailingFile() {
+      super(new StringWriter());
+    }
+
+    @Override
+    public void flush() {
+      failed.countDown();
+
+      throw new ExpectedError();
+    }
+  }
+
+  /**
+   * The {@link Error} a {@link FailingFile} throws; its stack trace in the test output is expected.
+   */
+  private static class ExpectedError extends Error {}
 
   /** A key log file that stalls in flush() or in close() until the test releases it. */
   private static class StalledFile extends BufferedWriter {

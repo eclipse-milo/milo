@@ -179,6 +179,13 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
 
     if (closeFileNow) {
       closeFile();
+      return;
+    }
+
+    // CountDownLatch.await() throws for an interrupted thread even when the count is zero, so a
+    // repeated close() returns before waiting.
+    if (fileClosed.getCount() == 0L) {
+      return;
     }
 
     try {
@@ -197,8 +204,38 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
         return;
       }
 
-      write(keyset);
-      reportDroppedKeysets();
+      try {
+        write(keyset);
+        reportDroppedKeysets();
+      } catch (RuntimeException e) {
+        // Only logging throws here, for example from a failing logging backend, so the failure
+        // is not logged. Keep writing: close() waits for this thread to close the file.
+      } catch (Error e) {
+        stopWriting();
+
+        throw e;
+      }
+    }
+  }
+
+  /**
+   * Give up the writer role after an {@link Error} ends the writer thread, so the next accepted
+   * keyset starts a new writer thread and {@link #close()} does not wait forever. If this writer is
+   * already closed, close the file now. A keyset still queued when the file closes is not written.
+   */
+  private void stopWriting() {
+    boolean closeFile;
+
+    lock.lock();
+    try {
+      writerThreadRunning = false;
+      closeFile = closed;
+    } finally {
+      lock.unlock();
+    }
+
+    if (closeFile) {
+      closeFile();
     }
   }
 
@@ -312,9 +349,15 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
   }
 
   private Thread newWriterThread() {
+    // Created under the lock, so it inherits no thread-locals: copying them can run application
+    // code, InheritableThreadLocal.childValue(), on the event-loop thread.
     var thread =
         new Thread(
-            this::writeQueuedKeysets, "milo-key-log-writer-" + THREAD_NUMBER.getAndIncrement());
+            null,
+            this::writeQueuedKeysets,
+            "milo-key-log-writer-" + THREAD_NUMBER.getAndIncrement(),
+            0L,
+            false);
 
     // A writer that is never closed must not keep the JVM running.
     thread.setDaemon(true);
