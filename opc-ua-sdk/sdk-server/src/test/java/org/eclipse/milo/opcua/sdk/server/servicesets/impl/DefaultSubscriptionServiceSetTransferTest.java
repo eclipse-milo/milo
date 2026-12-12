@@ -77,6 +77,9 @@ class DefaultSubscriptionServiceSetTransferTest {
 
   private static final UInteger SUBSCRIPTION_ID = uint(7);
 
+  private static final ReadValueId VARIABLE =
+      new ReadValueId(new NodeId(2, "variable"), AttributeId.Value.uid(), null, null);
+
   private final Map<UInteger, BaseMonitoredItem<?>> monitoredItems = new LinkedHashMap<>();
 
   private final OpcUaServer server = mock(OpcUaServer.class);
@@ -94,6 +97,12 @@ class DefaultSubscriptionServiceSetTransferTest {
   void setUp() throws Exception {
     when(server.getAccessControlManager()).thenReturn(accessControlManager);
     when(server.getAccessController()).thenReturn(accessController);
+
+    // A transfer moves nothing until the AccessController has answered for every data item, so
+    // the tests that are not about read access need an answer too.
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenReturn(Map.of(VARIABLE, AccessResult.ALLOWED));
+
     SessionManager sessionManager = mock(SessionManager.class);
     when(sessionManager.getSession(eq(context), any())).thenReturn(newSession);
 
@@ -368,7 +377,7 @@ class DefaultSubscriptionServiceSetTransferTest {
         oldSession,
         id,
         SUBSCRIPTION_ID,
-        new ReadValueId(new NodeId(2, "variable"), AttributeId.Value.uid(), null, null),
+        VARIABLE,
         MonitoringMode.Reporting,
         TimestampsToReturn.Both,
         id,

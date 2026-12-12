@@ -43,8 +43,11 @@
  * <p>New items join a Subscription under its lock, and only if it still belongs to the Session that
  * created them. The manager's map and the Subscription's owner must agree. TransferSubscriptions
  * takes the same lock and verifies that the owner it checked still owns the Subscription before
- * moving it. An overtaken transfer or creation returns {@code Bad_SubscriptionIdInvalid} for the
- * affected operations. A failed creation also releases its reserved quota.
+ * moving it, and that the Subscription is still on the server, which expiry and deletion remove it
+ * from. An overtaken transfer or creation returns {@code Bad_SubscriptionIdInvalid} for the
+ * affected operations. A failed creation also releases its reserved quota. An item that joins while
+ * a transfer checks read access for the new Session is checked for that Session before the
+ * Subscription moves.
  *
  * <p>The ready check is a hint. If an item becomes unavailable before the publishing cycle gathers
  * notifications, the cycle can collect nothing. It then answers with a keep-alive if due or returns

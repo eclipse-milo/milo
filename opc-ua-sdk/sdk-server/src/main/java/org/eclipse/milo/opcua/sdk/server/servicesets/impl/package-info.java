@@ -31,5 +31,13 @@
  * org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue} throughout. The old queue reserves
  * the transfer status and any remaining faults before the move. Their callbacks can start another
  * transfer, so the service releases the Subscription lock before sending them.
+ *
+ * <p>The read access check calls the AccessController, so it runs outside the Subscription's lock.
+ * Meanwhile the Subscription can expire, be deleted, be moved by another transfer, or gain items.
+ * Under the lock, before anything moves, the service verifies that the Subscription is still on the
+ * server, that its owner has not changed, and that the check answered for every data item it holds.
+ * An item added during the check sends the service back to check again, a bounded number of times.
+ * A transfer refused at any of these points moves nothing, and the former Session is not told of a
+ * transfer.
  */
 package org.eclipse.milo.opcua.sdk.server.servicesets.impl;
