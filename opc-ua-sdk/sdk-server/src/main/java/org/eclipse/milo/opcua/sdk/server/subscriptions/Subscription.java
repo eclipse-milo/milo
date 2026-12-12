@@ -1136,15 +1136,22 @@ public class Subscription {
           lifetimeCounter);
     }
 
-    // lifetimeCounter is always accessed while synchronized on 'this'.
-    lifetimeCounter = lifetimeCounter - 1;
-
     long startNanos = System.nanoTime();
 
     int owned = ownedRequests.size();
     RuntimeException failure = null;
 
     try {
+      // Part 4 §5.14.1.2, row 27. A queued Publish renews the lifetime even when this tick
+      // leaves it queued for a keep-alive or hands it to the executor for a Late Subscription.
+      if (state != State.Closed
+          && state != State.Closing
+          && publishQueue().hasValidQueuedRequest()) {
+        resetLifetimeCounter();
+      } else {
+        lifetimeCounter--;
+      }
+
       if (state == State.Normal) {
         timerHandler.whenNormal();
       } else if (state == State.KeepAlive) {

@@ -79,6 +79,12 @@
  * Subscription keep their place. A deleted item's queued values must never follow the Subscription
  * to another Session, since TransferSubscriptions checks only the items it moves.
  *
+ * <p>At each publishing tick, a valid Publish request in the Session's queue renews the
+ * Subscription's lifetime, even if no response is due yet or the queue is holding the request for a
+ * possible status retry. With none, the lifetime counts down. Completed, expired or stale requests
+ * do not count. Reserving a request for a status or handing it to the executor takes it out of the
+ * queue (Part 4 §5.14.1.2, row 27).
+ *
  * <p>The publishing timer is started again whatever a cycle throws, and each Publish request the
  * cycle took is answered, with a ServiceFault if the cycle failed before it responded.
  *

@@ -55,6 +55,59 @@ import org.junit.jupiter.api.Test;
 
 class SubscriptionKeepAliveTest {
 
+  // Part 4 §5.14.1.2, row 27. The first Publish waits on the executor. The next tick used to
+  // hand off the second request and count down the lifetime despite the queued Publish.
+  @Test
+  void queuedPublishRenewsALateSubscriptionBeforeDelivery() {
+    Subscription subscription = newSubscription();
+    PublishQueue queue = subscription.getSubscriptionManager().getPublishQueue();
+    long lifetime = subscription.getLifetimeCount();
+
+    subscription.onPublishingTimer();
+    assertEquals(lifetime - 1, subscription.getLifetimeCounter());
+
+    queue.addRequest(newPendingPublish(1));
+    queue.addRequest(newPendingPublish(2));
+    assertEquals(1, queue.size());
+
+    subscription.onPublishingTimer();
+
+    assertEquals(lifetime, subscription.getLifetimeCounter());
+    assertTrue(queue.isEmpty());
+
+    subscription.onPublishingTimer();
+    assertEquals(lifetime - 1, subscription.getLifetimeCounter(), "both requests are in flight");
+  }
+
+  // Part 4 §5.14.1.2, rows 16 and 27. An expired request must neither renew the lifetime
+  // nor hide a usable request behind it while a keep-alive is pending.
+  @Test
+  void queuedPublishRenewsTheLifetimeBeforeAKeepAliveIsDue() throws Exception {
+    Subscription subscription = newSubscription(null, 3);
+    PublishQueue queue = subscription.getSubscriptionManager().getPublishQueue();
+    long lifetime = subscription.getLifetimeCount();
+
+    queue.addRequest(newPendingPublish(1));
+    subscription.onPublishingTimer();
+
+    PendingPublish expired = newPendingPublish(2, 1);
+    when(expired.context.receivedAtNanos())
+        .thenReturn(System.nanoTime() - TimeUnit.SECONDS.toNanos(1));
+    queue.addRequest(expired);
+    subscription.onPublishingTimer();
+    assertEquals(lifetime - 1, subscription.getLifetimeCounter());
+
+    PendingPublish next = newPendingPublish(3);
+    queue.addRequest(next);
+    subscription.onPublishingTimer();
+    assertEquals(lifetime, subscription.getLifetimeCounter());
+    assertFalse(next.responseFuture.isDone());
+
+    subscription.onPublishingTimer();
+    assertEquals(
+        subscription.getId(), next.responseFuture.get(0, TimeUnit.SECONDS).getSubscriptionId());
+  }
+
   @Test
   void secondQueuedPublishCompletesWhenMaxKeepAliveCountIsOne() {
     Subscription subscription = newSubscription();
@@ -260,12 +313,22 @@ class SubscriptionKeepAliveTest {
   }
 
   private static PendingPublish newPendingPublish(long requestHandle) {
+    return newPendingPublish(requestHandle, 0);
+  }
+
+  private static PendingPublish newPendingPublish(long requestHandle, long timeoutHint) {
     ServiceRequestContext context = mock(ServiceRequestContext.class);
     when(context.receivedAtNanos()).thenReturn(System.nanoTime());
 
     RequestHeader requestHeader =
         new RequestHeader(
-            NodeId.NULL_VALUE, DateTime.now(), uint(requestHandle), uint(0), null, uint(0), null);
+            NodeId.NULL_VALUE,
+            DateTime.now(),
+            uint(requestHandle),
+            uint(0),
+            null,
+            uint(timeoutHint),
+            null);
 
     PublishRequest request = new PublishRequest(requestHeader, new SubscriptionAcknowledgement[0]);
 
