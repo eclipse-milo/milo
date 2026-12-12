@@ -267,8 +267,14 @@ class BrowseHelperTest {
       AccessController accessController = mock(AccessController.class);
       when(accessController.checkBrowseAccess(any(), eq(List.of(sourceId))))
           .thenReturn(Map.of(sourceId, AccessResult.ALLOWED));
-      when(accessController.checkBrowseAccess(any(), eq(List.of(deniedLocalId))))
-          .thenReturn(Map.of(deniedLocalId, AccessResult.DENIED_USER_ACCESS));
+      List<NodeId> targets = List.of(deniedLocalId, NodeIds.FolderType);
+      when(accessController.checkBrowseAccess(any(), eq(targets)))
+          .thenReturn(
+              Map.of(
+                  deniedLocalId,
+                  AccessResult.DENIED_USER_ACCESS,
+                  NodeIds.FolderType,
+                  AccessResult.ALLOWED));
 
       OpcUaServer server =
           mockServer(serverTable, namespaceTable, addressSpaceManager, accessController);
@@ -283,7 +289,7 @@ class BrowseHelperTest {
 
       assertTrue(result.getStatusCode().isGood());
       assertEquals(0, result.getReferences().length, "denied local target must be filtered out");
-      verify(accessController).checkBrowseAccess(session, List.of(deniedLocalId));
+      verify(accessController).checkBrowseAccess(session, targets);
     }
 
     /**
