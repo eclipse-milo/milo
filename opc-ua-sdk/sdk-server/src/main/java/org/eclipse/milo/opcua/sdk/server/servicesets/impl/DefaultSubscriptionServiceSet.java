@@ -14,6 +14,7 @@ import static org.eclipse.milo.opcua.sdk.server.servicesets.AbstractServiceSet.c
 import static org.eclipse.milo.opcua.stack.core.util.FutureUtils.failedUaFuture;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -62,6 +63,12 @@ import org.slf4j.LoggerFactory;
 public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
 
   private static final Logger logger = LoggerFactory.getLogger(DefaultSubscriptionServiceSet.class);
+
+  /**
+   * Limit retries when items keep joining the Subscription during the access check or the
+   * AccessController omits a result for a requested item.
+   */
+  private static final int MAX_READ_ACCESS_CHECKS = 3;
 
   private final OpcUaServer server;
 
@@ -214,195 +221,7 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
     var results = new ArrayList<TransferResult>();
 
     for (UInteger subscriptionId : subscriptionIds) {
-      Subscription subscription = server.getSubscriptions().get(subscriptionId);
-
-      if (subscription == null) {
-        results.add(
-            new TransferResult(
-                new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid), new UInteger[0]));
-      } else {
-        Session otherSession;
-        synchronized (subscription) {
-          otherSession = subscription.getSession();
-
-          // Part 4 §5.14.7.4 and §5.14.1.2 row 22: the owner only renews the lifetime.
-          // Even a temporary removal would fault its queued Publish requests.
-          if (session == otherSession) {
-            subscription.resetLifetimeCounter();
-            subscription.getSubscriptionDiagnostics().getTransferRequestCount().increment();
-
-            results.add(
-                new TransferResult(new StatusCode(StatusCodes.Bad_NothingToDo), new UInteger[0]));
-            continue;
-          }
-        }
-
-        if (!sessionsHaveSameUser(session, otherSession)) {
-          results.add(
-              new TransferResult(
-                  new StatusCode(StatusCodes.Bad_UserAccessDenied), new UInteger[0]));
-        } else {
-          if (session.getIdentity() instanceof AnonymousIdentity) {
-            // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14.7
-            // If the Client uses an ANONYMOUS UserTokenType, the Server shall validate if the
-            // ApplicationUri is the same for the old and the new Session and the
-            // MessageSecurityMode is SIGN or SIGN_AND_ENCRYPT.
-
-            if (session.getEndpoint().getSecurityMode() == MessageSecurityMode.None) {
-              results.add(
-                  new TransferResult(
-                      new StatusCode(StatusCodes.Bad_UserAccessDenied), new UInteger[0]));
-              continue;
-            }
-
-            String toUri = session.getClientDescription().getApplicationUri();
-            String fromUri = otherSession.getClientDescription().getApplicationUri();
-
-            if (!Objects.equals(toUri, fromUri)) {
-              results.add(
-                  new TransferResult(
-                      new StatusCode(StatusCodes.Bad_UserAccessDenied), new UInteger[0]));
-              continue;
-            }
-          }
-
-          UInteger[] availableSequenceNumbers;
-          List<DataItem> transferredDataItems;
-          boolean overtaken;
-
-          // The items' read access results were checked for the old Session. Check them for the
-          // new one before anything is sent to it, so an initial value below, or a value from a
-          // sampler that samples its own items, is gated by an answer for the Session that
-          // receives it (Part 4 §5.13.2.1). The new Session's access epoch is read first, so an
-          // identity or endpoint change that commits during the check can be detected below.
-          long accessEpoch = session.getAccessEpoch();
-          Optional<Map<ReadValueId, AccessResult>> checked = checkReadAccess(session, subscription);
-
-          if (checked.isEmpty()) {
-            // Without an answer for the new Session, the items would keep enforcing the answers
-            // for the old one and send the new one values checked for the old one. Refuse this
-            // transfer before anything moves; the client can retry it or recreate the
-            // Subscription.
-            results.add(
-                new TransferResult(new StatusCode(StatusCodes.Bad_InternalError), new UInteger[0]));
-            continue;
-          }
-
-          Map<ReadValueId, AccessResult> readAccessResults = checked.get();
-
-          try (var ignored =
-              new TransferPublishScope(
-                  otherSession.getSubscriptionManager().getPublishQueue(), subscription)) {
-            synchronized (subscription) {
-              // Another transfer may have committed while we checked access. Detaching from the
-              // old manager again would leave the Subscription registered with two managers.
-              if (subscription.getSession() != otherSession) {
-                results.add(
-                    new TransferResult(
-                        new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid), new UInteger[0]));
-                continue;
-              }
-
-              otherSession
-                  .getSubscriptionManager()
-                  .sendStatusChangeNotification(
-                      subscription, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
-              otherSession.getSubscriptionManager().removeSubscription(subscriptionId);
-
-              subscription.setSubscriptionManager(session.getSubscriptionManager());
-              session.getSubscriptionManager().addSubscription(subscription);
-
-              subscription.getMonitoredItems().values().forEach(item -> item.setSession(session));
-
-              // A change to the new Session from here on finds the Subscription. Its
-              // refresh reads the items after this lock is released. If the change committed
-              // during the access check it could have missed the Subscription, so check the
-              // items again after this block.
-              overtaken = session.getAccessEpoch() != accessEpoch;
-
-              transferredDataItems =
-                  subscription.getMonitoredItems().values().stream()
-                      .filter(item -> item instanceof DataItem)
-                      .map(item -> (DataItem) item)
-                      .toList();
-
-              for (DataItem item : transferredDataItems) {
-                AccessResult result = readAccessResults.get(item.getReadValueId());
-
-                if (result == null) {
-                  continue;
-                }
-
-                if (item instanceof MonitoredDataItem dataItem) {
-                  // A denial also drops the values queued for the old Session.
-                  dataItem.setReadAccessResultAfterSessionChange(result);
-                } else {
-                  item.setReadAccessResult(result);
-                }
-              }
-
-              availableSequenceNumbers = subscription.getAvailableSequenceNumbers();
-
-              if (request.getSendInitialValues() && !overtaken) {
-                sendInitialValues(subscription);
-              }
-            }
-          }
-
-          if (overtaken) {
-            // Outside the block, so the AccessController is not called under the Subscription's
-            // lock. The initial values wait for answers for the Session as it is.
-            recheckReadAccess(session, subscription, request.getSendInitialValues());
-          }
-
-          // The queued Events were checked for the old Session. Each event item holds its queue
-          // back from the moment it moved until this checks the queue for the new Session, outside
-          // the Subscription's lock like the read access check above.
-          session.getSubscriptionManager().recheckQueuedEvents(subscription);
-
-          // Every item carries its new Session now, so the server's DataItemListeners and then
-          // the AddressSpace see the transfer complete. A failing callback must not fail a
-          // transfer that has already happened.
-          if (!transferredDataItems.isEmpty()) {
-            // The items now answer to another Session, so whatever was cached for their Nodes
-            // under this Session, if anything, may predate the transfer. Say so before the
-            // listeners hear about it.
-            List<NodeId> transferredNodeIds =
-                transferredDataItems.stream()
-                    .map(item -> item.getReadValueId().getNodeId())
-                    .distinct()
-                    .toList();
-
-            server
-                .getAccessControlManager()
-                .invalidateReadAccess(
-                    ReadAccessScope.nodes(transferredNodeIds).forSession(session));
-
-            server
-                .getDataItemListener()
-                .onDataItemsTransferred(transferredDataItems, otherSession, session);
-
-            try {
-              server.getAddressSpaceManager().onDataItemsTransferred(transferredDataItems);
-            } catch (Throwable t) {
-              logger.error("Uncaught Throwable in onDataItemsTransferred", t);
-            }
-          }
-
-          subscription.getSubscriptionDiagnostics().getTransferRequestCount().increment();
-
-          ApplicationDescription toClient = session.getClientDescription();
-          ApplicationDescription fromClient = otherSession.getClientDescription();
-
-          if (Objects.equals(toClient, fromClient)) {
-            subscription.getSubscriptionDiagnostics().getTransferredToSameClientCount().increment();
-          } else {
-            subscription.getSubscriptionDiagnostics().getTransferredToAltClientCount().increment();
-          }
-
-          results.add(new TransferResult(StatusCode.GOOD, availableSequenceNumbers));
-        }
-      }
+      results.add(transferSubscription(subscriptionId, session, request.getSendInitialValues()));
     }
 
     var response =
@@ -415,10 +234,234 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
   }
 
   /**
+   * Transfer the Subscription with {@code subscriptionId} to {@code session}.
+   *
+   * <p>A transfer that is refused moves nothing: the Subscription, its items and their queued
+   * values stay with the Session that owns them, which is not told of a transfer.
+   *
+   * @return the result for this Subscription: Good with its available sequence numbers, or the
+   *     status the transfer was refused with.
+   */
+  private TransferResult transferSubscription(
+      UInteger subscriptionId, Session session, boolean sendInitialValues) {
+
+    Subscription subscription = server.getSubscriptions().get(subscriptionId);
+
+    if (subscription == null) {
+      return refused(StatusCodes.Bad_SubscriptionIdInvalid);
+    }
+
+    Session otherSession;
+    synchronized (subscription) {
+      otherSession = subscription.getSession();
+
+      // Part 4 §5.14.7.4 and §5.14.1.2 row 22: the owner only renews the lifetime.
+      // Even a temporary removal would fault its queued Publish requests.
+      if (session == otherSession) {
+        subscription.resetLifetimeCounter();
+        subscription.getSubscriptionDiagnostics().getTransferRequestCount().increment();
+
+        return refused(StatusCodes.Bad_NothingToDo);
+      }
+    }
+
+    if (!sessionsHaveSameUser(session, otherSession)) {
+      return refused(StatusCodes.Bad_UserAccessDenied);
+    }
+
+    if (session.getIdentity() instanceof AnonymousIdentity) {
+      // https://reference.opcfoundation.org/Core/Part4/v105/docs/5.14.7
+      // If the Client uses an ANONYMOUS UserTokenType, the Server shall validate if the
+      // ApplicationUri is the same for the old and the new Session and the
+      // MessageSecurityMode is SIGN or SIGN_AND_ENCRYPT.
+
+      if (session.getEndpoint().getSecurityMode() == MessageSecurityMode.None) {
+        return refused(StatusCodes.Bad_UserAccessDenied);
+      }
+
+      String toUri = session.getClientDescription().getApplicationUri();
+      String fromUri = otherSession.getClientDescription().getApplicationUri();
+
+      if (!Objects.equals(toUri, fromUri)) {
+        return refused(StatusCodes.Bad_UserAccessDenied);
+      }
+    }
+
+    UInteger[] availableSequenceNumbers;
+    List<DataItem> transferredDataItems;
+    boolean overtaken;
+
+    for (int attempt = 1; ; attempt++) {
+      // The items' read access results were checked for the old Session. Check them for the
+      // new one before anything is sent to it, so an initial value below, or a value from a
+      // sampler that samples its own items, is gated by an answer for the Session that
+      // receives it (Part 4 §5.13.2.1). The new Session's access epoch is read first, so an
+      // identity or endpoint change that commits during the check can be detected below.
+      long accessEpoch = session.getAccessEpoch();
+      Optional<Map<ReadValueId, AccessResult>> checked = checkReadAccess(session, subscription);
+
+      if (checked.isEmpty()) {
+        // Without an answer for the new Session, the items would keep enforcing the answers
+        // for the old one and send the new one values checked for the old one. Refuse this
+        // transfer before anything moves; the client can retry it or recreate the
+        // Subscription.
+        return refused(StatusCodes.Bad_InternalError);
+      }
+
+      Map<ReadValueId, AccessResult> readAccessResults = checked.get();
+
+      // The check ran outside the Subscription's lock, since the AccessController can call
+      // into the application. What it relied on is verified again under the lock, before
+      // anything moves.
+      try (var ignored =
+          new TransferPublishScope(
+              otherSession.getSubscriptionManager().getPublishQueue(), subscription)) {
+        synchronized (subscription) {
+          // The Subscription's lifetime may have run out, or it may have been deleted, while
+          // we checked access. Either removes it from the server, and moving it would give the
+          // new Session a Subscription that never publishes. A Subscription whose Session
+          // closed without deleting it is still on the server, and can still be transferred.
+          if (server.getSubscriptions().get(subscriptionId) != subscription) {
+            return refused(StatusCodes.Bad_SubscriptionIdInvalid);
+          }
+
+          // Another transfer may have committed while we checked access. Detaching from the
+          // old manager again would leave the Subscription registered with two managers.
+          if (subscription.getSession() != otherSession) {
+            return refused(StatusCodes.Bad_SubscriptionIdInvalid);
+          }
+
+          transferredDataItems =
+              subscription.getMonitoredItems().values().stream()
+                  .filter(item -> item instanceof DataItem)
+                  .map(item -> (DataItem) item)
+                  .toList();
+
+          // CreateMonitoredItems may have added an item while we checked access. It holds the
+          // answer for the old Session, and may have queued values checked for that Session,
+          // so nothing moves until a check has answered for every item.
+          boolean everyItemChecked =
+              transferredDataItems.stream()
+                  .allMatch(item -> readAccessResults.containsKey(item.getReadValueId()));
+
+          if (!everyItemChecked) {
+            if (attempt < MAX_READ_ACCESS_CHECKS) {
+              continue;
+            }
+
+            logger.warn(
+                "Refused transfer of Subscription {} to Session {} because read access results"
+                    + " were incomplete after {} attempts",
+                subscriptionId,
+                session.getSessionId(),
+                MAX_READ_ACCESS_CHECKS);
+
+            return refused(StatusCodes.Bad_InternalError);
+          }
+
+          otherSession
+              .getSubscriptionManager()
+              .sendStatusChangeNotification(
+                  subscription, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
+          otherSession.getSubscriptionManager().removeSubscription(subscriptionId);
+
+          subscription.setSubscriptionManager(session.getSubscriptionManager());
+          session.getSubscriptionManager().addSubscription(subscription);
+
+          subscription.getMonitoredItems().values().forEach(item -> item.setSession(session));
+
+          // A change to the new Session from here on finds the Subscription. Its
+          // refresh reads the items after this lock is released. If the change committed
+          // during the access check it could have missed the Subscription, so check the
+          // items again after this block.
+          overtaken = session.getAccessEpoch() != accessEpoch;
+
+          for (DataItem item : transferredDataItems) {
+            AccessResult result = readAccessResults.get(item.getReadValueId());
+
+            if (item instanceof MonitoredDataItem dataItem) {
+              // A denial also drops the values queued for the old Session.
+              dataItem.setReadAccessResultAfterSessionChange(result);
+            } else {
+              item.setReadAccessResult(result);
+            }
+          }
+
+          availableSequenceNumbers = subscription.getAvailableSequenceNumbers();
+
+          if (sendInitialValues && !overtaken) {
+            sendInitialValues(subscription);
+          }
+
+          break;
+        }
+      }
+    }
+
+    if (overtaken) {
+      // Outside the block, so the AccessController is not called under the Subscription's
+      // lock. The initial values wait for answers for the Session as it is.
+      recheckReadAccess(session, subscription, sendInitialValues);
+    }
+
+    // The queued Events were checked for the old Session. Each event item holds its queue
+    // back from the moment it moved until this checks the queue for the new Session, outside
+    // the Subscription's lock like the read access check above.
+    session.getSubscriptionManager().recheckQueuedEvents(subscription);
+
+    // Every item carries its new Session now, so the server's DataItemListeners and then
+    // the AddressSpace see the transfer complete. A failing callback must not fail a
+    // transfer that has already happened.
+    if (!transferredDataItems.isEmpty()) {
+      // The items now answer to another Session, so whatever was cached for their Nodes
+      // under this Session, if anything, may predate the transfer. Say so before the
+      // listeners hear about it.
+      List<NodeId> transferredNodeIds =
+          transferredDataItems.stream()
+              .map(item -> item.getReadValueId().getNodeId())
+              .distinct()
+              .toList();
+
+      server
+          .getAccessControlManager()
+          .invalidateReadAccess(ReadAccessScope.nodes(transferredNodeIds).forSession(session));
+
+      server
+          .getDataItemListener()
+          .onDataItemsTransferred(transferredDataItems, otherSession, session);
+
+      try {
+        server.getAddressSpaceManager().onDataItemsTransferred(transferredDataItems);
+      } catch (Throwable t) {
+        logger.error("Uncaught Throwable in onDataItemsTransferred", t);
+      }
+    }
+
+    subscription.getSubscriptionDiagnostics().getTransferRequestCount().increment();
+
+    ApplicationDescription toClient = session.getClientDescription();
+    ApplicationDescription fromClient = otherSession.getClientDescription();
+
+    if (Objects.equals(toClient, fromClient)) {
+      subscription.getSubscriptionDiagnostics().getTransferredToSameClientCount().increment();
+    } else {
+      subscription.getSubscriptionDiagnostics().getTransferredToAltClientCount().increment();
+    }
+
+    return new TransferResult(StatusCode.GOOD, availableSequenceNumbers);
+  }
+
+  private static TransferResult refused(long statusCode) {
+    return new TransferResult(new StatusCode(statusCode), new UInteger[0]);
+  }
+
+  /**
    * Check the read access of {@code subscription}'s data items for {@code session}, the Session it
    * is being transferred to.
    *
-   * @return the results, or empty if the check threw, which is logged.
+   * @return the results for the items the Subscription held when the check started, or empty if the
+   *     check threw, which is logged. An item the AccessController did not answer for has no
+   *     result.
    */
   private Optional<Map<ReadValueId, AccessResult>> checkReadAccess(
       Session session, Subscription subscription) {
@@ -435,7 +478,23 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
     }
 
     try {
-      return Optional.of(server.getAccessController().checkReadAccess(session, readValueIds));
+      Map<ReadValueId, AccessResult> results =
+          server.getAccessController().checkReadAccess(session, readValueIds);
+
+      // Copy the answers to what was asked. The transfer looks them up under the Subscription's
+      // lock, where the AccessController's Map must not run, and takes a missing answer to mean
+      // that the item was not checked.
+      var checked = new HashMap<ReadValueId, AccessResult>();
+
+      for (ReadValueId readValueId : readValueIds) {
+        AccessResult result = results.get(readValueId);
+
+        if (result != null) {
+          checked.put(readValueId, result);
+        }
+      }
+
+      return Optional.of(checked);
     } catch (Throwable t) {
       logger.warn(
           "Read access check failed for Subscription {} transferred to Session {}",
