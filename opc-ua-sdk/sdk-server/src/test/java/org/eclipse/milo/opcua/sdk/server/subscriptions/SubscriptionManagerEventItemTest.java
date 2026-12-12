@@ -15,6 +15,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -24,16 +25,19 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.lang.reflect.Field;
+import com.google.common.eventbus.EventBus;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedEventItemParameters;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.DataItemListener;
+import org.eclipse.milo.opcua.sdk.server.EventListener;
 import org.eclipse.milo.opcua.sdk.server.EventNotifier;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
@@ -41,7 +45,6 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
-import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -66,6 +69,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElement;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElementResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateMonitoredItemsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateMonitoredItemsResponse;
+import org.eclipse.milo.opcua.stack.core.types.structured.DeleteMonitoredItemsRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.DeleteSubscriptionsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilterResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemCreateRequest;
@@ -78,6 +83,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests the handling of event items whose filter validates with errors, through the
@@ -87,7 +94,7 @@ class SubscriptionManagerEventItemTest {
 
   private static final UInteger SUBSCRIPTION_ID = uint(1);
 
-  private final Map<UInteger, BaseMonitoredItem<?>> ownedMonitoredItems = new HashMap<>();
+  private Subscription subscription;
 
   private final OpcUaServer server = mock(OpcUaServer.class);
   private final AccessController accessController = mock(AccessController.class);
@@ -103,7 +110,7 @@ class SubscriptionManagerEventItemTest {
   private SubscriptionManager manager;
 
   @BeforeEach
-  void setUp() throws Exception {
+  void setUp() {
     OpcUaServerConfigLimits limits =
         new OpcUaServerConfigLimits() {
           @Override
@@ -129,22 +136,13 @@ class SubscriptionManagerEventItemTest {
     when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getMonitoredItemCount()).thenReturn(new AtomicLong());
 
-    manager = new SubscriptionManager(session, server);
+    when(server.getInternalEventBus()).thenReturn(new EventBus());
+    when(server.getSubscriptions()).thenReturn(new HashMap<>());
 
-    Subscription subscription = mock(Subscription.class);
-    when(subscription.getId()).thenReturn(SUBSCRIPTION_ID);
-    when(subscription.getSubscriptionManager()).thenReturn(manager);
-    when(subscription.getMonitoredItems()).thenReturn(ownedMonitoredItems);
-    when(subscription.nextItemId()).thenReturn(1L);
-    doAnswer(
-            invocation -> {
-              List<BaseMonitoredItem<?>> items = invocation.getArgument(0);
-              items.forEach(item -> ownedMonitoredItems.put(item.getId(), item));
-              return null;
-            })
-        .when(subscription)
-        .addMonitoredItems(anyList());
-    subscriptions(manager).put(SUBSCRIPTION_ID, subscription);
+    manager = new SubscriptionManager(session, server);
+    subscription = new Subscription(manager, SUBSCRIPTION_ID, 1000d, 3, 10, 0, true, 0);
+    server.getSubscriptions().put(SUBSCRIPTION_ID, subscription);
+    manager.addSubscription(subscription);
 
     when(accessController.checkReadAccess(eq(session), anyList()))
         .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
@@ -179,7 +177,8 @@ class SubscriptionManagerEventItemTest {
 
     MonitoredEventItem item =
         assertInstanceOf(
-            MonitoredEventItem.class, ownedMonitoredItems.get(result.getMonitoredItemId()));
+            MonitoredEventItem.class,
+            subscription.getMonitoredItems().get(result.getMonitoredItemId()));
     verify(eventNotifier).register(item);
 
     item.onEvent(mock(BaseEventTypeNode.class));
@@ -197,7 +196,7 @@ class SubscriptionManagerEventItemTest {
         manager.createMonitoredItems(context, createRequest(createItem(badOperandEventFilter())));
     UInteger itemId = requireNonNull(response.getResults())[0].getMonitoredItemId();
     MonitoredEventItem item =
-        assertInstanceOf(MonitoredEventItem.class, ownedMonitoredItems.get(itemId));
+        assertInstanceOf(MonitoredEventItem.class, subscription.getMonitoredItems().get(itemId));
 
     manager
         .setMonitoringMode(context, setMonitoringModeRequest(MonitoringMode.Disabled, itemId))
@@ -208,6 +207,112 @@ class SubscriptionManagerEventItemTest {
         .setMonitoringMode(context, setMonitoringModeRequest(MonitoringMode.Reporting, itemId))
         .get();
     verify(eventNotifier, times(2)).register(item);
+  }
+
+  // Deletion can unregister an item just before SetMonitoringMode finishes registering it.
+  // The server then holds and notifies a listener the client can no longer delete.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void deletionDuringEnableLeavesNoEventListener(boolean deleteSubscription) throws Exception {
+    UInteger id = createReportingItem();
+    changeMode(id, MonitoringMode.Disabled);
+
+    var registered = new HashSet<EventListener>();
+    doAnswer(
+            invocation -> {
+              StatusCode status;
+              if (deleteSubscription) {
+                var request =
+                    new DeleteSubscriptionsRequest(
+                        requestHeader(), new UInteger[] {SUBSCRIPTION_ID});
+                var deleted = manager.deleteSubscriptions(request).get(5, TimeUnit.SECONDS);
+                status = requireNonNull(deleted.getResults())[0];
+              } else {
+                var request =
+                    new DeleteMonitoredItemsRequest(
+                        requestHeader(), SUBSCRIPTION_ID, new UInteger[] {id});
+                var deleted =
+                    manager.deleteMonitoredItems(context, request).get(5, TimeUnit.SECONDS);
+                status = requireNonNull(deleted.getResults())[0];
+              }
+              assertEquals(StatusCode.GOOD, status);
+              registered.add(invocation.getArgument(0));
+              return null;
+            })
+        .when(eventNotifier)
+        .register(any());
+    doAnswer(
+            invocation -> {
+              registered.remove(invocation.<EventListener>getArgument(0));
+              return null;
+            })
+        .when(eventNotifier)
+        .unregister(any());
+
+    changeMode(id, MonitoringMode.Reporting);
+
+    assertEquals(0, server.getMonitoredItemCount().get());
+    assertTrue(registered.isEmpty(), "deleted Event listener still registered");
+  }
+
+  // An earlier mode change can reach the notifier last. A late unregister used to leave
+  // an item in Reporting mode without a listener, even though both requests returned Good.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theLastModeWinsWhenNotifierCallsFinishInReverseOrder(boolean enableFirst) throws Exception {
+    UInteger id = createReportingItem();
+    var item = assertInstanceOf(MonitoredEventItem.class, subscription.getMonitoredItems().get(id));
+    var registered = new HashSet<EventListener>();
+    if (enableFirst) {
+      changeMode(id, MonitoringMode.Disabled);
+    } else {
+      registered.add(item);
+    }
+
+    doAnswer(
+            invocation -> {
+              if (enableFirst) {
+                changeMode(id, MonitoringMode.Disabled);
+              }
+              registered.add(invocation.getArgument(0));
+              return null;
+            })
+        .when(eventNotifier)
+        .register(any());
+    doAnswer(
+            invocation -> {
+              if (!enableFirst) {
+                changeMode(id, MonitoringMode.Reporting);
+              }
+              registered.remove(invocation.<EventListener>getArgument(0));
+              return null;
+            })
+        .when(eventNotifier)
+        .unregister(any());
+
+    changeMode(id, enableFirst ? MonitoringMode.Reporting : MonitoringMode.Disabled);
+
+    assertEquals(!enableFirst, item.isSamplingEnabled());
+    assertEquals(
+        item.isSamplingEnabled(),
+        registered.contains(item),
+        "listener does not match the final mode");
+  }
+
+  private UInteger createReportingItem() throws Exception {
+    var response =
+        manager.createMonitoredItems(context, createRequest(createItem(badOperandEventFilter())));
+    var result = requireNonNull(response.getResults())[0];
+    assertEquals(StatusCode.GOOD, result.getStatusCode());
+    return result.getMonitoredItemId();
+  }
+
+  private void changeMode(UInteger id, MonitoringMode mode) throws Exception {
+    var response =
+        manager
+            .setMonitoringMode(context, setMonitoringModeRequest(mode, id))
+            .get(5, TimeUnit.SECONDS);
+    assertEquals(StatusCode.GOOD, requireNonNull(response.getResults())[0]);
   }
 
   private static ExtensionObject badOperandEventFilter() {
@@ -258,14 +363,5 @@ class SubscriptionManagerEventItemTest {
   private static RequestHeader requestHeader() {
     return new RequestHeader(
         NodeId.NULL_VALUE, DateTime.now(), uint(1), uint(0), null, uint(0), null);
-  }
-
-  @SuppressWarnings("unchecked")
-  private static Map<UInteger, Subscription> subscriptions(SubscriptionManager manager)
-      throws ReflectiveOperationException {
-
-    Field field = SubscriptionManager.class.getDeclaredField("subscriptions");
-    field.setAccessible(true);
-    return (Map<UInteger, Subscription>) field.get(manager);
   }
 }

@@ -1847,9 +1847,11 @@ public class SubscriptionManager {
 
     for (MonitoredItem item : modified) {
       if (item instanceof EventItem eventItem) {
-        if (eventItem.isSamplingEnabled()) {
-          server.getEventNotifier().register(eventItem);
-        } else {
+        updateEventRegistration(eventItem);
+
+        // Deletion can unregister the item while this registration is in progress.
+        // A transfer alone leaves the same item on the same Subscription.
+        if (subscription.isClosed() || subscription.getMonitoredItems().get(item.getId()) != item) {
           server.getEventNotifier().unregister(eventItem);
         }
       }
@@ -2548,13 +2550,21 @@ public class SubscriptionManager {
    * AddressSpace.onEventItems*} callbacks are lifecycle notifications only.
    */
   private void registerEventItems(List<EventItem> eventItems) {
-    for (EventItem item : eventItems) {
-      if (item.isSamplingEnabled()) {
+    eventItems.forEach(this::updateEventRegistration);
+  }
+
+  private void updateEventRegistration(EventItem item) {
+    // A concurrent mode change can finish its notifier call first. If the mode changed
+    // during ours, apply the new sampling state without holding a lock across the call.
+    boolean enabled;
+    do {
+      enabled = item.isSamplingEnabled();
+      if (enabled) {
         server.getEventNotifier().register(item);
       } else {
         server.getEventNotifier().unregister(item);
       }
-    }
+    } while (enabled != item.isSamplingEnabled());
   }
 
   /** Unregister {@code eventItems} from the Server's EventNotifier. */
