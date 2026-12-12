@@ -61,6 +61,7 @@ import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.TestCertificates;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -592,6 +593,126 @@ public class CertificateValidationUtilTest {
                     Set.of(signedByApplicationCertificate),
                     Set.of(leafSelfSigned)));
     assertEquals(StatusCodes.Bad_SecurityChecksFailed, fromIssuerList.getStatusCode().value());
+  }
+
+  @Nested
+  class LegacyApplicationCertificates {
+    // Older Milo application certificates used cA=true and pathLength=0. That permits direct
+    // issuance of a leaf, even though the operator trusted only the application itself.
+    private final SelfSignedCertificateBuilder builder =
+        new SelfSignedCertificateBuilder(
+                rsaKeyPair2,
+                new SelfSignedCertificateGenerator() {
+                  @Override
+                  protected void addBasicConstraints(
+                      X509v3CertificateBuilder certificate, BasicConstraints ignored)
+                      throws CertIOException {
+                    super.addBasicConstraints(certificate, new BasicConstraints(0));
+                  }
+                })
+            .setApplicationUri("urn:eclipse:milo:test:legacy");
+
+    private final X509Certificate application;
+    private final X509Certificate leaf;
+
+    LegacyApplicationCertificates() throws Exception {
+      application = builder.build();
+      leaf =
+          new CaSignedCertificateBuilder(rsaKeyPair1, application, rsaKeyPair2.getPrivate())
+              .setCommonName("Test Leaf")
+              .build();
+    }
+
+    // Part 6 §6.2.2 preserves direct trust for legacy applications. It does not authorize them
+    // to issue certificates, even when the peer sends a copy of the trusted certificate.
+    @Test
+    void trustInAnApplicationDoesNotExtendToCertificatesItSigned() throws Exception {
+      Set<X509Certificate> trusted = Set.of(application);
+      assertEquals(
+          application,
+          buildTrustedCertPath(List.of(application), trusted, emptySet())
+              .getTrustAnchor()
+              .getTrustedCert());
+
+      assertRejected(List.of(leaf), trusted, emptySet());
+      assertRejected(List.of(leaf, application), trusted, emptySet());
+      assertRejected(List.of(leaf), Set.of(leaf), Set.of(application));
+      assertRejected(List.of(leaf, application), Set.of(leaf), emptySet());
+    }
+
+    // A dated retry is allowed to report a time error only for an otherwise trusted path.
+    @Test
+    void datedBuildCannotUseAnApplicationAsTheRoot() throws Exception {
+      long now = System.currentTimeMillis();
+      X509Certificate futureLeaf =
+          createCaIssuedLeaf(
+              application,
+              rsaKeyPair2.getPrivate(),
+              new Date(now + ONE_DAY_MS),
+              new Date(now + 2 * ONE_DAY_MS));
+
+      List<X509Certificate> chain = List.of(futureLeaf, application);
+      assertRejected(chain, Set.of(futureLeaf), emptySet());
+
+      UaException approved =
+          assertThrows(
+              UaException.class,
+              () ->
+                  buildTrustedCertPath(chain, Set.of(futureLeaf), emptySet(), Set.of(application)));
+      assertEquals(StatusCodes.Bad_CertificateTimeInvalid, approved.getStatusCode().value());
+    }
+
+    // Without KeyUsage there is no indication that the URI belongs to a dedicated issuer.
+    @Test
+    void uriRootWithoutKeyUsageRequiresApproval() throws Exception {
+      X509Certificate root = testCertificates.getCertificate(ALIAS_NO_KEY_USAGE_YES_CA);
+      X509Certificate issued =
+          new CaSignedCertificateBuilder(
+                  rsaKeyPair1, root, testCertificates.getPrivateKey(ALIAS_NO_KEY_USAGE_YES_CA))
+              .setCommonName("Test Leaf")
+              .build();
+
+      assertRejected(List.of(issued), Set.of(root), emptySet());
+      assertEquals(
+          root,
+          buildTrustedCertPath(List.of(issued), Set.of(root), emptySet(), Set.of(root))
+              .getTrustAnchor()
+              .getTrustedCert());
+    }
+
+    // An approval must not follow a certificate renewal, even if the public key, subject and
+    // URI are reused. Only a certificate on the trust list can establish trust (Part 4 §6.1.3).
+    @Test
+    void approvalIsSpecificToOneCertificateAndDoesNotGrantTrust() throws Exception {
+      X509Certificate renewal = builder.addDnsName("renewal.example").build();
+      Set<X509Certificate> approved = Set.of(application);
+      UaException other =
+          assertThrows(
+              UaException.class,
+              () ->
+                  buildTrustedCertPath(
+                      List.of(leaf), Set.of(application), emptySet(), Set.of(renewal)));
+      assertEquals(StatusCodes.Bad_SecurityChecksFailed, other.getStatusCode().value());
+
+      List<X509Certificate> chain = List.of(leaf, application);
+      UaException untrusted =
+          assertThrows(
+              UaException.class,
+              () -> buildTrustedCertPath(chain, emptySet(), emptySet(), approved));
+      assertEquals(StatusCodes.Bad_CertificateUntrusted, untrusted.getStatusCode().value());
+      assertEquals(
+          application,
+          buildTrustedCertPath(chain, Set.of(leaf), emptySet(), approved)
+              .getTrustAnchor()
+              .getTrustedCert());
+    }
+
+    private void assertRejected(
+        List<X509Certificate> chain, Set<X509Certificate> trusted, Set<X509Certificate> issuers) {
+      UaException e =
+          assertThrows(UaException.class, () -> buildTrustedCertPath(chain, trusted, issuers));
+      assertEquals(StatusCodes.Bad_SecurityChecksFailed, e.getStatusCode().value());
+    }
   }
 
   // A trusted self-signed application certificate is not a CA, so it anchors only its own path as
