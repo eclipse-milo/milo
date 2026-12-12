@@ -195,8 +195,9 @@ public class SubscriptionManager {
    * <p>The server calls this when the Session's identity or endpoint changes, the two events that
    * can change every answer for a Session at once, so the items stop enforcing answers for the
    * previous user or channel whoever samples them (Part 4 §5.13.2.1). A {@link MonitoredDataItem}
-   * the Session may no longer read also drops the values queued for the previous user or channel,
-   * through {@link MonitoredDataItem#setReadAccessResultAfterSessionChange}. A {@link
+   * has held back the values it queued for the previous user or channel since the change; {@link
+   * MonitoredDataItem#setReadAccessResultAfterSessionChange(AccessResult, Session, long, long,
+   * long)} releases those the same user may still read and discards the rest. A {@link
    * MonitoredEventItem} has held back the Events it queued for the previous user or channel since
    * the change; {@link MonitoredEventItem#recheckQueuedEvents} drops those queued for another user,
    * checks the others against the Session's ReceiveEvents decisions as they are now, and releases
@@ -204,11 +205,13 @@ public class SubscriptionManager {
    * keeps for Republish in the same way; {@link #recheckRetainedMessages} discards those sent to
    * the previous user, checks what each of the others was read from, and makes those the Session
    * may receive available again. It is called from ActivateSession after the change is committed,
-   * so it never throws: a failure is logged and leaves the items as they were. An item that a
-   * TransferSubscriptions moved to another Session meanwhile is skipped, since the transfer applies
-   * the answer for its new Session itself, and so is any data item this refresh reaches after the
-   * Session's identity or endpoint changed again, since that change runs a refresh of its own. An
-   * answer from this refresh never lands on an item after that later refresh's answer.
+   * so it never throws: a failure is logged. A data item whose check failed keeps the answer it had
+   * and discards what it queued before the change. An item that a TransferSubscriptions moved to
+   * another Session meanwhile is skipped, even if another has moved it back since, because each
+   * transfer applies the answer for the item's new Session itself, and so is any data item this
+   * refresh reaches after the Session's identity or endpoint changed again, since that change runs
+   * a refresh of its own. An answer from this refresh never lands on an item after that later
+   * refresh's answer.
    */
   public void refreshReadAccess() {
     refreshDataItems();
@@ -229,38 +232,103 @@ public class SubscriptionManager {
               .map(item -> (DataItem) item)
               .toList();
 
-      if (dataItems.isEmpty()) {
-        return;
-      }
+      refreshDataItems(dataItems, accessEpoch);
+    } catch (Throwable t) {
+      LOGGER.warn("Read access refresh failed for Session {}", session.getSessionId(), t);
+    }
+  }
 
-      List<ReadValueId> readValueIds =
-          dataItems.stream().map(MonitoredItem::getReadValueId).distinct().toList();
+  /**
+   * Check the read access of {@code dataItems} for this Session, and apply each answer to its item
+   * if the item is still on this Session at {@code accessEpoch} and has not moved since the check
+   * began, even to another Session and back.
+   *
+   * <p>A {@link MonitoredDataItem} has held its queue back since the change this check is made for,
+   * and the answer releases it. An item the check decided nothing for, because the check threw,
+   * left the item out, or does not know its Node, is released too, without what it queued before
+   * the change: held back, it would publish nothing until the Session changed again.
+   *
+   * <p>Another check of the same items can overlap this one at the same access epoch. Each check
+   * {@linkplain MonitoredDataItem#beginReadAccessCheck() begins} before it calls the controller,
+   * and an item leaves out the answer of a check that began before the one whose decision it holds.
+   *
+   * @param dataItems the items to check.
+   * @param accessEpoch this Session's access epoch, read before the items were collected.
+   */
+  private void refreshDataItems(List<DataItem> dataItems, long accessEpoch) {
+    if (dataItems.isEmpty()) {
+      return;
+    }
 
-      Map<ReadValueId, AccessResult> results =
+    List<ReadValueId> readValueIds =
+        dataItems.stream().map(MonitoredItem::getReadValueId).distinct().toList();
+
+    // Read before the check. A TransferSubscriptions that moves an item meanwhile applies an
+    // answer of its own, also when a second one moves the item back to this Session.
+    long[] moves =
+        dataItems.stream()
+            .mapToLong(
+                item -> item instanceof MonitoredDataItem dataItem ? dataItem.getMoves() : 0L)
+            .toArray();
+
+    // Begun before the check, and after the access epoch and the moves were read. Another check
+    // of an item can overlap this one at the same access epoch: a create's second check and the
+    // refresh of the change that overtook the create, or a transfer's. Each item keeps the
+    // decision of the check that began last, whichever answers first.
+    long[] checks =
+        dataItems.stream()
+            .mapToLong(
+                item ->
+                    item instanceof MonitoredDataItem dataItem
+                        ? dataItem.beginReadAccessCheck()
+                        : 0L)
+            .toArray();
+
+    // Copied here, so that a failure of the controller, or of the Map it returns, leaves every
+    // item without an answer rather than some of them without a visit.
+    var results = new HashMap<ReadValueId, AccessResult>();
+
+    try {
+      Map<ReadValueId, AccessResult> answers =
           server.getAccessController().checkReadAccess(session, readValueIds);
 
-      for (DataItem item : dataItems) {
-        AccessResult result = results.get(item.getReadValueId());
+      for (ReadValueId readValueId : readValueIds) {
+        AccessResult result = answers.get(readValueId);
 
-        if (result == null) {
-          continue;
-        }
-
-        if (item instanceof MonitoredDataItem dataItem) {
-          // MonitoredDataItem applies results under its own lock, so a later change's refresh,
-          // which bumps the epoch before it applies, either lands after this result or stops it.
-          // A denial also drops the values queued for the previous user or channel.
-          synchronized (dataItem) {
-            if (isCheckedFor(dataItem, accessEpoch)) {
-              dataItem.setReadAccessResultAfterSessionChange(result);
-            }
-          }
-        } else {
-          item.setReadAccessResult(result, session, accessEpoch);
+        if (result != null) {
+          results.put(readValueId, result);
         }
       }
     } catch (Throwable t) {
-      LOGGER.warn("Read access refresh failed for Session {}", session.getSessionId(), t);
+      LOGGER.warn("Read access check failed for Session {}", session.getSessionId(), t);
+
+      results.clear();
+    }
+
+    for (int i = 0; i < dataItems.size(); i++) {
+      DataItem item = dataItems.get(i);
+      AccessResult result = results.get(item.getReadValueId());
+
+      try {
+        if (item instanceof MonitoredDataItem dataItem) {
+          // MonitoredDataItem compares and applies under its own lock, so a later change's
+          // refresh, which bumps the epoch before it applies, either lands after this result or
+          // stops it, and so does the decision of a check that began after this one. The item
+          // decides what the queue it held back keeps.
+          dataItem.setReadAccessResultAfterSessionChange(
+              result, session, moves[i], accessEpoch, checks[i]);
+        } else if (result != null) {
+          item.setReadAccessResult(result, session, accessEpoch);
+        }
+      } catch (Throwable t) {
+        // The change has committed. A failure in one item must not leave the others waiting
+        // for their answers.
+        LOGGER.warn(
+            "Read access refresh failed for item {} of Session {}",
+            item.getId(),
+            session.getSessionId(),
+            t);
+      }
     }
   }
 
@@ -319,14 +387,6 @@ public class SubscriptionManager {
 
       return new UInteger[0];
     }
-  }
-
-  /**
-   * Whether a refresh that checked at {@code accessEpoch} still answers for {@code item}: the item
-   * is still on this Session, and the Session's identity and endpoint have not changed since.
-   */
-  private boolean isCheckedFor(DataItem item, long accessEpoch) {
-    return item.getSession() == session && session.getAccessEpoch() == accessEpoch;
   }
 
   public CompletableFuture<CreateSubscriptionResponse> createSubscription(
@@ -496,6 +556,11 @@ public class SubscriptionManager {
       throw new UaException(StatusCodes.Bad_TooManyOperations);
     }
 
+    // Read before the check, so that an identity or endpoint change of the Session that commits
+    // before the items join their Subscription shows, and a change of its user with it.
+    long accessEpoch = session.getAccessEpoch();
+    long userEpoch = session.getUserEpoch();
+
     Map<ReadValueId, AccessResult> accessResults =
         server
             .getAccessController()
@@ -525,7 +590,8 @@ public class SubscriptionManager {
                             denied.statusCode(), uint(0), 0.0, uint(0), null);
                     return Collections.nCopies(group.size(), result);
                   } else {
-                    return createMonitoredItems(subscription, timestamps, group, accessResult);
+                    return createMonitoredItems(
+                        subscription, timestamps, group, accessResult, accessEpoch, userEpoch);
                   }
                 });
 
@@ -559,7 +625,9 @@ public class SubscriptionManager {
       Subscription subscription,
       TimestampsToReturn timestamps,
       List<MonitoredItemCreateRequest> requests,
-      @Nullable AccessResult readAccessResult) {
+      @Nullable AccessResult readAccessResult,
+      long accessEpoch,
+      long userEpoch) {
 
     // Split requests by filter type to enable targeted attribute reading.
     // Only Percent Deadband requests on Value attributes need the expensive TypeDefinition +
@@ -623,11 +691,12 @@ public class SubscriptionManager {
         BaseMonitoredItem<?> monitoredItem =
             createMonitoredItem(request, subscription, timestamps, attributesResponse);
 
-        // Seed the item with the create-time check so a denial is queued before anything
-        // samples it. A controller that answered nothing leaves the item allowed, as before
-        // the check was seeded; whatever samples it re-checks from here on.
-        if (monitoredItem instanceof MonitoredDataItem dataItem && readAccessResult != null) {
-          dataItem.setReadAccessResult(readAccessResult);
+        // Seed the item with the create-time check, for the Session as that check saw it. The
+        // item enforces a denial from here on. The denial's report waits until the item has
+        // joined the Subscription, below. A controller that answered nothing leaves the item
+        // allowed, as before the check was seeded; whatever samples it re-checks from here on.
+        if (monitoredItem instanceof MonitoredDataItem dataItem) {
+          dataItem.setReadAccessResultAtCreation(readAccessResult, accessEpoch, userEpoch);
         }
 
         // getFilterResult() can throw while encoding the filter result, so it must be
@@ -682,6 +751,28 @@ public class SubscriptionManager {
       results.replaceAll(result -> result.getStatusCode().isGood() ? overtaken : result);
 
       return results;
+    }
+
+    // Report the denial an item was seeded with, so that it is queued before anything samples
+    // the item. Nothing is applied here: the item enforces its create-time answer already, and a
+    // decision that reached it since it joined the Subscription stands. An ActivateSession may
+    // have changed the Session's identity or endpoint since the items were checked, and
+    // refreshed the Session's items before these joined them. Such an item reports nothing, so
+    // check it for the Session as it is now, before anything samples it: a grant replaces the
+    // denial unreported, and the item reports the denial it enforces otherwise. A change from
+    // here on finds the items in the Subscription.
+    var overtakenDataItems = new ArrayList<DataItem>();
+
+    for (BaseMonitoredItem<?> item : monitoredItems) {
+      if (item instanceof MonitoredDataItem dataItem
+          && !dataItem.reportReadAccessResultAtCreation()) {
+
+        overtakenDataItems.add(dataItem);
+      }
+    }
+
+    if (!overtakenDataItems.isEmpty()) {
+      refreshDataItems(overtakenDataItems, session.getAccessEpoch());
     }
 
     byMonitoredItemType(

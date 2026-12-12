@@ -34,6 +34,7 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingTestItems;
@@ -316,8 +317,11 @@ class SubscriptionPublishFailureTest {
     assertEquals(uint(1), limited.getUnacknowledgeMessageCount());
   }
 
-  // TransferSubscriptions changes the Session only on items still in the Subscription.
+  // TransferSubscriptions changes the Session only on items still in the Subscription. A data
+  // item holds its queue back from the move until the transfer applies the answer of its read
+  // access check for the new Session, so the stand-in applies one too.
   private static void transfer(Subscription limited) {
+    Session origin = limited.getSession();
     Session destination = mock(Session.class);
     SubscriptionManager manager = mock(SubscriptionManager.class);
     OpcUaServer server = limited.getSubscriptionManager().getServer();
@@ -325,7 +329,21 @@ class SubscriptionPublishFailureTest {
     when(manager.getSession()).thenReturn(destination);
     when(manager.getPublishQueue()).thenReturn(new PublishQueue(mock(ExecutorService.class)));
     limited.setSubscriptionManager(manager);
-    limited.getMonitoredItems().values().forEach(item -> item.setSession(destination));
+
+    for (BaseMonitoredItem<?> item : limited.getMonitoredItems().values()) {
+      if (item instanceof MonitoredDataItem dataItem) {
+        dataItem.setSession(
+            destination,
+            origin.getUserEpoch(),
+            destination.getUserEpoch(),
+            false,
+            AccessResult.ALLOWED);
+        dataItem.setReadAccessResultAfterTransfer(
+            AccessResult.ALLOWED, destination, destination.getAccessEpoch());
+      } else {
+        item.setSession(destination);
+      }
+    }
   }
 
   private static void assertAnsweredWith(long expectedStatus, PendingPublish publish) {

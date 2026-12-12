@@ -103,6 +103,16 @@ public interface DataItem extends MonitoredItem {
    * #setReadAccessResult(AccessResult)}, so an implementation outside the SDK that applies results
    * under a lock of its own overrides this method to compare under it too.
    *
+   * <p>A result applied here governs the values the item is given from then on. It does not release
+   * the queue a {@link MonitoredDataItem} holds back from Publish after a TransferSubscriptions or
+   * an identity or endpoint change; the SDK's own check for that change does.
+   *
+   * <p>Two transfers that move the item to another Session and back while a check is in flight
+   * leave it on the Session, at the access epoch, the check was made for, which this method cannot
+   * tell from an item that never moved. A {@link MonitoredDataItem} counts its moves; a refresher
+   * that also reads {@link MonitoredDataItem#getMoves()} before its check applies the result with
+   * {@link MonitoredDataItem#setReadAccessResult(AccessResult, Session, long, long)} instead.
+   *
    * @param accessResult the result of the read access check.
    * @param session the Session the check was made for, read from {@link #getSession()} before the
    *     check.

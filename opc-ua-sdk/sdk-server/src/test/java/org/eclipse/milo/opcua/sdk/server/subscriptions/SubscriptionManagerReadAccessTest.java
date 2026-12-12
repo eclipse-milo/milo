@@ -14,6 +14,7 @@ import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -29,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedDataItemParameters;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
@@ -67,6 +69,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** How CreateMonitoredItems treats a data item the Session is denied read access to. */
 class SubscriptionManagerReadAccessTest {
@@ -80,6 +84,13 @@ class SubscriptionManagerReadAccessTest {
   private final AddressSpaceManager addressSpaceManager = mock(AddressSpaceManager.class);
   private final Session session = mock(Session.class);
   private final ServiceRequestContext context = mock(ServiceRequestContext.class);
+
+  // What the Session reports as its access epoch and user epoch, and what a create does between
+  // checking its items and adding them to the Subscription.
+  private final AtomicLong sessionAccessEpoch = new AtomicLong();
+  private final AtomicLong sessionUserEpoch = new AtomicLong();
+  private Runnable beforeItemsJoin = () -> {};
+  private Runnable afterItemsJoin = () -> {};
 
   private final ReadValueId itemToMonitor =
       new ReadValueId(
@@ -100,6 +111,9 @@ class SubscriptionManagerReadAccessTest {
     when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getMonitoredItemCount()).thenReturn(new AtomicLong());
 
+    when(session.getAccessEpoch()).thenAnswer(invocation -> sessionAccessEpoch.get());
+    when(session.getUserEpoch()).thenAnswer(invocation -> sessionUserEpoch.get());
+
     manager = new SubscriptionManager(session, server);
 
     Subscription subscription = mock(Subscription.class);
@@ -109,8 +123,12 @@ class SubscriptionManagerReadAccessTest {
     when(subscription.nextItemId()).thenReturn(1L);
     doAnswer(
             invocation -> {
+              beforeItemsJoin.run();
+
               List<BaseMonitoredItem<?>> items = invocation.getArgument(0);
               items.forEach(item -> ownedMonitoredItems.put(item.getId(), item));
+
+              afterItemsJoin.run();
               return null;
             })
         .when(subscription)
@@ -297,14 +315,17 @@ class SubscriptionManagerReadAccessTest {
     when(session.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
 
     // Looking up this refresh's answer stands in for the moment the later ActivateSession commits
-    // its identity and applies its own answer, under which a value is then queued.
+    // its identity and applies its own answer, under which a value is then queued. The later
+    // answer is applied with the Session and access epoch it was checked for, as the SDK applies
+    // it: the queue is held back from the change until then.
     var staleAnswers =
         new HashMap<ReadValueId, AccessResult>(
             Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS)) {
           @Override
           public AccessResult get(Object key) {
-            accessEpoch.incrementAndGet();
-            item.setReadAccessResultAfterSessionChange(AccessResult.ALLOWED);
+            long laterEpoch = accessEpoch.incrementAndGet();
+            item.setReadAccessResultAfterSessionChange(
+                AccessResult.ALLOWED, session, item.getMoves(), laterEpoch);
             item.setValue(new DataValue(new Variant(42)));
             return super.get(key);
           }
@@ -315,6 +336,335 @@ class SubscriptionManagerReadAccessTest {
 
     assertEquals(AccessResult.ALLOWED, item.getReadAccessResult());
     assertEquals(List.of(42), drain(item).stream().map(value -> value.value().value()).toList());
+  }
+
+  // ActivateSession commits the change, which advances the Session's access epoch, before this
+  // refresh has an answer for it. A Publish that arrived while the check ran used to send the
+  // values queued for the previous user or channel. They are held back until the check answers.
+  // The same user, activated again or on another channel, then gets the values it may still read,
+  // in order, and the last value stays what the filter compares against.
+  @Test
+  void aChangeThatKeepsTheUserReleasesTheQueuedValuesOnceTheCheckAllowsThem() throws Exception {
+    MonitoredDataItem item = createAllowedItemWithQueuedValues(1, 2);
+    changeChannel();
+
+    var gatheredDuringTheCheck = new ArrayList<DataValue>();
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenAnswer(
+            invocation -> {
+              gatheredDuringTheCheck.addAll(drain(item));
+              return Map.of(itemToMonitor, AccessResult.ALLOWED);
+            });
+
+    manager.refreshReadAccess();
+
+    assertTrue(gatheredDuringTheCheck.isEmpty(), "nothing is sent before the check answers");
+    assertEquals(List.of(1, 2), values(drain(item)));
+
+    item.setValue(new DataValue(new Variant(2)));
+    assertTrue(drain(item).isEmpty(), "an unchanged value is still filtered");
+  }
+
+  // A change of user discards what the item queued and remembers, even when both users may read
+  // the Node: the values were sampled for the previous user. Nothing brings them back, neither a
+  // sampler's result checked before the change nor the replay of the last value a transfer with
+  // sendInitialValues asks for, and the first sample for the new user is reported even though it
+  // equals the previous user's last one.
+  @Test
+  void aChangeOfUserDiscardsTheQueuedValuesAndTheLastValueThoughBothUsersMayRead()
+      throws Exception {
+    MonitoredDataItem item = createAllowedItemWithQueuedValues(1, 2);
+    long accessEpochBeforeTheChange = session.getAccessEpoch();
+    changeUser();
+
+    manager.refreshReadAccess();
+
+    assertTrue(drain(item).isEmpty(), "the queued values were sampled for the previous user");
+
+    assertFalse(
+        item.setReadAccessResult(AccessResult.ALLOWED, session, accessEpochBeforeTheChange));
+    item.maybeSendLastValue();
+    assertTrue(drain(item).isEmpty(), "the previous user's last value is not replayed");
+
+    item.setValue(new DataValue(new Variant(2)));
+    assertEquals(List.of(2), values(drain(item)), "the new user's first sample is reported");
+  }
+
+  // A check that throws decides nothing for the changed Session, so the values queued before the
+  // change are never sent. The item is released all the same: held, it would publish nothing
+  // until the Session changed again.
+  @Test
+  void refreshReadAccessWhoseCheckThrowsAfterAChangeDropsTheQueuedValuesAndResumes()
+      throws Exception {
+    MonitoredDataItem item = createAllowedItemWithQueuedValues(1, 2);
+    changeChannel();
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenThrow(new IllegalStateException("attribute filter failed"));
+
+    manager.refreshReadAccess();
+
+    assertTrue(drain(item).isEmpty(), "nothing was decided for the Session as it is now");
+
+    item.setValue(new DataValue(new Variant(2)));
+    assertEquals(List.of(2), values(drain(item)), "the item reports its next sample");
+  }
+
+  // An ActivateSession can change the Session between a create's check and the moment its items
+  // join the Subscription, and refresh the Session's items before they do. The new items were
+  // checked for the Session as it was. Without a check of their own for the Session as it is, they
+  // would enforce the previous user's answer, and hold their queues until the next change.
+  @Test
+  void itemsCreatedWhileTheSessionChangesAreCheckedAgainForTheSessionAsItIs() throws Exception {
+    beforeItemsJoin = this::changeUser;
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS));
+
+    manager.createMonitoredItems(context, createRequest(createItem()));
+
+    MonitoredDataItem item =
+        assertInstanceOf(MonitoredDataItem.class, ownedMonitoredItems.values().iterator().next());
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
+    assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(drain(item)));
+  }
+
+  // A create's check answers for the Session as it was when the check began. An ActivateSession
+  // can change the Session's user or endpoint before the item is constructed. The item then
+  // read the changed Session's epochs, so its queue looked checked for the Session as it is: the
+  // denial could be published before the item's own check. That check discarded it with a change
+  // of user, but a change that kept the user left it queued, so the client received
+  // Bad_UserAccessDenied for an item the Session as it is may read. The item was never on the
+  // Session the denial answered for. It enforces the denial from the start but reports it only
+  // once it has joined its Subscription, on a Session that is still as the create's check saw
+  // it, so the second check's grant replaces the denial unreported.
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aDenialFromACreateCheckTheSessionLeftBeforeTheItemWasMadeIsNotReportedOnceAllowed(
+      boolean changeOfUser) throws Exception {
+
+    var publishableDuringTheSecondCheck = new AtomicBoolean();
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenAnswer(
+            invocation -> {
+              if (changeOfUser) {
+                changeUser();
+              } else {
+                changeChannel();
+              }
+              return Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS);
+            })
+        .thenAnswer(
+            invocation -> {
+              BaseMonitoredItem<?> created = ownedMonitoredItems.values().iterator().next();
+              publishableDuringTheSecondCheck.set(created.hasNotifications());
+              return Map.of(itemToMonitor, AccessResult.ALLOWED);
+            });
+
+    manager.createMonitoredItems(context, createRequest(createItem()));
+
+    MonitoredDataItem item =
+        assertInstanceOf(MonitoredDataItem.class, ownedMonitoredItems.values().iterator().next());
+
+    assertFalse(publishableDuringTheSecondCheck.get(), "nothing to publish before that check");
+    assertEquals(AccessResult.ALLOWED, item.getReadAccessResult());
+    assertTrue(drain(item).isEmpty(), "the overtaken denial is not reported");
+
+    item.setValue(new DataValue(new Variant(1)));
+    assertEquals(List.of(1), values(drain(item)), "the first sample is reported");
+  }
+
+  // The same change can commit after the item was seeded with the create check's denial and
+  // before the item joins its Subscription. A seed that left the report out only when the
+  // Session had already changed by then would still queue the denial here.
+  @Test
+  void aDenialFromACreateCheckTheSessionLeftBeforeTheItemJoinedIsNotReportedOnceAllowed()
+      throws Exception {
+
+    beforeItemsJoin = this::changeChannel;
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
+
+    manager.createMonitoredItems(context, createRequest(createItem()));
+
+    MonitoredDataItem item =
+        assertInstanceOf(MonitoredDataItem.class, ownedMonitoredItems.values().iterator().next());
+
+    assertEquals(AccessResult.ALLOWED, item.getReadAccessResult());
+    assertTrue(drain(item).isEmpty(), "the overtaken denial is not reported");
+
+    item.setValue(new DataValue(new Variant(1)));
+    assertEquals(List.of(1), values(drain(item)), "the first sample is reported");
+  }
+
+  // The denial of an overtaken create check is the only answer a new item has. If the check for
+  // the Session as it is fails, the item must enforce and report that denial. Dropped with the
+  // overtaken check, it would leave the item reporting values under the grant every item starts
+  // with.
+  @Test
+  void aDenialFromAnOvertakenCreateCheckIsEnforcedWhenTheSecondCheckFails() throws Exception {
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenAnswer(
+            invocation -> {
+              changeChannel();
+              return Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS);
+            })
+        .thenThrow(new IllegalStateException("attribute filter failed"));
+
+    manager.createMonitoredItems(context, createRequest(createItem()));
+
+    MonitoredDataItem item =
+        assertInstanceOf(MonitoredDataItem.class, ownedMonitoredItems.values().iterator().next());
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
+    assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(drain(item)));
+
+    item.setValue(new DataValue(new Variant(1)));
+    assertTrue(drain(item).isEmpty(), "the denial withholds the sample");
+  }
+
+  // A new item must enforce the denial its create check answered from the moment it is seeded,
+  // whatever happens to it before the create has finished. The denial used to be kept aside,
+  // not enforced, until the item had joined its Subscription, and a move dropped it. A
+  // TransferSubscriptions that moved the item while the check for an overtaking change was in
+  // flight, and whose own check did not know the Node, left the item under the grant every item
+  // starts with: the only decision ever made for it was lost. The denial stays enforced across
+  // the move, and Bad_NodeIdUnknown is reported in its place (Part 4 §5.13.1.6).
+  @Test
+  void aCreateDenialStaysEnforcedWhenATransferDuringTheSecondCheckFindsTheNodeUnknown()
+      throws Exception {
+
+    when(addressSpaceManager.onCreateDataItem(eq(itemToMonitor), any(), any()))
+        .thenReturn(new RevisedDataItemParameters(100.0, uint(10)));
+
+    Session destination = mock(Session.class);
+    beforeItemsJoin = this::changeChannel;
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS))
+        .thenAnswer(
+            invocation -> {
+              var created = (MonitoredDataItem) ownedMonitoredItems.values().iterator().next();
+              created.setSession(
+                  destination, sessionUserEpoch.get(), 0L, false, AccessResult.NODE_UNKNOWN);
+              created.setReadAccessResultAfterTransfer(AccessResult.NODE_UNKNOWN, destination, 0L);
+
+              return Map.of(itemToMonitor, AccessResult.ALLOWED);
+            });
+
+    manager.createMonitoredItems(context, createRequest(createItem()));
+
+    MonitoredDataItem item =
+        assertInstanceOf(MonitoredDataItem.class, ownedMonitoredItems.values().iterator().next());
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
+    assertEquals(List.of(StatusCodes.Bad_NodeIdUnknown), statusCodes(drain(item)));
+
+    item.setValue(new DataValue(new Variant(1)));
+    assertTrue(drain(item).isEmpty(), "the denial withholds the sample");
+
+    item.setReadAccessResult(AccessResult.ALLOWED);
+    item.setValue(new DataValue(new Variant(2)));
+    assertEquals(List.of(2), values(drain(item)), "until the item is allowed");
+  }
+
+  // The create check's answer is what a new item starts with, and any decision applied to the
+  // item afterwards is the newer answer. A refresh can reach the item as soon as it has joined
+  // its Subscription, at the same access epoch. The create used to apply its own answer after
+  // the join, so a grant from before the item existed replaced a denial applied since, and the
+  // item reported values the Session may not read.
+  @Test
+  void aDenialAppliedAfterTheItemJoinedIsNotReplacedByTheCreateChecksGrant() throws Exception {
+    afterItemsJoin = () -> manager.refreshReadAccess();
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS));
+
+    manager.createMonitoredItems(context, createRequest(createItem()));
+
+    MonitoredDataItem item =
+        assertInstanceOf(MonitoredDataItem.class, ownedMonitoredItems.values().iterator().next());
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
+    assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(drain(item)));
+
+    item.setValue(new DataValue(new Variant(1)));
+    assertTrue(drain(item).isEmpty(), "the denial withholds the sample");
+  }
+
+  // The checks the SDK makes for one item can overlap on the same stay and at the same access
+  // epoch. Here they are the second check of a create that an ActivateSession overtook and that
+  // ActivateSession's own refresh, which reaches the item once it has joined its Subscription.
+  // The refresh began later and answered first. The create's check then applied its older grant
+  // over the refresh's denial, and the item reported values the Session may not read. An item
+  // keeps the decision of the check that began last.
+  @Test
+  void aGrantFromACheckThatBeganBeforeAnotherChecksDenialDoesNotReplaceIt() throws Exception {
+    beforeItemsJoin = this::changeChannel;
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED))
+        .thenAnswer(
+            invocation -> {
+              // The create's second check is in flight. The refresh begins, and applies its
+              // answer, the third, before this one returns.
+              manager.refreshReadAccess();
+
+              return Map.of(itemToMonitor, AccessResult.ALLOWED);
+            })
+        .thenReturn(Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS));
+
+    manager.createMonitoredItems(context, createRequest(createItem()));
+
+    MonitoredDataItem item =
+        assertInstanceOf(MonitoredDataItem.class, ownedMonitoredItems.values().iterator().next());
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
+    assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(drain(item)));
+
+    item.setValue(new DataValue(new Variant(1)));
+    assertTrue(drain(item).isEmpty(), "the denial withholds the sample");
+  }
+
+  // Two transfers can move an item to another Session and back while a refresh's check is in
+  // flight. The item is then on the Session, at the access epoch, the check was made for, but the
+  // transfer that brought it back has applied the answer for that stay. The refresh read the
+  // item's count of moves before its check, so its older answer is not applied over that one.
+  @Test
+  void refreshReadAccessOvertakenByTransfersAwayAndBackKeepsTheLaterAnswer() throws Exception {
+    MonitoredDataItem item = createAllowedItemWithQueuedValues(1, 2);
+
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenAnswer(
+            invocation -> {
+              item.setSession(mock(Session.class));
+              item.setSession(session);
+              item.setReadAccessResultAfterSessionChange(
+                  AccessResult.DENIED_USER_ACCESS,
+                  session,
+                  item.getMoves(),
+                  session.getAccessEpoch());
+
+              return Map.of(itemToMonitor, AccessResult.ALLOWED);
+            });
+
+    manager.refreshReadAccess();
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
+    assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(drain(item)));
+  }
+
+  /** What ActivateSession commits before it refreshes when another user takes the Session over. */
+  private void changeUser() {
+    sessionUserEpoch.incrementAndGet();
+    sessionAccessEpoch.incrementAndGet();
+  }
+
+  /**
+   * What ActivateSession commits before it refreshes when the same user activates the Session
+   * again, on its channel or on another.
+   */
+  private void changeChannel() {
+    sessionAccessEpoch.incrementAndGet();
   }
 
   private MonitoredDataItem createAllowedItem() throws Exception {
@@ -343,6 +693,14 @@ class SubscriptionManagerReadAccessTest {
     item.getNotifications(notifications, Integer.MAX_VALUE);
 
     return notifications.stream().map(n -> ((MonitoredItemNotification) n).getValue()).toList();
+  }
+
+  private static List<Object> values(List<DataValue> values) {
+    return values.stream().map(value -> value.value().value()).toList();
+  }
+
+  private static List<Long> statusCodes(List<DataValue> values) {
+    return values.stream().map(value -> value.statusCode().getValue()).toList();
   }
 
   private MonitoredItemCreateRequest createItem() {

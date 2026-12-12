@@ -385,6 +385,18 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
             if (item instanceof MonitoredEventItem eventItem) {
               // Its queued Events stay queued for the same user, as the kept messages do.
               eventItem.setSession(session, otherUserEpoch, userEpoch);
+            } else if (item instanceof MonitoredDataItem dataItem) {
+              // Its queued values stay queued for the same user too. The item also takes the
+              // request for an initial value and the answer of this transfer's check with it.
+              // The first check to release its queue, this transfer's or one that began since,
+              // sends the initial value, and falls back on a denial among these answers if it
+              // decides nothing itself.
+              dataItem.setSession(
+                  session,
+                  otherUserEpoch,
+                  userEpoch,
+                  sendInitialValues,
+                  readAccessResults.get(dataItem.getReadValueId()));
             } else {
               item.setSession(session);
             }
@@ -400,15 +412,19 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
             AccessResult result = readAccessResults.get(item.getReadValueId());
 
             if (item instanceof MonitoredDataItem dataItem) {
-              // A denial also drops the values queued for the old Session.
-              dataItem.setReadAccessResultAfterSessionChange(result);
+              // The item has held its queue back since it moved, and the answer releases it,
+              // with the initial value if one was asked for. A denial drops the values queued
+              // for the old Session, and so does a change of either Session's user since the two
+              // were compared. An answer checked before a change of the new Session releases
+              // nothing and is not applied. The item has kept a denial since it moved, in case
+              // the first check to answer for the Session as it is decides nothing. An item
+              // that a check begun since the move has already decided for keeps that decision.
+              if (!dataItem.setReadAccessResultAfterTransfer(result, session, accessEpoch)) {
+                overtaken = true;
+              }
             } else {
               item.setReadAccessResult(result);
             }
-          }
-
-          if (sendInitialValues && !overtaken) {
-            sendInitialValues(subscription);
           }
 
           break;
@@ -418,8 +434,8 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
 
     if (overtaken) {
       // Outside the block, so the AccessController is not called under the Subscription's
-      // lock. The initial values wait for answers for the Session as it is.
-      recheckReadAccess(session, subscription, sendInitialValues);
+      // lock. The initial values wait, with the items, for answers for the Session as it is.
+      recheckReadAccess(session, subscription, moves);
     }
 
     // The queued Events were checked for the old Session. Each event item holds its queue
@@ -536,53 +552,82 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
    * endpoint change of the Session overtook the check made before the transfer, and apply each
    * answer to an item still on the Session at the access epoch read before this check.
    *
-   * <p>An initial value is sent, if requested, only for an item that got a decision here. An item
-   * whose check failed, answered no decision, or was overtaken again keeps the answer for the
-   * Session as it was, and nothing sampled for that Session is sent on it; the refresh of a change
-   * that overtook this check applies the answer for that change.
+   * <p>An item whose check failed or answered no decision falls back on the first check's denial,
+   * if that check denied it and no other check has answered for the item since it moved, and keeps
+   * the answer it has otherwise. It discards the values it queued, so nothing sampled for the
+   * Session as it was is sent on it. An item whose check was overtaken again keeps holding its
+   * queue back; the refresh of the change that overtook this check applies the answer for that
+   * change. An item that another transfer has moved since this check began, even back to {@code
+   * session}, is left alone too: that transfer applies the answer for the item's new stay.
+   *
+   * <p>The refresh of the change that overtook the transfer can check the same items beside this
+   * check, at the same access epoch. Each check {@linkplain
+   * MonitoredDataItem#beginReadAccessCheck() begins} before it calls the controller, and an item
+   * keeps the decision of the check that began last. An item that holds the decision of a check
+   * that began after this one leaves this answer out.
+   *
+   * <p>The initial values the transfer was asked for are not sent from here. Each item has owed its
+   * own since it moved, and sends it with the first answer to release its queue, this check's or
+   * the refresh's, in the step that releases the queue.
+   *
+   * @param moves the Subscription's {@linkplain Subscription#getMoves() count of moves} when the
+   *     transfer committed.
    */
-  private void recheckReadAccess(
-      Session session, Subscription subscription, boolean sendInitialValues) {
+  private void recheckReadAccess(Session session, Subscription subscription, long moves) {
 
     long accessEpoch = session.getAccessEpoch();
+
+    List<BaseMonitoredItem<?>> items;
+    long[] itemMoves;
+    long[] itemChecks;
+
+    // Read before the check, and together, so that every item is on the stay this transfer gave
+    // it. A later transfer checks the items itself.
+    synchronized (subscription) {
+      if (subscription.getMoves() != moves) {
+        return;
+      }
+
+      items = List.copyOf(subscription.getMonitoredItems().values());
+      itemMoves =
+          items.stream()
+              .mapToLong(
+                  item -> item instanceof MonitoredDataItem dataItem ? dataItem.getMoves() : 0L)
+              .toArray();
+
+      // Begun before the check, and after the access epoch and the moves were read. The refresh
+      // of the change that overtook the transfer checks the same items at the same access epoch,
+      // beside this check. Each item keeps the decision of the check that began last.
+      itemChecks =
+          items.stream()
+              .mapToLong(
+                  item ->
+                      item instanceof MonitoredDataItem dataItem
+                          ? dataItem.beginReadAccessCheck()
+                          : 0L)
+              .toArray();
+    }
+
     Map<ReadValueId, AccessResult> results =
         checkReadAccess(session, subscription).orElse(Map.of());
 
-    for (BaseMonitoredItem<?> item : subscription.getMonitoredItems().values()) {
+    for (int i = 0; i < items.size(); i++) {
+      BaseMonitoredItem<?> item = items.get(i);
       AccessResult result = results.get(item.getReadValueId());
-
-      if (result == null || !result.isDecision()) {
-        continue;
-      }
+      boolean decided = result != null && result.isDecision();
 
       if (item instanceof MonitoredDataItem dataItem) {
-        boolean applied;
-
-        // Under the item's lock, like the refresh this stands in for, so the answer of a change
-        // that overtook this check is never replaced. A denial also drops the values queued
-        // for the Session as it was.
-        synchronized (dataItem) {
-          applied = dataItem.getSession() == session && session.getAccessEpoch() == accessEpoch;
-
-          if (applied) {
-            dataItem.setReadAccessResultAfterSessionChange(result);
-          }
-        }
-
-        if (applied && sendInitialValues) {
-          dataItem.maybeSendLastValue();
-        }
-      } else if (item instanceof DataItem dataItem) {
+        // Compared and applied under the item's lock, like the refresh this stands in for, so
+        // the answer of a change that overtook this check, of a transfer that has moved the
+        // item since, or of a check that began after this one is never replaced. The answer
+        // releases the queue the item has held back since it moved, and the item decides what
+        // that queue keeps and whether it still owes an initial value.
+        dataItem.setReadAccessResultAfterSessionChange(
+            result, session, itemMoves[i], accessEpoch, itemChecks[i]);
+      } else if (item instanceof DataItem dataItem && decided) {
         dataItem.setReadAccessResult(result, session, accessEpoch);
       }
     }
-  }
-
-  private static void sendInitialValues(Subscription subscription) {
-    subscription.getMonitoredItems().values().stream()
-        .filter(item -> item instanceof MonitoredDataItem)
-        .map(item -> (MonitoredDataItem) item)
-        .forEach(MonitoredDataItem::maybeSendLastValue);
   }
 
   private static boolean sessionsHaveSameUser(Session s1, Session s2) {
