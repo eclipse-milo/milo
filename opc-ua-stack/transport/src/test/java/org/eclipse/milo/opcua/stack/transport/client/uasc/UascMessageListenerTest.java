@@ -14,19 +14,26 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.util.concurrent.MoreExecutors;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.HashedWheelTimer;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.Timeout;
 import io.netty.util.Timer;
 import io.netty.util.TimerTask;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +43,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -74,6 +82,7 @@ import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransportConfig;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
+import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfigBuilder;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.InboundUascResponseHandler.DelegatingUascResponseHandler;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -100,11 +109,84 @@ class UascMessageListenerTest {
           fixture.transport.sendRequestMessage(read(60_000));
       long requestId = fixture.listener.written.get(0).requestId();
 
-      fixture.listener.whileReadingResponse = () -> fixture.timer.expireAll();
+      // The transport logs and swallows what a listener throws, so record, and assert afterward.
+      var pendingWhileRead = new AtomicBoolean();
+      fixture.listener.whileReadingResponse =
+          () -> {
+            pendingWhileRead.set(!future.isDone());
+            fixture.timer.expireAll();
+          };
       fixture.receive(requestId, encode(readResponse()));
 
+      assertTrue(pendingWhileRead.get(), "the deadline passes before the response completes");
       assertInstanceOf(ReadResponse.class, future.get(5, SECONDS));
       assertEquals(List.of(), fixture.listener.failed, "the request is not reported failed");
+    }
+  }
+
+  // A response marks its request as answered before the transport's response methods run, so the
+  // deadline can't fail a request whose response arrived in time. If an override of those methods
+  // throws before the response completes the request, the deadline still fails it, as it would
+  // without a listener, even when the deadline passed while the override ran.
+  @Test
+  void requestWhoseResponseDispatchThrowsStillTimesOut() throws Exception {
+    try (var fixture = new Fixture()) {
+      CompletableFuture<UaResponseMessageType> future =
+          fixture.transport.sendRequestMessage(read(60_000));
+      long requestId = fixture.listener.written.get(0).requestId();
+
+      fixture.transport.beforeHandleResponse =
+          () -> {
+            fixture.timer.expireAll();
+            throw new IllegalStateException("handleResponse override failed");
+          };
+      assertThrows(
+          IllegalStateException.class, () -> fixture.receive(requestId, encode(readResponse())));
+
+      assertTrue(future.isCompletedExceptionally(), "the request is not left pending");
+      ExecutionException failure = assertThrows(ExecutionException.class, future::get);
+      UaException timeout = assertInstanceOf(UaException.class, failure.getCause());
+      assertEquals(StatusCodes.Bad_Timeout, timeout.getStatusCode().value());
+    }
+  }
+
+  // The transport reports a request written when its write promise succeeds, so the promise must
+  // follow every chunk, not only the last: a handler nearer the socket can finish an earlier
+  // chunk's write after the last one's. A failed earlier chunk fails the request, and still closes
+  // the channel, as it does without a listener: the server has received part of a message.
+  @Test
+  void requestWhoseEarlierChunkFailsToWriteIsReportedFailedNotWritten() throws Exception {
+    try (var fixture = new Fixture()) {
+      fixture.chunkHold.armed = true;
+
+      CompletableFuture<UaResponseMessageType> future =
+          fixture.transport.sendRequestMessage(largeRead());
+
+      ChannelPromise firstChunk = fixture.chunkHold.held;
+      assertNotNull(firstChunk, "the request is written in several chunks");
+      assertEquals(List.of(), fixture.listener.written, "not written while a chunk is pending");
+
+      firstChunk.setFailure(new IOException("first chunk not written"));
+      fixture.channel.runPendingTasks();
+
+      assertEquals(List.of(), fixture.listener.written, "the request is not reported written");
+      assertEquals(List.of(1L), fixture.listener.failedIds(), "the request is reported failed");
+      assertTrue(future.isCompletedExceptionally(), "the request fails");
+      assertFalse(fixture.channel.isOpen(), "the partly written message closes the channel");
+    }
+  }
+
+  // Without a listener, the message handler emits a ServiceFault as the failure of its request, as
+  // it did before listeners existed, so code that reads the handler's UascResponses directly sees
+  // no change. Only a listener needs the ServiceFault passed on as a response.
+  @Test
+  void withoutListenerServiceFaultIsEmittedAsFailure() throws Exception {
+    try (var fixture = Fixture.withoutListener()) {
+      fixture.receive(1, encode(serviceFault()));
+
+      UascResponse response = fixture.channel.readInbound();
+      assertTrue(response.isFailure(), "a ServiceFault fails its request");
+      assertInstanceOf(UaServiceFaultException.class, response.getException());
     }
   }
 
@@ -188,7 +270,7 @@ class UascMessageListenerTest {
   // it. It is not reported, even when its timeout fails it before the transport gets to drop it.
   @Test
   void withdrawnRequestThatTimesOutIsNotReportedFailed() throws Exception {
-    try (var fixture = new Fixture(false)) {
+    try (var fixture = Fixture.waitingForChannel()) {
       CompletableFuture<UaResponseMessageType> withdrawn =
           fixture.transport.sendRequestMessage(read(60_000));
       fixture.transport.sendRequestMessage(read(60_000));
@@ -204,6 +286,16 @@ class UascMessageListenerTest {
     return new ReadRequest(
         new RequestHeader(
             NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), null, uint(timeoutHint), null),
+        0.0,
+        TimestampsToReturn.Neither,
+        null);
+  }
+
+  /** A Read whose AuditEntryId takes 20,000 bytes, so it is written in several 8 KiB chunks. */
+  private static ReadRequest largeRead() {
+    return new ReadRequest(
+        new RequestHeader(
+            NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), "x".repeat(20_000), uint(0), null),
         0.0,
         TimestampsToReturn.Neither,
         null);
@@ -291,6 +383,27 @@ class UascMessageListenerTest {
   }
 
   /**
+   * Sits between the message handler and the channel's head. Once armed, it takes the first chunk
+   * written and keeps its write promise, as a handler that finishes writes out of order would, so a
+   * test can complete that write after the chunks behind it.
+   */
+  private static final class ChunkHold extends ChannelOutboundHandlerAdapter {
+
+    volatile boolean armed;
+    volatile @Nullable ChannelPromise held;
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+      if (armed && held == null) {
+        ReferenceCountUtil.release(msg);
+        held = promise;
+      } else {
+        ctx.write(msg, promise);
+      }
+    }
+  }
+
+  /**
    * A wheel timer that never runs on its own. A test expires its timeouts, which runs their tasks
    * as the wheel would at their deadline, even if the task's request was taken in the meantime.
    */
@@ -354,31 +467,50 @@ class UascMessageListenerTest {
 
   /**
    * A client transport, with a direct executor, a {@link ManualTimer}, and a {@link
-   * RecordingListener}, whose channel is an {@link EmbeddedChannel} with a {@link
-   * UascClientMessageHandler} and the {@link DelegatingUascResponseHandler} that hands responses to
-   * the transport. The handler has an open SecureChannel that uses SecurityPolicy None and has
-   * renewed its token once.
+   * RecordingListener}, whose channel is an {@link EmbeddedChannel} with a {@link ChunkHold}, a
+   * {@link UascClientMessageHandler}, and the {@link DelegatingUascResponseHandler} that hands
+   * responses to the transport. The handler has an open SecureChannel that uses SecurityPolicy None
+   * and has renewed its token once.
    */
   private static final class Fixture implements AutoCloseable {
 
     final RecordingListener listener = new RecordingListener();
     final ManualTimer timer = new ManualTimer();
+    final ChunkHold chunkHold = new ChunkHold();
     final Transport transport;
     final EmbeddedChannel channel;
 
     private int sequenceNumber = 1;
 
+    /** A fixture whose transport reports to its listener and has its channel. */
     Fixture() throws Exception {
-      this(true);
+      this(true, true);
     }
 
-    Fixture(boolean channelReady) throws Exception {
-      OpcTcpClientTransportConfig config =
+    /** A fixture whose transport reports to its listener and is still waiting for its channel. */
+    static Fixture waitingForChannel() throws Exception {
+      return new Fixture(true, false);
+    }
+
+    /**
+     * A fixture whose transport has no listener, and whose pipeline ends at the message handler, so
+     * a test reads the {@link UascResponse}s the handler emits.
+     */
+    static Fixture withoutListener() throws Exception {
+      return new Fixture(false, true);
+    }
+
+    private Fixture(boolean listening, boolean channelReady) throws Exception {
+      OpcTcpClientTransportConfigBuilder builder =
           OpcTcpClientTransportConfig.newBuilder()
               .setExecutor(MoreExecutors.newDirectExecutorService())
-              .setWheelTimer(timer)
-              .setMessageListener(listener)
-              .build();
+              .setWheelTimer(timer);
+
+      if (listening) {
+        builder.setMessageListener(listener);
+      }
+
+      OpcTcpClientTransportConfig config = builder.build();
 
       transport = new Transport(config);
 
@@ -391,7 +523,11 @@ class UascMessageListenerTest {
               new ArrayList<>(),
               new ChannelParameters(65535, 65535, 8192, 0, 0, 65535, 8192, 0));
 
-      channel = new EmbeddedChannel(handler, new DelegatingUascResponseHandler(transport));
+      channel =
+          listening
+              ? new EmbeddedChannel(
+                  chunkHold, handler, new DelegatingUascResponseHandler(transport))
+              : new EmbeddedChannel(chunkHold, handler);
       channel.runPendingTasks();
 
       // Discard the OpenSecureChannel request and its timeout, and install the SecureChannel the
@@ -505,6 +641,9 @@ class UascMessageListenerTest {
     final CompletableFuture<Channel> channelReady = new CompletableFuture<>();
     final List<Object> handled = new CopyOnWriteArrayList<>();
 
+    // Runs before the response completes its request, as an override's own work would.
+    volatile Runnable beforeHandleResponse = () -> {};
+
     Transport(OpcClientTransportConfig config) {
       super(config);
     }
@@ -512,6 +651,7 @@ class UascMessageListenerTest {
     @Override
     public void handleResponse(long requestId, UaResponseMessageType responseMessage) {
       handled.add(responseMessage);
+      beforeHandleResponse.run();
       super.handleResponse(requestId, responseMessage);
     }
 

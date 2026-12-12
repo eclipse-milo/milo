@@ -49,7 +49,7 @@ public final class UascRequest {
    *
    * @param stats the request's {@link MessageStats}.
    */
-  public void setStats(MessageStats stats) {
+  void setStats(MessageStats stats) {
     this.stats = stats;
   }
 }

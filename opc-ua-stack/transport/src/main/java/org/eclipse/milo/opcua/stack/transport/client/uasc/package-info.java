@@ -47,9 +47,10 @@
  * a request's {@link org.eclipse.milo.opcua.stack.transport.client.uasc.MessageStats} on the {@link
  * org.eclipse.milo.opcua.stack.transport.client.uasc.UascRequest} and a response's on the {@link
  * org.eclipse.milo.opcua.stack.transport.client.uasc.UascResponse}, and the transport reports them.
- * A decoded ServiceFault reaches the transport as a response, as a response with a Bad
- * ServiceResult does, so the listener sees it before the request fails. OpenSecureChannel and
- * CloseSecureChannel, which the handler writes itself, are neither measured nor reported.
+ * A request's write promise then completes once all of its chunks are written, not only its last. A
+ * decoded ServiceFault reaches the transport as a response, as a response with a Bad ServiceResult
+ * does, so the listener sees it before the request fails. OpenSecureChannel and CloseSecureChannel,
+ * which the handler writes itself, are neither measured nor reported.
  *
  * <p>Channel state and buffer ownership follow the Netty event loop. The transport receives decoded
  * responses and owns their request-future completion; this package handles framing, cryptographic

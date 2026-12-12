@@ -15,11 +15,14 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.ByteToMessageCodec;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.Timeout;
+import io.netty.util.concurrent.PromiseCombiner;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -338,7 +341,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     }
   }
 
-  private static void writeChunks(
+  private void writeChunks(
       ChannelHandlerContext ctx, List<ByteBuf> chunks, ChannelPromise promise) {
     int count = chunks.size();
     if (count == 0) {
@@ -349,16 +352,45 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       ctx.write(chunks.get(0), promise);
       return;
     }
+
+    // Without a listener, the request's promise follows its last chunk, and an earlier chunk's
+    // failure reaches exceptionCaught, which closes the channel, through the void promise. With a
+    // listener, the transport reports the request as written when its promise succeeds, so the
+    // promise follows every chunk instead: it succeeds once they all have, and fails if any does.
+    // An earlier chunk's failure still reaches exceptionCaught.
+    @Nullable PromiseCombiner chunksWritten =
+        measureMessages ? new PromiseCombiner(ctx.executor()) : null;
+
     for (int i = 0; i < count; i++) {
       ByteBuf chunk = chunks.get(i);
+      boolean last = i == count - 1;
+
+      ChannelPromise chunkPromise;
+      if (chunksWritten == null) {
+        chunkPromise = last ? promise : ctx.voidPromise();
+      } else {
+        chunkPromise = ctx.newPromise();
+        if (!last) {
+          chunkPromise.addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
+        }
+      }
+
       try {
-        ctx.write(chunk, i == count - 1 ? promise : ctx.voidPromise());
+        ChannelFuture written = ctx.write(chunk, chunkPromise);
+
+        if (chunksWritten != null) {
+          chunksWritten.add(written);
+        }
       } catch (Throwable t) {
         for (int j = i + 1; j < count; j++) {
           ReferenceCountUtil.safeRelease(chunks.get(j));
         }
         throw t;
       }
+    }
+
+    if (chunksWritten != null) {
+      chunksWritten.finish(promise);
     }
   }
 
@@ -567,9 +599,14 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       return;
     }
 
-    if (message instanceof UaResponseMessageType responseMessage) {
-      // A ServiceFault, or a response with a Bad ServiceResult, is passed on as decoded, for the
-      // transport to report to its listener before it fails the request.
+    if (message instanceof ServiceFault serviceFault && !measureMessages) {
+      // Without a listener, a ServiceFault fails its request here, as it always has.
+      UascResponse response =
+          UascResponse.failure(requestId, new UaServiceFaultException(serviceFault));
+      out.add(response);
+    } else if (message instanceof UaResponseMessageType responseMessage) {
+      // With a listener, a ServiceFault is passed on as decoded, as a response with a Bad
+      // ServiceResult always is, for the transport to report before it fails the request.
       MessageStats stats =
           chunkStats != null ? chunkStats.withBody(secureChannel, bodyBytes) : null;
 

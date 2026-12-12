@@ -90,7 +90,7 @@ import org.jspecify.annotations.NullMarked;
 public interface UascMessageListener {
 
   /**
-   * Called once the transport has written {@code request}'s chunks to the channel.
+   * Called once the transport has written every one of {@code request}'s chunks to the channel.
    *
    * <p>Runs on the channel's event loop. A written request can still fail, if its channel closes or
    * it times out. A request refused or not written, such as one over the server's MaxMessageSize or

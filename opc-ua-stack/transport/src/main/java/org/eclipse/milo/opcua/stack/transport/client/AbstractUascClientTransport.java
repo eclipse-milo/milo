@@ -405,19 +405,37 @@ public abstract class AbstractUascClientTransport
   /**
    * Fail the pending request identified by {@code requestId} with {@code exception}, as {@link
    * #failPendingRequest} does, unless its response has already been read: then the response
-   * completes it.
+   * completes it, and the timeout fails it only if handing the response to {@link #handleResponse}
+   * or {@link #handleReceiveFailure} did not.
    *
    * @param requestId identifies the pending request that timed out.
    * @param exception the exception to complete the request's future with.
    */
   private void timeOutPendingRequest(long requestId, UaException exception) {
     PendingRequest pending = pendingRequests.get(requestId);
+    if (pending == null) {
+      return;
+    }
 
-    if (pending != null && pending.tryTimeOut()) {
+    if (pending.tryTimeOut()) {
       pendingRequests.remove(requestId);
 
       pending.failure = exception;
       execute(pending);
+      return;
+    }
+
+    // Otherwise the request has completed, or its response was read on its channel's event loop,
+    // which hands the response to handleResponse or handleReceiveFailure in the same task. Look
+    // again once that task is done: if an override of those methods threw before the response
+    // completed the request, the timeout fails it, as it would without a listener.
+    Channel channel = pending.getAnsweringChannel();
+    if (channel != null) {
+      try {
+        channel.eventLoop().execute(() -> failPendingRequest(requestId, exception));
+      } catch (Throwable t) {
+        failPendingRequest(requestId, exception);
+      }
     }
   }
 
@@ -455,10 +473,11 @@ public abstract class AbstractUascClientTransport
    * {@inheritDoc}
    *
    * <p>Reports the response to the message listener, if there is one and {@code stats} is not
-   * {@code null}. First it marks the response's request as answered, so the request's timeout can
-   * no longer fail it while the listener runs, and a failure made from the response is not reported
-   * to the listener again. The response then completes or fails its request through {@link
-   * #handleResponse} or {@link #handleReceiveFailure}, as it would without a listener.
+   * {@code null}. First it marks the response's request as answered, so a failure made from the
+   * response is not reported to the listener again, and the request's timeout can't fail it while
+   * the listener runs. The response then completes or fails its request through {@link
+   * #handleResponse} or {@link #handleReceiveFailure}, as it would without a listener. If neither
+   * completes it, because an override throws first, the request's timeout still fails it.
    */
   @Override
   public void handleResponseRead(
@@ -567,8 +586,9 @@ public abstract class AbstractUascClientTransport
     @Nullable UaResponseMessageType response;
     @Nullable Throwable failure;
 
-    // Set once the request's response has been read and reported to the message listener. From
-    // then on only the response completes the request, and its failure is not reported again.
+    // Set once the request's response has been read, before the message listener sees it. From
+    // then on the timeout waits for the response to complete the request, and a failure is not
+    // reported to the listener again.
     private boolean responseRead;
 
     /**
@@ -653,10 +673,11 @@ public abstract class AbstractUascClientTransport
     }
 
     /**
-     * Record that the request's response has been read, unless the request has already completed.
+     * Record that the request's response has been read, unless the request has already completed or
+     * was never written, so no response can answer it.
      */
     synchronized void markResponseRead() {
-      if (!completed) {
+      if (!completed && channel != null) {
         responseRead = true;
       }
     }
@@ -669,6 +690,16 @@ public abstract class AbstractUascClientTransport
      */
     synchronized boolean tryTimeOut() {
       return !responseRead && tryComplete();
+    }
+
+    /**
+     * Get the channel whose event loop is completing this request with its response.
+     *
+     * @return the channel the request was written to, if its response has been read and the request
+     *     has not completed yet; otherwise {@code null}.
+     */
+    synchronized @Nullable Channel getAnsweringChannel() {
+      return responseRead && !completed ? channel : null;
     }
 
     /**

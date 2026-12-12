@@ -54,7 +54,7 @@ public final class UascResponse {
    * @return the response's {@link MessageStats}, or {@code null} for a failure, or if the transport
    *     has no {@link UascMessageListener} to report them to.
    */
-  public @Nullable MessageStats getStats() {
+  @Nullable MessageStats getStats() {
     return stats;
   }
 
@@ -79,7 +79,7 @@ public final class UascResponse {
    * @param stats what the message handler measured, or {@code null} if it measured nothing.
    * @return a successful {@link UascResponse}.
    */
-  public static UascResponse success(
+  static UascResponse success(
       long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
 
     return new UascResponse(requestId, responseMessage, null, stats);

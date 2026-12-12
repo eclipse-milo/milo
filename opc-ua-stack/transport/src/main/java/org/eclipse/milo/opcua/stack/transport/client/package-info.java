@@ -74,12 +74,13 @@
  * loop. It reports a response on the event loop too, as soon as the response is decoded. First it
  * marks the response's request as answered, so the request's timeout can no longer fail it while
  * the listener runs. Then the response completes or fails the request through the same {@code
- * UascResponseHandler} methods as without a listener. A ServiceFault, or a response with a Bad
- * ServiceResult, is reported as read, and the failure it becomes is not reported again. Any other
- * terminal state is reported as failed, on the executor, just before the request's future fails.
- * Because writes and failures are reported on different threads, a request whose timeout races its
- * write can be reported failed before it is reported written. A request that fails before the
- * transport assigns it a RequestId is not reported. Neither is a request its caller withdraws
+ * UascResponseHandler} methods as without a listener; if an override of those methods throws before
+ * the response completes the request, its timeout still fails it. A ServiceFault, or a response
+ * with a Bad ServiceResult, is reported as read, and the failure it becomes is not reported again.
+ * Any other terminal state is reported as failed, on the executor, just before the request's future
+ * fails. Because writes and failures are reported on different threads, a request whose timeout
+ * races its write can be reported failed before it is reported written. A request that fails before
+ * the transport assigns it a RequestId is not reported. Neither is a request its caller withdraws
  * before it is written.
  *
  * <h2>Threading</h2>
