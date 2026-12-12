@@ -40,6 +40,12 @@
  * timer drains those queues into NotificationMessages and completes queued Publish requests with
  * them.
  *
+ * <p>Deletion can overtake an item's creation callbacks, including when a listener deletes the
+ * Subscription from inside a callback. The server-wide data item listener still hears of the
+ * deletion synchronously. The AddressSpace hears of it once its creation callback finishes, so it
+ * never starts sampling an item after it has already stopped sampling it. The Subscription keeps
+ * track of pending creations through a transfer. Neither callback waits for the other.
+ *
  * <p>New items join a Subscription under its lock, and only if it still belongs to the Session that
  * created them. The manager's map and the Subscription's owner must agree. TransferSubscriptions
  * takes the same lock and verifies that the owner it checked still owns the Subscription before

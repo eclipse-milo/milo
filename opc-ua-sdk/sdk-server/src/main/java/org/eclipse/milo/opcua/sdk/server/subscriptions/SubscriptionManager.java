@@ -527,13 +527,7 @@ public class SubscriptionManager {
          * Notify AddressSpaces of the items we just deleted.
          */
 
-        byMonitoredItemType(
-            deletedItems,
-            this::notifyDataItemsDeleted,
-            eventItems -> {
-              unregisterEventItems(eventItems);
-              server.getAddressSpaceManager().onEventItemsDeleted(eventItems);
-            });
+        notifyItemsDeleted(subscription, deletedItems);
 
         results[i] = StatusCode.GOOD;
 
@@ -886,10 +880,21 @@ public class SubscriptionManager {
 
     byMonitoredItemType(
         monitoredItems,
-        this::notifyDataItemsCreated,
+        dataItems -> {
+          try {
+            server.getDataItemListener().onDataItemsCreated(dataItems);
+            server.getAddressSpaceManager().onDataItemsCreated(dataItems);
+          } finally {
+            reportDataItemDeletions(subscription, dataItems);
+          }
+        },
         eventItems -> {
-          registerEventItems(eventItems);
-          server.getAddressSpaceManager().onEventItemsCreated(eventItems);
+          try {
+            registerEventItems(eventItems);
+            server.getAddressSpaceManager().onEventItemsCreated(eventItems);
+          } finally {
+            reportEventItemDeletions(subscription, eventItems);
+          }
         });
 
     return results;
@@ -908,9 +913,19 @@ public class SubscriptionManager {
         return false;
       }
 
-      subscription.addMonitoredItems(items);
+      // An override can delete the Subscription before its add returns.
+      subscription.beginItemCreation(items);
+      try {
+        subscription.addMonitoredItems(items);
 
-      return true;
+        // The override can also close the Subscription before calling the superclass. Only in
+        // that order did the deletion miss all the new items and leave their quota to us.
+        return !subscription.cancelLateAdd(items);
+      } catch (RuntimeException | Error e) {
+        // No creation callback will follow a failed add. Release its pending entries here.
+        subscription.deletionsToReport(items);
+        throw e;
+      }
     }
   }
 
@@ -1781,13 +1796,7 @@ public class SubscriptionManager {
      * Notify AddressSpaces of the items that have been deleted.
      */
 
-    byMonitoredItemType(
-        deletedItems,
-        this::notifyDataItemsDeleted,
-        eventItems -> {
-          unregisterEventItems(eventItems);
-          server.getAddressSpaceManager().onEventItemsDeleted(eventItems);
-        });
+    notifyItemsDeleted(subscription, deletedItems);
 
     /*
      * Build and return results.
@@ -2180,13 +2189,7 @@ public class SubscriptionManager {
      * Notify AddressSpaces the items for this subscription are deleted.
      */
 
-    byMonitoredItemType(
-        deletedItems,
-        this::notifyDataItemsDeleted,
-        eventItems -> {
-          unregisterEventItems(eventItems);
-          server.getAddressSpaceManager().onEventItemsDeleted(eventItems);
-        });
+    notifyItemsDeleted(subscription, deletedItems);
 
     server.getMonitoredItemCount().getAndUpdate(count -> count - deletedItems.size());
   }
@@ -2524,13 +2527,7 @@ public class SubscriptionManager {
 
             Map<UInteger, BaseMonitoredItem<?>> monitoredItems = s.getMonitoredItems();
 
-            byMonitoredItemType(
-                monitoredItems.values(),
-                this::notifyDataItemsDeleted,
-                eventItems -> {
-                  unregisterEventItems(eventItems);
-                  server.getAddressSpaceManager().onEventItemsDeleted(eventItems);
-                });
+            notifyItemsDeleted(s, monitoredItems.values());
 
             monitoredItemCount.getAndUpdate(count -> count - monitoredItems.size());
             server.getMonitoredItemCount().getAndUpdate(count -> count - monitoredItems.size());
@@ -2562,22 +2559,30 @@ public class SubscriptionManager {
     eventItems.forEach(item -> server.getEventNotifier().unregister(item));
   }
 
-  /**
-   * Notify the server's {@link org.eclipse.milo.opcua.sdk.server.DataItemListener}s and then the
-   * owning AddressSpaces that {@code dataItems} were created.
-   */
-  private void notifyDataItemsCreated(List<DataItem> dataItems) {
-    server.getDataItemListener().onDataItemsCreated(dataItems);
-    server.getAddressSpaceManager().onDataItemsCreated(dataItems);
+  private void notifyItemsDeleted(
+      Subscription subscription, Collection<BaseMonitoredItem<?>> items) {
+    byMonitoredItemType(
+        items,
+        dataItems -> {
+          server.getDataItemListener().onDataItemsDeleted(dataItems);
+          reportDataItemDeletions(subscription, dataItems);
+        },
+        eventItems -> reportEventItemDeletions(subscription, eventItems));
   }
 
-  /**
-   * Notify the server's {@link org.eclipse.milo.opcua.sdk.server.DataItemListener}s and then the
-   * owning AddressSpaces that {@code dataItems} were deleted.
-   */
-  private void notifyDataItemsDeleted(List<DataItem> dataItems) {
-    server.getDataItemListener().onDataItemsDeleted(dataItems);
-    server.getAddressSpaceManager().onDataItemsDeleted(dataItems);
+  private void reportDataItemDeletions(Subscription subscription, List<DataItem> items) {
+    List<DataItem> deleted = subscription.deletionsToReport(items);
+    if (!deleted.isEmpty()) {
+      server.getAddressSpaceManager().onDataItemsDeleted(deleted);
+    }
+  }
+
+  private void reportEventItemDeletions(Subscription subscription, List<EventItem> items) {
+    List<EventItem> deleted = subscription.deletionsToReport(items);
+    if (!deleted.isEmpty()) {
+      unregisterEventItems(deleted);
+      server.getAddressSpaceManager().onEventItemsDeleted(deleted);
+    }
   }
 
   /**
