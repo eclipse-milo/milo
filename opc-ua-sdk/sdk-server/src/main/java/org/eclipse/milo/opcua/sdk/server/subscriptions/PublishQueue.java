@@ -55,6 +55,8 @@ public class PublishQueue {
 
   private final LinkedList<PendingPublish> pendingQueue = new LinkedList<>();
 
+  private long nextArrivalOrder;
+
   private final LinkedHashMap<UInteger, WaitingSubscription> waitList = new LinkedHashMap<>();
 
   private final ArrayDeque<StatusChange> statusChanges = new ArrayDeque<>();
@@ -131,10 +133,29 @@ public class PublishQueue {
    * @param pending the Publish request to deliver or queue.
    */
   public void addRequest(PendingPublish pending) {
+    offer(pending, true);
+  }
+
+  /**
+   * Return an unused request to this queue ahead of every request that arrived after it. If that
+   * puts the queue over its limit, the oldest request is rejected, possibly this one.
+   *
+   * @param pending a request previously taken from this queue.
+   */
+  void restoreRequest(PendingPublish pending) {
+    offer(pending, false);
+  }
+
+  private void offer(PendingPublish pending, boolean newRequest) {
     StatusChange change;
     WaitingSubscription waiting;
 
     synchronized (this) {
+      if (newRequest) {
+        // Assign the position even when the request goes directly to a waiting Subscription.
+        pending.arrivalOrder = nextArrivalOrder++;
+      }
+
       if (isStale(pending)) {
         reject(pending);
         return;
@@ -218,32 +239,24 @@ public class PublishQueue {
     }
   }
 
-  // Taking a request and leaving a status change must be one decision. A Publish arriving
-  // between the two could otherwise miss the status and be queued with nothing to answer it.
-  void sendStatusChangeNotification(Subscription subscription, StatusCode status) {
-    PendingPublish pending;
-
-    synchronized (this) {
-      pending = poll();
-      if (pending == null) {
-        statusChanges.add(new StatusChange(subscription, status));
-        return;
-      }
-    }
-
-    subscription.publishStatusChangeNotification(pending, status);
-  }
-
-  private record StatusChange(Subscription subscription, StatusCode status) {}
-
-  /**
-   * Add {@code pending} to the queue, first answering the oldest queued requests with {@code
-   * Bad_TooManyPublishRequests} until there is room for it.
-   */
   private void enqueue(PendingPublish pending) {
     int maxSize = Math.max(1, maxQueuedRequests.getAsInt());
 
-    while (pendingQueue.size() >= maxSize) {
+    // Concurrent publishing cycles can return requests in any order. New arrivals always append.
+    if (pendingQueue.isEmpty() || pending.arrivalOrder >= pendingQueue.getLast().arrivalOrder) {
+      pendingQueue.addLast(pending);
+    } else {
+      var iterator = pendingQueue.listIterator();
+      while (iterator.hasNext()) {
+        if (iterator.next().arrivalOrder > pending.arrivalOrder) {
+          iterator.previous();
+          break;
+        }
+      }
+      iterator.add(pending);
+    }
+
+    while (pendingQueue.size() > maxSize) {
       PendingPublish oldest = pendingQueue.removeFirst();
 
       LOGGER.debug(
@@ -254,8 +267,6 @@ public class PublishQueue {
       oldest.responseFuture.completeExceptionally(
           new UaException(StatusCodes.Bad_TooManyPublishRequests));
     }
-
-    pendingQueue.add(pending);
   }
 
   /**
@@ -309,7 +320,7 @@ public class PublishQueue {
 
     // A different Subscription can use this request, or it can carry the transfer status.
     // Release the former Subscription's lock before matching it again.
-    addRequest(pending);
+    restoreRequest(pending);
   }
 
   /**
@@ -332,6 +343,24 @@ public class PublishQueue {
     pending.responseFuture.completeExceptionally(
         new UaException(StatusCodes.Bad_SecureChannelIdInvalid));
   }
+
+  // Taking a request and leaving a status change must be one decision. A Publish arriving
+  // between the two could otherwise miss the status and be queued with nothing to answer it.
+  void sendStatusChangeNotification(Subscription subscription, StatusCode status) {
+    PendingPublish pending;
+
+    synchronized (this) {
+      pending = poll();
+      if (pending == null) {
+        statusChanges.add(new StatusChange(subscription, status));
+        return;
+      }
+    }
+
+    subscription.publishStatusChangeNotification(pending, status);
+  }
+
+  private record StatusChange(Subscription subscription, StatusCode status) {}
 
   /**
    * Add a subscription to the wait list.
@@ -442,6 +471,8 @@ public class PublishQueue {
   }
 
   public static class PendingPublish {
+
+    private long arrivalOrder;
 
     public final CompletableFuture<PublishResponse> responseFuture = new CompletableFuture<>();
 

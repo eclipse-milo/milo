@@ -17,7 +17,10 @@
  * org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription}s, validates and creates the
  * MonitoredItems that belong to them, and answers Publish requests from the shared {@link
  * org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue}. A Subscription can outlive its
- * Session through TransferSubscriptions, in which case it moves to the new Session's manager.
+ * Session through TransferSubscriptions, in which case it moves to the new Session's manager. A
+ * request from the Session that already owns it renews its lifetime and returns {@code
+ * Bad_NothingToDo} for that Subscription, leaving the Session's Publish requests alone (Part 4
+ * §5.14.7.4 and §5.14.1.2, row 22).
  *
  * <h2>Data flow</h2>
  *
@@ -72,9 +75,11 @@
  *
  * <p>Publish requests stay with the Session that received them. TransferSubscriptions removes a
  * waiting Subscription from its old queue. A delivery already on the executor checks ownership
- * under the Subscription's lock and returns an unused request to the old queue. That Session
- * receives {@code Good_SubscriptionTransferred} once, then uses its requests for its remaining
- * Subscriptions or receives {@code Bad_NoSubscription} (Part 4 §5.14.7.1 and §5.14.5.3).
+ * under the Subscription's lock and returns an unused request to the old queue. A returned request
+ * keeps its original place in arrival order, even if it is the oldest request and must be rejected
+ * because the queue filled in the meantime. The former Session receives {@code
+ * Good_SubscriptionTransferred} once, then uses its requests for its remaining Subscriptions or
+ * receives {@code Bad_NoSubscription} (Part 4 §5.14.7.1 and §5.14.5.3).
  *
  * <h2>Ownership</h2>
  *

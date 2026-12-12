@@ -391,7 +391,11 @@ public class Subscription {
     return sequenceNumber.getAndIncrement();
   }
 
-  void resetLifetimeCounter() {
+  /**
+   * Renew this Subscription's lifetime after a service request that references it, including a
+   * TransferSubscriptions request from its current Session (Part 4 §5.14.1.2, row 22).
+   */
+  public synchronized void resetLifetimeCounter() {
     lifetimeCounter = lifetimeCount;
 
     LOGGER.debug("[id={}] lifetime counter reset to {}", subscriptionId, lifetimeCounter);
@@ -1093,7 +1097,7 @@ public class Subscription {
 
   /** Hand a Publish request this cycle owns back to the queue, which owns it from then on. */
   private void requeue(PendingPublish pending) {
-    publishQueue().addRequest(pending);
+    publishQueue().restoreRequest(pending);
 
     ownedRequests.remove(pending);
   }

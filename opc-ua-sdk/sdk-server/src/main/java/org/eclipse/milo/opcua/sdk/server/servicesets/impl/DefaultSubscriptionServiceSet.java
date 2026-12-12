@@ -221,7 +221,21 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
             new TransferResult(
                 new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid), new UInteger[0]));
       } else {
-        Session otherSession = subscription.getSession();
+        Session otherSession;
+        synchronized (subscription) {
+          otherSession = subscription.getSession();
+
+          // Part 4 §5.14.7.4 and §5.14.1.2 row 22: the owner only renews the lifetime.
+          // Even a temporary removal would fault its queued Publish requests.
+          if (session == otherSession) {
+            subscription.resetLifetimeCounter();
+            subscription.getSubscriptionDiagnostics().getTransferRequestCount().increment();
+
+            results.add(
+                new TransferResult(new StatusCode(StatusCodes.Bad_NothingToDo), new UInteger[0]));
+            continue;
+          }
+        }
 
         if (!sessionsHaveSameUser(session, otherSession)) {
           results.add(

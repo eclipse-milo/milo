@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server.subscriptions;
 import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -98,7 +99,7 @@ class PublishQueueTransferTest {
     item.setValue(new DataValue(new Variant(42)));
 
     assertTransferred(publish(previous, 1));
-    assertNoSubscription(publish(previous, 2));
+    assertFailedWith(StatusCodes.Bad_NoSubscription, publish(previous, 2));
 
     CompletableFuture<PublishResponse> next = publish(current, 3);
     subscription.onPublishingTimer();
@@ -134,7 +135,7 @@ class PublishQueueTransferTest {
     runDeliveries();
 
     assertTransferred(matched);
-    assertNoSubscription(publish(previous, 2));
+    assertFailedWith(StatusCodes.Bad_NoSubscription, publish(previous, 2));
   }
 
   // Part 4 §5.14.5.3 applies to requests already outstanding when the last Subscription moves.
@@ -146,7 +147,74 @@ class PublishQueueTransferTest {
     transfer();
 
     assertTransferred(first);
-    assertNoSubscription(second);
+    assertFailedWith(StatusCodes.Bad_NoSubscription, second);
+  }
+
+  // A Late Subscription can match another request at each tick while earlier deliveries still
+  // wait on the executor. Restoring either at the head or at the tail would reject the wrong
+  // request on overflow. Part 4 §5.14.5.1 requires returning the oldest.
+  @Test
+  void requestsMatchedBeforeTransferKeepTheirOrderAcrossOverflow() throws Exception {
+    limitQueueToTwo();
+    Subscription other = createSubscription(2);
+    subscription.onPublishingTimer();
+    CompletableFuture<PublishResponse> first = publish(previous, 1);
+    subscription.onPublishingTimer();
+    CompletableFuture<PublishResponse> second = publish(previous, 2);
+
+    transfer();
+    assertTransferred(publish(previous, 3));
+    CompletableFuture<PublishResponse> newest = publish(previous, 4);
+    runDeliveries();
+
+    assertFailedWith(StatusCodes.Bad_TooManyPublishRequests, first);
+
+    other.onPublishingTimer();
+    assertEquals(other.getId(), second.get(0, TimeUnit.SECONDS).getSubscriptionId());
+    assertFalse(newest.isDone());
+
+    other.onPublishingTimer();
+    assertEquals(other.getId(), newest.get(0, TimeUnit.SECONDS).getSubscriptionId());
+  }
+
+  // Part 4 §5.14.7.4 and §5.14.1.2 row 22: the current owner only renews the lifetime.
+  // Removing and reattaching the last Subscription used one Publish for a transfer status
+  // and faulted the rest with Bad_NoSubscription.
+  @Test
+  void transferToTheCurrentSessionRenewsTheLifetimeAndLeavesPublishRequestsAlone()
+      throws Exception {
+    when(server.getSessionManager().getSession(any(), any())).thenReturn(previous);
+    subscription.onPublishingTimer();
+    CompletableFuture<PublishResponse> matched = publish(previous, 1);
+    CompletableFuture<PublishResponse> first = publish(previous, 2);
+    CompletableFuture<PublishResponse> second = publish(previous, 3);
+
+    StatusCode result = transferResult();
+
+    assertFalse(second.isDone(), "the last Subscription was temporarily removed");
+    assertFalse(first.isDone(), "a transfer status consumed a Publish request");
+    assertEquals(StatusCodes.Bad_NothingToDo, result.value());
+    assertEquals(subscription.getLifetimeCount(), subscription.getLifetimeCounter());
+
+    runDeliveries();
+    assertEquals(subscription.getId(), matched.get(0, TimeUnit.SECONDS).getSubscriptionId());
+
+    subscription.onPublishingTimer();
+    assertEquals(subscription.getId(), first.get(0, TimeUnit.SECONDS).getSubscriptionId());
+
+    subscription.onPublishingTimer();
+    assertEquals(subscription.getId(), second.get(0, TimeUnit.SECONDS).getSubscriptionId());
+  }
+
+  private void limitQueueToTwo() {
+    when(server.getConfig().getLimits())
+        .thenReturn(
+            new OpcUaServerConfigLimits() {
+              @Override
+              public UInteger getMaxPublishRequestsPerSession() {
+                return uint(2);
+              }
+            });
   }
 
   private Subscription createSubscription(int id) {
@@ -157,12 +225,16 @@ class PublishQueueTransferTest {
   }
 
   private void transfer() throws UaException {
+    assertEquals(StatusCode.GOOD, transferResult());
+  }
+
+  private StatusCode transferResult() throws UaException {
     var request =
         new TransferSubscriptionsRequest(header(10), new UInteger[] {subscription.getId()}, false);
     TransferSubscriptionsResponse response =
         new DefaultSubscriptionServiceSet(server).onTransferSubscriptions(context, request);
 
-    assertEquals(StatusCode.GOOD, requireNonNull(response.getResults())[0].getStatusCode());
+    return requireNonNull(response.getResults())[0].getStatusCode();
   }
 
   private CompletableFuture<PublishResponse> publish(Session session, int handle) {
@@ -197,9 +269,9 @@ class PublishQueueTransferTest {
     assertEquals(StatusCodes.Good_SubscriptionTransferred, change.getStatus().value());
   }
 
-  private static void assertNoSubscription(CompletableFuture<PublishResponse> result) {
+  private static void assertFailedWith(long status, CompletableFuture<PublishResponse> result) {
     var error = assertThrows(ExecutionException.class, () -> result.get(0, TimeUnit.SECONDS));
     var cause = assertInstanceOf(UaException.class, error.getCause());
-    assertEquals(StatusCodes.Bad_NoSubscription, cause.getStatusCode().value());
+    assertEquals(status, cause.getStatusCode().value());
   }
 }
