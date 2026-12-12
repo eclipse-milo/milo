@@ -189,7 +189,8 @@ public class SubscriptionManager {
   /**
    * Check the read access of every data item in this Session's Subscriptions now, and apply each
    * result to its item, then drop the queued Events the Session may no longer receive from every
-   * event item.
+   * event item, and the NotificationMessages it may no longer have from those every Subscription
+   * keeps for Republish.
    *
    * <p>The server calls this when the Session's identity or endpoint changes, the two events that
    * can change every answer for a Session at once, so the items stop enforcing answers for the
@@ -197,18 +198,24 @@ public class SubscriptionManager {
    * the Session may no longer read also drops the values queued for the previous user or channel,
    * through {@link MonitoredDataItem#setReadAccessResultAfterSessionChange}. A {@link
    * MonitoredEventItem} has held back the Events it queued for the previous user or channel since
-   * the change; {@link MonitoredEventItem#recheckQueuedEvents} checks them against the Session's
-   * ReceiveEvents decisions as they are now and releases those the Session may receive. It is
-   * called from ActivateSession after the change is committed, so it never throws: a failure is
-   * logged and leaves the items as they were. An item that a TransferSubscriptions moved to another
-   * Session meanwhile is skipped, since the transfer applies the answer for its new Session itself,
-   * and so is any data item this refresh reaches after the Session's identity or endpoint changed
-   * again, since that change runs a refresh of its own. An answer from this refresh never lands on
-   * an item after that later refresh's answer.
+   * the change; {@link MonitoredEventItem#recheckQueuedEvents} drops those queued for another user,
+   * checks the others against the Session's ReceiveEvents decisions as they are now, and releases
+   * those the Session may receive. A {@link Subscription} has held back the NotificationMessages it
+   * keeps for Republish in the same way; {@link #recheckRetainedMessages} discards those sent to
+   * the previous user, checks what each of the others was read from, and makes those the Session
+   * may receive available again. It is called from ActivateSession after the change is committed,
+   * so it never throws: a failure is logged and leaves the items as they were. An item that a
+   * TransferSubscriptions moved to another Session meanwhile is skipped, since the transfer applies
+   * the answer for its new Session itself, and so is any data item this refresh reaches after the
+   * Session's identity or endpoint changed again, since that change runs a refresh of its own. An
+   * answer from this refresh never lands on an item after that later refresh's answer.
    */
   public void refreshReadAccess() {
     refreshDataItems();
     subscriptions.values().forEach(this::recheckQueuedEvents);
+    subscriptions
+        .values()
+        .forEach(subscription -> recheckRetainedMessages(subscription, subscription.getMoves()));
   }
 
   private void refreshDataItems() {
@@ -278,6 +285,39 @@ public class SubscriptionManager {
               t);
         }
       }
+    }
+  }
+
+  /**
+   * Recheck the NotificationMessages {@code subscription} keeps for Republish after a change of
+   * identity, channel, or Subscription owner, and get the sequence numbers of those available to
+   * this Session. Call outside the Subscription lock, after the Subscription's items have their
+   * answers for the change.
+   *
+   * <p>A Subscription holds its kept messages back from the moment of such a change. This discards
+   * those sent to another user and those this Session may not receive, and makes the rest available
+   * again. It never throws: a failure is logged and leaves the messages held back.
+   *
+   * @param subscription the Subscription whose kept NotificationMessages to recheck.
+   * @param moves the Subscription's {@linkplain Subscription#getMoves() count of moves}, read under
+   *     its lock when the change committed.
+   * @return the sequence numbers of the NotificationMessages available for Republish, in ascending
+   *     order; none if the Subscription has left this Session or moved since {@code moves} was
+   *     read, if this Session changed again during the recheck, or if the recheck failed.
+   */
+  public UInteger[] recheckRetainedMessages(Subscription subscription, long moves) {
+    try {
+      return subscription.recheckRetainedMessages(session, moves);
+    } catch (Throwable t) {
+      // The change has committed. Even an unexpected failure must not abort it. The messages
+      // stay held back.
+      LOGGER.warn(
+          "NotificationMessage recheck failed for Subscription {} of Session {}",
+          subscription.getId(),
+          session.getSessionId(),
+          t);
+
+      return new UInteger[0];
     }
   }
 
@@ -1688,7 +1728,19 @@ public class SubscriptionManager {
     }
 
     UInteger sequenceNumber = request.getRetransmitSequenceNumber();
-    NotificationMessage notificationMessage = subscription.republish(sequenceNumber);
+    NotificationMessage notificationMessage;
+
+    synchronized (subscription) {
+      // A transfer may have moved the Subscription since the lookup above. Its kept messages
+      // are then the new Session's, whatever it has made available for itself.
+      if (subscription.getSubscriptionManager() != this
+          || subscriptions.get(subscriptionId) != subscription) {
+
+        return failedUaFuture(StatusCodes.Bad_SubscriptionIdInvalid);
+      }
+
+      notificationMessage = subscription.republish(sequenceNumber);
+    }
 
     if (notificationMessage == null) {
       return failedUaFuture(StatusCodes.Bad_MessageNotAvailable);

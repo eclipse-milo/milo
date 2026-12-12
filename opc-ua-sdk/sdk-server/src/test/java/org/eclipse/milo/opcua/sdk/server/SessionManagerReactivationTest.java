@@ -385,12 +385,19 @@ class SessionManagerReactivationTest {
 
   /**
    * OPC 10000-4 §5.7.3.1: an Event queued for the previous user was checked against that user's
-   * Permissions. The identity change holds the queue back and checks it again before
-   * ActivateSession returns, so the Events the new user may receive go out on the next Publish, and
-   * only those.
+   * Permissions, and its fields were selected for that user. The identity change holds the queue
+   * back and checks it again before ActivateSession returns.
+   *
+   * <p>Until #2428 that check released the queued Events the new user may receive, and this test
+   * expected alice to get the one from her SourceNode. A change of user now drops every Event
+   * queued for the previous user, so alice gets neither. The item publishes again by the time
+   * ActivateSession returns: the Event that arrives next goes out, which it would not while the
+   * queue was still held back.
    */
   @Test
-  void identityChangeRechecksQueuedEventsBeforeActivateSessionReturns() throws Exception {
+  void identityChangeDropsTheEventsQueuedForThePreviousUserBeforeActivateSessionReturns()
+      throws Exception {
+
     NodeId token = createSession();
     sessions.activateSession(channel, activateAnonymous(token));
     Session session = sessions.getAllSessions().iterator().next();
@@ -402,8 +409,12 @@ class SessionManagerReactivationTest {
       assertTrue(item.hasNotifications(), "the anonymous user may receive both Events");
 
       sessions.activateSession(channel, activateUsername(token, USERNAME_POLICY.getPolicyId()));
+      item.onEvent(event(NodeIds.BaseEventType, ALICE_RECEIVABLE, "after the change"));
 
-      assertEquals(List.of("for alice"), drainMessages(item), "alice gets hers, and only hers");
+      assertEquals(
+          List.of("after the change"),
+          drainMessages(item),
+          "alice gets none of the Events queued for the previous user");
     } finally {
       subscriptions(session.getSubscriptionManager()).clear();
     }

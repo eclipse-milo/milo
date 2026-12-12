@@ -134,11 +134,12 @@ public interface ConditionManager {
    * Notification that {@code eventItem} discarded a notification that may have derived from a
    * ConditionType-descendant event and now has queue capacity again (Part 9 §5.11.4).
    *
-   * <p>Invoked while the item's monitor is held, during a notification drain; implementations
-   * deliver a RefreshRequired marker to the item so its Condition state is refreshed. The default
+   * <p>Invoked while the item's monitor is held, during a notification drain, or when the item
+   * drops the Events it queued for a previous user of its Session; implementations deliver a
+   * RefreshRequired marker to the item so its Condition state is refreshed. The default
    * implementation does nothing.
    *
-   * @param eventItem the {@link MonitoredEventItem} whose queue overflowed and has since drained.
+   * @param eventItem the {@link MonitoredEventItem} that discarded the notification.
    */
   default void onConditionEventOverflow(MonitoredEventItem eventItem) {}
 

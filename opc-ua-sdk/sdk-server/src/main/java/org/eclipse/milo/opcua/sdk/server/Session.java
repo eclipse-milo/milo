@@ -31,7 +31,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SessionDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SessionSecurityDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
@@ -88,9 +87,6 @@ public class Session {
   /** Ensures timeout, subscription, and lifecycle cleanup run once across all close paths. */
   private final AtomicBoolean closed = new AtomicBoolean(false);
 
-  /** Bumped after every change to the identity or endpoint access decisions are made from. */
-  private final AtomicLong accessEpoch = new AtomicLong(0L);
-
   private final LinkedList<String> clientUserIdHistory = new LinkedList<>();
 
   // Insertion-ordered so the oldest prior-request continuation points can be reclaimed first.
@@ -105,7 +101,13 @@ public class Session {
   private final Semaphore callSemaphore = new Semaphore(CONCURRENT_CALL_LIMIT, true);
 
   private volatile UserIdentityToken identityToken;
-  private volatile Identity identity;
+
+  /**
+   * The user identity with the user epoch and the access epoch it belongs to. One write replaces
+   * all three, so the Session is never seen with one of them from before a change and another from
+   * after it. Written under the continuation point monitor.
+   */
+  private volatile AccessState accessState = new AccessState(null, 0L, 0L);
 
   private volatile ByteString lastNonce = ByteString.NULL_VALUE;
   private volatile ByteString clientNonce = ByteString.NULL_VALUE;
@@ -204,7 +206,7 @@ public class Session {
   }
 
   public @Nullable Identity getIdentity() {
-    return identity;
+    return accessState.identity();
   }
 
   public @Nullable UserIdentityToken getIdentityToken() {
@@ -231,7 +233,8 @@ public class Session {
         .getRoleMapper()
         .map(
             roleMapper ->
-                roleMapper.getRoleIds(identity, clientDescription.getApplicationUri(), endpoint));
+                roleMapper.getRoleIds(
+                    accessState.identity(), clientDescription.getApplicationUri(), endpoint));
   }
 
   /**
@@ -478,10 +481,27 @@ public class Session {
   }
 
   public void setIdentity(Identity identity, UserIdentityToken identityToken) {
-    synchronized (synchronizedBrowseContinuationPoints) {
-      this.identity = identity;
-      this.identityToken = identityToken;
-      advanceAccessEpoch();
+    boolean committed = false;
+
+    while (!committed) {
+      AccessState previous = this.accessState;
+
+      // The Identity makes the comparison, and an application can supply it, so it runs
+      // outside the monitor.
+      boolean sameUser = isSameUser(identity, previous.identity());
+
+      synchronized (synchronizedBrowseContinuationPoints) {
+        // Another change may have committed since the comparison. Compare again, with the
+        // Identity the Session has now.
+        if (this.accessState == previous) {
+          long userEpoch = sameUser ? previous.userEpoch() : previous.userEpoch() + 1;
+
+          this.identityToken = identityToken;
+          commit(new AccessState(identity, userEpoch, previous.accessEpoch() + 1));
+
+          committed = true;
+        }
+      }
     }
 
     synchronized (clientUserIdHistory) {
@@ -495,16 +515,36 @@ public class Session {
 
   public void setEndpoint(EndpointDescription endpoint) {
     synchronized (synchronizedBrowseContinuationPoints) {
+      AccessState previous = this.accessState;
+
       this.endpoint = endpoint;
-      advanceAccessEpoch();
+      commit(
+          new AccessState(previous.identity(), previous.userEpoch(), previous.accessEpoch() + 1));
     }
   }
 
   // Called under the continuation point monitor so BrowseNext cannot take a page checked for
-  // the previous identity or endpoint once the new one is visible.
-  private void advanceAccessEpoch() {
-    accessEpoch.incrementAndGet();
+  // the previous identity or endpoint once the new one is visible. The components that read
+  // the identity and the epochs rely on the single write: a new user epoch is never seen with
+  // the previous access epoch, nor a new Identity with the previous user epoch.
+  private void commit(AccessState accessState) {
+    this.accessState = accessState;
+
     browseContinuationPoints.clear();
+  }
+
+  /**
+   * Whether {@code identity} is the user this Session already has, as {@link Identity#equalTo}
+   * says. A comparison that fails counts as a change of user.
+   */
+  private static boolean isSameUser(Identity identity, @Nullable Identity previous) {
+    try {
+      return previous != null && identity.equalTo(previous);
+    } catch (RuntimeException e) {
+      LOGGER.warn("Identity comparison failed; treating the identity as another user", e);
+
+      return false;
+    }
   }
 
   public void setSecurityConfiguration(SecurityConfiguration securityConfiguration) {
@@ -716,7 +756,29 @@ public class Session {
    * @return the current access epoch.
    */
   public long getAccessEpoch() {
-    return accessEpoch.get();
+    return accessState.accessEpoch();
+  }
+
+  /**
+   * Get a count of the changes of this Session's user: the activations with an {@link Identity}
+   * that is not {@linkplain Identity#equalTo equal to} the one it replaces.
+   *
+   * <p>What the server built for this Session before a change of this value, it built for another
+   * user. A change of the {@linkplain #getAccessEpoch() access epoch} alone leaves the user the
+   * same: the same user activated the Session again, or moved it to another channel. A switch to
+   * another user and back changes the value twice, so a value read before the switch never returns.
+   *
+   * <p>The Session changes its Identity, this value, and the access epoch in one step. A component
+   * that has seen the new value therefore finds the new access epoch too, so whatever it guards by
+   * the access epoch is already held back for the change. And a component that reads this value,
+   * then {@link #getIdentity()}, holds the Identity of the user the value counts if the value reads
+   * the same afterward: TransferSubscriptions compares the users of two Sessions that way. Only a
+   * change in the value means anything.
+   *
+   * @return the current user epoch.
+   */
+  public long getUserEpoch() {
+    return accessState.userEpoch();
   }
 
   /**
@@ -817,6 +879,16 @@ public class Session {
     }
     return identityType;
   }
+
+  /**
+   * What a Session's access decisions are made for, as far as it changes together: the user
+   * identity and the two counts of its changes.
+   *
+   * @param identity the user identity, or {@code null} before the first activation.
+   * @param userEpoch the {@linkplain #getUserEpoch() user epoch} the identity belongs to.
+   * @param accessEpoch the {@linkplain #getAccessEpoch() access epoch}.
+   */
+  private record AccessState(@Nullable Identity identity, long userEpoch, long accessEpoch) {}
 
   public interface LifecycleListener {
     void onSessionClosed(Session session, boolean subscriptionsDeleted);

@@ -21,8 +21,8 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import java.math.RoundingMode;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -38,8 +38,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SubscriptionDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -67,6 +69,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemNotificat
 import org.eclipse.milo.opcua.stack.core.types.structured.NotificationMessage;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
+import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SetPublishingModeRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.StatusChangeNotification;
@@ -99,7 +102,13 @@ public class Subscription {
 
   private final AtomicLong sequenceNumber = new AtomicLong(1L);
 
-  private final ConcurrentSkipListMap<UInteger, NotificationMessage> availableMessages =
+  /**
+   * The NotificationMessages kept for Republish, by sequence number. A message is available while
+   * its {@linkplain RetainedMessage#authorization() authorization} is the {@linkplain
+   * #currentAuthorization() current} one, and held back otherwise. Written under this
+   * Subscription's lock.
+   */
+  private final ConcurrentSkipListMap<UInteger, RetainedMessage> availableMessages =
       new ConcurrentSkipListMap<>(UInteger::compareTo);
 
   private final PublishHandler publishHandler = new PublishHandler();
@@ -133,6 +142,28 @@ public class Subscription {
   private volatile int priority;
 
   private volatile SubscriptionManager subscriptionManager;
+
+  /**
+   * Counts this Subscription's moves to another Session, so that an authorization from before a
+   * move never matches one from after it, even when the Subscription moves back to a Session it was
+   * on. Guarded by this Subscription's lock.
+   */
+  private long moves = 0L;
+
+  /**
+   * What to add to the {@linkplain Session#getUserEpoch() user epoch} of this Subscription's
+   * Session to get its {@linkplain #userGeneration(long) user generation}. A move sets it so that
+   * the generation carries on from the Session this Subscription left. Guarded by this
+   * Subscription's lock.
+   */
+  private long userGenerationOffset = 0L;
+
+  /**
+   * The comparison of users that the {@link #setSubscriptionManager(SubscriptionManager, long,
+   * long)} call in progress was given, until the move it was made for has used it, or {@code null}.
+   * Guarded by this Subscription's lock.
+   */
+  private @Nullable UserComparison userComparison;
 
   private final SubscriptionDiagnostics subscriptionDiagnostics;
 
@@ -564,11 +595,15 @@ public class Subscription {
     var notifications =
         new ArrayList<UaStructuredType>(
             Math.min(maxNotificationsPerPublish, Math.max(16, expectedItems)));
+    var origins = new MessageOrigins();
+
+    // Read before the gather, so a change of the Session during it holds the message back.
+    Authorization authorization = currentAuthorization();
 
     while (notifications.size() < maxNotificationsPerPublish && iterator.hasNext()) {
       BaseMonitoredItem<?> item = iterator.peek();
 
-      boolean gatheredAllForItem = gather(item, notifications, maxNotificationsPerPublish);
+      boolean gatheredAllForItem = gather(item, notifications, origins, maxNotificationsPerPublish);
 
       if (gatheredAllForItem) {
         iterator.next();
@@ -594,7 +629,7 @@ public class Subscription {
     subscriptionDiagnostics.getPublishRequestCount().increment();
     resetLifetimeCounter();
     resetKeepAliveCounter();
-    sendNotifications(pending, notifications);
+    sendNotifications(pending, notifications, origins, authorization);
 
     if (moreNotifications) {
       PendingPublish next = takeRequest();
@@ -611,14 +646,41 @@ public class Subscription {
     return true;
   }
 
+  /**
+   * Gather the notifications of {@code item} and record in {@code origins} what they were read
+   * from.
+   */
   private boolean gather(
-      BaseMonitoredItem<?> item, List<UaStructuredType> notifications, int maxNotifications) {
+      BaseMonitoredItem<?> item,
+      List<UaStructuredType> notifications,
+      MessageOrigins origins,
+      int maxNotifications) {
+
     int max = maxNotifications - notifications.size();
 
-    return item.getNotifications(notifications, max);
+    if (item instanceof MonitoredEventItem eventItem) {
+      return eventItem.getNotifications(notifications, max, origins);
+    }
+
+    int gathered = notifications.size();
+    boolean gatheredAll = item.getNotifications(notifications, max);
+
+    // An item's report that its Node may not be read counts as read from the Node too. Only the
+    // item can tell such a report from a sample, and a message that holds either is kept only
+    // for a Session that may read the Node.
+    if (notifications.size() > gathered) {
+      origins.readValueIds.add(item.getReadValueId());
+    }
+
+    return gatheredAll;
   }
 
-  private void sendNotifications(PendingPublish pending, List<UaStructuredType> notifications) {
+  private void sendNotifications(
+      PendingPublish pending,
+      List<UaStructuredType> notifications,
+      MessageOrigins origins,
+      Authorization authorization) {
+
     int total = notifications.size();
     int dataCount = 0;
     int eventCount = 0;
@@ -670,10 +732,12 @@ public class Subscription {
     NotificationMessage notificationMessage =
         new NotificationMessage(sequenceNumber, DateTime.now(), notificationData);
 
-    availableMessages.put(notificationMessage.getSequenceNumber(), notificationMessage);
+    availableMessages.put(
+        notificationMessage.getSequenceNumber(),
+        new RetainedMessage(notificationMessage, origins, authorization));
 
     while (availableMessages.size() > MAX_AVAILABLE_MESSAGES) {
-      Map.Entry<UInteger, NotificationMessage> entry = availableMessages.pollFirstEntry();
+      Map.Entry<UInteger, RetainedMessage> entry = availableMessages.pollFirstEntry();
       if (entry != null) {
         subscriptionDiagnostics.getDiscardedMessageCount().increment();
         LOGGER.debug("Discarded cached NotificationMessage with sequenceNumber={}", entry.getKey());
@@ -1011,11 +1075,27 @@ public class Subscription {
     return uint(sequenceNumber.get());
   }
 
+  /**
+   * Get the sequence numbers of the NotificationMessages available for Republish, in ascending
+   * order.
+   *
+   * <p>A message sent before the Session behind this Subscription last changed is left out until
+   * the server has checked it for the Session as it is now, as {@link #republish} describes.
+   *
+   * @return the sequence numbers of the NotificationMessages available for Republish.
+   */
   public synchronized UInteger[] getAvailableSequenceNumbers() {
-    Set<UInteger> uIntegers = availableMessages.keySet();
-    UInteger[] available = uIntegers.toArray(new UInteger[0]);
-    Arrays.sort(available);
-    return available;
+    Authorization authorization = currentAuthorization();
+    var available = new ArrayList<UInteger>();
+
+    availableMessages.forEach(
+        (sequenceNumber, retained) -> {
+          if (retained.authorization().equals(authorization)) {
+            available.add(sequenceNumber);
+          }
+        });
+
+    return available.toArray(new UInteger[0]);
   }
 
   public synchronized UInteger getUnacknowledgeMessageCount() {
@@ -1026,8 +1106,113 @@ public class Subscription {
     return subscriptionManager;
   }
 
+  /**
+   * Move this Subscription to the Session of {@code subscriptionManager}, without saying that the
+   * Session has the user of the one this Subscription leaves.
+   *
+   * <p>The NotificationMessages kept for Republish then count as sent to another user, and the
+   * check that follows the move discards them, as {@link #republish} describes. A call with the
+   * SubscriptionManager this Subscription already has moves nothing and leaves the kept messages as
+   * they are.
+   *
+   * <p>A TransferSubscriptions, which compares the users of the two Sessions, calls {@link
+   * #setSubscriptionManager(SubscriptionManager, long, long)}, and that method moves the
+   * Subscription through this one. A subclass that overrides this method finds the Subscription
+   * moved, for the user it has on its new Session, as soon as its call to this method returns.
+   *
+   * @param subscriptionManager the SubscriptionManager of the Session to move to.
+   */
   public synchronized void setSubscriptionManager(SubscriptionManager subscriptionManager) {
+    SubscriptionManager previous = this.subscriptionManager;
+
+    if (subscriptionManager == previous) {
+      return;
+    }
+
+    // Read here, as the Subscription moves: a subclass can run code of its own before it calls
+    // this.
+    long previousUserEpoch = getSession().getUserEpoch();
+    long userGeneration = userGeneration(previousUserEpoch);
+
+    UserComparison comparison = this.userComparison;
+
+    if (comparison != null && comparison.isFor(previous, subscriptionManager)) {
+      // For this move, and no later one.
+      this.userComparison = null;
+
+      // The Session this Subscription leaves has changed its user since the comparison, which
+      // was made for the user before the change.
+      if (previousUserEpoch != comparison.previousUserEpoch()) {
+        userGeneration++;
+      }
+
+      // The generation is the new Session's at the epoch it was compared at. A change of its
+      // user since then shows as a later generation.
+      userGenerationOffset = userGeneration - comparison.userEpoch();
+    } else {
+      // Past every generation so far, whatever the user epoch of the new Session is.
+      userGenerationOffset = userGeneration + 1;
+    }
+
     this.subscriptionManager = subscriptionManager;
+    moves++;
+  }
+
+  /**
+   * Move this Subscription to the Session of {@code subscriptionManager}, which the caller found to
+   * have the user of the Session this Subscription leaves.
+   *
+   * <p>The caller reads the {@linkplain Session#getUserEpoch() user epoch} of each Session, then
+   * compares their users, and calls this under this Subscription's lock. The comparison holds for
+   * the two Sessions at those epochs. If the Session this Subscription leaves is still at {@code
+   * previousUserEpoch}, the NotificationMessages kept for Republish stay recoverable on the new
+   * Session for as long as it stays at {@code userEpoch}. If either Session has changed its user
+   * since the caller read its epoch, even to another user and back, the kept messages count as sent
+   * to another user, and the check that follows the move discards them, as {@link #republish}
+   * describes.
+   *
+   * <p>The move itself is made by {@link #setSubscriptionManager(SubscriptionManager)}, so a
+   * subclass that overrides that method to learn of the Subscription's moves is told of this one
+   * too. The comparison is used for one move only, from the SubscriptionManager this Subscription
+   * has when this is called to {@code subscriptionManager}, and only during this call. An exception
+   * discards any unused comparison. If the superclass setter has already moved the Subscription,
+   * the move stands.
+   *
+   * @param subscriptionManager the SubscriptionManager of the Session to move to.
+   * @param previousUserEpoch the user epoch of the Session this Subscription leaves, read before
+   *     the users were compared.
+   * @param userEpoch the user epoch of the Session to move to, read before the users were compared.
+   */
+  public synchronized void setSubscriptionManager(
+      SubscriptionManager subscriptionManager, long previousUserEpoch, long userEpoch) {
+
+    // A subclass can call this again from its setter. Each call has its own comparison, and the
+    // one of the call around it is back in place when the inner call is over.
+    UserComparison outer = this.userComparison;
+    this.userComparison =
+        new UserComparison(
+            this.subscriptionManager, subscriptionManager, previousUserEpoch, userEpoch);
+
+    try {
+      setSubscriptionManager(subscriptionManager);
+    } finally {
+      this.userComparison = outer;
+    }
+  }
+
+  /**
+   * Get a count of this Subscription's moves to another Session.
+   *
+   * <p>A TransferSubscriptions reads it under this Subscription's lock, right after it has moved
+   * the Subscription, and passes it to {@link SubscriptionManager#recheckRetainedMessages} once it
+   * has released the lock. A later transfer changes the count, so the value tells whether the
+   * Subscription is still where that transfer put it, even if it has since returned to the same
+   * Session. Only a change in the value means anything.
+   *
+   * @return the current count of moves.
+   */
+  public synchronized long getMoves() {
+    return moves;
   }
 
   public Session getSession() {
@@ -1373,20 +1558,350 @@ public class Subscription {
     }
   }
 
-  public synchronized NotificationMessage republish(UInteger sequenceNumber) {
+  /**
+   * Get the NotificationMessage kept for Republish under {@code sequenceNumber}.
+   *
+   * <p>Each kept message was sent to this Subscription's Session as it was at the time. When the
+   * Session behind the Subscription changes, through an ActivateSession that changes its user
+   * identity or endpoint or a TransferSubscriptions that moves the Subscription, every kept message
+   * is held back from that moment: this method does not return it, and it is not among the
+   * {@linkplain #getAvailableSequenceNumbers() available sequence numbers}. The server then checks
+   * the kept messages for the Session as it is now, discards those sent to another user and those
+   * the Session may not receive, and makes the rest available again. A client that changes the user
+   * of a Session, or transfers a Subscription while the user of either Session changes, loses the
+   * messages it has not acknowledged, even if the new user may read everything in them.
+   *
+   * @param sequenceNumber the sequence number of the NotificationMessage.
+   * @return the NotificationMessage, or {@code null} if it is not available.
+   */
+  public synchronized @Nullable NotificationMessage republish(UInteger sequenceNumber) {
     resetLifetimeCounter();
 
     subscriptionDiagnostics.getRepublishRequestCount().increment();
     subscriptionDiagnostics.getRepublishMessageRequestCount().increment();
 
-    NotificationMessage notificationMessage = availableMessages.get(sequenceNumber);
+    RetainedMessage retained = availableMessages.get(sequenceNumber);
 
-    if (notificationMessage != null) {
-      subscriptionDiagnostics.getRepublishMessageCount().increment();
+    if (retained == null || !retained.authorization().equals(currentAuthorization())) {
+      return null;
     }
 
-    return notificationMessage;
+    subscriptionDiagnostics.getRepublishMessageCount().increment();
+
+    return retained.message();
   }
+
+  /**
+   * Check the NotificationMessages kept for Republish again for {@code session}, discard those it
+   * may not have, and make the rest available, if this Subscription belongs to {@code session} and
+   * has not moved since {@code moves} was read.
+   *
+   * <p>The server calls this after each change that holds the kept messages back, once the change
+   * is committed. A message is discarded if:
+   *
+   * <ul>
+   *   <li>it was sent to another user: this Subscription's {@linkplain #userGeneration(long) user
+   *       generation} has changed since. Every change of the {@linkplain Session#getUserEpoch()
+   *       user epoch} of the Session it is on changes it, so a switch to another user and back
+   *       discards the message too, and so does a move that does not keep the user, as {@link
+   *       #setSubscriptionManager(SubscriptionManager, long, long)} describes. The message is
+   *       discarded without asking whether the new user may receive it.
+   *   <li>the {@link org.eclipse.milo.opcua.sdk.server.access.AccessController} does not answer
+   *       that the Session may read every Node the values in the message came from. A Node the
+   *       controller does not know counts against the message, since a kept value cannot be read
+   *       again.
+   *   <li>the Session may not receive one of its Events, by the ReceiveEvents decision for the
+   *       Event's EventType and SourceNode.
+   *   <li>it holds a notification of unknown origin, which an event item reports for a notification
+   *       that a subclass of the item added on its own: nothing says what to check such a
+   *       notification against.
+   * </ul>
+   *
+   * <p>A check that fails counts against the message. A message is kept or discarded whole, since
+   * it is recovered whole: one value or Event the Session may not receive costs the Session the
+   * other notifications in the message. An item's report that its Node may not be read counts as a
+   * value of that Node, because only the item can tell the two apart, so a message that holds such
+   * a report is discarded for a Session that still may not read the Node. A discarded message
+   * counts as discarded in the Subscription's diagnostics.
+   *
+   * <p>The checks run outside this Subscription's lock, so it keeps publishing meanwhile. If the
+   * Session changes again, or this Subscription moves, before the checks finish, this call changes
+   * nothing and leaves the messages held back for the recheck that follows that change.
+   *
+   * @param session the Session this Subscription must belong to, and the one the kept messages must
+   *     be receivable by.
+   * @param moves the {@linkplain #getMoves() count of moves} this Subscription must be at.
+   * @return the sequence numbers of the NotificationMessages available for Republish once the check
+   *     has applied, in ascending order; none if it did not apply.
+   */
+  UInteger[] recheckRetainedMessages(Session session, long moves) {
+    Authorization authorization;
+    SubscriptionManager manager;
+    List<RetainedMessage> snapshot;
+
+    synchronized (this) {
+      authorization = currentAuthorization();
+      manager = subscriptionManager;
+
+      if (manager.getSession() != session || authorization.moves() != moves) {
+        return new UInteger[0];
+      }
+
+      // Every message, not only those held back: a message sent since the change can hold a
+      // value an item queued before it.
+      snapshot = List.copyOf(availableMessages.values());
+    }
+
+    Set<UInteger> receivable = receivable(manager, authorization.userGeneration(), snapshot);
+
+    synchronized (this) {
+      if (!authorization.equals(currentAuthorization())) {
+        return new UInteger[0];
+      }
+
+      for (RetainedMessage retained : snapshot) {
+        UInteger sequenceNumber = retained.message().getSequenceNumber();
+
+        // Acknowledged or discarded during the checks.
+        if (availableMessages.get(sequenceNumber) != retained) {
+          continue;
+        }
+
+        if (receivable.contains(sequenceNumber)) {
+          availableMessages.put(
+              sequenceNumber,
+              new RetainedMessage(retained.message(), retained.origins(), authorization));
+        } else {
+          availableMessages.remove(sequenceNumber);
+
+          subscriptionDiagnostics.getDiscardedMessageCount().increment();
+          LOGGER.debug(
+              "[id={}] Discarded cached NotificationMessage with sequenceNumber={}:"
+                  + " not receivable by Session {}",
+              subscriptionId,
+              sequenceNumber,
+              session.getSessionId());
+        }
+      }
+
+      return getAvailableSequenceNumbers();
+    }
+  }
+
+  /**
+   * Get the sequence numbers of the {@code messages} the Session of {@code manager} may have, as
+   * {@link #recheckRetainedMessages} decides, of those sent to the user of {@code userGeneration}.
+   * Called outside this Subscription's lock, since it calls into the application.
+   */
+  private Set<UInteger> receivable(
+      SubscriptionManager manager, long userGeneration, List<RetainedMessage> messages) {
+
+    List<RetainedMessage> candidates =
+        messages.stream()
+            .filter(retained -> retained.authorization().userGeneration() == userGeneration)
+            .toList();
+
+    if (candidates.isEmpty()) {
+      return Set.of();
+    }
+
+    Session session = manager.getSession();
+    Set<ReadValueId> deniedReadValueIds = deniedReadValueIds(manager, session, candidates);
+    Set<EventOrigin> deniedEventOrigins = deniedEventOrigins(manager, session, candidates);
+
+    var receivable = new HashSet<UInteger>();
+
+    for (RetainedMessage retained : candidates) {
+      MessageOrigins origins = retained.origins();
+
+      if (!origins.unknownOrigin
+          && origins.readValueIds.stream().noneMatch(deniedReadValueIds::contains)
+          && origins.eventOrigins.stream().noneMatch(deniedEventOrigins::contains)) {
+
+        receivable.add(retained.message().getSequenceNumber());
+      }
+    }
+
+    return receivable;
+  }
+
+  private Set<ReadValueId> deniedReadValueIds(
+      SubscriptionManager manager, Session session, List<RetainedMessage> messages) {
+
+    List<ReadValueId> readValueIds =
+        messages.stream()
+            .flatMap(retained -> retained.origins().readValueIds.stream())
+            .distinct()
+            .toList();
+
+    if (readValueIds.isEmpty()) {
+      return Set.of();
+    }
+
+    var denied = new HashSet<ReadValueId>();
+
+    try {
+      Map<ReadValueId, AccessResult> results =
+          manager.getServer().getAccessController().checkReadAccess(session, readValueIds);
+
+      for (ReadValueId readValueId : readValueIds) {
+        AccessResult result = results.get(readValueId);
+
+        // Anything but a grant. An item waits for a Node the controller does not know, but a
+        // kept value cannot be read again once the Node is there.
+        if (result == null || !result.isAllowed()) {
+          denied.add(readValueId);
+        }
+      }
+    } catch (Exception e) {
+      LOGGER.warn(
+          "[id={}] Read access check failed for the NotificationMessages kept for Republish",
+          subscriptionId,
+          e);
+
+      denied.addAll(readValueIds);
+    }
+
+    return denied;
+  }
+
+  private Set<EventOrigin> deniedEventOrigins(
+      SubscriptionManager manager, Session session, List<RetainedMessage> messages) {
+
+    var denied = new HashSet<EventOrigin>();
+
+    messages.stream()
+        .flatMap(retained -> retained.origins().eventOrigins.stream())
+        .distinct()
+        .forEach(
+            origin -> {
+              try {
+                AccessResult result =
+                    manager
+                        .getServer()
+                        .getAccessControlManager()
+                        .getReceiveEventsAccessCache()
+                        .getOrCheck(session, origin.eventType(), origin.sourceNode());
+
+                // As an event item decides when the Event arrives: an Event whose EventType
+                // or SourceNode names no Node is received.
+                if (result.isDenied()) {
+                  denied.add(origin);
+                }
+              } catch (Exception e) {
+                LOGGER.warn(
+                    "[id={}] Event access check failed for the NotificationMessages kept for"
+                        + " Republish",
+                    subscriptionId,
+                    e);
+
+                denied.add(origin);
+              }
+            });
+
+    return denied;
+  }
+
+  /**
+   * What this Subscription publishes for now: the Session it belongs to, as it is now. Read under
+   * this Subscription's lock.
+   */
+  private Authorization currentAuthorization() {
+    Session session = getSession();
+
+    // The access epoch first. The Session changes it together with its user, so the user read
+    // after it is never older than it.
+    long accessEpoch = session.getAccessEpoch();
+
+    return new Authorization(moves, accessEpoch, userGeneration(session.getUserEpoch()));
+  }
+
+  /**
+   * Get a count of the changes of the user this Subscription publishes for, across the Sessions it
+   * has been on: the changes of user of each of those Sessions while this Subscription was on it,
+   * and the moves that did not keep the user. What this Subscription built at another value, it
+   * built for another user. Called under this Subscription's lock.
+   *
+   * @param userEpoch the user epoch of the Session this Subscription is on.
+   */
+  private long userGeneration(long userEpoch) {
+    return userGenerationOffset + userEpoch;
+  }
+
+  /**
+   * What the caller of {@link #setSubscriptionManager(SubscriptionManager, long, long)} found: the
+   * user the Session of {@code previous} had at {@code previousUserEpoch} is the user the Session
+   * of {@code subscriptionManager} had at {@code userEpoch}. It says nothing of a move between any
+   * other two SubscriptionManagers.
+   */
+  private record UserComparison(
+      SubscriptionManager previous,
+      SubscriptionManager subscriptionManager,
+      long previousUserEpoch,
+      long userEpoch) {
+
+    /** Whether this is a comparison of the users of the two SubscriptionManagers of a move. */
+    private boolean isFor(SubscriptionManager previous, SubscriptionManager subscriptionManager) {
+      return this.previous == previous && this.subscriptionManager == subscriptionManager;
+    }
+  }
+
+  /**
+   * What a kept NotificationMessage was sent or last checked for: the Session that owned the
+   * Subscription, as it was then. The message is available while this is the {@linkplain
+   * #currentAuthorization() current authorization}.
+   *
+   * <p>It holds counts only, and neither the Session nor its user identity, so that comparing two
+   * of them under this Subscription's lock never calls into the application.
+   *
+   * @param moves the Subscription's count of moves, which tells one stay on a Session from another.
+   * @param accessEpoch the Session's access epoch, which changes with its user identity and
+   *     endpoint.
+   * @param userGeneration the Subscription's {@linkplain #userGeneration(long) user generation},
+   *     which changes with the user.
+   */
+  private record Authorization(long moves, long accessEpoch, long userGeneration) {}
+
+  /** The EventType and SourceNode of an Event: the Nodes its ReceiveEvents check is made on. */
+  private record EventOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
+
+  /**
+   * What the notifications in a NotificationMessage were read from, which is what a Session needs
+   * access to in order to receive the message. Filled while the message is gathered, under this
+   * Subscription's lock.
+   */
+  private static final class MessageOrigins implements MonitoredEventItem.OriginCollector {
+
+    /** The Nodes and Attributes of the values in the message. */
+    private final List<ReadValueId> readValueIds = new ArrayList<>();
+
+    /** The origins of the Events in the message. */
+    private final Set<EventOrigin> eventOrigins = new HashSet<>();
+
+    /** Whether the message holds a notification that nothing can be checked for. */
+    private boolean unknownOrigin = false;
+
+    @Override
+    public void addOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+      eventOrigins.add(new EventOrigin(eventType, sourceNode));
+    }
+
+    @Override
+    public void addUnknownOrigin() {
+      unknownOrigin = true;
+    }
+  }
+
+  /**
+   * A NotificationMessage kept for Republish.
+   *
+   * @param message the message as it was sent.
+   * @param origins what the notifications in the message were read from. Not modified once the
+   *     message is kept.
+   * @param authorization what the message was sent for, or last found receivable by.
+   */
+  private record RetainedMessage(
+      NotificationMessage message, MessageOrigins origins, Authorization authorization) {}
 
   public SubscriptionDiagnostics getSubscriptionDiagnostics() {
     return subscriptionDiagnostics;

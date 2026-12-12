@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
@@ -120,7 +121,6 @@ class DefaultSubscriptionServiceSetTransferTest {
 
     when(subscription.getSession()).thenReturn(oldSession);
     when(subscription.getMonitoredItems()).thenReturn(monitoredItems);
-    when(subscription.getAvailableSequenceNumbers()).thenReturn(new UInteger[0]);
     when(subscription.getSubscriptionDiagnostics())
         .thenReturn(mock(SubscriptionDiagnostics.class, RETURNS_DEEP_STUBS));
 
@@ -330,7 +330,8 @@ class DefaultSubscriptionServiceSetTransferTest {
         new StatusCode(StatusCodes.Bad_InternalError),
         requireNonNull(response.getResults())[0].getStatusCode());
     assertEquals(oldSession, dataItem.getSession());
-    verify(subscription, never()).setSubscriptionManager(any());
+    verify(subscription, never()).setSubscriptionManager(any(), anyLong(), anyLong());
+    verify(oldSession.getSubscriptionManager(), never()).removeSubscription(any());
     verify(newSession.getSubscriptionManager(), never()).addSubscription(any());
     verify(addressSpaceManager, never()).onDataItemsTransferred(anyList());
     assertEquals(
