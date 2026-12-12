@@ -69,6 +69,7 @@ class PublishQueueTest {
     var thread = new CompletableFuture<String>();
     Subscription subscription = mock(Subscription.class);
     when(subscription.getId()).thenReturn(uint(1));
+    when(subscription.takesRequestsFrom(queue)).thenReturn(true);
     doAnswer(invocation -> thread.complete(Thread.currentThread().getName()))
         .when(subscription)
         .onPublish(pending);

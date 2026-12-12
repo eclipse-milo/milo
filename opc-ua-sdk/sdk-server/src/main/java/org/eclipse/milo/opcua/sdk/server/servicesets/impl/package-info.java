@@ -9,7 +9,11 @@
  */
 
 /**
- * Default handlers for OPC UA Service Sets. For a batch of attribute operations, {@link
+ * Default server implementations of the OPC UA service sets. Session-bound operations resolve the
+ * requesting Session through {@link org.eclipse.milo.opcua.sdk.server.SessionManager} before
+ * handing work to that Session's managers.
+ *
+ * <p>For a batch of attribute operations, {@link
  * org.eclipse.milo.opcua.sdk.server.servicesets.impl.DefaultAttributeServiceSet} checks access for
  * the requesting Session, sends permitted operations to the AddressSpace, and returns results in
  * request order alongside any denials.
@@ -18,5 +22,12 @@
  * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager} which Nodes had access attributes
  * written successfully. It invalidates cached decisions across all Sessions before returning the
  * response. Changes made directly in the AddressSpace bypass this step.
+ *
+ * <p>For TransferSubscriptions, {@link
+ * org.eclipse.milo.opcua.sdk.server.servicesets.impl.DefaultSubscriptionServiceSet} looks up each
+ * Subscription on the server because its previous Session may have closed without deleting it. The
+ * current owner can only renew its lifetime. For a different Session the service checks eligibility
+ * and read access, then moves the Subscription under its lock. Each Session keeps its own {@link
+ * org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue} throughout.
  */
 package org.eclipse.milo.opcua.sdk.server.servicesets.impl;
