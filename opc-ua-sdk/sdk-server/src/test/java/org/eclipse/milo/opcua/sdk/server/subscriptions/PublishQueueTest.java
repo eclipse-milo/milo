@@ -69,6 +69,7 @@ class PublishQueueTest {
     var thread = new CompletableFuture<String>();
     Subscription subscription = mock(Subscription.class);
     when(subscription.getId()).thenReturn(uint(1));
+    when(subscription.takesRequestsFrom(queue)).thenReturn(true);
     doAnswer(invocation -> thread.complete(Thread.currentThread().getName()))
         .when(subscription)
         .onPublish(pending);
@@ -150,6 +151,39 @@ class PublishQueueTest {
     verify(subscription).onPublish(current);
   }
 
+  // Part 4 §5.14.5.1: when too many Publish requests are queued, the Server returns the oldest. A
+  // request matched with a Subscription that was deleted or transferred before it could take the
+  // request goes back to the queue. It is still older than the requests that arrived after it;
+  // appended behind them, it would outlast them, and a newer request would be returned instead.
+  @Test
+  void requestASubscriptionCouldNotTakeGoesBackAsTheOldest() {
+    Queue<Runnable> tasks = new ArrayDeque<>();
+    ExecutorService executor = mock(ExecutorService.class);
+    doAnswer(invocation -> tasks.add(invocation.getArgument(0))).when(executor).execute(any());
+
+    var queue = new PublishQueue(executor, () -> 2);
+
+    Subscription subscription = mock(Subscription.class);
+    when(subscription.getId()).thenReturn(uint(1));
+    when(subscription.takesRequestsFrom(queue)).thenReturn(false);
+    queue.addSubscription(subscription);
+
+    PendingPublish matched = pendingPublish(1, 0);
+    queue.addRequest(matched);
+
+    PendingPublish second = pendingPublish(2, 0);
+    PendingPublish third = pendingPublish(3, 0);
+    queue.addRequest(second);
+    queue.addRequest(third);
+
+    tasks.remove().run();
+
+    verify(subscription, never()).onPublish(matched);
+    assertFailedWith(StatusCodes.Bad_TooManyPublishRequests, matched);
+    assertSame(second, queue.poll());
+    assertSame(third, queue.poll());
+  }
+
   private static void awaitBlockedOrDone(Thread thread) {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
 
@@ -176,10 +210,14 @@ class PublishQueueTest {
   }
 
   private static void assertRejectedAsStale(PendingPublish pending) {
+    assertFailedWith(StatusCodes.Bad_SecureChannelIdInvalid, pending);
+  }
+
+  private static void assertFailedWith(long statusCode, PendingPublish pending) {
     CompletionException e =
         assertThrows(CompletionException.class, () -> pending.responseFuture.getNow(null));
     UaException cause = assertInstanceOf(UaException.class, e.getCause());
 
-    assertEquals(StatusCodes.Bad_SecureChannelIdInvalid, cause.getStatusCode().getValue());
+    assertEquals(statusCode, cause.getStatusCode().getValue());
   }
 }

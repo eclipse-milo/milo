@@ -26,10 +26,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -135,7 +136,7 @@ public class SubscriptionManager {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SubscriptionManager.class);
   private final Map<UInteger, Subscription> subscriptions = new ConcurrentHashMap<>();
-  private final List<Subscription> transferred = new CopyOnWriteArrayList<>();
+  private final Queue<Subscription> transferred = new ConcurrentLinkedQueue<>();
   private final AtomicLong monitoredItemCount = new AtomicLong(0L);
   private final PublishQueue publishQueue;
   private final Session session;
@@ -149,7 +150,8 @@ public class SubscriptionManager {
         new PublishQueue(
             server.getConfig().getExecutor(),
             this::getMaxQueuedPublishRequests,
-            session::getSecureChannelId);
+            session::getSecureChannelId,
+            this::onPublishRequestReturned);
   }
 
   /**
@@ -1603,10 +1605,30 @@ public class SubscriptionManager {
 
     PendingPublish pending = new PendingPublish(context, request, results);
 
-    if (!transferred.isEmpty()) {
-      Subscription subscription = transferred.remove(0);
+    route(pending, publishQueue::addRequest);
 
-      subscription.publishStatusChangeNotification(
+    return pending.responseFuture;
+  }
+
+  /**
+   * Take back a Publish request the PublishQueue matched with a Subscription that was deleted, or
+   * transferred to another Session, before it could take the request. It is routed as a new request
+   * would be, except that it keeps its place in the queue.
+   */
+  private void onPublishRequestReturned(PendingPublish pending) {
+    route(pending, publishQueue::restoreRequest);
+  }
+
+  /**
+   * Answer {@code pending} with a transferred Subscription's status change, or with {@code
+   * Bad_NoSubscription} if the Session has no Subscription left to answer it; otherwise give it to
+   * {@code queue}.
+   */
+  private void route(PendingPublish pending, Consumer<PendingPublish> queue) {
+    Subscription transferredSubscription = transferred.poll();
+
+    if (transferredSubscription != null) {
+      transferredSubscription.publishStatusChangeNotification(
           pending, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
     } else if (subscriptions.isEmpty() && publishQueue.isWaitListEmpty()) {
       // waitList must also be empty because the last remaining subscription could have
@@ -1615,10 +1637,8 @@ public class SubscriptionManager {
 
       pending.responseFuture.completeExceptionally(new UaException(StatusCodes.Bad_NoSubscription));
     } else {
-      publishQueue.addRequest(pending);
+      queue.accept(pending);
     }
-
-    return pending.responseFuture;
   }
 
   public CompletableFuture<RepublishResponse> republish(RepublishRequest request) {
@@ -1790,6 +1810,10 @@ public class SubscriptionManager {
       server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
 
       subscription.setStateListener(null);
+
+      // Once it moves, it waits for its new Session's requests; its publishing timer puts it on
+      // that Session's wait list. Left on this one, it would take this Session's next request.
+      publishQueue.removeSubscription(subscription);
 
       monitoredItemCount.getAndUpdate(count -> count - subscription.getMonitoredItems().size());
     }

@@ -16,9 +16,11 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.ListIterator;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -46,6 +48,10 @@ import org.slf4j.LoggerFactory;
  * arrived on that channel. Part 4 §5.7.3.1 has the Server reject requests sent via the old
  * SecureChannel once ActivateSession moves the Session to a new one, so a request from any other
  * channel is completed with {@code Bad_SecureChannelIdInvalid} instead.
+ *
+ * <p>A Subscription is handed a request only while it still takes requests from this queue. One
+ * deleted, or transferred to another Session, after it was matched with a request does not get it;
+ * the request is put back, ahead of the requests that arrived after it.
  */
 public class PublishQueue {
 
@@ -55,9 +61,13 @@ public class PublishQueue {
 
   private final LinkedHashMap<UInteger, WaitingSubscription> waitList = new LinkedHashMap<>();
 
+  /** The arrival number of the next request added; queued requests are kept in arrival order. */
+  private long nextArrival = 0L;
+
   private final ExecutorService executor;
   private final IntSupplier maxQueuedRequests;
   private final @Nullable LongSupplier secureChannelId;
+  private final Consumer<PendingPublish> returnRequest;
 
   /**
    * Create a PublishQueue that does not limit the number of queued Publish requests.
@@ -99,9 +109,31 @@ public class PublishQueue {
       IntSupplier maxQueuedRequests,
       @Nullable LongSupplier secureChannelId) {
 
+    this(executor, maxQueuedRequests, secureChannelId, null);
+  }
+
+  /**
+   * Create a PublishQueue that also gives {@code returnRequest} each request it matched with a
+   * Subscription that was deleted, or transferred to another Session, before it could take the
+   * request.
+   *
+   * @param executor the executor that delivers Publish requests to waiting Subscriptions.
+   * @param maxQueuedRequests supplies the maximum number of Publish requests to queue.
+   * @param secureChannelId supplies the id of the SecureChannel the Session is on, or {@code null}
+   *     to hand out requests from any SecureChannel.
+   * @param returnRequest takes back each such request, or {@code null} to {@link #restoreRequest
+   *     restore} it to this queue.
+   */
+  PublishQueue(
+      ExecutorService executor,
+      IntSupplier maxQueuedRequests,
+      @Nullable LongSupplier secureChannelId,
+      @Nullable Consumer<PendingPublish> returnRequest) {
+
     this.executor = executor;
     this.maxQueuedRequests = maxQueuedRequests;
     this.secureChannelId = secureChannelId;
+    this.returnRequest = returnRequest != null ? returnRequest : this::restoreRequest;
   }
 
   /**
@@ -115,6 +147,25 @@ public class PublishQueue {
    * @param pending the Publish request to deliver or queue.
    */
   public synchronized void addRequest(PendingPublish pending) {
+    pending.arrival = nextArrival++;
+
+    handOverOrQueue(pending);
+  }
+
+  /**
+   * Put back a request taken from this queue, ahead of every request that arrived after it; if the
+   * queue is then over its limit, reject the oldest.
+   *
+   * <p>Like a new request, it goes to a waiting Subscription if there is one, and it is completed
+   * with {@code Bad_SecureChannelIdInvalid} if it arrived on a SecureChannel the Session has left.
+   *
+   * @param pending a Publish request this queue handed out that was not answered.
+   */
+  synchronized void restoreRequest(PendingPublish pending) {
+    handOverOrQueue(pending);
+  }
+
+  private void handOverOrQueue(PendingPublish pending) {
     if (isStale(pending)) {
       reject(pending);
       return;
@@ -180,13 +231,24 @@ public class PublishQueue {
   }
 
   /**
-   * Add {@code pending} to the queue, first answering the oldest queued requests with {@code
-   * Bad_TooManyPublishRequests} until there is room for it.
+   * Add {@code pending} to the queue in arrival order, then answer the oldest queued requests with
+   * {@code Bad_TooManyPublishRequests} until the queue is within its limit.
    */
   private void enqueue(PendingPublish pending) {
+    ListIterator<PendingPublish> iterator = pendingQueue.listIterator(pendingQueue.size());
+
+    while (iterator.hasPrevious()) {
+      if (iterator.previous().arrival < pending.arrival) {
+        iterator.next();
+        break;
+      }
+    }
+
+    iterator.add(pending);
+
     int maxSize = Math.max(1, maxQueuedRequests.getAsInt());
 
-    while (pendingQueue.size() >= maxSize) {
+    while (pendingQueue.size() > maxSize) {
       PendingPublish oldest = pendingQueue.removeFirst();
 
       LOGGER.debug(
@@ -197,8 +259,6 @@ public class PublishQueue {
       oldest.responseFuture.completeExceptionally(
           new UaException(StatusCodes.Bad_TooManyPublishRequests));
     }
-
-    pendingQueue.add(pending);
   }
 
   /**
@@ -232,6 +292,10 @@ public class PublishQueue {
    * The hand-over can wait there for a running cycle, and the Session can move to another
    * SecureChannel during that wait. By then the request is out of the queue, so {@link
    * #discardStaleRequests()} can't answer it.
+   *
+   * <p>The Subscription can also be deleted, or transferred to another Session, between the match
+   * and the hand-over. It no longer takes requests from this queue then, so the request goes back
+   * to the queue's owner instead.
    */
   private void deliver(Subscription subscription, PendingPublish pending) {
     synchronized (subscription) {
@@ -244,8 +308,12 @@ public class PublishQueue {
         if (subscription.takesRequestsFrom(this)) {
           addSubscription(subscription);
         }
-      } else {
+      } else if (subscription.takesRequestsFrom(this)) {
         subscription.onPublish(pending);
+      } else {
+        // A deleted Subscription can't answer the request, and a transferred one would answer a
+        // Session it no longer belongs to. Neither waits on this queue again.
+        returnRequest.accept(pending);
       }
     }
   }
@@ -296,6 +364,18 @@ public class PublishQueue {
     } else {
       waitList.putIfAbsent(subscription.getId(), new WaitingSubscription(subscription));
     }
+  }
+
+  /**
+   * Remove a subscription from the wait list, if it is waiting.
+   *
+   * <p>Call this when the Subscription stops taking requests from this queue, such as when
+   * TransferSubscriptions moves it to another Session.
+   *
+   * @param subscription the subscription to remove from the wait list.
+   */
+  synchronized void removeSubscription(Subscription subscription) {
+    waitList.remove(subscription.getId());
   }
 
   public synchronized boolean isEmpty() {
@@ -362,6 +442,9 @@ public class PublishQueue {
     public final ServiceRequestContext context;
     public final PublishRequest request;
     public final StatusCode[] acknowledgeResults;
+
+    /** The order in which the request was added to its {@link PublishQueue}. */
+    private long arrival;
 
     public PendingPublish(
         ServiceRequestContext context, PublishRequest request, StatusCode[] acknowledgeResults) {

@@ -70,6 +70,16 @@
  * or hands out later (Part 4 §5.7.3.1). The client's requests on the new channel are then the first
  * in line.
  *
+ * <p>A Publish request is answered only by a Subscription that still belongs to its Session. When
+ * TransferSubscriptions moves a Subscription, the former Session gets one {@code
+ * Good_SubscriptionTransferred} status change from it, and the Subscription stops waiting on the
+ * former Session's queue. A request the queue matched with a Subscription just before
+ * DeleteSubscriptions or TransferSubscriptions removed it goes back to the Session, which handles
+ * it as it would a new request: it carries a transfer status change still waiting to be sent, or
+ * {@code Bad_NoSubscription} if the Session has no Subscriptions left, or it returns to the queue
+ * ahead of the requests that arrived after it, so the oldest request is still the first to go when
+ * the queue is full.
+ *
  * <h2>Ownership</h2>
  *
  * <p>The AddressSpace owns sampling: when and how a value is read. This package owns everything the
