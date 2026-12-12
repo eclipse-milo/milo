@@ -49,6 +49,69 @@
  * a transfer checks read access for the new Session is checked for that Session before the
  * Subscription moves.
  *
+ * <p>A Subscription is deleted under the same lock. DeleteSubscriptions, and a Session that closes
+ * and deletes its Subscriptions, verify that the Session still owns the Subscription, then take it
+ * off the Session and off the server and close it, as one step. A transfer and a deletion of the
+ * same Subscription therefore can't both succeed. Whichever takes the lock second finds the
+ * Subscription moved or gone: the transfer and DeleteSubscriptions return {@code
+ * Bad_SubscriptionIdInvalid}, and a closing Session leaves a Subscription that has moved with its
+ * new Session. The lifetime runs out under that lock too, so a deleted Subscription does not also
+ * report {@code Bad_Timeout}. A Session that closes without deleting its Subscriptions only drops
+ * them from its manager. They stay on the server for a transfer until their lifetime runs out.
+ *
+ * <p>Closing a Subscription can throw, from its state listener or from the scheduler that cancels
+ * its timer, and it has left its Session and the server by then. The manager finishes the deletion
+ * all the same: it reports it once, outside the lock, and releases the items' quota, and only then
+ * lets the failure reach the caller. A closing Session first deletes its other Subscriptions and
+ * answers its Publish requests, so none of them is still on the server when a callback runs.
+ *
+ * <p>A Session takes no more Subscriptions once it has begun to close. CreateSubscription and
+ * TransferSubscriptions can reach a manager after its Session closed, because they resolve the
+ * Session first and a transfer then checks read access outside any lock. Each asks the manager for
+ * admission before it changes anything, and returns {@code Bad_SessionClosed} when the close came
+ * first. One that was admitted just before the close holds the Subscription's lock until it is
+ * done. A new Subscription is listed at once, and the close waits for that lock before it deletes
+ * the Subscription with the Session's others.
+ *
+ * <p>A Subscription that a transfer is moving is listed only when the move ends, and a close never
+ * waits for it. The transfer may itself be waiting for the close: the close can run on the
+ * transfer's own thread, from the Subscription's setter, or on a thread that is moving another
+ * Subscription to a Session the transfer is closing. The close calls no method of such a
+ * Subscription either, since an application can override any of them, {@code getId} included, to
+ * take the Subscription's lock. The manager reads a Subscription's id before it takes the lock that
+ * guards its admissions, and under that lock it looks Subscriptions up by id and compares them by
+ * identity. A close that deletes the Session's Subscriptions instead takes each arrival off the
+ * server as it begins, before it answers its own Publish requests, so neither their callbacks nor
+ * another transfer can find it. The transfer then deletes the arrival itself as its move ends,
+ * under the lock it holds. It does so whether the move succeeded or failed, once the old Session
+ * has given the Subscription up. A move that fails earlier has changed nothing, so the Subscription
+ * stays with its old Session and goes back on the server. The old Session can also delete the
+ * Subscription in that interval, from a callback as it is told of the transfer. That deletion
+ * stands: the Subscription is not moved, deleted again or put back, and the transfer returns {@code
+ * Bad_SubscriptionIdInvalid}. The Subscription is gone before the old Session's Publish responses
+ * go out, whose callbacks could transfer it as well. The deletion is reported once no lock on the
+ * Subscription is held, which is when the transfer releases it, or at the end of the publishing
+ * cycle that the transfer runs in. A failure of the arrival to close is thrown there, and fails the
+ * transfer or that cycle. Where the move had already failed, that failure is the one thrown. Either
+ * way every Subscription that a closing Session took is deleted, and none is left on the server
+ * without a live owner. A transfer whose arrival was deleted has still happened and answers Good,
+ * but hands nothing over to the closed Session.
+ *
+ * <p>{@code SubscriptionManager.transferSubscription} makes the whole move: the old Session is told
+ * and gives the Subscription up, and the new Session lists it only once it owns it. The manager's
+ * map is read without the Subscription's lock, so an earlier entry would be acted on. The method
+ * runs only inside the service's {@code TransferPublishScope}, which holds the old Session's
+ * Publish responses back until the lock is released, and fails without one before it changes
+ * anything.
+ *
+ * <p>A Subscription makes one move at a time. A second TransferSubscriptions on another thread
+ * waits for the lock, and finds the Subscription where the first one put it. The lock does not keep
+ * out a request made on the thread that holds it, from a callback inside the move: the
+ * Subscription's setter, or a Publish callback of a Session that closes there. The service refuses
+ * such a request with {@code Bad_SubscriptionIdInvalid} while its {@code TransferPublishScope} for
+ * the Subscription is open on that thread. The callbacks of the old Session's Publish responses run
+ * once the scope has closed, and can transfer the Subscription on.
+ *
  * <p>The ready check is a hint. If an item becomes unavailable before the publishing cycle gathers
  * notifications, the cycle can collect nothing. It then answers with a keep-alive if due or returns
  * the request to the Session's queue in its original arrival order. Even if another request filled

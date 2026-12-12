@@ -118,7 +118,9 @@ class DefaultSubscriptionServiceSetTransferTest {
 
     for (Session session : List.of(newSession, oldSession)) {
       when(session.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
-      when(session.getSubscriptionManager()).thenReturn(mock(SubscriptionManager.class));
+      SubscriptionManager manager = mock(SubscriptionManager.class);
+      when(manager.transferSubscription(any(), anyLong(), anyLong())).thenReturn(true);
+      when(session.getSubscriptionManager()).thenReturn(manager);
       when(session.getSessionDiagnostics())
           .thenReturn(mock(SessionDiagnostics.class, RETURNS_DEEP_STUBS));
     }
@@ -813,6 +815,8 @@ class DefaultSubscriptionServiceSetTransferTest {
         new StatusCode(StatusCodes.Bad_InternalError),
         requireNonNull(response.getResults())[0].getStatusCode());
     assertEquals(oldSession, dataItem.getSession());
+    verify(newSession.getSubscriptionManager(), never())
+        .transferSubscription(any(), anyLong(), anyLong());
     verify(subscription, never()).setSubscriptionManager(any(), anyLong(), anyLong());
     verify(oldSession.getSubscriptionManager(), never()).removeSubscription(any());
     verify(newSession.getSubscriptionManager(), never()).addSubscription(any());

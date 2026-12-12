@@ -434,6 +434,16 @@ public class Subscription {
     return current != State.Closed && current != State.Closing && publishQueue() == queue;
   }
 
+  /**
+   * Check whether this Subscription is over: it was deleted, or its lifetime ran out.
+   *
+   * @return {@code true} if this Subscription is closing or closed.
+   */
+  synchronized boolean isClosed() {
+    State current = state.get();
+    return current == State.Closed || current == State.Closing;
+  }
+
   synchronized boolean needsPublishFrom(PublishQueue queue) {
     State current = state.get();
     return publishQueue() == queue
