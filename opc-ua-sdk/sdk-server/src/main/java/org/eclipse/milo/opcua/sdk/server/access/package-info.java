@@ -102,9 +102,11 @@
  *
  * <p>Events arrive far more often than their types and sources change, so an item asks the {@link
  * org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache}, which is keyed by Session,
- * EventType, and SourceNode. It keeps grants and the denials of a Permission the Session lacks; a
- * denial because the check could not decide, such as an attribute lookup that timed out, holds back
- * that Event and is not kept. It has no time-to-live either: the same {@link
+ * EventType, and SourceNode. It keeps grants and denials with {@code Bad_UserAccessDenied} or
+ * {@code Bad_SecurityModeInsufficient}. A failed RolePermissions read can leave a managed Node's
+ * derived UserRolePermissions empty. The controller preserves the failure status so a timeout
+ * denies the current Event and the next Event gets a fresh check. The cache has no time-to-live.
+ * The same {@link
  * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess} that drops
  * read decisions drops the ReceiveEvents decisions for Events whose EventType or SourceNode the
  * scope covers, since a change to a role mapping or to a Node's {@code RolePermissions} can alter

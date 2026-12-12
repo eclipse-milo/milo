@@ -1317,10 +1317,14 @@ public class DefaultAccessController implements AccessController {
   public AccessResult checkReceiveEventsAccess(
       Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
 
-    try (RolePermissionsReadScope ignored = RolePermissionsReadScope.open(session)) {
+    try (RolePermissionsReadScope scope = RolePermissionsReadScope.open(session)) {
       var context = new DefaultAccessControlContext(server, session);
+      AccessResult result = checkReceiveEventsAccess(context, eventType, sourceNode);
 
-      return checkReceiveEventsAccess(context, eventType, sourceNode);
+      // A failed RolePermissions read yields empty UserRolePermissions. Preserve the failure
+      // so a timeout cannot become a cached Bad_UserAccessDenied.
+      var failure = scope.rolePermissionsFailure();
+      return failure != null ? new AccessResult.Denied(failure.getStatusCode()) : result;
     }
   }
 

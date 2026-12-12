@@ -19,18 +19,24 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.WriteMask;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.sdk.test.TestNamespace;
 import org.eclipse.milo.opcua.sdk.test.TestServer;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -226,6 +232,39 @@ class ReceiveEventsPermissionTest extends AbstractClientServerTest {
       assertEquals(List.of("before", "marker"), messages);
     } finally {
       subscription.delete();
+    }
+  }
+
+  // A managed Node derives empty UserRolePermissions when its RolePermissions lookup fails.
+  // Caching that as a missing Permission suppressed every later Event from the same source.
+  @Test
+  void aRolePermissionsTimeoutDeniesOnlyTheCurrentEvent() {
+    var source = server.getAddressSpaceManager().getManagedNode(receivableSource).orElseThrow();
+    var filter =
+        new AttributeFilter() {
+          private final AtomicBoolean first = new AtomicBoolean(true);
+
+          @Override
+          public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+              throws UaException {
+            if (attributeId == AttributeId.RolePermissions && first.getAndSet(false)) {
+              throw new UaException(StatusCodes.Bad_Timeout);
+            }
+            return ctx.readAttribute(attributeId);
+          }
+        };
+
+    source.getFilterChain().addFirst(filter);
+    try {
+      Session session = server.getSessionManager().getAllSessions().iterator().next();
+      var cache = server.getAccessControlManager().getReceiveEventsAccessCache();
+
+      assertEquals(
+          new AccessResult.Denied(StatusCodes.Bad_Timeout),
+          cache.getOrCheck(session, null, receivableSource));
+      assertTrue(cache.getOrCheck(session, null, receivableSource).isAllowed());
+    } finally {
+      source.getFilterChain().remove(filter);
     }
   }
 
