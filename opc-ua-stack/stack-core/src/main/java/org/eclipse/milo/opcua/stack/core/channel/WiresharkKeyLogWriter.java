@@ -14,21 +14,24 @@ import java.io.BufferedWriter;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.io.OutputStreamWriter;
 import java.nio.channels.Channels;
-import java.nio.channels.SeekableByteChannel;
+import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayDeque;
 import java.util.HexFormat;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,9 +45,11 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Keysets are written to the file by a background thread, so a slow file system does not delay
  * the channel that derived the keys or other channels sharing its event-loop thread. Up to 1024
- * keysets wait in a queue to be written. When the queue is full, new keysets are dropped and a
- * warning is logged; captures of the affected channels cannot be decrypted. Call {@link #close()}
- * after the channels have closed to wait until queued keysets are written.
+ * keysets wait in a queue to be written. When the queue is full, new keysets are dropped, and
+ * captures of the affected channels cannot be decrypted. The background thread logs the drops: a
+ * warning that names the first dropped keyset once it finishes the entry it is writing, and the
+ * number dropped once it has written the backlog. Call {@link #close()} after the channels have
+ * closed to wait until queued keysets are written.
  *
  * <p>On file systems that support POSIX permissions, a new key log file is created readable and
  * writable only by its owner ({@code rw-------}). An existing file keeps its permissions. On other
@@ -60,7 +65,7 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
 
   private static final int QUEUE_CAPACITY = 1024;
 
-  private static final long IDLE_THREAD_TIMEOUT_SECONDS = 5L;
+  private static final long IDLE_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(5L);
 
   private static final Logger logger = LoggerFactory.getLogger(WiresharkKeyLogWriter.class);
 
@@ -68,13 +73,28 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
 
   private static final AtomicLong THREAD_NUMBER = new AtomicLong(0L);
 
-  private final Object dropLock = new Object();
+  // Held only to read or update the state below, never during file I/O or logging, so a caller
+  // never waits for either.
+  private final ReentrantLock lock = new ReentrantLock();
+  private final Condition keysetQueuedOrClosed = lock.newCondition();
 
-  // Guarded by dropLock.
+  // Guarded by lock. Every accepted keyset goes through this queue, and at most one writer thread
+  // takes from it, so keysets are written in the order they were accepted.
+  private final ArrayDeque<SecurityKeyset> queue = new ArrayDeque<>();
+  private boolean writerThreadRunning = false;
+  private boolean closed = false;
+
+  // Guarded by lock. Keysets dropped since the queue was last empty, and the first of them until
+  // the writer thread has warned about it.
   private long droppedKeysets = 0L;
+  private @Nullable SecurityKeyset firstDroppedKeyset = null;
 
+  private final CountDownLatch fileClosed = new CountDownLatch(1);
+
+  // Used by one thread at a time: the writer thread, or the thread calling close() when no writer
+  // thread is running. The lock hands it from one to the next.
   private final BufferedWriter writer;
-  private final ThreadPoolExecutor executor;
+  private final int queueCapacity;
 
   /**
    * Create a new writer that appends to {@code keyLogFile}.
@@ -91,30 +111,12 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
 
   WiresharkKeyLogWriter(BufferedWriter writer, int queueCapacity) {
     this.writer = writer;
-
-    // A single thread keeps entries in order and whole. It exits while idle, so a writer that is
-    // never closed does not hold a thread, and it is a daemon so it never keeps the JVM running.
-    this.executor =
-        new ThreadPoolExecutor(
-            1,
-            1,
-            IDLE_THREAD_TIMEOUT_SECONDS,
-            TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(queueCapacity),
-            WiresharkKeyLogWriter::newWriterThread) {
-
-          @Override
-          protected void terminated() {
-            reportDroppedKeysets();
-            closeFile();
-          }
-        };
-
-    executor.allowCoreThreadTimeOut(true);
+    this.queueCapacity = queueCapacity;
   }
 
   /**
-   * Queue {@code keyset} to be written to the key log file, without waiting for file I/O.
+   * Queue {@code keyset} to be written to the key log file, without waiting for file I/O or
+   * logging.
    *
    * <p>The keyset is dropped if this writer is closed or its queue is full.
    *
@@ -122,10 +124,30 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
    */
   @Override
   public void onSecurityKeysCreated(SecurityKeyset keyset) {
+    lock.lock();
     try {
-      executor.execute(() -> write(keyset));
-    } catch (RejectedExecutionException e) {
-      onRejected(keyset);
+      if (closed) {
+        return;
+      }
+
+      if (queue.size() >= queueCapacity) {
+        if (droppedKeysets++ == 0L) {
+          firstDroppedKeyset = keyset;
+        }
+        return;
+      }
+
+      // Start the thread before queueing the keyset, so a failed start leaves no keyset waiting
+      // for a thread that does not exist.
+      if (!writerThreadRunning) {
+        newWriterThread().start();
+        writerThreadRunning = true;
+      }
+
+      queue.add(keyset);
+      keysetQueuedOrClosed.signal();
+    } finally {
+      lock.unlock();
     }
   }
 
@@ -140,15 +162,83 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
    */
   @Override
   public void close() throws IOException {
-    executor.shutdown();
+    boolean closeFileNow = false;
+
+    lock.lock();
+    try {
+      if (!closed) {
+        closed = true;
+
+        // A running writer thread closes the file once it has written the queue.
+        closeFileNow = !writerThreadRunning;
+        keysetQueuedOrClosed.signal();
+      }
+    } finally {
+      lock.unlock();
+    }
+
+    if (closeFileNow) {
+      closeFile();
+    }
 
     try {
-      executor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+      fileClosed.await();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
 
       throw new InterruptedIOException("interrupted while writing queued keysets");
     }
+  }
+
+  private void writeQueuedKeysets() {
+    while (true) {
+      SecurityKeyset keyset = takeKeyset();
+      if (keyset == null) {
+        return;
+      }
+
+      write(keyset);
+      reportDroppedKeysets();
+    }
+  }
+
+  /**
+   * Take the next queued keyset, waiting while the queue is empty, or return {@code null} when the
+   * writer thread should exit: after the idle timeout, or once this writer is closed and the queue
+   * is empty. In the second case, close the file before returning.
+   */
+  private @Nullable SecurityKeyset takeKeyset() {
+    boolean closeFile;
+
+    lock.lock();
+    try {
+      long idleNanos = IDLE_TIMEOUT_NANOS;
+      while (queue.isEmpty() && !closed && idleNanos > 0L) {
+        try {
+          idleNanos = keysetQueuedOrClosed.awaitNanos(idleNanos);
+        } catch (InterruptedException e) {
+          // Nothing else interrupts this thread; end the idle wait.
+          idleNanos = 0L;
+        }
+      }
+
+      if (!queue.isEmpty()) {
+        return queue.remove();
+      }
+
+      // Exit while holding the lock, so the next accepted keyset starts a new writer thread
+      // instead of waiting for this one.
+      writerThreadRunning = false;
+      closeFile = closed;
+    } finally {
+      lock.unlock();
+    }
+
+    if (closeFile) {
+      closeFile();
+    }
+
+    return null;
   }
 
   private void write(SecurityKeyset keyset) {
@@ -170,48 +260,44 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
       writer.write("server_siglen_" + suffix + ": " + keyset.signatureSize());
       writer.newLine();
       writer.flush();
-    } catch (IOException e) {
+    } catch (IOException | RuntimeException e) {
+      // Keep the writer thread alive: close() waits for it to write the queue and close the file.
       logger.warn(
           "Failed to write key log entry for channel={}, token={}",
           keyset.channelId(),
           keyset.tokenId(),
           e);
     }
-
-    if (executor.getQueue().isEmpty()) {
-      reportDroppedKeysets();
-    }
-  }
-
-  private void onRejected(SecurityKeyset keyset) {
-    synchronized (dropLock) {
-      // A keyset rejected because this writer is closed is dropped silently. Checking under the
-      // lock ensures that every counted drop is reported, at the latest when the writer terminates.
-      if (executor.isShutdown()) {
-        return;
-      }
-
-      // Warn once when the writer falls behind, not for every keyset dropped until it catches up.
-      if (droppedKeysets++ == 0L) {
-        logger.warn(
-            "Key log writer queue is full; dropping keysets until it catches up,"
-                + " starting with channel={}, token={}",
-            keyset.channelId(),
-            keyset.tokenId());
-      } else {
-        logger.debug(
-            "Dropped key log entry for channel={}, token={}", keyset.channelId(), keyset.tokenId());
-      }
-    }
   }
 
   private void reportDroppedKeysets() {
-    synchronized (dropLock) {
-      if (droppedKeysets > 0L) {
-        logger.warn("Key log writer dropped {} keysets while its queue was full", droppedKeysets);
+    SecurityKeyset firstDropped;
+    long dropped = 0L;
 
+    lock.lock();
+    try {
+      firstDropped = firstDroppedKeyset;
+      firstDroppedKeyset = null;
+
+      // Keysets are dropped only while the queue is full, so an empty queue ends the overflow.
+      if (queue.isEmpty()) {
+        dropped = droppedKeysets;
         droppedKeysets = 0L;
       }
+    } finally {
+      lock.unlock();
+    }
+
+    if (firstDropped != null) {
+      logger.warn(
+          "Key log writer queue is full; dropping keysets until it catches up,"
+              + " starting with channel={}, token={}",
+          firstDropped.channelId(),
+          firstDropped.tokenId());
+    }
+
+    if (dropped > 0L) {
+      logger.warn("Key log writer dropped {} keysets while its queue was full", dropped);
     }
   }
 
@@ -220,7 +306,20 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
       writer.close();
     } catch (IOException e) {
       logger.warn("Failed to close key log file", e);
+    } finally {
+      fileClosed.countDown();
     }
+  }
+
+  private Thread newWriterThread() {
+    var thread =
+        new Thread(
+            this::writeQueuedKeysets, "milo-key-log-writer-" + THREAD_NUMBER.getAndIncrement());
+
+    // A writer that is never closed must not keep the JVM running.
+    thread.setDaemon(true);
+
+    return thread;
   }
 
   private static BufferedWriter openKeyLogFile(Path keyLogFile) throws IOException {
@@ -238,14 +337,14 @@ public class WiresharkKeyLogWriter implements SecurityKeysListener, Closeable {
       attributes = new FileAttribute<?>[0];
     }
 
-    SeekableByteChannel channel = Files.newByteChannel(keyLogFile, options, attributes);
-
-    return new BufferedWriter(Channels.newWriter(channel, StandardCharsets.US_ASCII));
+    return newKeyLogWriter(Files.newByteChannel(keyLogFile, options, attributes));
   }
 
-  private static Thread newWriterThread(Runnable runnable) {
-    var thread = new Thread(runnable, "milo-key-log-writer-" + THREAD_NUMBER.getAndIncrement());
-    thread.setDaemon(true);
-    return thread;
+  static BufferedWriter newKeyLogWriter(WritableByteChannel channel) {
+    // Channels.newOutputStream writes every byte or throws. On Java 17, Channels.newWriter ignores
+    // the rest of a partial write, which silently truncates an entry, for example at a file-size
+    // limit.
+    return new BufferedWriter(
+        new OutputStreamWriter(Channels.newOutputStream(channel), StandardCharsets.US_ASCII));
   }
 }

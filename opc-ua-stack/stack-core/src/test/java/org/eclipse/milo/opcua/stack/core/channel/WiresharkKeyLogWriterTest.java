@@ -11,15 +11,19 @@
 package org.eclipse.milo.opcua.stack.core.channel;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.BufferedWriter;
-import java.io.FilterWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.StringWriter;
+import java.nio.ByteBuffer;
+import java.nio.channels.WritableByteChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,6 +35,8 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -165,44 +171,123 @@ public class WiresharkKeyLogWriterTest {
   // must not wait even when the queue is full; new keysets are dropped instead.
   @Test
   void stalledFileDoesNotBlockCallersAndFullQueueDropsNewKeysets() throws Exception {
-    var fileReleased = new CountDownLatch(1);
-    var file = new StringWriter();
-
-    FilterWriter stalledFile =
-        new FilterWriter(file) {
-          @Override
-          public void flush() throws IOException {
-            try {
-              fileReleased.await();
-            } catch (InterruptedException e) {
-              throw new InterruptedIOException();
-            }
-            super.flush();
-          }
-        };
-
-    var writer = new WiresharkKeyLogWriter(new BufferedWriter(stalledFile), 1);
+    var file = StalledFile.stallingFlush();
+    var writer = new WiresharkKeyLogWriter(file, 1);
 
     try {
-      // Token 1 stalls in the writer thread and token 2 fills the one-slot queue.
       assertTimeoutPreemptively(
           Duration.ofSeconds(5),
           () -> {
-            for (long tokenId = 1; tokenId <= 4; tokenId++) {
+            // Token 1 stalls in the writer thread, token 2 fills the one-slot queue, and tokens 3
+            // and 4 find it full.
+            writer.onSecurityKeysCreated(keysetWithToken(1));
+            file.stalled.await();
+
+            for (long tokenId = 2; tokenId <= 4; tokenId++) {
               writer.onSecurityKeysCreated(keysetWithToken(tokenId));
             }
           },
-          "onSecurityKeysCreated waited for the stalled file");
+          "a caller waited for the stalled file");
     } finally {
-      fileReleased.countDown();
+      file.released.countDown();
       writer.close();
     }
 
-    List<String> entries =
-        file.toString().lines().filter(line -> line.startsWith("client_iv_")).toList();
+    assertEquals(List.of("client_iv_7_1: 0304", "client_iv_7_2: 0304"), file.entries());
+  }
 
-    // Tokens 3 and 4 arrived while the queue was full and were dropped.
-    assertEquals(List.of("client_iv_7_1: 0304", "client_iv_7_2: 0304"), entries);
+  // A channel can still renew its keys after the application calls close(). That late callback
+  // must not wait while the file closes: it used to wait for a lock that was held for the whole
+  // file close, which stalled the event loop when the close was slow.
+  @Test
+  void callbackAfterCloseDoesNotWaitForTheFileToClose() throws Exception {
+    var file = StalledFile.stallingClose();
+    var writer = new WiresharkKeyLogWriter(file, 1);
+    ExecutorService closer = Executors.newSingleThreadExecutor();
+
+    try {
+      Future<?> closing =
+          closer.submit(
+              () -> {
+                writer.close();
+                return null;
+              });
+      file.stalled.await();
+
+      try {
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(5),
+            () -> writer.onSecurityKeysCreated(keysetWithToken(1)),
+            "the callback waited for the file to close");
+      } finally {
+        file.released.countDown();
+      }
+
+      closing.get(5, TimeUnit.SECONDS);
+    } finally {
+      closer.shutdownNow();
+    }
+
+    assertEquals(List.of(), file.entries());
+  }
+
+  // close() promises that an interrupted caller loses no accepted keysets: the writer thread still
+  // writes them and then closes the file. Closing the file as soon as the wait is interrupted would
+  // drop the keysets still queued.
+  @Test
+  void interruptedCloseStillWritesQueuedKeysetsAndClosesFile() throws Exception {
+    var file = StalledFile.stallingFlush();
+    var writer = new WiresharkKeyLogWriter(file, 2);
+
+    writer.onSecurityKeysCreated(keysetWithToken(1));
+    writer.onSecurityKeysCreated(keysetWithToken(2));
+    file.stalled.await();
+
+    Thread.currentThread().interrupt();
+    assertThrows(InterruptedIOException.class, writer::close);
+    assertTrue(Thread.interrupted(), "close() did not restore the interrupt flag");
+
+    file.released.countDown();
+
+    assertTrue(file.closed.await(5, TimeUnit.SECONDS), "the file was not closed");
+    assertEquals(List.of("client_iv_7_1: 0304", "client_iv_7_2: 0304"), file.entries());
+  }
+
+  // On Java 17, a writer from Channels.newWriter ignores the rest of a partial channel write, so an
+  // entry written near a file-size limit was cut short with no error. Every byte must reach the
+  // channel, or the write must fail.
+  @Test
+  void keyLogWriterCompletesPartialChannelWrites() throws IOException {
+    var file = new ByteArrayOutputStream();
+
+    // Accept at most 8 bytes per write, as a file system can near a file-size limit.
+    WritableByteChannel channel =
+        new WritableByteChannel() {
+          @Override
+          public int write(ByteBuffer source) {
+            int length = Math.min(source.remaining(), 8);
+            for (int i = 0; i < length; i++) {
+              file.write(source.get());
+            }
+            return length;
+          }
+
+          @Override
+          public boolean isOpen() {
+            return true;
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    try (BufferedWriter writer = WiresharkKeyLogWriter.newKeyLogWriter(channel)) {
+      writer.write("client_iv_7_1: 0304");
+      writer.newLine();
+    }
+
+    assertEquals(
+        "client_iv_7_1: 0304" + System.lineSeparator(), file.toString(StandardCharsets.US_ASCII));
   }
 
   private static SecurityKeyset keysetWithToken(long tokenId) {
@@ -214,5 +299,62 @@ public class WiresharkKeyLogWriterTest {
 
   private static byte[] hexToBytes(String hex) {
     return HexFormat.of().parseHex(hex);
+  }
+
+  /** A key log file that stalls in flush() or in close() until the test releases it. */
+  private static class StalledFile extends BufferedWriter {
+
+    final CountDownLatch stalled = new CountDownLatch(1);
+    final CountDownLatch released = new CountDownLatch(1);
+    final CountDownLatch closed = new CountDownLatch(1);
+
+    private final StringWriter content;
+    private final boolean stallInClose;
+
+    private StalledFile(StringWriter content, boolean stallInClose) {
+      super(content);
+
+      this.content = content;
+      this.stallInClose = stallInClose;
+    }
+
+    static StalledFile stallingFlush() {
+      return new StalledFile(new StringWriter(), false);
+    }
+
+    static StalledFile stallingClose() {
+      return new StalledFile(new StringWriter(), true);
+    }
+
+    @Override
+    public void flush() throws IOException {
+      if (!stallInClose) {
+        stall();
+      }
+      super.flush();
+    }
+
+    @Override
+    public void close() throws IOException {
+      if (stallInClose) {
+        stall();
+      }
+      super.close();
+      closed.countDown();
+    }
+
+    /** The first line of each entry written so far. */
+    List<String> entries() {
+      return content.toString().lines().filter(line -> line.startsWith("client_iv_")).toList();
+    }
+
+    private void stall() throws InterruptedIOException {
+      stalled.countDown();
+      try {
+        released.await();
+      } catch (InterruptedException e) {
+        throw new InterruptedIOException();
+      }
+    }
   }
 }
