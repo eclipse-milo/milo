@@ -42,8 +42,9 @@
  *
  * <p>The transport treats a service request as written only once every chunk write succeeds. A
  * handler nearer the socket can complete writes out of order, so the last chunk alone cannot
- * establish success. A failed intermediate chunk also raises a pipeline exception so the message
- * handler can close the channel after a partial write.
+ * establish success. A failed write fails the request immediately, even if other chunks are still
+ * pending. A failed intermediate chunk also raises a pipeline exception so the message handler can
+ * close the channel after a partial write.
  *
  * <p>When the config has a {@link
  * org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener}, the client message

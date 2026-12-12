@@ -173,6 +173,28 @@ class UascMessageListenerTest {
     }
   }
 
+  // A failed final write used to wait for every earlier chunk. Without a timeout or a channel
+  // close, a request could hang even though the transport already knew it had failed.
+  @Test
+  void finalChunkFailureDoesNotWaitForAnEarlierWrite() throws Exception {
+    try (var fixture = Fixture.withoutListener()) {
+      var failure = new IOException("final chunk not written");
+      fixture.chunkHold.armed = true;
+      fixture.chunkHold.finalFailure = failure;
+
+      ChannelFuture write = fixture.channel.writeAndFlush(new UascRequest(1, largeRead()));
+      fixture.channel.runPendingTasks();
+
+      ChannelPromise firstChunk = fixture.chunkHold.held;
+      assertNotNull(firstChunk);
+      assertFalse(firstChunk.isDone());
+      assertSame(failure, write.cause());
+
+      firstChunk.setSuccess();
+      assertSame(failure, write.cause());
+    }
+  }
+
   // An outbound handler can fail a chunk before writeAndFlush returns. If channelInactive gets
   // to the request first, the caller sees Bad_ConnectionClosed instead of the write failure.
   @Test
@@ -438,6 +460,7 @@ class UascMessageListenerTest {
     volatile boolean armed;
     volatile @Nullable ChannelPromise held;
     volatile @Nullable IOException immediateFailure;
+    volatile @Nullable IOException finalFailure;
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
@@ -447,6 +470,11 @@ class UascMessageListenerTest {
         if (immediateFailure != null) {
           promise.setFailure(immediateFailure);
         }
+      } else if (finalFailure != null
+          && msg instanceof ByteBuf chunk
+          && chunk.getByte(chunk.readerIndex() + 3) == 'F') {
+        ReferenceCountUtil.release(msg);
+        promise.setFailure(finalFailure);
       } else {
         ctx.write(msg, promise);
       }

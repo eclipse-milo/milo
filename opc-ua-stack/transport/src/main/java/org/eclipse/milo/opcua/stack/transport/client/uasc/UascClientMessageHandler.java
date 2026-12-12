@@ -355,13 +355,12 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
     var chunksWritten = new PromiseCombiner(ctx.executor());
 
-    // The combiner waits for all writes. Fail the request before raising the pipeline exception
-    // so closing the channel after a partial write cannot mask the original failure.
-    ChannelFutureListener intermediateChunkWritten =
+    // The combiner waits for every write, even after one fails. Report any failure immediately
+    // because another chunk may still be pending indefinitely.
+    ChannelFutureListener failRequestOnError =
         future -> {
           if (!future.isSuccess()) {
             promise.tryFailure(future.cause());
-            future.channel().pipeline().fireExceptionCaught(future.cause());
           }
         };
 
@@ -369,10 +368,12 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     try {
       while (next < count) {
         ChannelFuture written = ctx.write(chunks.get(next++));
+        written.addListener(failRequestOnError);
         chunksWritten.add(written);
 
         if (next < count) {
-          written.addListener(intermediateChunkWritten);
+          // Fail the request first so channel cleanup cannot mask the original write error.
+          written.addListener(ChannelFutureListener.FIRE_EXCEPTION_ON_FAILURE);
           if (written.isDone() && !written.isSuccess()) {
             break;
           }
