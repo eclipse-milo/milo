@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -140,37 +141,9 @@ public class BrowseHelper {
         pb.referenceDescriptionResult = referenceDescriptionResult;
       } else if (referenceDescriptionResult
           instanceof ReferenceDescriptionResult.ReferenceDescriptionList rdl) {
-        // Every target in rdl was normalized against ServerTable and NamespaceTable above, so
-        // local targets (including any originally addressed by this server's URI) resolve to a
-        // local NodeId and are checked; only remote targets skip checkBrowseAccess.
-        List<NodeId> nodeIdsToCheck =
-            rdl.referenceDescriptions.stream()
-                .flatMap(r -> r.getNodeId().toNodeId(server.getNamespaceTable()).stream())
-                .toList();
-
-        Map<NodeId, AccessResult> referenceAccessResults =
-            nodeIdsToCheck.isEmpty()
-                ? Map.of()
-                : server.getAccessController().checkBrowseAccess(session, nodeIdsToCheck);
-
-        var filteredReferences = new ArrayList<ReferenceDescription>();
-
-        for (ReferenceDescription reference : rdl.referenceDescriptions) {
-          Optional<NodeId> localNodeId = reference.getNodeId().toNodeId(server.getNamespaceTable());
-
-          if (localNodeId.isEmpty()) {
-            filteredReferences.add(reference);
-          } else {
-            AccessResult result = referenceAccessResults.get(localNodeId.get());
-
-            if (result != null && result.isAllowed()) {
-              filteredReferences.add(reference);
-            }
-          }
-        }
-
-        // Filter out references to local Nodes that the Session doesn't have Browse permission for.
-        pb.referenceDescriptionResult = ReferenceDescriptionResult.of(filteredReferences);
+        pb.referenceDescriptionResult =
+            ReferenceDescriptionResult.of(
+                filterBrowseAccess(server, session, rdl.referenceDescriptions));
       }
     }
 
@@ -188,6 +161,65 @@ public class BrowseHelper {
                 serverLimit == 0 ? UInteger.MAX_VALUE : serverLimit));
 
     return createBrowseResults(server, session, accessEpoch, max, allReferenceDescriptionResults);
+  }
+
+  private static List<ReferenceDescription> filterBrowseAccess(
+      OpcUaServer server, Session session, List<ReferenceDescription> references) {
+
+    NamespaceTable namespaceTable = server.getNamespaceTable();
+
+    // Both IDs are normalized, so only remote Nodes skip local access checks. Many instances
+    // can share a type, and the type can also be a target in its own right.
+    var nodeIds = new LinkedHashSet<NodeId>();
+    for (ReferenceDescription reference : references) {
+      reference.getNodeId().toNodeId(namespaceTable).ifPresent(nodeIds::add);
+
+      ExpandedNodeId typeId = reference.getTypeDefinition();
+      if (typeId.isNotNull()) {
+        typeId.toNodeId(namespaceTable).ifPresent(nodeIds::add);
+      }
+    }
+
+    if (nodeIds.isEmpty()) {
+      return references;
+    }
+
+    Map<NodeId, AccessResult> access =
+        server.getAccessController().checkBrowseAccess(session, List.copyOf(nodeIds));
+
+    var filtered = new ArrayList<ReferenceDescription>();
+    for (ReferenceDescription reference : references) {
+      if (!canBrowse(reference.getNodeId(), namespaceTable, access)) {
+        continue;
+      }
+
+      // Keep the instance visible even when its HasTypeDefinition target is hidden.
+      ExpandedNodeId typeId = reference.getTypeDefinition();
+      if (typeId.isNotNull() && !canBrowse(typeId, namespaceTable, access)) {
+        reference =
+            new ReferenceDescription(
+                reference.getReferenceTypeId(),
+                reference.getIsForward(),
+                reference.getNodeId(),
+                reference.getBrowseName(),
+                reference.getDisplayName(),
+                reference.getNodeClass(),
+                ExpandedNodeId.NULL_VALUE);
+      }
+
+      filtered.add(reference);
+    }
+
+    return filtered;
+  }
+
+  private static boolean canBrowse(
+      ExpandedNodeId nodeId, NamespaceTable namespaceTable, Map<NodeId, AccessResult> access) {
+
+    return nodeId
+        .toNodeId(namespaceTable)
+        .map(id -> access.get(id) instanceof AccessResult.Allowed)
+        .orElse(true);
   }
 
   private static List<ReferenceDescriptionResult> createReferenceDescriptions(

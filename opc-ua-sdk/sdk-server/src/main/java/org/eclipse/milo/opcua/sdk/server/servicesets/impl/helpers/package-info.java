@@ -67,6 +67,11 @@
  * non-zero mask ignores unknown {@code NodeClass} for remote targets only and excludes local
  * targets whose {@code NodeClass} is unknown.
  *
+ * <p>When the result mask requests {@code TypeDefinition}, Browse checks local type Nodes in the
+ * same batch as local targets. A target without Browse permission is omitted. If only its type
+ * lacks permission, Browse keeps the Reference and returns a null {@code typeDefinition}. These
+ * checks happen before Browse splits the results into pages.
+ *
  * <p>TranslateBrowsePathsToNodeIds resolves the targets it follows the same way, so a target
  * addressed by this server's own URI gets the same browse access check and BrowseName read as any
  * local target.

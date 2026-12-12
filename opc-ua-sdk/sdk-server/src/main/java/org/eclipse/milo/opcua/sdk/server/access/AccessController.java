@@ -95,7 +95,9 @@ public interface AccessController {
    *
    * <p>Browse and TranslateBrowsePathsToNodeIds answer an operation whose starting Node is denied
    * with the status code of its denial. A denied Node that they reach through a Reference is left
-   * out of their results instead.
+   * out of their results instead. When requested, Browse also checks the local TypeDefinitions of
+   * Objects and Variables. If only the type is denied, Browse keeps the Reference and returns a
+   * null {@code typeDefinition}.
    *
    * @param session the Session to check access for.
    * @param nodeIds the {@link NodeId}s of Nodes to check access for.
