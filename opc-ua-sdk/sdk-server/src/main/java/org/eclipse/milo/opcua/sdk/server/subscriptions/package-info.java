@@ -36,6 +36,11 @@
  * receive. The Subscription's publishing timer drains those queues into NotificationMessages and
  * completes queued Publish requests with them.
  *
+ * <p>New items join a Subscription under its lock, and only if it still belongs to the Session that
+ * created them. A TransferSubscriptions holds the same lock while it moves the Subscription, so a
+ * CreateMonitoredItems that it overtakes answers {@code Bad_SubscriptionIdInvalid} for those items,
+ * as it would had it arrived after the transfer, and releases their quota.
+ *
  * <p>A value the server can't encode costs only its own item. When a cycle's notifications can't be
  * encoded together, they are written again one value at a time, and each value that fails is sent
  * as a status in its place: {@code Bad_EncodingLimitsExceeded} if it is too large or too deeply

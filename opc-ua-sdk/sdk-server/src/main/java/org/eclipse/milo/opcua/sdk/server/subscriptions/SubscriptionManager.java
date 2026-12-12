@@ -624,7 +624,26 @@ public class SubscriptionManager {
       }
     }
 
-    subscription.addMonitoredItems(monitoredItems);
+    if (!addIfStillOwned(subscription, monitoredItems)) {
+      // A TransferSubscriptions moved the Subscription to another Session while the items were
+      // created. They were made and checked for this Session, so they must not join it: an event
+      // item would check Events for this Session and publish them to the other. Answer as if the
+      // request had arrived after the transfer, and release the items' quota.
+      monitoredItemCount.addAndGet(-monitoredItems.size());
+      server.getMonitoredItemCount().addAndGet(-monitoredItems.size());
+
+      var overtaken =
+          new MonitoredItemCreateResult(
+              new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid),
+              UInteger.MIN,
+              0.0,
+              UInteger.MIN,
+              null);
+
+      results.replaceAll(result -> result.getStatusCode().isGood() ? overtaken : result);
+
+      return results;
+    }
 
     byMonitoredItemType(
         monitoredItems,
@@ -635,6 +654,25 @@ public class SubscriptionManager {
         });
 
     return results;
+  }
+
+  /**
+   * Add {@code items} to {@code subscription} if it is still one of this Session's Subscriptions,
+   * under the Subscription's lock. A TransferSubscriptions holds that lock while it removes the
+   * Subscription from this Session and moves it and its items to another.
+   *
+   * @return {@code true} if the items were added.
+   */
+  private boolean addIfStillOwned(Subscription subscription, List<BaseMonitoredItem<?>> items) {
+    synchronized (subscription) {
+      if (subscriptions.get(subscription.getId()) != subscription) {
+        return false;
+      }
+
+      subscription.addMonitoredItems(items);
+
+      return true;
+    }
   }
 
   private boolean hasPercentDeadbandFilter(MonitoredItemCreateRequest request) {
