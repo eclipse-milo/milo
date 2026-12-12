@@ -234,6 +234,37 @@ public class UaException extends Exception implements UaExceptionStatus {
 
     requireNonNull(type, "type");
 
+    return findInCauseChain(ex, type);
+  }
+
+  /**
+   * Find the {@link Diagnostic} that explains the status {@link #extractStatusCode(Throwable)}
+   * finds: the diagnostic of {@code ex}, or of the nearest {@link UaExceptionStatus} in its cause
+   * chain.
+   *
+   * @param ex the {@link Throwable} to extract from.
+   * @return the diagnostic, if that exception carries one.
+   */
+  public static Optional<Diagnostic> extractDiagnostic(Throwable ex) {
+    return UaExceptionStatus.extract(ex).flatMap(UaExceptionStatus::getDiagnostic);
+  }
+
+  /**
+   * Find the {@link StatusCode} of {@code ex}, or of the nearest {@link UaExceptionStatus} in its
+   * cause chain.
+   *
+   * @param ex the {@link Throwable} to extract from.
+   * @return the StatusCode, if {@code ex} or one of its causes carries one.
+   */
+  public static Optional<StatusCode> extractStatusCode(Throwable ex) {
+    return UaExceptionStatus.extract(ex).map(UaExceptionStatus::getStatusCode);
+  }
+
+  /**
+   * Return {@code ex} or its nearest cause that is an instance of {@code type}. The search ends
+   * even when the cause chain loops back on itself.
+   */
+  static <T> Optional<T> findInCauseChain(@Nullable Throwable ex, Class<T> type) {
     Throwable current = ex;
     Throwable slow = ex;
     boolean advanceSlow = false;
@@ -255,26 +286,5 @@ public class UaException extends Exception implements UaExceptionStatus {
     }
 
     return Optional.empty();
-  }
-
-  /**
-   * Find the {@link Diagnostic} that explains the status {@link #extractStatusCode(Throwable)}
-   * finds: the diagnostic of {@code ex}, or of the nearest {@link UaExceptionStatus} in its cause
-   * chain.
-   *
-   * @param ex the {@link Throwable} to extract from.
-   * @return the diagnostic, if that exception carries one.
-   */
-  public static Optional<Diagnostic> extractDiagnostic(Throwable ex) {
-    return UaExceptionStatus.extract(ex).flatMap(UaExceptionStatus::getDiagnostic);
-  }
-
-  public static Optional<StatusCode> extractStatusCode(Throwable ex) {
-    if (ex instanceof UaExceptionStatus uaExceptionStatus) {
-      return Optional.of(uaExceptionStatus.getStatusCode());
-    } else {
-      Throwable cause = ex.getCause();
-      return cause != null ? extractStatusCode(cause) : Optional.empty();
-    }
   }
 }

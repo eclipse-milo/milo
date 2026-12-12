@@ -96,8 +96,15 @@ public class BrowseHelper {
         } else {
           AccessResult result = accessResults.get(pb.browseDescription.getNodeId());
 
-          if (result.isDenied()) {
-            pb.referenceDescriptionResult = ReferenceDescriptionResult.of(Collections.emptyList());
+          if (result == null) {
+            // An AccessController that gives no answer for a starting Node doesn't allow it to be
+            // browsed. TranslateBrowsePathsToNodeIds treats a missing answer the same way.
+            pb.referenceDescriptionResult =
+                ReferenceDescriptionResult.of(StatusCodes.Bad_InternalError);
+          } else if (result instanceof AccessResult.Denied denied) {
+            // OPC 10000-3 §4.9.3: a starting Node the Session may not browse answers with the
+            // denial's status, Bad_UserAccessDenied when the Browse Permission is missing.
+            pb.referenceDescriptionResult = ReferenceDescriptionResult.of(denied.statusCode());
           }
         }
       }
@@ -166,8 +173,8 @@ public class BrowseHelper {
       }
     }
 
-    // Gather all the ReferenceDescription lists: the ones we initially filtered out due to
-    // lack of Browse permission and the ones from the actual Browse.
+    // Gather every operation's result: the ones resolved before browsing and the ones from the
+    // actual Browse.
     List<ReferenceDescriptionResult> allReferenceDescriptionResults =
         pending.stream().map(pb -> pb.referenceDescriptionResult).toList();
 

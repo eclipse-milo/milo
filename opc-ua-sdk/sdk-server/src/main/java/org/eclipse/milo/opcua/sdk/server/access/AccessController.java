@@ -93,6 +93,10 @@ public interface AccessController {
   /**
    * Check if the current Session has permission to browse the Nodes identified by {@code nodeIds}.
    *
+   * <p>Browse and TranslateBrowsePathsToNodeIds answer an operation whose starting Node is denied
+   * with the status code of its denial. A denied Node that they reach through a Reference is left
+   * out of their results instead.
+   *
    * @param session the Session to check access for.
    * @param nodeIds the {@link NodeId}s of Nodes to check access for.
    * @return a Map containing the {@link AccessResult} for each {@link NodeId}.

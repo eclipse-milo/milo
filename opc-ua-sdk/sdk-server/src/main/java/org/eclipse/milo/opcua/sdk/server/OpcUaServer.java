@@ -109,6 +109,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
@@ -1651,51 +1652,92 @@ public class OpcUaServer extends AbstractServiceHandler {
               context.getChannel().remoteAddress());
         }
 
-        if (serviceHandler instanceof AsyncServiceHandler asyncServiceHandler) {
-          asyncServiceHandler
-              .handleAsync(context, requestMessage)
-              .whenComplete(
-                  (r, ex) -> {
-                    if (ex != null) {
-                      logger.debug(
-                          "Service request completed exceptionally: path={} handle={}"
-                              + " service={} remote={}",
-                          path,
-                          requestMessage.getRequestHeader().getRequestHandle(),
-                          service,
-                          context.getChannel().remoteAddress(),
-                          ex);
+        // Every failure must still answer the request; one that escapes this task leaves the
+        // client waiting until its request times out.
+        try {
+          if (serviceHandler instanceof AsyncServiceHandler asyncServiceHandler) {
+            asyncServiceHandler
+                .handleAsync(context, requestMessage)
+                .whenComplete(
+                    (r, ex) -> {
+                      if (ex != null) {
+                        handlerFailed(future, path, context, requestMessage, service, ex);
+                      } else {
+                        logServiceRequestCompleted(path, requestMessage, service, context);
 
-                      fail(future, context, requestMessage, service, ex);
-                    } else {
-                      logServiceRequestCompleted(path, requestMessage, service, context);
-
-                      future.complete(r);
-                    }
-                  });
-        } else {
-          try {
+                        future.complete(r);
+                      }
+                    });
+          } else {
             UaResponseMessageType response = serviceHandler.handle(context, requestMessage);
 
             logServiceRequestCompleted(path, requestMessage, service, context);
 
             future.complete(response);
-          } catch (UaException e) {
-            logger.debug(
-                "Service request completed exceptionally: path={} handle={} service={} remote={}",
-                path,
-                requestMessage.getRequestHeader().getRequestHandle(),
-                service,
-                context.getChannel().remoteAddress(),
-                e);
-
-            fail(future, context, requestMessage, service, e);
           }
+        } catch (Throwable t) {
+          handlerFailed(future, path, context, requestMessage, service, t);
         }
       } else {
         logger.warn("No ServiceHandler registered for path={} service={}", path, service);
 
         future.completeExceptionally(new UaException(StatusCodes.Bad_NotImplemented));
+      }
+    }
+
+    /**
+     * Answer a request whose ServiceHandler failed, thrown or through its future. A failure that
+     * carries a Bad StatusCode fails the request with that status. Any other failure, including one
+     * whose StatusCode is Good or Uncertain, is a bug in the handler or the code beneath it: the
+     * request fails with {@code Bad_InternalError} and the failure is logged with its cause.
+     */
+    private void handlerFailed(
+        CompletableFuture<UaResponseMessageType> future,
+        String path,
+        ServiceRequestContext context,
+        UaRequestMessageType requestMessage,
+        Service service,
+        Throwable failure) {
+
+      try {
+        StatusCode status = UaException.extractStatusCode(failure).orElse(null);
+
+        if (status != null && status.isBad()) {
+          fail(future, context, requestMessage, service, failure);
+
+          logger.debug(
+              "Service request completed exceptionally: path={} handle={} service={} remote={}",
+              path,
+              requestMessage.getRequestHeader().getRequestHandle(),
+              service,
+              context.getChannel().remoteAddress(),
+              failure);
+        } else {
+          fail(
+              future,
+              context,
+              requestMessage,
+              service,
+              new UaException(StatusCodes.Bad_InternalError));
+
+          logger.error(
+              "Service request failed unexpectedly: path={} handle={} service={} remote={}",
+              path,
+              requestMessage.getRequestHeader().getRequestHandle(),
+              service,
+              context.getChannel().remoteAddress(),
+              failure);
+        }
+      } catch (Throwable t) {
+        // Inspecting or logging a broken failure can throw, for example from its getMessage().
+        // The request must still be answered; this does nothing if it already was.
+        future.completeExceptionally(new UaException(StatusCodes.Bad_InternalError));
+
+        logger.error(
+            "Service request failure could not be inspected or logged: path={} service={}",
+            path,
+            service,
+            t);
       }
     }
 

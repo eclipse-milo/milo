@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.transport.client.uasc;
 
 import io.netty.util.HashedWheelTimer;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.jspecify.annotations.Nullable;
 
 public interface UascClientConfig {
 
@@ -36,4 +37,17 @@ public interface UascClientConfig {
    * @return the Netty {@link HashedWheelTimer} to use for scheduling transport layer timeouts.
    */
   HashedWheelTimer getWheelTimer();
+
+  /**
+   * Get the {@link UascMessageListener} that observes the service requests and responses the
+   * transport writes and reads, if configured.
+   *
+   * <p>Only the TCP transport reports to it. Set it with {@link
+   * org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfigBuilder#setMessageListener}.
+   *
+   * @return the {@link UascMessageListener}, or {@code null} if none is configured.
+   */
+  default @Nullable UascMessageListener getMessageListener() {
+    return null;
+  }
 }

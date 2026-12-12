@@ -63,8 +63,10 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
           if (response != null) {
             writeResponse(serviceRequest, response, maxBodySize);
           } else if (ex != null) {
+            // A failed request needs a Bad service result, whatever status the failure carries.
             StatusCode serviceResult =
                 UaException.extractStatusCode(ex)
+                    .filter(StatusCode::isBad)
                     .orElse(new StatusCode(StatusCodes.Bad_UnexpectedError));
 
             writeServiceFault(serviceRequest, serviceResult);

@@ -33,9 +33,11 @@ public enum ValidationCheck {
    *
    * <p>The trust anchor is a trusted self-signed application certificate, or the root CA of a
    * trusted path. Certificates issued by a CA are outside this check's control: the PKIX path
-   * builder enforces their validity period unconditionally, and an expired one fails path
-   * construction with {@code Bad_CertificateTimeInvalid} (or {@code
-   * Bad_CertificateIssuerTimeInvalid} for an issuer) whether or not this check is present.
+   * builder enforces their validity period unconditionally, so one outside its validity period is
+   * rejected whether or not this check is present. The failure is {@code
+   * Bad_CertificateTimeInvalid} when that certificate is the end-entity certificate and the path
+   * built at a time inside its validity period is trusted, and {@code Bad_SecurityChecksFailed}
+   * otherwise.
    */
   VALIDITY,
 

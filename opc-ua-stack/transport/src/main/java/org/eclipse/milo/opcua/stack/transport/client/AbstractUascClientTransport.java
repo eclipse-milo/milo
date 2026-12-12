@@ -31,6 +31,9 @@ import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.util.ExecutionQueue;
 import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.MessageStats;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientConfig;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.UascMessageListener;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascRequest;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascResponseHandler;
 import org.jspecify.annotations.Nullable;
@@ -53,8 +56,24 @@ public abstract class AbstractUascClientTransport
 
   protected final OpcClientTransportConfig config;
 
+  private final @Nullable UascMessageListener messageListener;
+
+  /**
+   * Create a transport with the resources in {@code config}.
+   *
+   * <p>If {@code config} is also a {@link UascClientConfig} with a {@link
+   * UascClientConfig#getMessageListener() message listener}, this transport reports its service
+   * requests to that listener. Writes and responses are reported only from a pipeline whose message
+   * handler measures them and hands responses to this transport, as the TCP transport's pipeline
+   * does.
+   *
+   * @param config the transport configuration.
+   */
   public AbstractUascClientTransport(OpcClientTransportConfig config) {
     this.config = config;
+
+    messageListener =
+        config instanceof UascClientConfig uascConfig ? uascConfig.getMessageListener() : null;
 
     publishResponseQueue = new ExecutionQueue(config.getExecutor());
   }
@@ -289,7 +308,11 @@ public abstract class AbstractUascClientTransport
     long reqId = request.getRequestId();
     var pending =
         new PendingRequest(
-            reqId, request.getRequestMessage().getClass().getSimpleName(), result, timeoutHint > 0);
+            reqId,
+            request.getRequestMessage().getClass().getSimpleName(),
+            messageListener != null ? request : null,
+            result,
+            timeoutHint > 0);
 
     pendingRequests.put(reqId, pending);
 
@@ -379,6 +402,43 @@ public abstract class AbstractUascClientTransport
     return true;
   }
 
+  /**
+   * Fail the pending request identified by {@code requestId} with {@code exception}, as {@link
+   * #failPendingRequest} does, unless its response has already been read: then the response
+   * completes it, and the timeout fails it only if handing the response to {@link #handleResponse}
+   * or {@link #handleReceiveFailure} did not.
+   *
+   * @param requestId identifies the pending request that timed out.
+   * @param exception the exception to complete the request's future with.
+   */
+  private void timeOutPendingRequest(long requestId, UaException exception) {
+    PendingRequest pending = pendingRequests.get(requestId);
+    if (pending == null) {
+      return;
+    }
+
+    if (pending.tryTimeOut()) {
+      pendingRequests.remove(requestId);
+
+      pending.failure = exception;
+      execute(pending);
+      return;
+    }
+
+    // Otherwise the request has completed, or its response was read on its channel's event loop,
+    // which hands the response to handleResponse or handleReceiveFailure in the same task. Look
+    // again once that task is done: if an override of those methods threw before the response
+    // completed the request, the timeout fails it, as it would without a listener.
+    Channel channel = pending.getAnsweringChannel();
+    if (channel != null) {
+      try {
+        channel.eventLoop().execute(() -> failPendingRequest(requestId, exception));
+      } catch (Throwable t) {
+        failPendingRequest(requestId, exception);
+      }
+    }
+  }
+
   private void execute(Runnable command) {
     RejectedExecutionFallback.execute(config.getExecutor(), command);
   }
@@ -398,7 +458,7 @@ public abstract class AbstractUascClientTransport
                           StatusCodes.Bad_Timeout,
                           String.format("requestId=%s timed out after %sms", reqId, timeoutHint));
 
-                  failPendingRequest(reqId, exception);
+                  timeOutPendingRequest(reqId, exception);
                 },
                 timeoutHint,
                 TimeUnit.MILLISECONDS);
@@ -406,6 +466,38 @@ public abstract class AbstractUascClientTransport
     if (!pending.attachTimeout(timeout)) {
       // The request completed before the timeout could be attached; don't leave it in the wheel.
       timeout.cancel();
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Reports the response to the message listener, if there is one and {@code stats} is not
+   * {@code null}. First it marks the response's request as answered, so a failure made from the
+   * response is not reported to the listener again, and the request's timeout can't fail it while
+   * the listener runs. The response then completes or fails its request through {@link
+   * #handleResponse} or {@link #handleReceiveFailure}, as it would without a listener. If neither
+   * completes it, because an override throws first, the request's timeout still fails it.
+   */
+  @Override
+  public void handleResponseRead(
+      long requestId, UaResponseMessageType responseMessage, @Nullable MessageStats stats) {
+
+    UascMessageListener listener = messageListener;
+    if (listener == null || stats == null) {
+      return;
+    }
+
+    // A request that already timed out is not marked, and its late response is still reported.
+    PendingRequest pending = pendingRequests.get(requestId);
+    if (pending != null) {
+      pending.markResponseRead();
+    }
+
+    try {
+      listener.onResponseRead(this, requestId, responseMessage, stats);
+    } catch (Throwable t) {
+      logger.warn("Message listener failed, requestId={}", requestId, t);
     }
   }
 
@@ -481,6 +573,9 @@ public abstract class AbstractUascClientTransport
     final String requestTypeName;
     final CompletableFuture<UaResponseMessageType> future;
 
+    // The request as written, kept only for the message listener.
+    private final @Nullable UascRequest observedRequest;
+
     private final boolean hasTimeout;
 
     private boolean completed;
@@ -491,7 +586,13 @@ public abstract class AbstractUascClientTransport
     @Nullable UaResponseMessageType response;
     @Nullable Throwable failure;
 
+    // Set once the request's response has been read, before the message listener sees it. From
+    // then on the timeout waits for the response to complete the request, and a failure is not
+    // reported to the listener again.
+    private boolean responseRead;
+
     /**
+     * @param observedRequest the request, if the transport has a message listener to report it to.
      * @param future the caller's response future; completing or cancelling it before the write
      *     withdraws the request.
      * @param hasTimeout {@code true} if the request has a timeout hint, i.e. a timeout is or will
@@ -501,11 +602,13 @@ public abstract class AbstractUascClientTransport
     PendingRequest(
         long requestId,
         String requestTypeName,
+        @Nullable UascRequest observedRequest,
         CompletableFuture<UaResponseMessageType> future,
         boolean hasTimeout) {
 
       this.requestId = requestId;
       this.requestTypeName = requestTypeName;
+      this.observedRequest = observedRequest;
       this.future = future;
       this.hasTimeout = hasTimeout;
     }
@@ -569,14 +672,59 @@ public abstract class AbstractUascClientTransport
       return this.channel == channel || (this.channel == null && !hasTimeout);
     }
 
+    /**
+     * Record that the request's response has been read, unless the request has already completed or
+     * was never written, so no response can answer it.
+     */
+    synchronized void markResponseRead() {
+      if (!completed && channel != null) {
+        responseRead = true;
+      }
+    }
+
+    /**
+     * Attempt the transition to completed for the request's timeout.
+     *
+     * @return {@code true} if the timeout won the transition; {@code false} if the request already
+     *     completed or its response has been read.
+     */
+    synchronized boolean tryTimeOut() {
+      return !responseRead && tryComplete();
+    }
+
+    /**
+     * Get the channel whose event loop is completing this request with its response.
+     *
+     * @return the channel the request was written to, if its response has been read and the request
+     *     has not completed yet; otherwise {@code null}.
+     */
+    synchronized @Nullable Channel getAnsweringChannel() {
+      return responseRead && !completed ? channel : null;
+    }
+
+    /**
+     * Whether the request's failure is news to the message listener. It is not if the failure was
+     * made from a response the listener has seen, or if the caller gave the request up before it
+     * was written, by completing or cancelling its future: such a request is never written.
+     */
+    synchronized boolean isFailureReportable() {
+      boolean withdrawn = channel == null && future.isDone();
+
+      return !responseRead && !withdrawn;
+    }
+
     @Override
     public void operationComplete(ChannelFuture f) {
       if (!f.isSuccess()) {
         if (failPendingRequest(requestId, f.cause())) {
-          logger.debug("Write failed, request={}, requestHandle={}", requestTypeName, requestId);
+          logger.debug("Write failed, request={}, requestId={}", requestTypeName, requestId);
         }
-      } else if (logger.isTraceEnabled()) {
-        logger.trace("Write succeeded, request={}, requestId={}", requestTypeName, requestId);
+      } else {
+        notifyRequestWritten();
+
+        if (logger.isTraceEnabled()) {
+          logger.trace("Write succeeded, request={}, requestId={}", requestTypeName, requestId);
+        }
       }
     }
 
@@ -584,9 +732,48 @@ public abstract class AbstractUascClientTransport
     public void run() {
       Throwable ex = this.failure;
       if (ex != null) {
+        if (isFailureReportable()) {
+          notifyRequestFailed(ex);
+        }
         future.completeExceptionally(ex);
       } else {
         future.complete(this.response);
+      }
+    }
+
+    private void notifyRequestWritten() {
+      UascMessageListener listener = messageListener;
+      UascRequest request = observedRequest;
+      if (listener == null || request == null) {
+        return;
+      }
+
+      // Absent if the message handler failed to encode the request; the failure is reported.
+      MessageStats stats = request.getStats();
+      if (stats == null) {
+        return;
+      }
+
+      try {
+        listener.onRequestWritten(
+            AbstractUascClientTransport.this, requestId, request.getRequestMessage(), stats);
+      } catch (Throwable t) {
+        logger.warn("Message listener failed, requestId={}", requestId, t);
+      }
+    }
+
+    private void notifyRequestFailed(Throwable failure) {
+      UascMessageListener listener = messageListener;
+      UascRequest request = observedRequest;
+      if (listener == null || request == null) {
+        return;
+      }
+
+      try {
+        listener.onRequestFailed(
+            AbstractUascClientTransport.this, requestId, request.getRequestMessage(), failure);
+      } catch (Throwable t) {
+        logger.warn("Message listener failed, requestId={}", requestId, t);
       }
     }
   }
