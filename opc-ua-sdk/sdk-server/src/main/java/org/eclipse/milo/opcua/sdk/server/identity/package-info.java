@@ -24,10 +24,14 @@
  * accessors still describe the committed channel, including during access checks triggered by the
  * validator. A failed activation leaves that channel in place.
  *
- * <p>The five-argument validation method defaults to the four-argument method. A validator that
- * delegates to another validator should forward all five arguments, as {@link
- * org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator} does. Subclasses overriding token
- * checks should pass the supplied signature through unchanged when calling the superclass.
+ * <p>The {@link org.eclipse.milo.opcua.sdk.server.identity.IdentityValidator} interface defaults to
+ * calling the four-argument method. Validators that delegate should forward all five arguments, as
+ * {@link org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator} does.
+ *
+ * <p>{@link org.eclipse.milo.opcua.sdk.server.identity.AbstractIdentityValidator} dispatches to the
+ * protected hook for the token type. Each hook receives the requesting channel. Pass it to {@code
+ * super} to run the built-in checks against that channel. Direct calls to the four-argument method
+ * use the Session's current endpoint and security configuration.
  *
  * <h2>Username-token protection</h2>
  *

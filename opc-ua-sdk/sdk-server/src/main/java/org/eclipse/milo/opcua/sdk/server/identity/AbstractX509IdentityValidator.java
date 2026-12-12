@@ -40,15 +40,19 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
 
   @Override
   protected X509UserIdentity validateX509Token(
-      Session session, X509IdentityToken token, UserTokenPolicy policy, SignatureData signature)
+      Session session,
+      X509IdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
       throws UaException {
 
     ByteString clientCertificateBs = token.getCertificateData();
     X509Certificate certificate =
         CertificateUtil.decodeCertificate(clientCertificateBs.bytesOrEmpty());
 
-    SecurityConfiguration channel = tokenChannel(session, signature).securityConfiguration();
-    SecurityPolicy securityPolicy = resolveSecurityPolicy(channel, policy);
+    SecurityConfiguration configuration = channel.securityConfiguration();
+    SecurityPolicy securityPolicy = resolveSecurityPolicy(configuration, policy);
 
     if (securityPolicy == SecurityPolicy.None) {
       // A Certificate user token must prove possession of the private key. A None-resolved policy
@@ -61,12 +65,12 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
     // Reject an enhanced (ECC/RSA-DH) user-token policy carried over a legacy secured channel
     // cleanly, before attempting verification (Part 4 §6.1.8 Table 101).
     ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
-        securityPolicy.getProfile(), channel.getSecurityPolicy());
+        securityPolicy.getProfile(), configuration.getSecurityPolicy());
 
     validateSignatureAlgorithm(securityPolicy, signature);
 
     try {
-      verifySignature(session, channel, securityPolicy, signature, certificate);
+      verifySignature(session, configuration, securityPolicy, signature, certificate);
     } catch (UaException e) {
       throw new UaException(
           StatusCodes.Bad_IdentityTokenInvalid,

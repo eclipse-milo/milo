@@ -489,10 +489,10 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals(1, validator.authenticateCount);
   }
 
-  // A legacy hook that calls super must still verify the secret against the replacement
-  // channel's policy and client certificate. The Session still describes the previous channel.
+  // The token inherits the replacement channel's policy and uses its client certificate even
+  // while the Session still exposes the previous channel.
   @Test
-  void reactivationThroughALegacyUsernameHookUsesTheCarryingChannel() throws Exception {
+  void reactivationVerifiesTheUsernameTokenOnTheReplacementChannel() throws Exception {
     TokenFixture fixture = tokenFixture(SecurityPolicy.ECC_nistP256_AesGcm.getProfile());
     Session session = session(fixture, SERVER_NONCE);
     var channel =
@@ -502,24 +502,8 @@ class AbstractUsernameIdentityValidatorTest {
         session(SecurityPolicy.Basic256Sha256).getSecurityConfiguration();
     when(session.getSecurityConfiguration()).thenReturn(previous);
 
-    var validator =
-        new TestUsernameValidator("password") {
-          boolean validated;
-
-          @Override
-          protected UsernameIdentity validateUsernameToken(
-              Session session,
-              UserNameIdentityToken token,
-              UserTokenPolicy policy,
-              SignatureData signature)
-              throws UaException {
-            validated = true;
-            return super.validateUsernameToken(session, token, policy, signature);
-          }
-        };
-
     Identity identity =
-        new CompositeValidator(validator)
+        new CompositeValidator(new TestUsernameValidator("password"))
             .validateIdentityToken(
                 session,
                 fixture.token(),
@@ -527,7 +511,6 @@ class AbstractUsernameIdentityValidatorTest {
                 NO_SIGNATURE,
                 channel);
 
-    assertTrue(validator.validated);
     assertEquals("user", ((UsernameIdentity) identity).getUsername());
   }
 
@@ -1308,7 +1291,8 @@ class AbstractUsernameIdentityValidatorTest {
 
     private UsernameIdentity validate(Session session, UserNameIdentityToken token)
         throws UaException {
-      return validateUsernameToken(session, token, ENCRYPTED_POLICY, NO_SIGNATURE);
+      return (UsernameIdentity)
+          validateIdentityToken(session, token, ENCRYPTED_POLICY, NO_SIGNATURE);
     }
 
     @Override
@@ -1352,7 +1336,7 @@ class AbstractUsernameIdentityValidatorTest {
               null,
               session.getSecurityConfiguration().getSecurityPolicy().getUri());
 
-      return validateUsernameToken(session, token, policy, NO_SIGNATURE);
+      return (UsernameIdentity) validateIdentityToken(session, token, policy, NO_SIGNATURE);
     }
 
     @Override

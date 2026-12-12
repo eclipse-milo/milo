@@ -40,7 +40,29 @@ import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.CipherFactory;
 import org.eclipse.milo.opcua.stack.core.util.DigestUtil;
 
+/**
+ * Validates identity tokens by dispatching to a protected method for each token type. Override the
+ * methods for supported types. The defaults reject the token.
+ *
+ * <p>Use the supplied {@link IdentityTokenChannel} for channel-dependent checks. During
+ * reactivation the Session still describes the previously committed channel.
+ */
 public abstract class AbstractIdentityValidator implements IdentityValidator {
+
+  /**
+   * Validate a token using the Session's current endpoint and security configuration. During
+   * activation the server calls the five-argument overload directly.
+   */
+  @Override
+  public Identity validateIdentityToken(
+      Session session, UserIdentityToken token, UserTokenPolicy policy, SignatureData signature)
+      throws UaException {
+
+    var channel =
+        new IdentityTokenChannel(session.getEndpoint(), session.getSecurityConfiguration());
+
+    return validateIdentityToken(session, token, policy, signature, channel);
+  }
 
   @Override
   public Identity validateIdentityToken(
@@ -51,47 +73,30 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
       IdentityTokenChannel channel)
       throws UaException {
 
-    return validateIdentityToken(session, token, policy, new TokenSignature(signature, channel));
-  }
-
-  @Override
-  public Identity validateIdentityToken(
-      Session session, UserIdentityToken token, UserTokenPolicy policy, SignatureData signature)
-      throws UaException {
-
     return switch (policy.getTokenType()) {
       case Anonymous -> {
-        if (token instanceof AnonymousIdentityToken) {
-          yield validateAnonymousToken(session, (AnonymousIdentityToken) token, policy, signature);
-        } else {
+        if (!(token instanceof AnonymousIdentityToken anonymous)) {
           throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
         }
+        yield validateAnonymousToken(session, anonymous, policy, signature, channel);
       }
       case UserName -> {
-        if (token instanceof UserNameIdentityToken) {
-          yield validateUsernameToken(session, (UserNameIdentityToken) token, policy, signature);
-        } else {
+        if (!(token instanceof UserNameIdentityToken username)) {
           throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
         }
+        yield validateUsernameToken(session, username, policy, signature, channel);
       }
       case Certificate -> {
-        if (token instanceof X509IdentityToken) {
-          yield validateX509Token(session, (X509IdentityToken) token, policy, signature);
-        } else {
+        if (!(token instanceof X509IdentityToken x509)) {
           throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
         }
+        yield validateX509Token(session, x509, policy, signature, channel);
       }
       case IssuedToken -> {
-        if (token instanceof IssuedIdentityToken) {
-          yield validateIssuedIdentityToken(
-              session,
-              (IssuedIdentityToken) token,
-              policy,
-              signature,
-              tokenChannel(session, signature));
-        } else {
+        if (!(token instanceof IssuedIdentityToken issued)) {
           throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
         }
+        yield validateIssuedIdentityToken(session, issued, policy, signature, channel);
       }
     };
   }
@@ -107,6 +112,7 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
    * @param token the {@link AnonymousIdentityToken}.
    * @param policy the {@link UserTokenPolicy} specified by the policyId in {@code token}.
    * @param signature the {@link SignatureData} sent in the {@link ActivateSessionRequest}.
+   * @param channel the endpoint and SecureChannel carrying the token.
    * @return an {@link AnonymousIdentity} that represents the user identity.
    * @throws UaException if the token is invalid, rejected, or user access is denied.
    */
@@ -114,7 +120,8 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
       Session session,
       AnonymousIdentityToken token,
       UserTokenPolicy policy,
-      SignatureData signature)
+      SignatureData signature,
+      IdentityTokenChannel channel)
       throws UaException {
 
     throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
@@ -131,11 +138,16 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
    * @param token the {@link UserNameIdentityToken}.
    * @param policy the {@link UserTokenPolicy} specified by the policyId in {@code token}.
    * @param signature the {@link SignatureData} sent in the {@link ActivateSessionRequest}.
+   * @param channel the endpoint and SecureChannel carrying the token.
    * @return a {@link UsernameIdentity} that represents the user identity.
    * @throws UaException if the token is invalid, rejected, or user access is denied.
    */
   protected UsernameIdentity validateUsernameToken(
-      Session session, UserNameIdentityToken token, UserTokenPolicy policy, SignatureData signature)
+      Session session,
+      UserNameIdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
       throws UaException {
 
     throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
@@ -152,37 +164,19 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
    * @param token the {@link X509IdentityToken}.
    * @param policy the {@link UserTokenPolicy} specified by the policyId in {@code token}.
    * @param signature the {@link SignatureData} sent in the {@link ActivateSessionRequest}.
+   * @param channel the endpoint and SecureChannel carrying the token.
    * @return an {@link X509UserIdentity} that represents the user identity.
    * @throws UaException if the token is invalid, rejected, or user access is denied.
    */
   protected X509UserIdentity validateX509Token(
-      Session session, X509IdentityToken token, UserTokenPolicy policy, SignatureData signature)
-      throws UaException {
-
-    throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
-  }
-
-  /**
-   * Validate an issued token against the channel carrying it. By default this calls the existing
-   * four-argument hook.
-   *
-   * @param session the Session being activated.
-   * @param token the issued token.
-   * @param policy the matching token policy.
-   * @param signature the user token signature.
-   * @param channel the channel carrying the token.
-   * @return the authenticated user's identity.
-   * @throws UaException if the token is invalid, rejected, or user access is denied.
-   */
-  protected IssuedIdentity validateIssuedIdentityToken(
       Session session,
-      IssuedIdentityToken token,
+      X509IdentityToken token,
       UserTokenPolicy policy,
       SignatureData signature,
       IdentityTokenChannel channel)
       throws UaException {
 
-    return validateIssuedIdentityToken(session, token, policy, signature);
+    throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
   }
 
   /**
@@ -196,28 +190,19 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
    * @param token the {@link IssuedIdentityToken}.
    * @param policy the {@link UserTokenPolicy} specified by the policyId in {@code token}.
    * @param signature the {@link SignatureData} sent in the {@link ActivateSessionRequest}.
+   * @param channel the endpoint and SecureChannel carrying the token.
    * @return an {@link IssuedIdentity} that represents the user identity.
    * @throws UaException if the token is invalid, rejected, or user access is denied.
    */
   protected IssuedIdentity validateIssuedIdentityToken(
-      Session session, IssuedIdentityToken token, UserTokenPolicy policy, SignatureData signature)
+      Session session,
+      IssuedIdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
       throws UaException {
 
     throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
-  }
-
-  /**
-   * Get the carrying channel in a four-argument token hook. A direct call without a channel uses
-   * the Session's current endpoint and configuration.
-   *
-   * @param session the Session being activated.
-   * @param signature the signature supplied to the hook, unchanged.
-   * @return the channel to use for token validation.
-   */
-  protected static IdentityTokenChannel tokenChannel(Session session, SignatureData signature) {
-    return signature instanceof TokenSignature bound
-        ? bound.channel
-        : new IdentityTokenChannel(session.getEndpoint(), session.getSecurityConfiguration());
   }
 
   /**

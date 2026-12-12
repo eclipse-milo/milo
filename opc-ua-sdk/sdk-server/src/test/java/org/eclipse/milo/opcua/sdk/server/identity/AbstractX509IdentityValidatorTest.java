@@ -175,9 +175,12 @@ class AbstractX509IdentityValidatorTest {
             rsaUser.keyPair().getPrivate(),
             enhancedUserTokenSignatureData(true, server.leafBytes(), server, rsaClient));
 
-    new TestX509Validator()
-        .validateIdentityToken(
-            session, token(rsaUser.certificate()), policy(tokenPolicy), signature, channel);
+    Identity identity =
+        new TestX509Validator()
+            .validateIdentityToken(
+                session, token(rsaUser.certificate()), policy(tokenPolicy), signature, channel);
+
+    assertEquals(rsaUser.certificate(), ((Identity.X509UserIdentity) identity).getCertificate());
   }
 
   // Part 4 §6.1.8 Table 101: channel-bound user-token signatures hash only the leaf of the

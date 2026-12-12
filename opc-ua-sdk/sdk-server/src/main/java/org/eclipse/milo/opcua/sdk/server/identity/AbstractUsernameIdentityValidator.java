@@ -53,7 +53,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
 
   @Override
   protected UsernameIdentity validateUsernameToken(
-      Session session, UserNameIdentityToken token, UserTokenPolicy policy, SignatureData signature)
+      Session session,
+      UserNameIdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
       throws UaException {
 
     String username = token.getUserName();
@@ -64,11 +68,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }
 
-    SecurityConfiguration channel = tokenChannel(session, signature).securityConfiguration();
-    SecurityPolicy securityPolicy = getTokenSecurityPolicy(channel, policy);
+    SecurityConfiguration configuration = channel.securityConfiguration();
+    SecurityPolicy securityPolicy = getTokenSecurityPolicy(configuration, policy);
 
     if (securityPolicy.getProfile().usesEnhancedUserTokenSecret()) {
-      return validateEnhancedUsernameToken(session, token, securityPolicy, username, channel);
+      return validateEnhancedUsernameToken(session, token, securityPolicy, username, configuration);
     }
 
     SecurityAlgorithm algorithm;
