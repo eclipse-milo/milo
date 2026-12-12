@@ -44,6 +44,18 @@ public class CompositeValidator implements IdentityValidator {
 
   @Override
   public Identity validateIdentityToken(
+      Session session,
+      UserIdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
+      throws UaException {
+
+    return validateIdentityToken(session, token, policy, new TokenSignature(signature, channel));
+  }
+
+  @Override
+  public Identity validateIdentityToken(
       Session session, UserIdentityToken token, UserTokenPolicy policy, SignatureData signature)
       throws UaException {
 
@@ -56,6 +68,10 @@ public class CompositeValidator implements IdentityValidator {
       IdentityValidator validator = iterator.next();
 
       try {
+        if (signature instanceof TokenSignature bound) {
+          return validator.validateIdentityToken(
+              session, token, policy, bound.original, bound.channel);
+        }
         return validator.validateIdentityToken(session, token, policy, signature);
       } catch (Exception e) {
         if (!iterator.hasNext()) {

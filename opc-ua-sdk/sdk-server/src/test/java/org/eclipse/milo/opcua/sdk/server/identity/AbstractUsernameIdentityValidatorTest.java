@@ -489,6 +489,48 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals(1, validator.authenticateCount);
   }
 
+  // A legacy hook that calls super must still verify the secret against the replacement
+  // channel's policy and client certificate. The Session still describes the previous channel.
+  @Test
+  void reactivationThroughALegacyUsernameHookUsesTheCarryingChannel() throws Exception {
+    TokenFixture fixture = tokenFixture(SecurityPolicy.ECC_nistP256_AesGcm.getProfile());
+    Session session = session(fixture, SERVER_NONCE);
+    var channel =
+        new IdentityTokenChannel(
+            mock(EndpointDescription.class), session.getSecurityConfiguration());
+    SecurityConfiguration previous =
+        session(SecurityPolicy.Basic256Sha256).getSecurityConfiguration();
+    when(session.getSecurityConfiguration()).thenReturn(previous);
+
+    var validator =
+        new TestUsernameValidator("password") {
+          boolean validated;
+
+          @Override
+          protected UsernameIdentity validateUsernameToken(
+              Session session,
+              UserNameIdentityToken token,
+              UserTokenPolicy policy,
+              SignatureData signature)
+              throws UaException {
+            validated = true;
+            return super.validateUsernameToken(session, token, policy, signature);
+          }
+        };
+
+    Identity identity =
+        new CompositeValidator(validator)
+            .validateIdentityToken(
+                session,
+                fixture.token(),
+                new UserTokenPolicy("username", UserTokenType.UserName, null, null, null),
+                NO_SIGNATURE,
+                channel);
+
+    assertTrue(validator.validated);
+    assertEquals("user", ((UsernameIdentity) identity).getUsername());
+  }
+
   // The validator is the server-side bridge from opaque enhanced token bytes to application auth.
   @ParameterizedTest
   @MethodSource("representativeEnhancedProfiles")

@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
+import org.eclipse.milo.opcua.sdk.server.identity.IdentityTokenChannel;
 import org.eclipse.milo.opcua.sdk.server.identity.IdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.util.EndpointFilter;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -82,10 +83,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class SessionManager {
-
-  private record TokenChannel(Session session, SecurityConfiguration configuration) {}
-
-  private static final ThreadLocal<@Nullable TokenChannel> TOKEN_CHANNEL = new ThreadLocal<>();
 
   private final Logger logger = LoggerFactory.getLogger(getClass());
 
@@ -1295,23 +1292,6 @@ public class SessionManager {
   }
 
   /**
-   * Get the security configuration of the channel carrying the user token being validated.
-   *
-   * <p>During a synchronous {@link IdentityValidator#validateIdentityToken} call for this Session,
-   * this includes a proposed replacement channel. Outside that call this returns the Session's
-   * committed configuration.
-   *
-   * @param session the Session being activated.
-   * @return the channel configuration to use for user-token validation.
-   */
-  public static SecurityConfiguration getUserTokenSecurityConfiguration(Session session) {
-    TokenChannel channel = TOKEN_CHANNEL.get();
-    return channel != null && channel.session() == session
-        ? channel.configuration()
-        : session.getSecurityConfiguration();
-  }
-
-  /**
    * Validate an identity token presented to {@code session} against {@code endpoint}'s token
    * policies.
    *
@@ -1339,19 +1319,12 @@ public class SessionManager {
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }
 
-    // Enhanced token signatures bind to the carrying channel. Keep it local to validation so
-    // even a Read or Event fired by a validator sees the Session's committed configuration.
-    TokenChannel previous = TOKEN_CHANNEL.get();
-    TOKEN_CHANNEL.set(new TokenChannel(session, configuration));
-    try {
-      return identityValidator.validateIdentityToken(session, token, tokenPolicy, tokenSignature);
-    } finally {
-      if (previous == null) {
-        TOKEN_CHANNEL.remove();
-      } else {
-        TOKEN_CHANNEL.set(previous);
-      }
-    }
+    return identityValidator.validateIdentityToken(
+        session,
+        token,
+        tokenPolicy,
+        tokenSignature,
+        new IdentityTokenChannel(endpoint, configuration));
   }
 
   /**

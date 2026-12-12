@@ -18,11 +18,16 @@
  * throw a service-level error when the token is malformed, uses the wrong policy, or fails
  * authentication.
  *
- * <p>During reactivation, the Session still describes its committed channel. The SDK makes the
- * requesting channel's configuration available to the synchronous validator through {@link
- * org.eclipse.milo.opcua.sdk.server.SessionManager#getUserTokenSecurityConfiguration}. This also
- * works for validators called through a composite. Access checks and diagnostics continue to use
- * the Session's committed configuration.
+ * <p>On every activation the server passes the requesting endpoint and SecureChannel configuration
+ * to the validator as an {@link org.eclipse.milo.opcua.sdk.server.identity.IdentityTokenChannel}.
+ * Use that argument for endpoint restrictions and token protection. During reactivation, Session
+ * accessors still describe the committed channel, including during access checks triggered by the
+ * validator. A failed activation leaves that channel in place.
+ *
+ * <p>The five-argument validation method defaults to the four-argument method. A validator that
+ * delegates to another validator should forward all five arguments, as {@link
+ * org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator} does. Subclasses overriding token
+ * checks should pass the supplied signature through unchanged when calling the superclass.
  *
  * <h2>Username-token protection</h2>
  *

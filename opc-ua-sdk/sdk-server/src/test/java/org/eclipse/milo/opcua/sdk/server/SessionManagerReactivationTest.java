@@ -36,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener;
@@ -44,6 +45,7 @@ import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
+import org.eclipse.milo.opcua.sdk.server.identity.IdentityTokenChannel;
 import org.eclipse.milo.opcua.sdk.server.identity.IdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.UsernameIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
@@ -145,7 +147,7 @@ class SessionManagerReactivationTest {
   private static SessionManager sessions;
 
   /** Runs inside every identity validation, until the test that sets it puts back the no-op. */
-  private static volatile Runnable duringValidation = () -> {};
+  private static volatile Consumer<IdentityTokenChannel> duringValidation = ignored -> {};
 
   private final RecordingListener listener = new RecordingListener();
   private final RecordingInvalidations invalidations = new RecordingInvalidations();
@@ -313,11 +315,13 @@ class SessionManagerReactivationTest {
       BaseEventTypeNode event = event(NodeIds.BaseEventType, OTHER_ENDPOINT_ONLY, "candidate");
       SecurityConfiguration committed = session.getSecurityConfiguration();
       duringValidation =
-          () -> {
+          tokenChannel -> {
             // A custom access check can also consult the channel configuration and cache its
             // answer.
             assertSame(committed, session.getSecurityConfiguration());
-            assertNotSame(committed, SessionManager.getUserTokenSecurityConfiguration(session));
+            assertEquals(ENDPOINT_URL, session.getEndpoint().getEndpointUrl());
+            assertEquals(OTHER_ENDPOINT_URL, tokenChannel.endpoint().getEndpointUrl());
+            assertNotSame(committed, tokenChannel.securityConfiguration());
             item.onEvent(event);
           };
 
@@ -327,10 +331,10 @@ class SessionManagerReactivationTest {
               sessions.activateSession(
                   otherEndpointChannel, activateUsername(token, USERNAME_POLICY.getPolicyId())));
 
-      assertSame(committed, SessionManager.getUserTokenSecurityConfiguration(session));
+      assertSame(committed, session.getSecurityConfiguration());
       assertFalse(item.hasNotifications(), "the Event was checked for the Session's endpoint");
     } finally {
-      duringValidation = () -> {};
+      duringValidation = ignored -> {};
       subscriptions(session.getSubscriptionManager()).clear();
     }
   }
@@ -609,9 +613,20 @@ class SessionManagerReactivationTest {
         Session session, UserIdentityToken token, UserTokenPolicy policy, SignatureData signature)
         throws UaException {
 
-      duringValidation.run();
+      throw new AssertionError("ActivateSession must supply the channel carrying the token");
+    }
 
-      return delegate.validateIdentityToken(session, token, policy, signature);
+    @Override
+    public Identity validateIdentityToken(
+        Session session,
+        UserIdentityToken token,
+        UserTokenPolicy policy,
+        SignatureData signature,
+        IdentityTokenChannel channel)
+        throws UaException {
+
+      duringValidation.accept(channel);
+      return delegate.validateIdentityToken(session, token, policy, signature, channel);
     }
 
     @Override

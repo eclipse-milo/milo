@@ -10,13 +10,12 @@
 
 package org.eclipse.milo.opcua.sdk.server.identity;
 
-import static org.eclipse.milo.opcua.sdk.server.SessionManager.getUserTokenSecurityConfiguration;
-
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
 import java.util.Set;
+import org.eclipse.milo.opcua.sdk.server.SecurityConfiguration;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -65,10 +64,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }
 
-    SecurityPolicy securityPolicy = getTokenSecurityPolicy(session, policy);
+    SecurityConfiguration channel = tokenChannel(session, signature).securityConfiguration();
+    SecurityPolicy securityPolicy = getTokenSecurityPolicy(channel, policy);
 
     if (securityPolicy.getProfile().usesEnhancedUserTokenSecret()) {
-      return validateEnhancedUsernameToken(session, token, securityPolicy, username);
+      return validateEnhancedUsernameToken(session, token, securityPolicy, username, channel);
     }
 
     SecurityAlgorithm algorithm;
@@ -174,7 +174,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
   }
 
   private UsernameIdentity validateEnhancedUsernameToken(
-      Session session, UserNameIdentityToken token, SecurityPolicy securityPolicy, String username)
+      Session session,
+      UserNameIdentityToken token,
+      SecurityPolicy securityPolicy,
+      String username,
+      SecurityConfiguration channel)
       throws UaException {
 
     // UA Part 4, Table 188: for SecureChannelEnhancement policies the client sets
@@ -207,8 +211,7 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
                         StatusCodes.Bad_IdentityTokenInvalid,
                         "missing enhanced user-token public key"));
 
-    X509Certificate clientCertificate =
-        getUserTokenSecurityConfiguration(session).getClientCertificate();
+    X509Certificate clientCertificate = channel.getClientCertificate();
 
     ByteString passwordBytes;
     try {
@@ -255,10 +258,9 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     }
   }
 
-  private SecurityPolicy getTokenSecurityPolicy(Session session, UserTokenPolicy policy)
-      throws UaException {
+  private SecurityPolicy getTokenSecurityPolicy(
+      SecurityConfiguration channel, UserTokenPolicy policy) throws UaException {
 
-    var channel = getUserTokenSecurityConfiguration(session);
     String securityPolicyUri = policy.getSecurityPolicyUri();
     boolean explicitlySpecified = securityPolicyUri != null && !securityPolicyUri.isEmpty();
 
