@@ -70,6 +70,12 @@
  * or hands out later (Part 4 §5.7.3.1). The client's requests on the new channel are then the first
  * in line.
  *
+ * <p>Publish requests stay with the Session that received them. TransferSubscriptions removes a
+ * waiting Subscription from its old queue. A delivery already on the executor checks ownership
+ * under the Subscription's lock and returns an unused request to the old queue. That Session
+ * receives {@code Good_SubscriptionTransferred} once, then uses its requests for its remaining
+ * Subscriptions or receives {@code Bad_NoSubscription} (Part 4 §5.14.7.1 and §5.14.5.3).
+ *
  * <h2>Ownership</h2>
  *
  * <p>The AddressSpace owns sampling: when and how a value is read. This package owns everything the

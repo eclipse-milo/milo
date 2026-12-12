@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.server.subscriptions;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Iterator;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -55,7 +57,10 @@ public class PublishQueue {
 
   private final LinkedHashMap<UInteger, WaitingSubscription> waitList = new LinkedHashMap<>();
 
+  private final ArrayDeque<StatusChange> statusChanges = new ArrayDeque<>();
+
   private final ExecutorService executor;
+  private final BooleanSupplier hasSubscriptions;
   private final IntSupplier maxQueuedRequests;
   private final @Nullable LongSupplier secureChannelId;
 
@@ -99,14 +104,25 @@ public class PublishQueue {
       IntSupplier maxQueuedRequests,
       @Nullable LongSupplier secureChannelId) {
 
+    this(executor, maxQueuedRequests, secureChannelId, () -> true);
+  }
+
+  PublishQueue(
+      ExecutorService executor,
+      IntSupplier maxQueuedRequests,
+      @Nullable LongSupplier secureChannelId,
+      BooleanSupplier hasSubscriptions) {
+
     this.executor = executor;
+    this.hasSubscriptions = hasSubscriptions;
     this.maxQueuedRequests = maxQueuedRequests;
     this.secureChannelId = secureChannelId;
   }
 
   /**
-   * Hand a Publish request to the Subscription that has waited longest among those with the highest
-   * priority, or queue it if no Subscription is waiting.
+   * Use a Publish request for a pending status change or hand it to the Subscription that has
+   * waited longest among those with the highest priority. If none is waiting, queue the request
+   * unless the Session has no Subscriptions left.
    *
    * <p>If the queue is full, the oldest queued request is removed and completed with {@code
    * Bad_TooManyPublishRequests} to make room. A request that arrived on a SecureChannel the Session
@@ -114,21 +130,48 @@ public class PublishQueue {
    *
    * @param pending the Publish request to deliver or queue.
    */
-  public synchronized void addRequest(PendingPublish pending) {
-    if (isStale(pending)) {
-      reject(pending);
-      return;
+  public void addRequest(PendingPublish pending) {
+    StatusChange change;
+    WaitingSubscription waiting;
+
+    synchronized (this) {
+      if (isStale(pending)) {
+        reject(pending);
+        return;
+      }
+
+      // A Closing Subscription has left the Session's active set but still owes Bad_Timeout.
+      // Check the wait list before deciding that no Subscription can use this request.
+      change = statusChanges.poll();
+      waiting = change == null ? takeWaitingSubscription() : null;
+
+      if (change == null && waiting == null && hasSubscriptions.getAsBoolean()) {
+        enqueue(pending);
+
+        LOGGER.debug(
+            "Queued PublishRequest requestHandle={}, size={}",
+            pending.request.getRequestHeader().getRequestHandle(),
+            pendingQueue.size());
+        return;
+      }
     }
 
+    // An executor can run the task inline. Never take a Subscription's lock under the queue lock:
+    // publishing cycles and transfers enter the queue holding the Subscription's lock.
+    if (change != null) {
+      change.subscription.publishStatusChangeNotification(pending, change.status);
+    } else if (waiting != null) {
+      RejectedExecutionFallback.execute(executor, () -> deliver(waiting.subscription, pending));
+    } else {
+      pending.responseFuture.completeExceptionally(new UaException(StatusCodes.Bad_NoSubscription));
+    }
+  }
+
+  private @Nullable WaitingSubscription takeWaitingSubscription() {
     List<WaitingSubscription> waitingSubscriptions = List.copyOf(waitList.values());
 
     if (waitingSubscriptions.isEmpty()) {
-      enqueue(pending);
-
-      LOGGER.debug(
-          "Queued PublishRequest requestHandle={}, size={}",
-          pending.request.getRequestHeader().getRequestHandle(),
-          pendingQueue.size());
+      return null;
     } else {
       LOGGER.debug("{} subscriptions waiting", waitingSubscriptions.size());
 
@@ -169,15 +212,29 @@ public class PublishQueue {
             "delivering PublishRequest to subscription id={} priority={}",
             subscription.getSubscription().getId(),
             subscription.getSubscription().getPriority());
-
-        final WaitingSubscription ws = subscription;
-
-        RejectedExecutionFallback.execute(executor, () -> deliver(ws.subscription, pending));
-      } else {
-        enqueue(pending);
       }
+
+      return subscription;
     }
   }
+
+  // Taking a request and leaving a status change must be one decision. A Publish arriving
+  // between the two could otherwise miss the status and be queued with nothing to answer it.
+  void sendStatusChangeNotification(Subscription subscription, StatusCode status) {
+    PendingPublish pending;
+
+    synchronized (this) {
+      pending = poll();
+      if (pending == null) {
+        statusChanges.add(new StatusChange(subscription, status));
+        return;
+      }
+    }
+
+    subscription.publishStatusChangeNotification(pending, status);
+  }
+
+  private record StatusChange(Subscription subscription, StatusCode status) {}
 
   /**
    * Add {@code pending} to the queue, first answering the oldest queued requests with {@code
@@ -228,10 +285,9 @@ public class PublishQueue {
    * Hand {@code pending} to {@code subscription}, which was matched with it while waiting for a
    * request.
    *
-   * <p>The channel check runs under the Subscription's lock, the one its publishing cycles hold.
-   * The hand-over can wait there for a running cycle, and the Session can move to another
-   * SecureChannel during that wait. By then the request is out of the queue, so {@link
-   * #discardStaleRequests()} can't answer it.
+   * <p>Check the channel and ownership under the lock that publishing cycles and transfers hold.
+   * While delivery waits for it, the Session can change channels or the Subscription can change
+   * Sessions. The request and Subscription are already off the queue by then.
    */
   private void deliver(Subscription subscription, PendingPublish pending) {
     synchronized (subscription) {
@@ -244,10 +300,16 @@ public class PublishQueue {
         if (subscription.takesRequestsFrom(this)) {
           addSubscription(subscription);
         }
-      } else {
+        return;
+      } else if (subscription.takesRequestsFrom(this)) {
         subscription.onPublish(pending);
+        return;
       }
     }
+
+    // A different Subscription can use this request, or it can carry the transfer status.
+    // Release the former Subscription's lock before matching it again.
+    addRequest(pending);
   }
 
   /**
@@ -284,17 +346,41 @@ public class PublishQueue {
    *
    * @param subscription the subscription to wait-list.
    */
-  public synchronized void addSubscription(Subscription subscription) {
-    if (waitList.isEmpty() && !pendingQueue.isEmpty()) {
-      PendingPublish pending = poll();
+  public void addSubscription(Subscription subscription) {
+    PendingPublish pending;
 
-      if (pending != null) {
-        RejectedExecutionFallback.execute(executor, () -> deliver(subscription, pending));
-      } else {
+    synchronized (this) {
+      pending = waitList.isEmpty() ? poll() : null;
+      if (pending == null) {
         waitList.putIfAbsent(subscription.getId(), new WaitingSubscription(subscription));
+        return;
       }
-    } else {
-      waitList.putIfAbsent(subscription.getId(), new WaitingSubscription(subscription));
+    }
+
+    RejectedExecutionFallback.execute(executor, () -> deliver(subscription, pending));
+  }
+
+  void removeSubscription(UInteger subscriptionId) {
+    List<PendingPublish> remaining;
+
+    synchronized (this) {
+      waitList.remove(subscriptionId);
+
+      if (pendingQueue.isEmpty() || hasSubscriptions.getAsBoolean()) {
+        return;
+      }
+
+      // The last Subscription was deleted or transferred. Any transfer status has already
+      // taken its request. Detach the rest before new requests can join the queue.
+      remaining = new ArrayList<>(pendingQueue.size());
+      PendingPublish pending;
+      while ((pending = poll()) != null) {
+        remaining.add(pending);
+      }
+    }
+
+    for (PendingPublish pending : remaining) {
+      pending.responseFuture.completeExceptionally(new UaException(StatusCodes.Bad_NoSubscription));
     }
   }
 

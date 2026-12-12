@@ -29,7 +29,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -135,7 +134,6 @@ public class SubscriptionManager {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SubscriptionManager.class);
   private final Map<UInteger, Subscription> subscriptions = new ConcurrentHashMap<>();
-  private final List<Subscription> transferred = new CopyOnWriteArrayList<>();
   private final AtomicLong monitoredItemCount = new AtomicLong(0L);
   private final PublishQueue publishQueue;
   private final Session session;
@@ -149,7 +147,8 @@ public class SubscriptionManager {
         new PublishQueue(
             server.getConfig().getExecutor(),
             this::getMaxQueuedPublishRequests,
-            session::getSecureChannelId);
+            session::getSecureChannelId,
+            () -> !subscriptions.isEmpty());
   }
 
   /**
@@ -346,6 +345,7 @@ public class SubscriptionManager {
         server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
 
         List<BaseMonitoredItem<?>> deletedItems = subscription.deleteSubscription();
+        publishQueue.removeSubscription(subscriptionId);
 
         /*
          * Notify AddressSpaces of the items we just deleted.
@@ -371,14 +371,6 @@ public class SubscriptionManager {
     ResponseHeader header = createResponseHeader(request);
 
     var response = new DeleteSubscriptionsResponse(header, results, new DiagnosticInfo[0]);
-
-    while (subscriptions.isEmpty() && publishQueue.isNotEmpty()) {
-      PendingPublish pending = publishQueue.poll();
-      if (pending != null) {
-        pending.responseFuture.completeExceptionally(
-            new UaException(StatusCodes.Bad_NoSubscription));
-      }
-    }
 
     return CompletableFuture.completedFuture(response);
   }
@@ -1602,21 +1594,7 @@ public class SubscriptionManager {
     }
 
     PendingPublish pending = new PendingPublish(context, request, results);
-
-    if (!transferred.isEmpty()) {
-      Subscription subscription = transferred.remove(0);
-
-      subscription.publishStatusChangeNotification(
-          pending, new StatusCode(StatusCodes.Good_SubscriptionTransferred));
-    } else if (subscriptions.isEmpty() && publishQueue.isWaitListEmpty()) {
-      // waitList must also be empty because the last remaining subscription could have
-      // expired, which removes it from bookkeeping but leaves it in the PublishQueue
-      // waitList if there were no available requests to send Bad_Timeout.
-
-      pending.responseFuture.completeExceptionally(new UaException(StatusCodes.Bad_NoSubscription));
-    } else {
-      publishQueue.addRequest(pending);
-    }
+    publishQueue.addRequest(pending);
 
     return pending.responseFuture;
   }
@@ -1785,6 +1763,7 @@ public class SubscriptionManager {
    */
   public @Nullable Subscription removeSubscription(UInteger subscriptionId) {
     Subscription subscription = subscriptions.remove(subscriptionId);
+    publishQueue.removeSubscription(subscriptionId);
 
     if (subscription != null) {
       server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
@@ -1798,13 +1777,7 @@ public class SubscriptionManager {
   }
 
   public void sendStatusChangeNotification(Subscription subscription, StatusCode status) {
-    PendingPublish pending = publishQueue.poll();
-
-    if (pending != null) {
-      subscription.publishStatusChangeNotification(pending, status);
-    } else {
-      transferred.add(subscription);
-    }
+    publishQueue.sendStatusChangeNotification(subscription, status);
   }
 
   /**
