@@ -15,8 +15,12 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -25,6 +29,7 @@ import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -45,6 +50,7 @@ import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -55,16 +61,20 @@ import org.eclipse.milo.opcua.stack.core.channel.ServerSecureChannel;
 import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
+import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActivateSessionRequest;
@@ -72,6 +82,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.EventFieldList;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
@@ -105,6 +116,9 @@ class SessionManagerReactivationTest {
 
   /** A SourceNode whose Events only Sessions on the endpoint at {@link #OTHER_ENDPOINT_URL} get. */
   private static final NodeId OTHER_ENDPOINT_ONLY = new NodeId(1, "OtherEndpointOnly");
+
+  /** The only SourceNode whose Events alice may receive. */
+  private static final NodeId ALICE_RECEIVABLE = new NodeId(1, "AliceReceivable");
 
   private static final ReadValueId SERVER_STATUS =
       new ReadValueId(new NodeId(0, 2256), AttributeId.Value.uid(), null, null);
@@ -296,7 +310,16 @@ class SessionManagerReactivationTest {
     MonitoredEventItem item = putEventItem(session);
 
     try {
-      duringValidation = () -> item.onEvent(event(NodeIds.BaseEventType, OTHER_ENDPOINT_ONLY));
+      BaseEventTypeNode event = event(NodeIds.BaseEventType, OTHER_ENDPOINT_ONLY, "candidate");
+      SecurityConfiguration committed = session.getSecurityConfiguration();
+      duringValidation =
+          () -> {
+            // A custom access check can also consult the channel configuration and cache its
+            // answer.
+            assertSame(committed, session.getSecurityConfiguration());
+            assertNotSame(committed, SessionManager.getUserTokenSecurityConfiguration(session));
+            item.onEvent(event);
+          };
 
       assertThrows(
           UaException.class,
@@ -304,6 +327,7 @@ class SessionManagerReactivationTest {
               sessions.activateSession(
                   otherEndpointChannel, activateUsername(token, USERNAME_POLICY.getPolicyId())));
 
+      assertSame(committed, SessionManager.getUserTokenSecurityConfiguration(session));
       assertFalse(item.hasNotifications(), "the Event was checked for the Session's endpoint");
     } finally {
       duringValidation = () -> {};
@@ -356,24 +380,26 @@ class SessionManagerReactivationTest {
   }
 
   /**
-   * An Event queued for the previous user was checked against that user's Permissions. Left in the
-   * queue, it would go out on the next Publish to a new user who may not receive it, so the
-   * identity change checks the queue again before ActivateSession returns.
+   * OPC 10000-4 §5.7.3.1: an Event queued for the previous user was checked against that user's
+   * Permissions. The identity change holds the queue back and checks it again before
+   * ActivateSession returns, so the Events the new user may receive go out on the next Publish, and
+   * only those.
    */
   @Test
-  void identityChangeDropsQueuedEventsTheNewUserMayNotReceive() throws Exception {
+  void identityChangeRechecksQueuedEventsBeforeActivateSessionReturns() throws Exception {
     NodeId token = createSession();
     sessions.activateSession(channel, activateAnonymous(token));
     Session session = sessions.getAllSessions().iterator().next();
     MonitoredEventItem item = putEventItem(session);
 
     try {
-      item.onEvent(event(NodeIds.BaseEventType, NodeIds.Server));
-      assertTrue(item.hasNotifications(), "the anonymous user may receive the Event");
+      item.onEvent(event(NodeIds.BaseEventType, NodeIds.Server, "for anyone but alice"));
+      item.onEvent(event(NodeIds.BaseEventType, ALICE_RECEIVABLE, "for alice"));
+      assertTrue(item.hasNotifications(), "the anonymous user may receive both Events");
 
       sessions.activateSession(channel, activateUsername(token, USERNAME_POLICY.getPolicyId()));
 
-      assertFalse(item.hasNotifications(), "alice may not, so it is no longer queued");
+      assertEquals(List.of("for alice"), drainMessages(item), "alice gets hers, and only hers");
     } finally {
       subscriptions(session.getSubscriptionManager()).clear();
     }
@@ -414,16 +440,35 @@ class SessionManagerReactivationTest {
     return item;
   }
 
-  private static BaseEventTypeNode event(NodeId eventType, NodeId sourceNode) {
+  /** An Event of {@code eventType} from {@code sourceNode} whose Message is {@code message}. */
+  private static BaseEventTypeNode event(NodeId eventType, NodeId sourceNode, String message)
+      throws UaException {
     UaNodeContext nodeContext = mock(UaNodeContext.class);
     when(nodeContext.getServer()).thenReturn(server);
+
+    UaVariableNode messageNode = mock(UaVariableNode.class);
+    when(messageNode.getNodeClass()).thenReturn(NodeClass.Variable);
+    when(messageNode.readAttribute(any(), eq(AttributeId.Value)))
+        .thenReturn(new DataValue(new Variant(LocalizedText.english(message))));
 
     BaseEventTypeNode event = mock(BaseEventTypeNode.class);
     when(event.getNodeContext()).thenReturn(nodeContext);
     when(event.getEventType()).thenReturn(eventType);
     when(event.getSourceNode()).thenReturn(sourceNode);
+    when(event.findNode(eq(new QualifiedName(0, "Message")), any(), any()))
+        .thenReturn(Optional.of(messageNode));
 
     return event;
+  }
+
+  /** Publish {@code item}'s queue, if it is not held back, and return each Event's Message. */
+  private static List<String> drainMessages(MonitoredEventItem item) {
+    var notifications = new ArrayList<UaStructuredType>();
+    item.getNotifications(notifications, Integer.MAX_VALUE);
+
+    return notifications.stream()
+        .map(n -> ((LocalizedText) ((EventFieldList) n).getEventFields()[0].value()).text())
+        .toList();
   }
 
   /**
@@ -523,8 +568,9 @@ class SessionManagerReactivationTest {
   }
 
   /**
-   * The default controller, except that alice may receive no Events, and that Events from {@link
-   * #OTHER_ENDPOINT_ONLY} go only to Sessions on the endpoint at {@link #OTHER_ENDPOINT_URL}.
+   * The default controller, except that alice may receive only Events from {@link
+   * #ALICE_RECEIVABLE}, that Events from {@link #OTHER_ENDPOINT_ONLY} go only to Sessions on the
+   * endpoint at {@link #OTHER_ENDPOINT_URL}.
    */
   private static final class TestAccessController extends DefaultAccessController {
 
@@ -537,7 +583,8 @@ class SessionManagerReactivationTest {
         Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
 
       if (session.getIdentity() instanceof UsernameIdentity user
-          && user.getUsername().equals("alice")) {
+          && user.getUsername().equals("alice")
+          && !ALICE_RECEIVABLE.equals(sourceNode)) {
         return AccessResult.DENIED_USER_ACCESS;
       }
 

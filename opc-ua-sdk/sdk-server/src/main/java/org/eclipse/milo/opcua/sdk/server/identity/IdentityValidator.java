@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.sdk.server.identity;
 
 import java.util.Set;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SessionManager;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActivateSessionRequest;
@@ -23,6 +24,11 @@ public interface IdentityValidator {
 
   /**
    * Validate a {@link UserIdentityToken} and return an {@link Identity} that represents the user.
+   *
+   * <p>During reactivation on another SecureChannel, {@link Session#getEndpoint()} and {@link
+   * Session#getSecurityConfiguration()} describe the committed channel until activation succeeds.
+   * The token policy comes from the endpoint carrying this request. For channel-bound token checks
+   * use {@link SessionManager#getUserTokenSecurityConfiguration(Session)} on the validating thread.
    *
    * @param session the {@link Session} making the request.
    * @param token the {@link UserIdentityToken}.

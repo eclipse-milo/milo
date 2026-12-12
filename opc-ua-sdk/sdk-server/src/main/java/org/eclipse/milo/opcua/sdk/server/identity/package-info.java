@@ -13,10 +13,16 @@
  *
  * <p>Identity validators are the boundary between OPC UA token parsing and application-specific
  * authentication. The SDK decodes the incoming token, selects the matching {@code UserTokenPolicy}
- * from the active endpoint, and then calls the validator for that token type. Validators return an
+ * from the request endpoint, and then calls the validator for that token type. Validators return an
  * {@link org.eclipse.milo.opcua.sdk.server.identity.Identity} when authentication succeeds and
  * throw a service-level error when the token is malformed, uses the wrong policy, or fails
  * authentication.
+ *
+ * <p>During reactivation, the Session still describes its committed channel. The SDK makes the
+ * requesting channel's configuration available to the synchronous validator through {@link
+ * org.eclipse.milo.opcua.sdk.server.SessionManager#getUserTokenSecurityConfiguration}. This also
+ * works for validators called through a composite. Access checks and diagnostics continue to use
+ * the Session's committed configuration.
  *
  * <h2>Username-token protection</h2>
  *

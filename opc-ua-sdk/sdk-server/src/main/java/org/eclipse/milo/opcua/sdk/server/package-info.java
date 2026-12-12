@@ -94,7 +94,9 @@
  * additional header before committing identity, nonce, locale, or channel changes. A failed
  * negotiation therefore leaves an existing Session usable on its previous channel and leaves an
  * initial Session unactivated. Enhanced username-token keys consumed during validation remain
- * single-use even if later response preparation fails.
+ * single-use even if later response preparation fails. The candidate channel configuration is
+ * scoped to synchronous user-token validation on the calling thread. The Session exposes the new
+ * configuration and endpoint only when activation commits.
  *
  * <p>Session timeout checks move from the scheduler to the configured server executor. Closing a
  * Session cancels its timer and prevents queued checks from replacing it. Only expiration that wins

@@ -83,6 +83,10 @@ import org.slf4j.LoggerFactory;
 
 public class SessionManager {
 
+  private record TokenChannel(Session session, SecurityConfiguration configuration) {}
+
+  private static final ThreadLocal<@Nullable TokenChannel> TOKEN_CHANNEL = new ThreadLocal<>();
+
   private final Logger logger = LoggerFactory.getLogger(getClass());
 
   private final Map<NodeId, Session> createdSessions = new ConcurrentHashMap<>();
@@ -936,7 +940,11 @@ public class SessionManager {
 
           Identity identity =
               validateIdentityToken(
-                  session, session.getEndpoint(), identityToken, request.getUserTokenSignature());
+                  session,
+                  session.getEndpoint(),
+                  session.getSecurityConfiguration(),
+                  identityToken,
+                  request.getUserTokenSignature());
 
           StatusCode[] results = new StatusCode[clientSoftwareCertificates.length];
           Arrays.fill(results, StatusCode.GOOD);
@@ -989,86 +997,65 @@ public class SessionManager {
           UserIdentityToken identityToken =
               decodeIdentityToken(request.getUserIdentityToken(), endpoint.getUserIdentityTokens());
 
-          /*
-           * The user-token signature for enhanced (ECC/RSA-DH) policies is bound to the SecureChannel
-           * carrying this request, and the IdentityValidator reconstructs those channel-bound inputs
-           * from the Session's SecurityConfiguration. Make the candidate SecurityConfiguration
-           * current before validating the identity token and roll it back if activation does not
-           * complete, so a rejected reactivation leaves the Session bound to its existing channel.
-           *
-           * The endpoint moves only when the activation commits. Access decisions, and the Roles a
-           * RoleMapper assigns, are made from the Session's endpoint, so a check that runs while the
-           * identity is validated, such as an Event's ReceiveEvents check, answers for the channel
-           * the Session is still on rather than for one it may never move to.
-           */
-          session.setSecurityConfiguration(newSecurityConfiguration);
+          Identity identity =
+              validateIdentityToken(
+                  session,
+                  endpoint,
+                  newSecurityConfiguration,
+                  identityToken,
+                  request.getUserTokenSignature());
 
-          boolean activated = false;
+          boolean sameIdentity = identity.equalTo(session.getIdentity());
 
-          try {
-            Identity identity =
-                validateIdentityToken(
-                    session, endpoint, identityToken, request.getUserTokenSignature());
+          // Compare against the original Session's client certificate (the prior configuration
+          // captured above), confirming the same client is reactivating.
+          boolean sameCertificate =
+              Objects.equal(
+                  clientCertificateBytes, securityConfiguration.getClientCertificateBytes());
 
-            boolean sameIdentity = identity.equalTo(session.getIdentity());
+          if (sameIdentity && sameCertificate) {
+            StatusCode[] results = new StatusCode[clientSoftwareCertificates.length];
+            Arrays.fill(results, StatusCode.GOOD);
 
-            // Compare against the original Session's client certificate (the prior configuration
-            // captured above), confirming the same client is reactivating.
-            boolean sameCertificate =
-                Objects.equal(
-                    clientCertificateBytes, securityConfiguration.getClientCertificateBytes());
+            ByteString serverNonce = NonceUtil.generateNonce(32);
 
-            if (sameIdentity && sameCertificate) {
-              StatusCode[] results = new StatusCode[clientSoftwareCertificates.length];
-              Arrays.fill(results, StatusCode.GOOD);
+            ExtensionObject additionalHeader =
+                activateSessionAdditionalHeader(request, session, endpoint);
 
-              ByteString serverNonce = NonceUtil.generateNonce(32);
+            // The header can install a new key; keep the remaining commit operations
+            // non-throwing.
+            session.setSecurityConfiguration(newSecurityConfiguration);
+            session.setEndpoint(endpoint);
+            session.setSecureChannelId(secureChannelId);
 
-              ExtensionObject additionalHeader =
-                  activateSessionAdditionalHeader(request, session, endpoint);
+            logger.debug(
+                "Session id={} is now associated with secureChannelId={}",
+                session.getSessionId(),
+                secureChannelId);
 
-              // The header can install a new key; keep the remaining commit operations
-              // non-throwing.
-              session.setEndpoint(endpoint);
-              session.setSecureChannelId(secureChannelId);
+            session.setClientAddress(context.clientAddress());
+            session.setLastNonce(serverNonce);
+            session.setLocaleIds(request.getLocaleIds());
 
-              logger.debug(
-                  "Session id={} is now associated with secureChannelId={}",
-                  session.getSessionId(),
-                  secureChannelId);
+            // Part 4 §5.7.3.1: requests sent via the previous channel are now rejected. Answer
+            // the Publish requests still queued from it, or the Subscriptions would spend
+            // notifications and keep-alives on them ahead of the client's new requests.
+            session.getSubscriptionManager().getPublishQueue().discardStaleRequests();
 
-              session.setClientAddress(context.clientAddress());
-              session.setLastNonce(serverNonce);
-              session.setLocaleIds(request.getLocaleIds());
+            // The security mode and endpoint behind the Session changed, and both feed its read
+            // access answers, so drop them and re-check the Session's items.
+            server.getAccessControlManager().invalidateReadAccess(ReadAccessScope.session(session));
+            session.getSubscriptionManager().refreshReadAccess();
 
-              activated = true;
+            fireSessionEndpointChanged(session);
 
-              // Part 4 §5.7.3.1: requests sent via the previous channel are now rejected. Answer
-              // the Publish requests still queued from it, or the Subscriptions would spend
-              // notifications and keep-alives on them ahead of the client's new requests.
-              session.getSubscriptionManager().getPublishQueue().discardStaleRequests();
-
-              // The security mode and endpoint behind the Session changed, and both feed its read
-              // access answers, so drop them and re-check the Session's items.
-              server
-                  .getAccessControlManager()
-                  .invalidateReadAccess(ReadAccessScope.session(session));
-              session.getSubscriptionManager().refreshReadAccess();
-
-              fireSessionEndpointChanged(session);
-
-              return new ActivateSessionResponse(
-                  createResponseHeader(request, StatusCode.GOOD, additionalHeader),
-                  serverNonce,
-                  results,
-                  new DiagnosticInfo[0]);
-            } else {
-              throw new UaException(StatusCodes.Bad_SecurityChecksFailed);
-            }
-          } finally {
-            if (!activated) {
-              session.setSecurityConfiguration(securityConfiguration);
-            }
+            return new ActivateSessionResponse(
+                createResponseHeader(request, StatusCode.GOOD, additionalHeader),
+                serverNonce,
+                results,
+                new DiagnosticInfo[0]);
+          } else {
+            throw new UaException(StatusCodes.Bad_SecurityChecksFailed);
           }
         }
       }
@@ -1085,7 +1072,11 @@ public class SessionManager {
 
       Identity identity =
           validateIdentityToken(
-              session, session.getEndpoint(), identityToken, request.getUserTokenSignature());
+              session,
+              session.getEndpoint(),
+              session.getSecurityConfiguration(),
+              identityToken,
+              request.getUserTokenSignature());
 
       StatusCode[] results = new StatusCode[clientSoftwareCertificates.length];
       Arrays.fill(results, StatusCode.GOOD);
@@ -1304,12 +1295,30 @@ public class SessionManager {
   }
 
   /**
+   * Get the security configuration of the channel carrying the user token being validated.
+   *
+   * <p>During a synchronous {@link IdentityValidator#validateIdentityToken} call for this Session,
+   * this includes a proposed replacement channel. Outside that call this returns the Session's
+   * committed configuration.
+   *
+   * @param session the Session being activated.
+   * @return the channel configuration to use for user-token validation.
+   */
+  public static SecurityConfiguration getUserTokenSecurityConfiguration(Session session) {
+    TokenChannel channel = TOKEN_CHANNEL.get();
+    return channel != null && channel.session() == session
+        ? channel.configuration()
+        : session.getSecurityConfiguration();
+  }
+
+  /**
    * Validate an identity token presented to {@code session} against {@code endpoint}'s token
    * policies.
    *
    * @param session the Session being activated.
    * @param endpoint the endpoint the token was presented to: the Session's own, or the one of the
    *     channel a reactivation would move it to.
+   * @param configuration the channel carrying the token.
    * @param tokenObject the decoded identity token.
    * @param tokenSignature the client's signature over the token, if its policy needs one.
    * @return the validated {@link Identity}.
@@ -1318,6 +1327,7 @@ public class SessionManager {
   private Identity validateIdentityToken(
       Session session,
       EndpointDescription endpoint,
+      SecurityConfiguration configuration,
       Object tokenObject,
       SignatureData tokenSignature)
       throws UaException {
@@ -1325,11 +1335,22 @@ public class SessionManager {
     IdentityValidator identityValidator = server.getConfig().getIdentityValidator();
     UserTokenPolicy tokenPolicy = validatePolicyId(endpoint, tokenObject);
 
-    if (tokenObject instanceof UserIdentityToken) {
-      return identityValidator.validateIdentityToken(
-          session, (UserIdentityToken) tokenObject, tokenPolicy, tokenSignature);
-    } else {
+    if (!(tokenObject instanceof UserIdentityToken token)) {
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
+    }
+
+    // Enhanced token signatures bind to the carrying channel. Keep it local to validation so
+    // even a Read or Event fired by a validator sees the Session's committed configuration.
+    TokenChannel previous = TOKEN_CHANNEL.get();
+    TOKEN_CHANNEL.set(new TokenChannel(session, configuration));
+    try {
+      return identityValidator.validateIdentityToken(session, token, tokenPolicy, tokenSignature);
+    } finally {
+      if (previous == null) {
+        TOKEN_CHANNEL.remove();
+      } else {
+        TOKEN_CHANNEL.set(previous);
+      }
     }
   }
 

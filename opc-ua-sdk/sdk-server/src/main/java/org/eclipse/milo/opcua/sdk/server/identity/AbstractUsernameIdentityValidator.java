@@ -10,6 +10,8 @@
 
 package org.eclipse.milo.opcua.sdk.server.identity;
 
+import static org.eclipse.milo.opcua.sdk.server.SessionManager.getUserTokenSecurityConfiguration;
+
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.MessageDigest;
@@ -205,7 +207,8 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
                         StatusCodes.Bad_IdentityTokenInvalid,
                         "missing enhanced user-token public key"));
 
-    X509Certificate clientCertificate = session.getSecurityConfiguration().getClientCertificate();
+    X509Certificate clientCertificate =
+        getUserTokenSecurityConfiguration(session).getClientCertificate();
 
     ByteString passwordBytes;
     try {
@@ -255,22 +258,23 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
   private SecurityPolicy getTokenSecurityPolicy(Session session, UserTokenPolicy policy)
       throws UaException {
 
+    var channel = getUserTokenSecurityConfiguration(session);
     String securityPolicyUri = policy.getSecurityPolicyUri();
     boolean explicitlySpecified = securityPolicyUri != null && !securityPolicyUri.isEmpty();
 
     SecurityPolicy securityPolicy;
 
     if (securityPolicyUri == null || securityPolicyUri.isEmpty()) {
-      securityPolicy = session.getSecurityConfiguration().getSecurityPolicy();
+      securityPolicy = channel.getSecurityPolicy();
     } else {
       securityPolicy = SecurityPolicy.fromUri(securityPolicyUri);
     }
 
     UserTokenSecurityPolicyRules.requireSecuredChannelForEnhancedSecret(
-        session.getSecurityConfiguration().getSecurityMode(), securityPolicy);
+        channel.getSecurityMode(), securityPolicy);
     UserTokenSecurityPolicyRules.requireSamePublicKeyAlgorithmAsChannel(
-        session.getSecurityConfiguration().getSecurityMode(),
-        session.getSecurityConfiguration().getSecurityPolicy(),
+        channel.getSecurityMode(),
+        channel.getSecurityPolicy(),
         securityPolicy,
         explicitlySpecified);
 

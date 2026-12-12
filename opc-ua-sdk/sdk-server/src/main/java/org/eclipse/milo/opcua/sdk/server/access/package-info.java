@@ -128,8 +128,8 @@
  * Subscription lock, which checks every queued Event again for the Session as it is now, drops the
  * Events it may not receive, and releases the rest. Publishing never waits on a check: an item held
  * back reports nothing, and its Events go out on a later cycle. A reactivation on another channel
- * moves the Session's endpoint only once the identity is validated, so no check ever answers for a
- * candidate channel the Session may not move to.
+ * leaves the Session's endpoint and security configuration unchanged during token validation.
+ * Access checks can use both even when the validator itself fires an Event.
  *
  * <h2>Ownership</h2>
  *

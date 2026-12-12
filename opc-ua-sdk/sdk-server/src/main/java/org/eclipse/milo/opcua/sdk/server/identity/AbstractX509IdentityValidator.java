@@ -10,6 +10,8 @@
 
 package org.eclipse.milo.opcua.sdk.server.identity;
 
+import static org.eclipse.milo.opcua.sdk.server.SessionManager.getUserTokenSecurityConfiguration;
+
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,7 +62,8 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
     // Reject an enhanced (ECC/RSA-DH) user-token policy carried over a legacy secured channel
     // cleanly, before attempting verification (Part 4 §6.1.8 Table 101).
     ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
-        securityPolicy.getProfile(), session.getSecurityConfiguration().getSecurityPolicy());
+        securityPolicy.getProfile(),
+        getUserTokenSecurityConfiguration(session).getSecurityPolicy());
 
     validateSignatureAlgorithm(securityPolicy, signature);
 
@@ -87,7 +90,7 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
     SecurityPolicy securityPolicy;
 
     if (securityPolicyUri == null || securityPolicyUri.isEmpty()) {
-      securityPolicy = session.getSecurityConfiguration().getSecurityPolicy();
+      securityPolicy = getUserTokenSecurityConfiguration(session).getSecurityPolicy();
     } else {
       securityPolicy = SecurityPolicy.fromUri(securityPolicyUri);
     }
@@ -151,7 +154,7 @@ public abstract class AbstractX509IdentityValidator extends AbstractIdentityVali
       throws UaException {
 
     SecurityPolicyProfile profile = securityPolicy.getProfile();
-    SecurityConfiguration sc = session.getSecurityConfiguration();
+    SecurityConfiguration sc = getUserTokenSecurityConfiguration(session);
 
     // Select the layout from whether the channel actually binds (a thumbprint exists), keeping the
     // server discriminator on the same physical signal as the client. The compatibility of an
