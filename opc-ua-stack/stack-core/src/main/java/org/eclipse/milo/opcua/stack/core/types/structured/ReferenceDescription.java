@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -26,6 +27,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @see <a
@@ -50,7 +52,7 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
 
   private final LocalizedText displayName;
 
-  private final NodeClass nodeClass;
+  private final @Nullable UaEnumeratedType nodeClass;
 
   private final ExpandedNodeId typeDefinition;
 
@@ -61,6 +63,24 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
       QualifiedName browseName,
       LocalizedText displayName,
       NodeClass nodeClass,
+      ExpandedNodeId typeDefinition) {
+    this(
+        referenceTypeId,
+        isForward,
+        nodeId,
+        browseName,
+        displayName,
+        (UaEnumeratedType) nodeClass,
+        typeDefinition);
+  }
+
+  private ReferenceDescription(
+      NodeId referenceTypeId,
+      Boolean isForward,
+      ExpandedNodeId nodeId,
+      QualifiedName browseName,
+      LocalizedText displayName,
+      UaEnumeratedType nodeClass,
       ExpandedNodeId typeDefinition) {
     this.referenceTypeId = referenceTypeId;
     this.isForward = isForward;
@@ -111,8 +131,22 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
     return displayName;
   }
 
-  public NodeClass getNodeClass() {
-    return nodeClass;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getNodeClassValue()} for
+   * the number.
+   */
+  public @Nullable NodeClass getNodeClass() {
+    return this.nodeClass instanceof NodeClass ? (NodeClass) this.nodeClass : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumNodeClass() {
+    NodeClass known = getNodeClass();
+    return known != null ? known : this.nodeClass;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getNodeClassValue() {
+    return EnumValues.number(opcUaEnumNodeClass());
   }
 
   public ExpandedNodeId getTypeDefinition() {
@@ -133,7 +167,7 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
     eqb.append(getNodeId(), that.getNodeId());
     eqb.append(getBrowseName(), that.getBrowseName());
     eqb.append(getDisplayName(), that.getDisplayName());
-    eqb.append(getNodeClass(), that.getNodeClass());
+    eqb.append(opcUaEnumNodeClass(), that.opcUaEnumNodeClass());
     eqb.append(getTypeDefinition(), that.getTypeDefinition());
     return eqb.build();
   }
@@ -146,7 +180,7 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
     hcb.append(getNodeId());
     hcb.append(getBrowseName());
     hcb.append(getDisplayName());
-    hcb.append(getNodeClass());
+    hcb.append(opcUaEnumNodeClass());
     hcb.append(getTypeDefinition());
     return hcb.build();
   }
@@ -159,7 +193,7 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
     joiner.add("nodeId=" + getNodeId());
     joiner.add("browseName=" + getBrowseName());
     joiner.add("displayName=" + getDisplayName());
-    joiner.add("nodeClass=" + getNodeClass());
+    joiner.add("nodeClass=" + opcUaEnumNodeClass());
     joiner.add("typeDefinition=" + getTypeDefinition());
     return joiner.toString();
   }
@@ -242,14 +276,16 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
       final ExpandedNodeId nodeId;
       final QualifiedName browseName;
       final LocalizedText displayName;
-      final NodeClass nodeClass;
+      final UaEnumeratedType nodeClass;
       final ExpandedNodeId typeDefinition;
       referenceTypeId = decoder.decodeNodeId("ReferenceTypeId");
       isForward = decoder.decodeBoolean("IsForward");
       nodeId = decoder.decodeExpandedNodeId("NodeId");
       browseName = decoder.decodeQualifiedName("BrowseName");
       displayName = decoder.decodeLocalizedText("DisplayName");
-      nodeClass = NodeClass.from(decoder.decodeEnum("NodeClass"));
+      nodeClass =
+          EnumValues.decode(
+              decoder.decodeEnum("NodeClass"), NodeClass::from, NodeClass.TypeInfo.TYPE_ID);
       typeDefinition = decoder.decodeExpandedNodeId("TypeDefinition");
       return new ReferenceDescription(
           referenceTypeId, isForward, nodeId, browseName, displayName, nodeClass, typeDefinition);
@@ -262,7 +298,7 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
       encoder.encodeExpandedNodeId("NodeId", value.getNodeId());
       encoder.encodeQualifiedName("BrowseName", value.getBrowseName());
       encoder.encodeLocalizedText("DisplayName", value.getDisplayName());
-      encoder.encodeEnum("NodeClass", value.getNodeClass());
+      encoder.encodeEnum("NodeClass", value.opcUaEnumNodeClass());
       encoder.encodeExpandedNodeId("TypeDefinition", value.getTypeDefinition());
     }
   }

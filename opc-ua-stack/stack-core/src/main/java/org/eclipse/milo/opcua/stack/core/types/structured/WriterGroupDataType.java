@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -65,6 +66,42 @@ public class WriterGroupDataType extends PubSubGroupDataType implements UaStruct
       @Nullable String name,
       Boolean enabled,
       MessageSecurityMode securityMode,
+      @Nullable String securityGroupId,
+      EndpointDescription @Nullable [] securityKeyServices,
+      UInteger maxNetworkMessageSize,
+      KeyValuePair @Nullable [] groupProperties,
+      UShort writerGroupId,
+      Double publishingInterval,
+      Double keepAliveTime,
+      UByte priority,
+      String @Nullable [] localeIds,
+      @Nullable String headerLayoutUri,
+      WriterGroupTransportDataType transportSettings,
+      WriterGroupMessageDataType messageSettings,
+      DataSetWriterDataType @Nullable [] dataSetWriters) {
+    this(
+        name,
+        enabled,
+        (UaEnumeratedType) securityMode,
+        securityGroupId,
+        securityKeyServices,
+        maxNetworkMessageSize,
+        groupProperties,
+        writerGroupId,
+        publishingInterval,
+        keepAliveTime,
+        priority,
+        localeIds,
+        headerLayoutUri,
+        transportSettings,
+        messageSettings,
+        dataSetWriters);
+  }
+
+  private WriterGroupDataType(
+      @Nullable String name,
+      Boolean enabled,
+      UaEnumeratedType securityMode,
       @Nullable String securityGroupId,
       EndpointDescription @Nullable [] securityKeyServices,
       UInteger maxNetworkMessageSize,
@@ -353,7 +390,7 @@ public class WriterGroupDataType extends PubSubGroupDataType implements UaStruct
     public WriterGroupDataType decodeType(EncodingContext context, UaDecoder decoder) {
       final String name;
       final Boolean enabled;
-      final MessageSecurityMode securityMode;
+      final UaEnumeratedType securityMode;
       final String securityGroupId;
       final EndpointDescription[] securityKeyServices;
       final UInteger maxNetworkMessageSize;
@@ -369,7 +406,11 @@ public class WriterGroupDataType extends PubSubGroupDataType implements UaStruct
       final DataSetWriterDataType[] dataSetWriters;
       name = decoder.decodeString("Name");
       enabled = decoder.decodeBoolean("Enabled");
-      securityMode = MessageSecurityMode.from(decoder.decodeEnum("SecurityMode"));
+      securityMode =
+          EnumValues.decode(
+              decoder.decodeEnum("SecurityMode"),
+              MessageSecurityMode::from,
+              MessageSecurityMode.TypeInfo.TYPE_ID);
       securityGroupId = decoder.decodeString("SecurityGroupId");
       securityKeyServices =
           (EndpointDescription[])
@@ -419,7 +460,7 @@ public class WriterGroupDataType extends PubSubGroupDataType implements UaStruct
     public void encodeType(EncodingContext context, UaEncoder encoder, WriterGroupDataType value) {
       encoder.encodeString("Name", value.getName());
       encoder.encodeBoolean("Enabled", value.getEnabled());
-      encoder.encodeEnum("SecurityMode", value.getSecurityMode());
+      encoder.encodeEnum("SecurityMode", value.opcUaEnumSecurityMode());
       encoder.encodeString("SecurityGroupId", value.getSecurityGroupId());
       encoder.encodeStructArray(
           "SecurityKeyServices", value.getSecurityKeyServices(), EndpointDescription.TYPE_ID);

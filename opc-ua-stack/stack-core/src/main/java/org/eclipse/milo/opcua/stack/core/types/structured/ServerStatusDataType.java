@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -26,6 +27,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.ServerState;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @see <a
@@ -44,7 +46,7 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
 
   private final DateTime currentTime;
 
-  private final ServerState state;
+  private final @Nullable UaEnumeratedType state;
 
   private final BuildInfo buildInfo;
 
@@ -56,6 +58,22 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
       DateTime startTime,
       DateTime currentTime,
       ServerState state,
+      BuildInfo buildInfo,
+      UInteger secondsTillShutdown,
+      LocalizedText shutdownReason) {
+    this(
+        startTime,
+        currentTime,
+        (UaEnumeratedType) state,
+        buildInfo,
+        secondsTillShutdown,
+        shutdownReason);
+  }
+
+  private ServerStatusDataType(
+      DateTime startTime,
+      DateTime currentTime,
+      UaEnumeratedType state,
       BuildInfo buildInfo,
       UInteger secondsTillShutdown,
       LocalizedText shutdownReason) {
@@ -95,8 +113,22 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
     return currentTime;
   }
 
-  public ServerState getState() {
-    return state;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getStateValue()} for the
+   * number.
+   */
+  public @Nullable ServerState getState() {
+    return this.state instanceof ServerState ? (ServerState) this.state : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumState() {
+    ServerState known = getState();
+    return known != null ? known : this.state;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getStateValue() {
+    return EnumValues.number(opcUaEnumState());
   }
 
   public BuildInfo getBuildInfo() {
@@ -122,7 +154,7 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
     var eqb = new EqualsBuilder();
     eqb.append(getStartTime(), that.getStartTime());
     eqb.append(getCurrentTime(), that.getCurrentTime());
-    eqb.append(getState(), that.getState());
+    eqb.append(opcUaEnumState(), that.opcUaEnumState());
     eqb.append(getBuildInfo(), that.getBuildInfo());
     eqb.append(getSecondsTillShutdown(), that.getSecondsTillShutdown());
     eqb.append(getShutdownReason(), that.getShutdownReason());
@@ -134,7 +166,7 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
     var hcb = new HashCodeBuilder();
     hcb.append(getStartTime());
     hcb.append(getCurrentTime());
-    hcb.append(getState());
+    hcb.append(opcUaEnumState());
     hcb.append(getBuildInfo());
     hcb.append(getSecondsTillShutdown());
     hcb.append(getShutdownReason());
@@ -146,7 +178,7 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
     var joiner = new StringJoiner(", ", ServerStatusDataType.class.getSimpleName() + "[", "]");
     joiner.add("startTime=" + getStartTime());
     joiner.add("currentTime=" + getCurrentTime());
-    joiner.add("state=" + getState());
+    joiner.add("state=" + opcUaEnumState());
     joiner.add("buildInfo=" + getBuildInfo());
     joiner.add("secondsTillShutdown=" + getSecondsTillShutdown());
     joiner.add("shutdownReason=" + getShutdownReason());
@@ -220,13 +252,15 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
     public ServerStatusDataType decodeType(EncodingContext context, UaDecoder decoder) {
       final DateTime startTime;
       final DateTime currentTime;
-      final ServerState state;
+      final UaEnumeratedType state;
       final BuildInfo buildInfo;
       final UInteger secondsTillShutdown;
       final LocalizedText shutdownReason;
       startTime = decoder.decodeDateTime("StartTime");
       currentTime = decoder.decodeDateTime("CurrentTime");
-      state = ServerState.from(decoder.decodeEnum("State"));
+      state =
+          EnumValues.decode(
+              decoder.decodeEnum("State"), ServerState::from, ServerState.TypeInfo.TYPE_ID);
       buildInfo = (BuildInfo) decoder.decodeStruct("BuildInfo", BuildInfo.TYPE_ID);
       secondsTillShutdown = decoder.decodeUInt32("SecondsTillShutdown");
       shutdownReason = decoder.decodeLocalizedText("ShutdownReason");
@@ -238,7 +272,7 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
     public void encodeType(EncodingContext context, UaEncoder encoder, ServerStatusDataType value) {
       encoder.encodeDateTime("StartTime", value.getStartTime());
       encoder.encodeDateTime("CurrentTime", value.getCurrentTime());
-      encoder.encodeEnum("State", value.getState());
+      encoder.encodeEnum("State", value.opcUaEnumState());
       encoder.encodeStruct("BuildInfo", value.getBuildInfo(), BuildInfo.TYPE_ID);
       encoder.encodeUInt32("SecondsTillShutdown", value.getSecondsTillShutdown());
       encoder.encodeLocalizedText("ShutdownReason", value.getShutdownReason());

@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -46,7 +47,7 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
 
   private final LocalizedText applicationName;
 
-  private final ApplicationType applicationType;
+  private final @Nullable UaEnumeratedType applicationType;
 
   private final @Nullable String gatewayServerUri;
 
@@ -59,6 +60,24 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
       @Nullable String productUri,
       LocalizedText applicationName,
       ApplicationType applicationType,
+      @Nullable String gatewayServerUri,
+      @Nullable String discoveryProfileUri,
+      String @Nullable [] discoveryUrls) {
+    this(
+        applicationUri,
+        productUri,
+        applicationName,
+        (UaEnumeratedType) applicationType,
+        gatewayServerUri,
+        discoveryProfileUri,
+        discoveryUrls);
+  }
+
+  private ApplicationDescription(
+      @Nullable String applicationUri,
+      @Nullable String productUri,
+      LocalizedText applicationName,
+      UaEnumeratedType applicationType,
       @Nullable String gatewayServerUri,
       @Nullable String discoveryProfileUri,
       String @Nullable [] discoveryUrls) {
@@ -103,8 +122,24 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
     return applicationName;
   }
 
-  public ApplicationType getApplicationType() {
-    return applicationType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getApplicationTypeValue()} for the number.
+   */
+  public @Nullable ApplicationType getApplicationType() {
+    return this.applicationType instanceof ApplicationType
+        ? (ApplicationType) this.applicationType
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumApplicationType() {
+    ApplicationType known = getApplicationType();
+    return known != null ? known : this.applicationType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getApplicationTypeValue() {
+    return EnumValues.number(opcUaEnumApplicationType());
   }
 
   public @Nullable String getGatewayServerUri() {
@@ -131,7 +166,7 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
     eqb.append(getApplicationUri(), that.getApplicationUri());
     eqb.append(getProductUri(), that.getProductUri());
     eqb.append(getApplicationName(), that.getApplicationName());
-    eqb.append(getApplicationType(), that.getApplicationType());
+    eqb.append(opcUaEnumApplicationType(), that.opcUaEnumApplicationType());
     eqb.append(getGatewayServerUri(), that.getGatewayServerUri());
     eqb.append(getDiscoveryProfileUri(), that.getDiscoveryProfileUri());
     eqb.append(getDiscoveryUrls(), that.getDiscoveryUrls());
@@ -144,7 +179,7 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
     hcb.append(getApplicationUri());
     hcb.append(getProductUri());
     hcb.append(getApplicationName());
-    hcb.append(getApplicationType());
+    hcb.append(opcUaEnumApplicationType());
     hcb.append(getGatewayServerUri());
     hcb.append(getDiscoveryProfileUri());
     hcb.append(getDiscoveryUrls());
@@ -157,7 +192,7 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
     joiner.add("applicationUri='" + getApplicationUri() + "'");
     joiner.add("productUri='" + getProductUri() + "'");
     joiner.add("applicationName=" + getApplicationName());
-    joiner.add("applicationType=" + getApplicationType());
+    joiner.add("applicationType=" + opcUaEnumApplicationType());
     joiner.add("gatewayServerUri='" + getGatewayServerUri() + "'");
     joiner.add("discoveryProfileUri='" + getDiscoveryProfileUri() + "'");
     joiner.add("discoveryUrls=" + java.util.Arrays.toString(getDiscoveryUrls()));
@@ -240,14 +275,18 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
       final String applicationUri;
       final String productUri;
       final LocalizedText applicationName;
-      final ApplicationType applicationType;
+      final UaEnumeratedType applicationType;
       final String gatewayServerUri;
       final String discoveryProfileUri;
       final String[] discoveryUrls;
       applicationUri = decoder.decodeString("ApplicationUri");
       productUri = decoder.decodeString("ProductUri");
       applicationName = decoder.decodeLocalizedText("ApplicationName");
-      applicationType = ApplicationType.from(decoder.decodeEnum("ApplicationType"));
+      applicationType =
+          EnumValues.decode(
+              decoder.decodeEnum("ApplicationType"),
+              ApplicationType::from,
+              ApplicationType.TypeInfo.TYPE_ID);
       gatewayServerUri = decoder.decodeString("GatewayServerUri");
       discoveryProfileUri = decoder.decodeString("DiscoveryProfileUri");
       discoveryUrls = decoder.decodeStringArray("DiscoveryUrls");
@@ -267,7 +306,7 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
       encoder.encodeString("ApplicationUri", value.getApplicationUri());
       encoder.encodeString("ProductUri", value.getProductUri());
       encoder.encodeLocalizedText("ApplicationName", value.getApplicationName());
-      encoder.encodeEnum("ApplicationType", value.getApplicationType());
+      encoder.encodeEnum("ApplicationType", value.opcUaEnumApplicationType());
       encoder.encodeString("GatewayServerUri", value.getGatewayServerUri());
       encoder.encodeString("DiscoveryProfileUri", value.getDiscoveryProfileUri());
       encoder.encodeStringArray("DiscoveryUrls", value.getDiscoveryUrls());

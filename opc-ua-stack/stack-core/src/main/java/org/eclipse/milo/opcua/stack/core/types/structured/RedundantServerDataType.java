@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -45,10 +46,15 @@ public class RedundantServerDataType extends Structure implements UaStructuredTy
 
   private final UByte serviceLevel;
 
-  private final ServerState serverState;
+  private final @Nullable UaEnumeratedType serverState;
 
   public RedundantServerDataType(
       @Nullable String serverId, UByte serviceLevel, ServerState serverState) {
+    this(serverId, serviceLevel, (UaEnumeratedType) serverState);
+  }
+
+  private RedundantServerDataType(
+      @Nullable String serverId, UByte serviceLevel, UaEnumeratedType serverState) {
     this.serverId = serverId;
     this.serviceLevel = serviceLevel;
     this.serverState = serverState;
@@ -82,8 +88,22 @@ public class RedundantServerDataType extends Structure implements UaStructuredTy
     return serviceLevel;
   }
 
-  public ServerState getServerState() {
-    return serverState;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getServerStateValue()}
+   * for the number.
+   */
+  public @Nullable ServerState getServerState() {
+    return this.serverState instanceof ServerState ? (ServerState) this.serverState : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumServerState() {
+    ServerState known = getServerState();
+    return known != null ? known : this.serverState;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getServerStateValue() {
+    return EnumValues.number(opcUaEnumServerState());
   }
 
   @Override
@@ -97,7 +117,7 @@ public class RedundantServerDataType extends Structure implements UaStructuredTy
     var eqb = new EqualsBuilder();
     eqb.append(getServerId(), that.getServerId());
     eqb.append(getServiceLevel(), that.getServiceLevel());
-    eqb.append(getServerState(), that.getServerState());
+    eqb.append(opcUaEnumServerState(), that.opcUaEnumServerState());
     return eqb.build();
   }
 
@@ -106,7 +126,7 @@ public class RedundantServerDataType extends Structure implements UaStructuredTy
     var hcb = new HashCodeBuilder();
     hcb.append(getServerId());
     hcb.append(getServiceLevel());
-    hcb.append(getServerState());
+    hcb.append(opcUaEnumServerState());
     return hcb.build();
   }
 
@@ -115,7 +135,7 @@ public class RedundantServerDataType extends Structure implements UaStructuredTy
     var joiner = new StringJoiner(", ", RedundantServerDataType.class.getSimpleName() + "[", "]");
     joiner.add("serverId='" + getServerId() + "'");
     joiner.add("serviceLevel=" + getServiceLevel());
-    joiner.add("serverState=" + getServerState());
+    joiner.add("serverState=" + opcUaEnumServerState());
     return joiner.toString();
   }
 
@@ -162,10 +182,12 @@ public class RedundantServerDataType extends Structure implements UaStructuredTy
     public RedundantServerDataType decodeType(EncodingContext context, UaDecoder decoder) {
       final String serverId;
       final UByte serviceLevel;
-      final ServerState serverState;
+      final UaEnumeratedType serverState;
       serverId = decoder.decodeString("ServerId");
       serviceLevel = decoder.decodeByte("ServiceLevel");
-      serverState = ServerState.from(decoder.decodeEnum("ServerState"));
+      serverState =
+          EnumValues.decode(
+              decoder.decodeEnum("ServerState"), ServerState::from, ServerState.TypeInfo.TYPE_ID);
       return new RedundantServerDataType(serverId, serviceLevel, serverState);
     }
 
@@ -174,7 +196,7 @@ public class RedundantServerDataType extends Structure implements UaStructuredTy
         EncodingContext context, UaEncoder encoder, RedundantServerDataType value) {
       encoder.encodeString("ServerId", value.getServerId());
       encoder.encodeByte("ServiceLevel", value.getServiceLevel());
-      encoder.encodeEnum("ServerState", value.getServerState());
+      encoder.encodeEnum("ServerState", value.opcUaEnumServerState());
     }
   }
 }

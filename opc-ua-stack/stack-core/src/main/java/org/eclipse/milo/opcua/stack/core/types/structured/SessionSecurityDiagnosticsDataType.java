@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -53,7 +54,7 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
 
   private final @Nullable String transportProtocol;
 
-  private final MessageSecurityMode securityMode;
+  private final @Nullable UaEnumeratedType securityMode;
 
   private final @Nullable String securityPolicyUri;
 
@@ -67,6 +68,28 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
       @Nullable String encoding,
       @Nullable String transportProtocol,
       MessageSecurityMode securityMode,
+      @Nullable String securityPolicyUri,
+      ByteString clientCertificate) {
+    this(
+        sessionId,
+        clientUserIdOfSession,
+        clientUserIdHistory,
+        authenticationMechanism,
+        encoding,
+        transportProtocol,
+        (UaEnumeratedType) securityMode,
+        securityPolicyUri,
+        clientCertificate);
+  }
+
+  private SessionSecurityDiagnosticsDataType(
+      NodeId sessionId,
+      @Nullable String clientUserIdOfSession,
+      String @Nullable [] clientUserIdHistory,
+      @Nullable String authenticationMechanism,
+      @Nullable String encoding,
+      @Nullable String transportProtocol,
+      UaEnumeratedType securityMode,
       @Nullable String securityPolicyUri,
       ByteString clientCertificate) {
     this.sessionId = sessionId;
@@ -124,8 +147,24 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
     return transportProtocol;
   }
 
-  public MessageSecurityMode getSecurityMode() {
-    return securityMode;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getSecurityModeValue()}
+   * for the number.
+   */
+  public @Nullable MessageSecurityMode getSecurityMode() {
+    return this.securityMode instanceof MessageSecurityMode
+        ? (MessageSecurityMode) this.securityMode
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumSecurityMode() {
+    MessageSecurityMode known = getSecurityMode();
+    return known != null ? known : this.securityMode;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getSecurityModeValue() {
+    return EnumValues.number(opcUaEnumSecurityMode());
   }
 
   public @Nullable String getSecurityPolicyUri() {
@@ -151,7 +190,7 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
     eqb.append(getAuthenticationMechanism(), that.getAuthenticationMechanism());
     eqb.append(getEncoding(), that.getEncoding());
     eqb.append(getTransportProtocol(), that.getTransportProtocol());
-    eqb.append(getSecurityMode(), that.getSecurityMode());
+    eqb.append(opcUaEnumSecurityMode(), that.opcUaEnumSecurityMode());
     eqb.append(getSecurityPolicyUri(), that.getSecurityPolicyUri());
     eqb.append(getClientCertificate(), that.getClientCertificate());
     return eqb.build();
@@ -166,7 +205,7 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
     hcb.append(getAuthenticationMechanism());
     hcb.append(getEncoding());
     hcb.append(getTransportProtocol());
-    hcb.append(getSecurityMode());
+    hcb.append(opcUaEnumSecurityMode());
     hcb.append(getSecurityPolicyUri());
     hcb.append(getClientCertificate());
     return hcb.build();
@@ -182,7 +221,7 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
     joiner.add("authenticationMechanism='" + getAuthenticationMechanism() + "'");
     joiner.add("encoding='" + getEncoding() + "'");
     joiner.add("transportProtocol='" + getTransportProtocol() + "'");
-    joiner.add("securityMode=" + getSecurityMode());
+    joiner.add("securityMode=" + opcUaEnumSecurityMode());
     joiner.add("securityPolicyUri='" + getSecurityPolicyUri() + "'");
     joiner.add("clientCertificate=" + getClientCertificate());
     return joiner.toString();
@@ -284,7 +323,7 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
       final String authenticationMechanism;
       final String encoding;
       final String transportProtocol;
-      final MessageSecurityMode securityMode;
+      final UaEnumeratedType securityMode;
       final String securityPolicyUri;
       final ByteString clientCertificate;
       sessionId = decoder.decodeNodeId("SessionId");
@@ -293,7 +332,11 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
       authenticationMechanism = decoder.decodeString("AuthenticationMechanism");
       encoding = decoder.decodeString("Encoding");
       transportProtocol = decoder.decodeString("TransportProtocol");
-      securityMode = MessageSecurityMode.from(decoder.decodeEnum("SecurityMode"));
+      securityMode =
+          EnumValues.decode(
+              decoder.decodeEnum("SecurityMode"),
+              MessageSecurityMode::from,
+              MessageSecurityMode.TypeInfo.TYPE_ID);
       securityPolicyUri = decoder.decodeString("SecurityPolicyUri");
       clientCertificate = decoder.decodeByteString("ClientCertificate");
       return new SessionSecurityDiagnosticsDataType(
@@ -317,7 +360,7 @@ public class SessionSecurityDiagnosticsDataType extends Structure implements UaS
       encoder.encodeString("AuthenticationMechanism", value.getAuthenticationMechanism());
       encoder.encodeString("Encoding", value.getEncoding());
       encoder.encodeString("TransportProtocol", value.getTransportProtocol());
-      encoder.encodeEnum("SecurityMode", value.getSecurityMode());
+      encoder.encodeEnum("SecurityMode", value.opcUaEnumSecurityMode());
       encoder.encodeString("SecurityPolicyUri", value.getSecurityPolicyUri());
       encoder.encodeByteString("ClientCertificate", value.getClientCertificate());
     }

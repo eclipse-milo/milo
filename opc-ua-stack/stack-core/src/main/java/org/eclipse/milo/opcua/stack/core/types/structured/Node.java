@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -44,7 +45,7 @@ public class Node extends Structure implements UaStructuredType {
 
   private final NodeId nodeId;
 
-  private final NodeClass nodeClass;
+  private final @Nullable UaEnumeratedType nodeClass;
 
   private final QualifiedName browseName;
 
@@ -67,6 +68,32 @@ public class Node extends Structure implements UaStructuredType {
   public Node(
       NodeId nodeId,
       NodeClass nodeClass,
+      QualifiedName browseName,
+      LocalizedText displayName,
+      LocalizedText description,
+      UInteger writeMask,
+      UInteger userWriteMask,
+      RolePermissionType @Nullable [] rolePermissions,
+      RolePermissionType @Nullable [] userRolePermissions,
+      UShort accessRestrictions,
+      ReferenceNode @Nullable [] references) {
+    this(
+        nodeId,
+        (UaEnumeratedType) nodeClass,
+        browseName,
+        displayName,
+        description,
+        writeMask,
+        userWriteMask,
+        rolePermissions,
+        userRolePermissions,
+        accessRestrictions,
+        references);
+  }
+
+  Node(
+      NodeId nodeId,
+      UaEnumeratedType nodeClass,
       QualifiedName browseName,
       LocalizedText displayName,
       LocalizedText description,
@@ -113,8 +140,22 @@ public class Node extends Structure implements UaStructuredType {
     return nodeId;
   }
 
-  public NodeClass getNodeClass() {
-    return nodeClass;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getNodeClassValue()} for
+   * the number.
+   */
+  public @Nullable NodeClass getNodeClass() {
+    return this.nodeClass instanceof NodeClass ? (NodeClass) this.nodeClass : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumNodeClass() {
+    NodeClass known = getNodeClass();
+    return known != null ? known : this.nodeClass;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getNodeClassValue() {
+    return EnumValues.number(opcUaEnumNodeClass());
   }
 
   public QualifiedName getBrowseName() {
@@ -163,7 +204,7 @@ public class Node extends Structure implements UaStructuredType {
     Node that = (Node) object;
     var eqb = new EqualsBuilder();
     eqb.append(getNodeId(), that.getNodeId());
-    eqb.append(getNodeClass(), that.getNodeClass());
+    eqb.append(opcUaEnumNodeClass(), that.opcUaEnumNodeClass());
     eqb.append(getBrowseName(), that.getBrowseName());
     eqb.append(getDisplayName(), that.getDisplayName());
     eqb.append(getDescription(), that.getDescription());
@@ -180,7 +221,7 @@ public class Node extends Structure implements UaStructuredType {
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getNodeId());
-    hcb.append(getNodeClass());
+    hcb.append(opcUaEnumNodeClass());
     hcb.append(getBrowseName());
     hcb.append(getDisplayName());
     hcb.append(getDescription());
@@ -197,7 +238,7 @@ public class Node extends Structure implements UaStructuredType {
   public String toString() {
     var joiner = new StringJoiner(", ", Node.class.getSimpleName() + "[", "]");
     joiner.add("nodeId=" + getNodeId());
-    joiner.add("nodeClass=" + getNodeClass());
+    joiner.add("nodeClass=" + opcUaEnumNodeClass());
     joiner.add("browseName=" + getBrowseName());
     joiner.add("displayName=" + getDisplayName());
     joiner.add("description=" + getDescription());
@@ -316,7 +357,7 @@ public class Node extends Structure implements UaStructuredType {
     @Override
     public Node decodeType(EncodingContext context, UaDecoder decoder) {
       final NodeId nodeId;
-      final NodeClass nodeClass;
+      final UaEnumeratedType nodeClass;
       final QualifiedName browseName;
       final LocalizedText displayName;
       final LocalizedText description;
@@ -327,7 +368,9 @@ public class Node extends Structure implements UaStructuredType {
       final UShort accessRestrictions;
       final ReferenceNode[] references;
       nodeId = decoder.decodeNodeId("NodeId");
-      nodeClass = NodeClass.from(decoder.decodeEnum("NodeClass"));
+      nodeClass =
+          EnumValues.decode(
+              decoder.decodeEnum("NodeClass"), NodeClass::from, NodeClass.TypeInfo.TYPE_ID);
       browseName = decoder.decodeQualifiedName("BrowseName");
       displayName = decoder.decodeLocalizedText("DisplayName");
       description = decoder.decodeLocalizedText("Description");
@@ -358,7 +401,7 @@ public class Node extends Structure implements UaStructuredType {
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, Node value) {
       encoder.encodeNodeId("NodeId", value.getNodeId());
-      encoder.encodeEnum("NodeClass", value.getNodeClass());
+      encoder.encodeEnum("NodeClass", value.opcUaEnumNodeClass());
       encoder.encodeQualifiedName("BrowseName", value.getBrowseName());
       encoder.encodeLocalizedText("DisplayName", value.getDisplayName());
       encoder.encodeLocalizedText("Description", value.getDescription());

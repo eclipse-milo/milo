@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -41,12 +42,17 @@ public class ContentFilterElement extends Structure implements UaStructuredType 
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=15204");
 
-  private final FilterOperator filterOperator;
+  private final @Nullable UaEnumeratedType filterOperator;
 
   private final ExtensionObject @Nullable [] filterOperands;
 
   public ContentFilterElement(
       FilterOperator filterOperator, ExtensionObject @Nullable [] filterOperands) {
+    this((UaEnumeratedType) filterOperator, filterOperands);
+  }
+
+  private ContentFilterElement(
+      UaEnumeratedType filterOperator, ExtensionObject @Nullable [] filterOperands) {
     this.filterOperator = filterOperator;
     this.filterOperands = filterOperands;
   }
@@ -71,8 +77,24 @@ public class ContentFilterElement extends Structure implements UaStructuredType 
     return JSON_ENCODING_ID;
   }
 
-  public FilterOperator getFilterOperator() {
-    return filterOperator;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getFilterOperatorValue()}
+   * for the number.
+   */
+  public @Nullable FilterOperator getFilterOperator() {
+    return this.filterOperator instanceof FilterOperator
+        ? (FilterOperator) this.filterOperator
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumFilterOperator() {
+    FilterOperator known = getFilterOperator();
+    return known != null ? known : this.filterOperator;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getFilterOperatorValue() {
+    return EnumValues.number(opcUaEnumFilterOperator());
   }
 
   public ExtensionObject @Nullable [] getFilterOperands() {
@@ -88,7 +110,7 @@ public class ContentFilterElement extends Structure implements UaStructuredType 
     }
     ContentFilterElement that = (ContentFilterElement) object;
     var eqb = new EqualsBuilder();
-    eqb.append(getFilterOperator(), that.getFilterOperator());
+    eqb.append(opcUaEnumFilterOperator(), that.opcUaEnumFilterOperator());
     eqb.append(getFilterOperands(), that.getFilterOperands());
     return eqb.build();
   }
@@ -96,7 +118,7 @@ public class ContentFilterElement extends Structure implements UaStructuredType 
   @Override
   public int hashCode() {
     var hcb = new HashCodeBuilder();
-    hcb.append(getFilterOperator());
+    hcb.append(opcUaEnumFilterOperator());
     hcb.append(getFilterOperands());
     return hcb.build();
   }
@@ -104,7 +126,7 @@ public class ContentFilterElement extends Structure implements UaStructuredType 
   @Override
   public String toString() {
     var joiner = new StringJoiner(", ", ContentFilterElement.class.getSimpleName() + "[", "]");
-    joiner.add("filterOperator=" + getFilterOperator());
+    joiner.add("filterOperator=" + opcUaEnumFilterOperator());
     joiner.add("filterOperands=" + java.util.Arrays.toString(getFilterOperands()));
     return joiner.toString();
   }
@@ -142,16 +164,20 @@ public class ContentFilterElement extends Structure implements UaStructuredType 
 
     @Override
     public ContentFilterElement decodeType(EncodingContext context, UaDecoder decoder) {
-      final FilterOperator filterOperator;
+      final UaEnumeratedType filterOperator;
       final ExtensionObject[] filterOperands;
-      filterOperator = FilterOperator.from(decoder.decodeEnum("FilterOperator"));
+      filterOperator =
+          EnumValues.decode(
+              decoder.decodeEnum("FilterOperator"),
+              FilterOperator::from,
+              FilterOperator.TypeInfo.TYPE_ID);
       filterOperands = decoder.decodeExtensionObjectArray("FilterOperands");
       return new ContentFilterElement(filterOperator, filterOperands);
     }
 
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, ContentFilterElement value) {
-      encoder.encodeEnum("FilterOperator", value.getFilterOperator());
+      encoder.encodeEnum("FilterOperator", value.opcUaEnumFilterOperator());
       encoder.encodeExtensionObjectArray("FilterOperands", value.getFilterOperands());
     }
   }

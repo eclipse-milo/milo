@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -25,6 +26,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.BrowseDirection;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @see <a
@@ -41,7 +43,7 @@ public class BrowseDescription extends Structure implements UaStructuredType {
 
   private final NodeId nodeId;
 
-  private final BrowseDirection browseDirection;
+  private final @Nullable UaEnumeratedType browseDirection;
 
   private final NodeId referenceTypeId;
 
@@ -54,6 +56,22 @@ public class BrowseDescription extends Structure implements UaStructuredType {
   public BrowseDescription(
       NodeId nodeId,
       BrowseDirection browseDirection,
+      NodeId referenceTypeId,
+      Boolean includeSubtypes,
+      UInteger nodeClassMask,
+      UInteger resultMask) {
+    this(
+        nodeId,
+        (UaEnumeratedType) browseDirection,
+        referenceTypeId,
+        includeSubtypes,
+        nodeClassMask,
+        resultMask);
+  }
+
+  private BrowseDescription(
+      NodeId nodeId,
+      UaEnumeratedType browseDirection,
       NodeId referenceTypeId,
       Boolean includeSubtypes,
       UInteger nodeClassMask,
@@ -90,8 +108,24 @@ public class BrowseDescription extends Structure implements UaStructuredType {
     return nodeId;
   }
 
-  public BrowseDirection getBrowseDirection() {
-    return browseDirection;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getBrowseDirectionValue()} for the number.
+   */
+  public @Nullable BrowseDirection getBrowseDirection() {
+    return this.browseDirection instanceof BrowseDirection
+        ? (BrowseDirection) this.browseDirection
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumBrowseDirection() {
+    BrowseDirection known = getBrowseDirection();
+    return known != null ? known : this.browseDirection;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getBrowseDirectionValue() {
+    return EnumValues.number(opcUaEnumBrowseDirection());
   }
 
   public NodeId getReferenceTypeId() {
@@ -120,7 +154,7 @@ public class BrowseDescription extends Structure implements UaStructuredType {
     BrowseDescription that = (BrowseDescription) object;
     var eqb = new EqualsBuilder();
     eqb.append(getNodeId(), that.getNodeId());
-    eqb.append(getBrowseDirection(), that.getBrowseDirection());
+    eqb.append(opcUaEnumBrowseDirection(), that.opcUaEnumBrowseDirection());
     eqb.append(getReferenceTypeId(), that.getReferenceTypeId());
     eqb.append(getIncludeSubtypes(), that.getIncludeSubtypes());
     eqb.append(getNodeClassMask(), that.getNodeClassMask());
@@ -132,7 +166,7 @@ public class BrowseDescription extends Structure implements UaStructuredType {
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getNodeId());
-    hcb.append(getBrowseDirection());
+    hcb.append(opcUaEnumBrowseDirection());
     hcb.append(getReferenceTypeId());
     hcb.append(getIncludeSubtypes());
     hcb.append(getNodeClassMask());
@@ -144,7 +178,7 @@ public class BrowseDescription extends Structure implements UaStructuredType {
   public String toString() {
     var joiner = new StringJoiner(", ", BrowseDescription.class.getSimpleName() + "[", "]");
     joiner.add("nodeId=" + getNodeId());
-    joiner.add("browseDirection=" + getBrowseDirection());
+    joiner.add("browseDirection=" + opcUaEnumBrowseDirection());
     joiner.add("referenceTypeId=" + getReferenceTypeId());
     joiner.add("includeSubtypes=" + getIncludeSubtypes());
     joiner.add("nodeClassMask=" + getNodeClassMask());
@@ -218,13 +252,17 @@ public class BrowseDescription extends Structure implements UaStructuredType {
     @Override
     public BrowseDescription decodeType(EncodingContext context, UaDecoder decoder) {
       final NodeId nodeId;
-      final BrowseDirection browseDirection;
+      final UaEnumeratedType browseDirection;
       final NodeId referenceTypeId;
       final Boolean includeSubtypes;
       final UInteger nodeClassMask;
       final UInteger resultMask;
       nodeId = decoder.decodeNodeId("NodeId");
-      browseDirection = BrowseDirection.from(decoder.decodeEnum("BrowseDirection"));
+      browseDirection =
+          EnumValues.decode(
+              decoder.decodeEnum("BrowseDirection"),
+              BrowseDirection::from,
+              BrowseDirection.TypeInfo.TYPE_ID);
       referenceTypeId = decoder.decodeNodeId("ReferenceTypeId");
       includeSubtypes = decoder.decodeBoolean("IncludeSubtypes");
       nodeClassMask = decoder.decodeUInt32("NodeClassMask");
@@ -236,7 +274,7 @@ public class BrowseDescription extends Structure implements UaStructuredType {
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, BrowseDescription value) {
       encoder.encodeNodeId("NodeId", value.getNodeId());
-      encoder.encodeEnum("BrowseDirection", value.getBrowseDirection());
+      encoder.encodeEnum("BrowseDirection", value.opcUaEnumBrowseDirection());
       encoder.encodeNodeId("ReferenceTypeId", value.getReferenceTypeId());
       encoder.encodeBoolean("IncludeSubtypes", value.getIncludeSubtypes());
       encoder.encodeUInt32("NodeClassMask", value.getNodeClassMask());

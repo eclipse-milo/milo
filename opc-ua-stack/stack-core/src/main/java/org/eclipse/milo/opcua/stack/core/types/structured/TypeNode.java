@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -40,6 +41,32 @@ public class TypeNode extends Node implements UaStructuredType {
   public TypeNode(
       NodeId nodeId,
       NodeClass nodeClass,
+      QualifiedName browseName,
+      LocalizedText displayName,
+      LocalizedText description,
+      UInteger writeMask,
+      UInteger userWriteMask,
+      RolePermissionType @Nullable [] rolePermissions,
+      RolePermissionType @Nullable [] userRolePermissions,
+      UShort accessRestrictions,
+      ReferenceNode @Nullable [] references) {
+    this(
+        nodeId,
+        (UaEnumeratedType) nodeClass,
+        browseName,
+        displayName,
+        description,
+        writeMask,
+        userWriteMask,
+        rolePermissions,
+        userRolePermissions,
+        accessRestrictions,
+        references);
+  }
+
+  TypeNode(
+      NodeId nodeId,
+      UaEnumeratedType nodeClass,
       QualifiedName browseName,
       LocalizedText displayName,
       LocalizedText description,
@@ -213,7 +240,7 @@ public class TypeNode extends Node implements UaStructuredType {
     @Override
     public TypeNode decodeType(EncodingContext context, UaDecoder decoder) {
       final NodeId nodeId;
-      final NodeClass nodeClass;
+      final UaEnumeratedType nodeClass;
       final QualifiedName browseName;
       final LocalizedText displayName;
       final LocalizedText description;
@@ -224,7 +251,9 @@ public class TypeNode extends Node implements UaStructuredType {
       final UShort accessRestrictions;
       final ReferenceNode[] references;
       nodeId = decoder.decodeNodeId("NodeId");
-      nodeClass = NodeClass.from(decoder.decodeEnum("NodeClass"));
+      nodeClass =
+          EnumValues.decode(
+              decoder.decodeEnum("NodeClass"), NodeClass::from, NodeClass.TypeInfo.TYPE_ID);
       browseName = decoder.decodeQualifiedName("BrowseName");
       displayName = decoder.decodeLocalizedText("DisplayName");
       description = decoder.decodeLocalizedText("Description");
@@ -255,7 +284,7 @@ public class TypeNode extends Node implements UaStructuredType {
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, TypeNode value) {
       encoder.encodeNodeId("NodeId", value.getNodeId());
-      encoder.encodeEnum("NodeClass", value.getNodeClass());
+      encoder.encodeEnum("NodeClass", value.opcUaEnumNodeClass());
       encoder.encodeQualifiedName("BrowseName", value.getBrowseName());
       encoder.encodeLocalizedText("DisplayName", value.getDisplayName());
       encoder.encodeLocalizedText("Description", value.getDescription());

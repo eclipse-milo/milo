@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -25,6 +26,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @see <a
@@ -41,13 +43,20 @@ public class MonitoredItemCreateRequest extends Structure implements UaStructure
 
   private final ReadValueId itemToMonitor;
 
-  private final MonitoringMode monitoringMode;
+  private final @Nullable UaEnumeratedType monitoringMode;
 
   private final MonitoringParameters requestedParameters;
 
   public MonitoredItemCreateRequest(
       ReadValueId itemToMonitor,
       MonitoringMode monitoringMode,
+      MonitoringParameters requestedParameters) {
+    this(itemToMonitor, (UaEnumeratedType) monitoringMode, requestedParameters);
+  }
+
+  private MonitoredItemCreateRequest(
+      ReadValueId itemToMonitor,
+      UaEnumeratedType monitoringMode,
       MonitoringParameters requestedParameters) {
     this.itemToMonitor = itemToMonitor;
     this.monitoringMode = monitoringMode;
@@ -78,8 +87,24 @@ public class MonitoredItemCreateRequest extends Structure implements UaStructure
     return itemToMonitor;
   }
 
-  public MonitoringMode getMonitoringMode() {
-    return monitoringMode;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getMonitoringModeValue()}
+   * for the number.
+   */
+  public @Nullable MonitoringMode getMonitoringMode() {
+    return this.monitoringMode instanceof MonitoringMode
+        ? (MonitoringMode) this.monitoringMode
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumMonitoringMode() {
+    MonitoringMode known = getMonitoringMode();
+    return known != null ? known : this.monitoringMode;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getMonitoringModeValue() {
+    return EnumValues.number(opcUaEnumMonitoringMode());
   }
 
   public MonitoringParameters getRequestedParameters() {
@@ -96,7 +121,7 @@ public class MonitoredItemCreateRequest extends Structure implements UaStructure
     MonitoredItemCreateRequest that = (MonitoredItemCreateRequest) object;
     var eqb = new EqualsBuilder();
     eqb.append(getItemToMonitor(), that.getItemToMonitor());
-    eqb.append(getMonitoringMode(), that.getMonitoringMode());
+    eqb.append(opcUaEnumMonitoringMode(), that.opcUaEnumMonitoringMode());
     eqb.append(getRequestedParameters(), that.getRequestedParameters());
     return eqb.build();
   }
@@ -105,7 +130,7 @@ public class MonitoredItemCreateRequest extends Structure implements UaStructure
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getItemToMonitor());
-    hcb.append(getMonitoringMode());
+    hcb.append(opcUaEnumMonitoringMode());
     hcb.append(getRequestedParameters());
     return hcb.build();
   }
@@ -115,7 +140,7 @@ public class MonitoredItemCreateRequest extends Structure implements UaStructure
     var joiner =
         new StringJoiner(", ", MonitoredItemCreateRequest.class.getSimpleName() + "[", "]");
     joiner.add("itemToMonitor=" + getItemToMonitor());
-    joiner.add("monitoringMode=" + getMonitoringMode());
+    joiner.add("monitoringMode=" + opcUaEnumMonitoringMode());
     joiner.add("requestedParameters=" + getRequestedParameters());
     return joiner.toString();
   }
@@ -162,10 +187,14 @@ public class MonitoredItemCreateRequest extends Structure implements UaStructure
     @Override
     public MonitoredItemCreateRequest decodeType(EncodingContext context, UaDecoder decoder) {
       final ReadValueId itemToMonitor;
-      final MonitoringMode monitoringMode;
+      final UaEnumeratedType monitoringMode;
       final MonitoringParameters requestedParameters;
       itemToMonitor = (ReadValueId) decoder.decodeStruct("ItemToMonitor", ReadValueId.TYPE_ID);
-      monitoringMode = MonitoringMode.from(decoder.decodeEnum("MonitoringMode"));
+      monitoringMode =
+          EnumValues.decode(
+              decoder.decodeEnum("MonitoringMode"),
+              MonitoringMode::from,
+              MonitoringMode.TypeInfo.TYPE_ID);
       requestedParameters =
           (MonitoringParameters)
               decoder.decodeStruct("RequestedParameters", MonitoringParameters.TYPE_ID);
@@ -176,7 +205,7 @@ public class MonitoredItemCreateRequest extends Structure implements UaStructure
     public void encodeType(
         EncodingContext context, UaEncoder encoder, MonitoredItemCreateRequest value) {
       encoder.encodeStruct("ItemToMonitor", value.getItemToMonitor(), ReadValueId.TYPE_ID);
-      encoder.encodeEnum("MonitoringMode", value.getMonitoringMode());
+      encoder.encodeEnum("MonitoringMode", value.opcUaEnumMonitoringMode());
       encoder.encodeStruct(
           "RequestedParameters", value.getRequestedParameters(), MonitoringParameters.TYPE_ID);
     }

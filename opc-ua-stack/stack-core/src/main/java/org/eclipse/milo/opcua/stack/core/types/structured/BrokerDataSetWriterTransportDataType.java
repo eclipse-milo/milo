@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -47,7 +48,7 @@ public class BrokerDataSetWriterTransportDataType extends DataSetWriterTransport
 
   private final @Nullable String authenticationProfileUri;
 
-  private final BrokerTransportQualityOfService requestedDeliveryGuarantee;
+  private final @Nullable UaEnumeratedType requestedDeliveryGuarantee;
 
   private final @Nullable String metaDataQueueName;
 
@@ -58,6 +59,22 @@ public class BrokerDataSetWriterTransportDataType extends DataSetWriterTransport
       @Nullable String resourceUri,
       @Nullable String authenticationProfileUri,
       BrokerTransportQualityOfService requestedDeliveryGuarantee,
+      @Nullable String metaDataQueueName,
+      Double metaDataUpdateTime) {
+    this(
+        queueName,
+        resourceUri,
+        authenticationProfileUri,
+        (UaEnumeratedType) requestedDeliveryGuarantee,
+        metaDataQueueName,
+        metaDataUpdateTime);
+  }
+
+  private BrokerDataSetWriterTransportDataType(
+      @Nullable String queueName,
+      @Nullable String resourceUri,
+      @Nullable String authenticationProfileUri,
+      UaEnumeratedType requestedDeliveryGuarantee,
       @Nullable String metaDataQueueName,
       Double metaDataUpdateTime) {
     this.queueName = queueName;
@@ -100,8 +117,24 @@ public class BrokerDataSetWriterTransportDataType extends DataSetWriterTransport
     return authenticationProfileUri;
   }
 
-  public BrokerTransportQualityOfService getRequestedDeliveryGuarantee() {
-    return requestedDeliveryGuarantee;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getRequestedDeliveryGuaranteeValue()} for the number.
+   */
+  public @Nullable BrokerTransportQualityOfService getRequestedDeliveryGuarantee() {
+    return this.requestedDeliveryGuarantee instanceof BrokerTransportQualityOfService
+        ? (BrokerTransportQualityOfService) this.requestedDeliveryGuarantee
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumRequestedDeliveryGuarantee() {
+    BrokerTransportQualityOfService known = getRequestedDeliveryGuarantee();
+    return known != null ? known : this.requestedDeliveryGuarantee;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getRequestedDeliveryGuaranteeValue() {
+    return EnumValues.number(opcUaEnumRequestedDeliveryGuarantee());
   }
 
   public @Nullable String getMetaDataQueueName() {
@@ -124,7 +157,7 @@ public class BrokerDataSetWriterTransportDataType extends DataSetWriterTransport
     eqb.append(getQueueName(), that.getQueueName());
     eqb.append(getResourceUri(), that.getResourceUri());
     eqb.append(getAuthenticationProfileUri(), that.getAuthenticationProfileUri());
-    eqb.append(getRequestedDeliveryGuarantee(), that.getRequestedDeliveryGuarantee());
+    eqb.append(opcUaEnumRequestedDeliveryGuarantee(), that.opcUaEnumRequestedDeliveryGuarantee());
     eqb.append(getMetaDataQueueName(), that.getMetaDataQueueName());
     eqb.append(getMetaDataUpdateTime(), that.getMetaDataUpdateTime());
     return eqb.build();
@@ -136,7 +169,7 @@ public class BrokerDataSetWriterTransportDataType extends DataSetWriterTransport
     hcb.append(getQueueName());
     hcb.append(getResourceUri());
     hcb.append(getAuthenticationProfileUri());
-    hcb.append(getRequestedDeliveryGuarantee());
+    hcb.append(opcUaEnumRequestedDeliveryGuarantee());
     hcb.append(getMetaDataQueueName());
     hcb.append(getMetaDataUpdateTime());
     return hcb.build();
@@ -150,7 +183,7 @@ public class BrokerDataSetWriterTransportDataType extends DataSetWriterTransport
     joiner.add("queueName='" + getQueueName() + "'");
     joiner.add("resourceUri='" + getResourceUri() + "'");
     joiner.add("authenticationProfileUri='" + getAuthenticationProfileUri() + "'");
-    joiner.add("requestedDeliveryGuarantee=" + getRequestedDeliveryGuarantee());
+    joiner.add("requestedDeliveryGuarantee=" + opcUaEnumRequestedDeliveryGuarantee());
     joiner.add("metaDataQueueName='" + getMetaDataQueueName() + "'");
     joiner.add("metaDataUpdateTime=" + getMetaDataUpdateTime());
     return joiner.toString();
@@ -226,14 +259,17 @@ public class BrokerDataSetWriterTransportDataType extends DataSetWriterTransport
       final String queueName;
       final String resourceUri;
       final String authenticationProfileUri;
-      final BrokerTransportQualityOfService requestedDeliveryGuarantee;
+      final UaEnumeratedType requestedDeliveryGuarantee;
       final String metaDataQueueName;
       final Double metaDataUpdateTime;
       queueName = decoder.decodeString("QueueName");
       resourceUri = decoder.decodeString("ResourceUri");
       authenticationProfileUri = decoder.decodeString("AuthenticationProfileUri");
       requestedDeliveryGuarantee =
-          BrokerTransportQualityOfService.from(decoder.decodeEnum("RequestedDeliveryGuarantee"));
+          EnumValues.decode(
+              decoder.decodeEnum("RequestedDeliveryGuarantee"),
+              BrokerTransportQualityOfService::from,
+              BrokerTransportQualityOfService.TypeInfo.TYPE_ID);
       metaDataQueueName = decoder.decodeString("MetaDataQueueName");
       metaDataUpdateTime = decoder.decodeDouble("MetaDataUpdateTime");
       return new BrokerDataSetWriterTransportDataType(
@@ -251,7 +287,7 @@ public class BrokerDataSetWriterTransportDataType extends DataSetWriterTransport
       encoder.encodeString("QueueName", value.getQueueName());
       encoder.encodeString("ResourceUri", value.getResourceUri());
       encoder.encodeString("AuthenticationProfileUri", value.getAuthenticationProfileUri());
-      encoder.encodeEnum("RequestedDeliveryGuarantee", value.getRequestedDeliveryGuarantee());
+      encoder.encodeEnum("RequestedDeliveryGuarantee", value.opcUaEnumRequestedDeliveryGuarantee());
       encoder.encodeString("MetaDataQueueName", value.getMetaDataQueueName());
       encoder.encodeDouble("MetaDataUpdateTime", value.getMetaDataUpdateTime());
     }

@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -42,9 +43,13 @@ public class ConfigurationUpdateTargetType extends Structure implements UaStruct
 
   private final @Nullable String path;
 
-  private final ConfigurationUpdateType updateType;
+  private final @Nullable UaEnumeratedType updateType;
 
   public ConfigurationUpdateTargetType(@Nullable String path, ConfigurationUpdateType updateType) {
+    this(path, (UaEnumeratedType) updateType);
+  }
+
+  private ConfigurationUpdateTargetType(@Nullable String path, UaEnumeratedType updateType) {
     this.path = path;
     this.updateType = updateType;
   }
@@ -73,8 +78,24 @@ public class ConfigurationUpdateTargetType extends Structure implements UaStruct
     return path;
   }
 
-  public ConfigurationUpdateType getUpdateType() {
-    return updateType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getUpdateTypeValue()} for
+   * the number.
+   */
+  public @Nullable ConfigurationUpdateType getUpdateType() {
+    return this.updateType instanceof ConfigurationUpdateType
+        ? (ConfigurationUpdateType) this.updateType
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumUpdateType() {
+    ConfigurationUpdateType known = getUpdateType();
+    return known != null ? known : this.updateType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getUpdateTypeValue() {
+    return EnumValues.number(opcUaEnumUpdateType());
   }
 
   @Override
@@ -87,7 +108,7 @@ public class ConfigurationUpdateTargetType extends Structure implements UaStruct
     ConfigurationUpdateTargetType that = (ConfigurationUpdateTargetType) object;
     var eqb = new EqualsBuilder();
     eqb.append(getPath(), that.getPath());
-    eqb.append(getUpdateType(), that.getUpdateType());
+    eqb.append(opcUaEnumUpdateType(), that.opcUaEnumUpdateType());
     return eqb.build();
   }
 
@@ -95,7 +116,7 @@ public class ConfigurationUpdateTargetType extends Structure implements UaStruct
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getPath());
-    hcb.append(getUpdateType());
+    hcb.append(opcUaEnumUpdateType());
     return hcb.build();
   }
 
@@ -104,7 +125,7 @@ public class ConfigurationUpdateTargetType extends Structure implements UaStruct
     var joiner =
         new StringJoiner(", ", ConfigurationUpdateTargetType.class.getSimpleName() + "[", "]");
     joiner.add("path='" + getPath() + "'");
-    joiner.add("updateType=" + getUpdateType());
+    joiner.add("updateType=" + opcUaEnumUpdateType());
     return joiner.toString();
   }
 
@@ -142,9 +163,13 @@ public class ConfigurationUpdateTargetType extends Structure implements UaStruct
     @Override
     public ConfigurationUpdateTargetType decodeType(EncodingContext context, UaDecoder decoder) {
       final String path;
-      final ConfigurationUpdateType updateType;
+      final UaEnumeratedType updateType;
       path = decoder.decodeString("Path");
-      updateType = ConfigurationUpdateType.from(decoder.decodeEnum("UpdateType"));
+      updateType =
+          EnumValues.decode(
+              decoder.decodeEnum("UpdateType"),
+              ConfigurationUpdateType::from,
+              ConfigurationUpdateType.TypeInfo.TYPE_ID);
       return new ConfigurationUpdateTargetType(path, updateType);
     }
 
@@ -152,7 +177,7 @@ public class ConfigurationUpdateTargetType extends Structure implements UaStruct
     public void encodeType(
         EncodingContext context, UaEncoder encoder, ConfigurationUpdateTargetType value) {
       encoder.encodeString("Path", value.getPath());
-      encoder.encodeEnum("UpdateType", value.getUpdateType());
+      encoder.encodeEnum("UpdateType", value.opcUaEnumUpdateType());
     }
   }
 }

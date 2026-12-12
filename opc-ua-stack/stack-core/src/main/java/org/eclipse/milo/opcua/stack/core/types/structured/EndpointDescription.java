@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -48,7 +49,7 @@ public class EndpointDescription extends Structure implements UaStructuredType {
 
   private final ByteString serverCertificate;
 
-  private final MessageSecurityMode securityMode;
+  private final @Nullable UaEnumeratedType securityMode;
 
   private final @Nullable String securityPolicyUri;
 
@@ -63,6 +64,26 @@ public class EndpointDescription extends Structure implements UaStructuredType {
       ApplicationDescription server,
       ByteString serverCertificate,
       MessageSecurityMode securityMode,
+      @Nullable String securityPolicyUri,
+      UserTokenPolicy @Nullable [] userIdentityTokens,
+      @Nullable String transportProfileUri,
+      UByte securityLevel) {
+    this(
+        endpointUrl,
+        server,
+        serverCertificate,
+        (UaEnumeratedType) securityMode,
+        securityPolicyUri,
+        userIdentityTokens,
+        transportProfileUri,
+        securityLevel);
+  }
+
+  private EndpointDescription(
+      @Nullable String endpointUrl,
+      ApplicationDescription server,
+      ByteString serverCertificate,
+      UaEnumeratedType securityMode,
       @Nullable String securityPolicyUri,
       UserTokenPolicy @Nullable [] userIdentityTokens,
       @Nullable String transportProfileUri,
@@ -109,8 +130,24 @@ public class EndpointDescription extends Structure implements UaStructuredType {
     return serverCertificate;
   }
 
-  public MessageSecurityMode getSecurityMode() {
-    return securityMode;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getSecurityModeValue()}
+   * for the number.
+   */
+  public @Nullable MessageSecurityMode getSecurityMode() {
+    return this.securityMode instanceof MessageSecurityMode
+        ? (MessageSecurityMode) this.securityMode
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumSecurityMode() {
+    MessageSecurityMode known = getSecurityMode();
+    return known != null ? known : this.securityMode;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getSecurityModeValue() {
+    return EnumValues.number(opcUaEnumSecurityMode());
   }
 
   public @Nullable String getSecurityPolicyUri() {
@@ -141,7 +178,7 @@ public class EndpointDescription extends Structure implements UaStructuredType {
     eqb.append(getEndpointUrl(), that.getEndpointUrl());
     eqb.append(getServer(), that.getServer());
     eqb.append(getServerCertificate(), that.getServerCertificate());
-    eqb.append(getSecurityMode(), that.getSecurityMode());
+    eqb.append(opcUaEnumSecurityMode(), that.opcUaEnumSecurityMode());
     eqb.append(getSecurityPolicyUri(), that.getSecurityPolicyUri());
     eqb.append(getUserIdentityTokens(), that.getUserIdentityTokens());
     eqb.append(getTransportProfileUri(), that.getTransportProfileUri());
@@ -155,7 +192,7 @@ public class EndpointDescription extends Structure implements UaStructuredType {
     hcb.append(getEndpointUrl());
     hcb.append(getServer());
     hcb.append(getServerCertificate());
-    hcb.append(getSecurityMode());
+    hcb.append(opcUaEnumSecurityMode());
     hcb.append(getSecurityPolicyUri());
     hcb.append(getUserIdentityTokens());
     hcb.append(getTransportProfileUri());
@@ -169,7 +206,7 @@ public class EndpointDescription extends Structure implements UaStructuredType {
     joiner.add("endpointUrl='" + getEndpointUrl() + "'");
     joiner.add("server=" + getServer());
     joiner.add("serverCertificate=" + getServerCertificate());
-    joiner.add("securityMode=" + getSecurityMode());
+    joiner.add("securityMode=" + opcUaEnumSecurityMode());
     joiner.add("securityPolicyUri='" + getSecurityPolicyUri() + "'");
     joiner.add("userIdentityTokens=" + java.util.Arrays.toString(getUserIdentityTokens()));
     joiner.add("transportProfileUri='" + getTransportProfileUri() + "'");
@@ -261,7 +298,7 @@ public class EndpointDescription extends Structure implements UaStructuredType {
       final String endpointUrl;
       final ApplicationDescription server;
       final ByteString serverCertificate;
-      final MessageSecurityMode securityMode;
+      final UaEnumeratedType securityMode;
       final String securityPolicyUri;
       final UserTokenPolicy[] userIdentityTokens;
       final String transportProfileUri;
@@ -270,7 +307,11 @@ public class EndpointDescription extends Structure implements UaStructuredType {
       server =
           (ApplicationDescription) decoder.decodeStruct("Server", ApplicationDescription.TYPE_ID);
       serverCertificate = decoder.decodeByteString("ServerCertificate");
-      securityMode = MessageSecurityMode.from(decoder.decodeEnum("SecurityMode"));
+      securityMode =
+          EnumValues.decode(
+              decoder.decodeEnum("SecurityMode"),
+              MessageSecurityMode::from,
+              MessageSecurityMode.TypeInfo.TYPE_ID);
       securityPolicyUri = decoder.decodeString("SecurityPolicyUri");
       userIdentityTokens =
           (UserTokenPolicy[])
@@ -293,7 +334,7 @@ public class EndpointDescription extends Structure implements UaStructuredType {
       encoder.encodeString("EndpointUrl", value.getEndpointUrl());
       encoder.encodeStruct("Server", value.getServer(), ApplicationDescription.TYPE_ID);
       encoder.encodeByteString("ServerCertificate", value.getServerCertificate());
-      encoder.encodeEnum("SecurityMode", value.getSecurityMode());
+      encoder.encodeEnum("SecurityMode", value.opcUaEnumSecurityMode());
       encoder.encodeString("SecurityPolicyUri", value.getSecurityPolicyUri());
       encoder.encodeStructArray(
           "UserIdentityTokens", value.getUserIdentityTokens(), UserTokenPolicy.TYPE_ID);

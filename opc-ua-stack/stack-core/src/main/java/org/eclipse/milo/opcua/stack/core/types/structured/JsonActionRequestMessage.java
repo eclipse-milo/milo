@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -57,7 +58,7 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
 
   private final UShort requestId;
 
-  private final ActionState actionState;
+  private final @Nullable UaEnumeratedType actionState;
 
   private final ExtensionObject payload;
 
@@ -72,6 +73,32 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
       @Nullable String messageType,
       UShort requestId,
       ActionState actionState,
+      ExtensionObject payload) {
+    this(
+        dataSetWriterId,
+        actionTargetId,
+        dataSetWriterName,
+        writerGroupName,
+        metaDataVersion,
+        minorVersion,
+        timestamp,
+        messageType,
+        requestId,
+        (UaEnumeratedType) actionState,
+        payload);
+  }
+
+  private JsonActionRequestMessage(
+      UShort dataSetWriterId,
+      UShort actionTargetId,
+      @Nullable String dataSetWriterName,
+      @Nullable String writerGroupName,
+      ConfigurationVersionDataType metaDataVersion,
+      UInteger minorVersion,
+      DateTime timestamp,
+      @Nullable String messageType,
+      UShort requestId,
+      UaEnumeratedType actionState,
       ExtensionObject payload) {
     this.dataSetWriterId = dataSetWriterId;
     this.actionTargetId = actionTargetId;
@@ -142,8 +169,22 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
     return requestId;
   }
 
-  public ActionState getActionState() {
-    return actionState;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getActionStateValue()}
+   * for the number.
+   */
+  public @Nullable ActionState getActionState() {
+    return this.actionState instanceof ActionState ? (ActionState) this.actionState : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumActionState() {
+    ActionState known = getActionState();
+    return known != null ? known : this.actionState;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getActionStateValue() {
+    return EnumValues.number(opcUaEnumActionState());
   }
 
   public ExtensionObject getPayload() {
@@ -168,7 +209,7 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
     eqb.append(getTimestamp(), that.getTimestamp());
     eqb.append(getMessageType(), that.getMessageType());
     eqb.append(getRequestId(), that.getRequestId());
-    eqb.append(getActionState(), that.getActionState());
+    eqb.append(opcUaEnumActionState(), that.opcUaEnumActionState());
     eqb.append(getPayload(), that.getPayload());
     return eqb.build();
   }
@@ -185,7 +226,7 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
     hcb.append(getTimestamp());
     hcb.append(getMessageType());
     hcb.append(getRequestId());
-    hcb.append(getActionState());
+    hcb.append(opcUaEnumActionState());
     hcb.append(getPayload());
     return hcb.build();
   }
@@ -202,7 +243,7 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
     joiner.add("timestamp=" + getTimestamp());
     joiner.add("messageType='" + getMessageType() + "'");
     joiner.add("requestId=" + getRequestId());
-    joiner.add("actionState=" + getActionState());
+    joiner.add("actionState=" + opcUaEnumActionState());
     joiner.add("payload=" + getPayload());
     return joiner.toString();
   }
@@ -321,7 +362,7 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
       final DateTime timestamp;
       final String messageType;
       final UShort requestId;
-      final ActionState actionState;
+      final UaEnumeratedType actionState;
       final ExtensionObject payload;
       dataSetWriterId = decoder.decodeUInt16("DataSetWriterId");
       actionTargetId = decoder.decodeUInt16("ActionTargetId");
@@ -334,7 +375,9 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
       timestamp = decoder.decodeDateTime("Timestamp");
       messageType = decoder.decodeString("MessageType");
       requestId = decoder.decodeUInt16("RequestId");
-      actionState = ActionState.from(decoder.decodeEnum("ActionState"));
+      actionState =
+          EnumValues.decode(
+              decoder.decodeEnum("ActionState"), ActionState::from, ActionState.TypeInfo.TYPE_ID);
       payload = decoder.decodeExtensionObject("Payload");
       return new JsonActionRequestMessage(
           dataSetWriterId,
@@ -363,7 +406,7 @@ public class JsonActionRequestMessage extends Structure implements UaStructuredT
       encoder.encodeDateTime("Timestamp", value.getTimestamp());
       encoder.encodeString("MessageType", value.getMessageType());
       encoder.encodeUInt16("RequestId", value.getRequestId());
-      encoder.encodeEnum("ActionState", value.getActionState());
+      encoder.encodeEnum("ActionState", value.opcUaEnumActionState());
       encoder.encodeExtensionObject("Payload", value.getPayload());
     }
   }

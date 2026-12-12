@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -42,7 +43,7 @@ public class EndpointType extends Structure implements UaStructuredType {
 
   private final @Nullable String endpointUrl;
 
-  private final MessageSecurityMode securityMode;
+  private final @Nullable UaEnumeratedType securityMode;
 
   private final @Nullable String securityPolicyUri;
 
@@ -51,6 +52,14 @@ public class EndpointType extends Structure implements UaStructuredType {
   public EndpointType(
       @Nullable String endpointUrl,
       MessageSecurityMode securityMode,
+      @Nullable String securityPolicyUri,
+      @Nullable String transportProfileUri) {
+    this(endpointUrl, (UaEnumeratedType) securityMode, securityPolicyUri, transportProfileUri);
+  }
+
+  private EndpointType(
+      @Nullable String endpointUrl,
+      UaEnumeratedType securityMode,
       @Nullable String securityPolicyUri,
       @Nullable String transportProfileUri) {
     this.endpointUrl = endpointUrl;
@@ -83,8 +92,24 @@ public class EndpointType extends Structure implements UaStructuredType {
     return endpointUrl;
   }
 
-  public MessageSecurityMode getSecurityMode() {
-    return securityMode;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getSecurityModeValue()}
+   * for the number.
+   */
+  public @Nullable MessageSecurityMode getSecurityMode() {
+    return this.securityMode instanceof MessageSecurityMode
+        ? (MessageSecurityMode) this.securityMode
+        : null;
+  }
+
+  @Nullable UaEnumeratedType opcUaEnumSecurityMode() {
+    MessageSecurityMode known = getSecurityMode();
+    return known != null ? known : this.securityMode;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getSecurityModeValue() {
+    return EnumValues.number(opcUaEnumSecurityMode());
   }
 
   public @Nullable String getSecurityPolicyUri() {
@@ -105,7 +130,7 @@ public class EndpointType extends Structure implements UaStructuredType {
     EndpointType that = (EndpointType) object;
     var eqb = new EqualsBuilder();
     eqb.append(getEndpointUrl(), that.getEndpointUrl());
-    eqb.append(getSecurityMode(), that.getSecurityMode());
+    eqb.append(opcUaEnumSecurityMode(), that.opcUaEnumSecurityMode());
     eqb.append(getSecurityPolicyUri(), that.getSecurityPolicyUri());
     eqb.append(getTransportProfileUri(), that.getTransportProfileUri());
     return eqb.build();
@@ -115,7 +140,7 @@ public class EndpointType extends Structure implements UaStructuredType {
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getEndpointUrl());
-    hcb.append(getSecurityMode());
+    hcb.append(opcUaEnumSecurityMode());
     hcb.append(getSecurityPolicyUri());
     hcb.append(getTransportProfileUri());
     return hcb.build();
@@ -125,7 +150,7 @@ public class EndpointType extends Structure implements UaStructuredType {
   public String toString() {
     var joiner = new StringJoiner(", ", EndpointType.class.getSimpleName() + "[", "]");
     joiner.add("endpointUrl='" + getEndpointUrl() + "'");
-    joiner.add("securityMode=" + getSecurityMode());
+    joiner.add("securityMode=" + opcUaEnumSecurityMode());
     joiner.add("securityPolicyUri='" + getSecurityPolicyUri() + "'");
     joiner.add("transportProfileUri='" + getTransportProfileUri() + "'");
     return joiner.toString();
@@ -181,11 +206,15 @@ public class EndpointType extends Structure implements UaStructuredType {
     @Override
     public EndpointType decodeType(EncodingContext context, UaDecoder decoder) {
       final String endpointUrl;
-      final MessageSecurityMode securityMode;
+      final UaEnumeratedType securityMode;
       final String securityPolicyUri;
       final String transportProfileUri;
       endpointUrl = decoder.decodeString("EndpointUrl");
-      securityMode = MessageSecurityMode.from(decoder.decodeEnum("SecurityMode"));
+      securityMode =
+          EnumValues.decode(
+              decoder.decodeEnum("SecurityMode"),
+              MessageSecurityMode::from,
+              MessageSecurityMode.TypeInfo.TYPE_ID);
       securityPolicyUri = decoder.decodeString("SecurityPolicyUri");
       transportProfileUri = decoder.decodeString("TransportProfileUri");
       return new EndpointType(endpointUrl, securityMode, securityPolicyUri, transportProfileUri);
@@ -194,7 +223,7 @@ public class EndpointType extends Structure implements UaStructuredType {
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, EndpointType value) {
       encoder.encodeString("EndpointUrl", value.getEndpointUrl());
-      encoder.encodeEnum("SecurityMode", value.getSecurityMode());
+      encoder.encodeEnum("SecurityMode", value.opcUaEnumSecurityMode());
       encoder.encodeString("SecurityPolicyUri", value.getSecurityPolicyUri());
       encoder.encodeString("TransportProfileUri", value.getTransportProfileUri());
     }

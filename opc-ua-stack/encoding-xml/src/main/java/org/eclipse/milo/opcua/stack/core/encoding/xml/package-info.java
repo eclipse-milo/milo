@@ -25,6 +25,11 @@
  * XML whitespace but must be padded. DateTime values keep 100 ns precision; a value without a time
  * zone is read in the JVM default time zone.
  *
+ * <p>Enumeration fields use the symbolic name and number defined by the model. The decoder reads
+ * the numeric suffix and leaves interpretation to the structure codec. The encoder reports {@code
+ * Bad_EncodingError} if the codec supplies a number without a symbolic name. Enumerations inside a
+ * Variant use Int32 and do not require a name.
+ *
  * <p>XML element namespaces are separate from NodeId namespaces. Supply authoritative
  * model-to-schema mappings through {@code EncodingContext.withXmlNamespaceUris} and pass that view
  * to the encoder or Default XML ExtensionObject encoding. Internally created encoders use the same

@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import com.google.gson.JsonParser;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -26,6 +27,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonEncoder.Encoding
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
+import org.eclipse.milo.opcua.stack.core.types.structured.SecuritySettingsDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.Structure;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -179,6 +181,32 @@ class JsonArrayFieldEncodingTest {
           assertArrayEquals(ranges, d.decodeStructArray("ExpandedStructures", Range.TYPE_ID));
           assertArrayEquals(objects, d.decodeExtensionObjectArray("Objects"));
         });
+  }
+
+  // Part 6 §§5.4.4 and 5.4.5 require a numeric string for an unknown VERBOSE enum,
+  // while neighboring known values keep their names.
+  @ParameterizedTest
+  @EnumSource(Encoding.class)
+  void mixedModesPreserveKnownNamesAndUnknownNumbers(Encoding encoding) throws Exception {
+    var context = new DefaultEncodingContext();
+    String modes =
+        encoding == Encoding.COMPACT ? "[1,-99,3]" : "[\"None_1\",\"-99\",\"SignAndEncrypt_3\"]";
+    String json =
+        "{\"Name\":\"x\",\"RecordProperties\":[],\"SecurityModes\":"
+            + modes
+            + ",\"SecurityPolicyUris\":[],\"CertificateGroupName\":\"x\"}";
+
+    var decoder = new OpcUaJsonDecoder(context, json);
+    decoder.setEncoding(encoding);
+    var value =
+        (SecuritySettingsDataType) decoder.decodeStruct(null, SecuritySettingsDataType.TYPE_ID);
+
+    try (var encoder = new OpcUaJsonEncoder(context)) {
+      encoder.setEncoding(encoding);
+      encoder.encodeStruct(null, value, SecuritySettingsDataType.TYPE_ID);
+      var result = JsonParser.parseString(encoder.getOutputString()).getAsJsonObject();
+      assertEquals(JsonParser.parseString(modes), result.get("SecurityModes"));
+    }
   }
 
   // Part 6 §5.4.5: null elements use JSON null even when the scalar VERBOSE default is {}.
