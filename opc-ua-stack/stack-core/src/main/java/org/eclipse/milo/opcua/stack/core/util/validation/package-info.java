@@ -52,15 +52,20 @@
  * retrieval entirely.
  *
  * <p><b>Roots from the peer.</b> OPC 10000-4 §6.1.3 lets the certificates needed to determine trust
- * be stored locally or provided with the application certificate. When a path cannot be anchored in
- * the trust or issuer list, {@code buildTrustedCertPath} builds it again with the presented chain's
- * own self-signed root (the certificate itself when self-signed, or the last CA certificate in a
- * multi-certificate chain) as the trust anchor. The trust and issuer lists still supply path
- * candidates. In a multi-certificate chain the root must assert cA, and keyCertSign when it has a
- * KeyUsage extension. The peer's root completes the path but is never trusted itself: like any
- * other path, this one is accepted only when a trusted certificate, such as the end-entity
- * certificate or an intermediate CA, is on it. The accepted path is validated like any other, so
- * revocation, validity, and usage checks apply to every certificate on it, and {@link
+ * be stored locally or provided with the application certificate. When no path to a root in the
+ * trust or issuer list can be built, or the path built has no trusted certificate on it, {@code
+ * buildTrustedCertPath} builds it again with the presented chain's own self-signed root (the
+ * certificate itself when self-signed, or the last CA certificate in a multi-certificate chain) as
+ * the trust anchor. The trust and issuer lists still supply path candidates. In a multi-certificate
+ * chain the root must assert cA, and keyCertSign when it has a KeyUsage extension. The peer's root
+ * completes the path but is never trusted itself: like any other path, this one is accepted only
+ * when a trusted certificate, such as the end-entity certificate or an intermediate CA, is on it,
+ * and only then does it replace an untrusted path to a root from either list. The JDK builder
+ * returns the first path it completes, so such an untrusted path can hide a trusted one: an
+ * issuer-list certificate with the same subject and key as a trusted intermediate CA, but another
+ * issuer, leads the builder past the trusted intermediate to a root from the issuer list. The
+ * accepted path is validated like any other, so revocation, validity, and usage checks apply to
+ * every certificate on it, and {@link
  * org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck#VALIDITY} governs the peer's
  * root as it governs any trust anchor.
  *

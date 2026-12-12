@@ -141,11 +141,13 @@ public class CertificateValidationUtil {
    * trusted self-signed certificate that is not a CA, such as an OPC UA self-signed application
    * certificate, is trusted only when it is the end-entity certificate of the presented chain.
    *
-   * <p>When a path cannot be anchored in the trust or issuer list, path building is retried with
-   * the presented chain's own self-signed root (the certificate itself when self-signed, or the
-   * last CA certificate in a multi-certificate chain) as the trust anchor, after verifying its
-   * self-signature. Certificates from both collections remain path candidates. A root the peer
-   * supplies completes the path but is never trusted itself. Whichever root anchors it, the path is
+   * <p>When no path to a root in the trust or issuer list can be built, or the path built contains
+   * no trusted certificate, path building is retried with the presented chain's own self-signed
+   * root (the certificate itself when self-signed, or the last CA certificate in a
+   * multi-certificate chain) as the trust anchor, after verifying its self-signature. Certificates
+   * from both collections remain path candidates. A root the peer supplies completes the path but
+   * is never trusted itself, and a path to it replaces an untrusted path to a root from either
+   * collection only when it contains a trusted certificate. Whichever root anchors it, the path is
    * accepted only when it contains a trusted certificate, such as a trusted end-entity or
    * intermediate CA certificate. Otherwise the chain is complete and validly signed but untrusted,
    * and {@link StatusCodes#Bad_CertificateUntrusted} is thrown.
@@ -271,17 +273,15 @@ public class CertificateValidationUtil {
       PKIXCertPathBuilderResult certPathResult, Collection<X509Certificate> trustedCertificates)
       throws UaException {
 
-    List<X509Certificate> certificates = pathCertificates(certPathResult);
-
     if (LOGGER.isTraceEnabled()) {
       List<String> path =
-          certificates.stream()
+          pathCertificates(certPathResult).stream()
               .map(c -> c.getSubjectX500Principal().getName())
               .collect(Collectors.toList());
       LOGGER.trace("certificate path: {}", path);
     }
 
-    if (certificates.stream().noneMatch(trustedCertificates::contains)) {
+    if (!containsTrustedCertificate(certPathResult, trustedCertificates)) {
       throw new UaException(
           StatusCodes.Bad_CertificateUntrusted,
           "certificate chain did not contain a trusted certificate");
@@ -291,11 +291,21 @@ public class CertificateValidationUtil {
   }
 
   /**
-   * Builds a path from the end-entity certificate to a root from the trust or issuer list, or, when
-   * none of them anchors the chain, to the presented chain's own self-signed root.
+   * Builds a path from the end-entity certificate to a root from the trust or issuer list, or to
+   * the presented chain's own self-signed root when none of them anchors the chain or the path to
+   * one contains no trusted certificate.
+   *
+   * <p>The path builder returns the first path it completes. A certificate from the issuer list
+   * with the same subject and key as a trusted intermediate CA, but a different issuer, can lead it
+   * to a root from the issuer list on a path with nothing trusted, while the presented chain
+   * reaches its own root through the trusted intermediate. A path to the presented root replaces
+   * such a path only when it contains a trusted certificate.
    *
    * @param date the time at which the certificates in the path must be valid, or {@code null} for
    *     the current time.
+   * @return a path that contains a trusted certificate if either root yields one; otherwise the
+   *     path to a root from the trust or issuer list if one was built, or else the path to the
+   *     presented chain's root.
    * @throws UaException the failure to build a path to a root from the trust or issuer list, when
    *     no path to the presented chain's root can be built either.
    */
@@ -307,9 +317,11 @@ public class CertificateValidationUtil {
       @Nullable Date date)
       throws UaException {
 
+    PKIXCertPathBuilderResult configuredRootResult;
     try {
-      return buildCertPath(
-          certificateChain, trustedCertificates, issuerCertificates, trustAnchors, date);
+      configuredRootResult =
+          buildCertPath(
+              certificateChain, trustedCertificates, issuerCertificates, trustAnchors, date);
     } catch (UaException e) {
       PKIXCertPathBuilderResult presentedRootResult =
           buildPathToPresentedRoot(certificateChain, trustedCertificates, issuerCertificates, date);
@@ -320,6 +332,20 @@ public class CertificateValidationUtil {
 
       throw e;
     }
+
+    if (containsTrustedCertificate(configuredRootResult, trustedCertificates)) {
+      return configuredRootResult;
+    }
+
+    PKIXCertPathBuilderResult presentedRootResult =
+        buildPathToPresentedRoot(certificateChain, trustedCertificates, issuerCertificates, date);
+
+    if (presentedRootResult != null
+        && containsTrustedCertificate(presentedRootResult, trustedCertificates)) {
+      return presentedRootResult;
+    }
+
+    return configuredRootResult;
   }
 
   /**
@@ -415,7 +441,7 @@ public class CertificateValidationUtil {
       // when a CA sits between it and the end-entity certificate.
       result.getTrustAnchor().getTrustedCert().checkValidity(insideValidityPeriod);
 
-      return pathCertificates(result).stream().anyMatch(trustedCertificates::contains);
+      return containsTrustedCertificate(result, trustedCertificates);
     } catch (UaException | CertificateExpiredException | CertificateNotYetValidException e) {
       return false;
     }
@@ -427,6 +453,13 @@ public class CertificateValidationUtil {
         certificate.getSubjectX500Principal().getName(),
         certificate.getNotBefore(),
         certificate.getNotAfter());
+  }
+
+  /** Returns whether a certificate on {@code result}'s path, trust anchor included, is trusted. */
+  private static boolean containsTrustedCertificate(
+      PKIXCertPathBuilderResult result, Collection<X509Certificate> trustedCertificates) {
+
+    return pathCertificates(result).stream().anyMatch(trustedCertificates::contains);
   }
 
   /** Returns the certificates of {@code result}'s path followed by its trust anchor. */

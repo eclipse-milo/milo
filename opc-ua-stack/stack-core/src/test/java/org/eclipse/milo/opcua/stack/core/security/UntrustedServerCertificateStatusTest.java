@@ -87,6 +87,8 @@ class UntrustedServerCertificateStatusTest {
   private static X509Certificate leafUnderNonCaRoot;
   private static X509Certificate rekeyedIntermediate;
   private static X509Certificate leafUnderRekeyedIntermediate;
+  private static X509Certificate otherCaRoot;
+  private static X509Certificate caIntermediateUnderOtherRoot;
 
   private static X509Certificate loopCaA;
   private static X509Certificate loopCaB;
@@ -192,6 +194,12 @@ class UntrustedServerCertificateStatusTest {
             .setIsCa(false)
             .setKeyUsage(KeyUsage.digitalSignature)
             .build();
+
+    // The intermediate CA's name and key, certified by another root.
+    KeyPair otherRootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    otherCaRoot = buildCaRoot(otherRootKeyPair, "Other Root CA");
+    caIntermediateUnderOtherRoot =
+        buildCa(intermediateKeyPair, otherCaRoot, otherRootKeyPair, "Test Intermediate CA");
 
     // Two CAs that issue each other, with no root. The first "Loop CA A" only exists to issue
     // "Loop CA B"; the "Loop CA A" that B issues has the same name and key.
@@ -361,7 +369,15 @@ class UntrustedServerCertificateStatusTest {
         arguments(
             "trusted intermediate not sent by the peer, peer-supplied root",
             List.of(caSignedLeaf, caRoot),
-            trustList(caIntermediate)));
+            trustList(caIntermediate)),
+        // The path builder prefers the untrusted certificate with the intermediate's name and key,
+        // because it leads to a root in the issuer list. A path to a configured root with nothing
+        // trusted on it must not stop the retry with the peer's root.
+        arguments(
+            "trusted intermediate, peer-supplied root, same-key CA under issuer-list root",
+            List.of(caSignedLeaf, caIntermediate, caRoot),
+            trustAndIssuerLists(
+                List.of(caIntermediate), List.of(caIntermediateUnderOtherRoot, otherCaRoot))));
   }
 
   // Part 4 §6.1.3: the certificates needed to determine trust "may be stored locally or they may
