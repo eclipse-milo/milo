@@ -82,7 +82,8 @@ public class SortRuleElement extends Structure implements UaStructuredType {
     return this.sortOrder instanceof SortOrderType ? (SortOrderType) this.sortOrder : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumSortOrder() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumSortOrder() {
     SortOrderType known = getSortOrder();
     return known != null ? known : this.sortOrder;
   }

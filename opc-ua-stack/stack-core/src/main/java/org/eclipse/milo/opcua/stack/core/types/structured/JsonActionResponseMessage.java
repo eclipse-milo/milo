@@ -188,7 +188,8 @@ public class JsonActionResponseMessage extends Structure implements UaStructured
     return this.actionState instanceof ActionState ? (ActionState) this.actionState : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumActionState() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumActionState() {
     ActionState known = getActionState();
     return known != null ? known : this.actionState;
   }

@@ -118,7 +118,8 @@ public class BrowseDescription extends Structure implements UaStructuredType {
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumBrowseDirection() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumBrowseDirection() {
     BrowseDirection known = getBrowseDirection();
     return known != null ? known : this.browseDirection;
   }

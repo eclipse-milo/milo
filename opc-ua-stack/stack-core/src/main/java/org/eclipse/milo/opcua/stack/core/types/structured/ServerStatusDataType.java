@@ -121,7 +121,8 @@ public class ServerStatusDataType extends Structure implements UaStructuredType 
     return this.state instanceof ServerState ? (ServerState) this.state : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumState() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumState() {
     ServerState known = getState();
     return known != null ? known : this.state;
   }

@@ -140,7 +140,8 @@ public class EndpointDescription extends Structure implements UaStructuredType {
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumSecurityMode() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumSecurityMode() {
     MessageSecurityMode known = getSecurityMode();
     return known != null ? known : this.securityMode;
   }

@@ -103,7 +103,8 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
     return this.structureType instanceof StructureType ? (StructureType) this.structureType : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumStructureType() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumStructureType() {
     StructureType known = getStructureType();
     return known != null ? known : this.structureType;
   }

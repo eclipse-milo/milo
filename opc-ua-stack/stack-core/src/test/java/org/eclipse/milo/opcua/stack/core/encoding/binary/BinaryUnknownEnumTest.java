@@ -10,12 +10,15 @@
 
 package org.eclipse.milo.opcua.stack.core.encoding.binary;
 
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import io.netty.buffer.ByteBufUtil;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ServerState;
 import org.eclipse.milo.opcua.stack.core.types.structured.RedundantServerDataType;
@@ -48,6 +51,24 @@ class BinaryUnknownEnumTest extends BinarySerializationFixture {
   private RedundantServerDataType decodeServer(int state) {
     buffer.writeIntLE(-1).writeByte(1).writeIntLE(state);
     return (RedundantServerDataType) reader.decodeStruct(null, RedundantServerDataType.TYPE_ID);
+  }
+
+  // A subtype generated in another package can pass only null to the typed constructor.
+  // The parent codec used to miss the subtype's retained number and throw on the null.
+  @Test
+  void parentCodecWritesAnUnknownStateHeldByADownstreamSubtype() {
+    record Unknown(ExpandedNodeId getTypeId, int getValue) implements UaEnumeratedType {}
+
+    var server =
+        new RedundantServerDataType(null, ubyte(1), null) {
+          @Override
+          protected UaEnumeratedType opcUaEnumServerState() {
+            return new Unknown(ServerState.TypeInfo.TYPE_ID, 99);
+          }
+        };
+
+    writer.encodeStruct(null, server, RedundantServerDataType.TYPE_ID);
+    assertEquals("ffffffff0163000000", ByteBufUtil.hexDump(buffer));
   }
 
   // Unknown array elements used to become null and crash the next write. A known replacement

@@ -135,7 +135,8 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
     return this.status instanceof PubSubState ? (PubSubState) this.status : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumStatus() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumStatus() {
     PubSubState known = getStatus();
     return known != null ? known : this.status;
   }

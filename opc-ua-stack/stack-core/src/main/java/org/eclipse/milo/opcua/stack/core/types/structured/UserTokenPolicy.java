@@ -110,7 +110,8 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
     return this.tokenType instanceof UserTokenType ? (UserTokenType) this.tokenType : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumTokenType() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTokenType() {
     UserTokenType known = getTokenType();
     return known != null ? known : this.tokenType;
   }

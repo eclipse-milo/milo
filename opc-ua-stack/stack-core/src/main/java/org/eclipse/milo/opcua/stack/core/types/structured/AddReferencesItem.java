@@ -132,7 +132,8 @@ public class AddReferencesItem extends Structure implements UaStructuredType {
     return this.targetNodeClass instanceof NodeClass ? (NodeClass) this.targetNodeClass : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumTargetNodeClass() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTargetNodeClass() {
     NodeClass known = getTargetNodeClass();
     return known != null ? known : this.targetNodeClass;
   }

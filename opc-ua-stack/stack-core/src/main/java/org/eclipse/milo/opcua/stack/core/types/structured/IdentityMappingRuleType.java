@@ -84,7 +84,8 @@ public class IdentityMappingRuleType extends Structure implements UaStructuredTy
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumCriteriaType() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumCriteriaType() {
     IdentityCriteriaType known = getCriteriaType();
     return known != null ? known : this.criteriaType;
   }

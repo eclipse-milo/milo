@@ -88,7 +88,8 @@ public class ConfigurationUpdateTargetType extends Structure implements UaStruct
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumUpdateType() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumUpdateType() {
     ConfigurationUpdateType known = getUpdateType();
     return known != null ? known : this.updateType;
   }

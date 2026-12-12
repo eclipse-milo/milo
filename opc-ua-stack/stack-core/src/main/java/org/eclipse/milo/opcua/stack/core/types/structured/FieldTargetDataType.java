@@ -142,7 +142,8 @@ public class FieldTargetDataType extends Structure implements UaStructuredType {
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumOverrideValueHandling() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumOverrideValueHandling() {
     OverrideValueHandling known = getOverrideValueHandling();
     return known != null ? known : this.overrideValueHandling;
   }

@@ -87,7 +87,8 @@ public class ContentFilterElement extends Structure implements UaStructuredType 
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumFilterOperator() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumFilterOperator() {
     FilterOperator known = getFilterOperator();
     return known != null ? known : this.filterOperator;
   }

@@ -136,7 +136,8 @@ public class RegisteredServer extends Structure implements UaStructuredType {
     return this.serverType instanceof ApplicationType ? (ApplicationType) this.serverType : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumServerType() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumServerType() {
     ApplicationType known = getServerType();
     return known != null ? known : this.serverType;
   }

@@ -94,7 +94,8 @@ public class UpdateStructureDataDetails extends HistoryUpdateDetails implements 
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumPerformInsertReplace() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumPerformInsertReplace() {
     PerformUpdateType known = getPerformInsertReplace();
     return known != null ? known : this.performInsertReplace;
   }

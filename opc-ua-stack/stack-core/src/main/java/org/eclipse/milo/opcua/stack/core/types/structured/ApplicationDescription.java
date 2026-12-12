@@ -132,7 +132,8 @@ public class ApplicationDescription extends Structure implements UaStructuredTyp
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumApplicationType() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumApplicationType() {
     ApplicationType known = getApplicationType();
     return known != null ? known : this.applicationType;
   }

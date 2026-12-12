@@ -117,7 +117,8 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumTimestampsToReturn() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTimestampsToReturn() {
     TimestampsToReturn known = getTimestampsToReturn();
     return known != null ? known : this.timestampsToReturn;
   }

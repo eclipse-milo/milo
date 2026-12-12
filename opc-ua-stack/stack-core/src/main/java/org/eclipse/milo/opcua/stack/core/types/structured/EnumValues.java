@@ -60,21 +60,23 @@ record EnumValues<T>(T known, UaEnumeratedType[] unknown) {
     return known == null ? null : new EnumValues<>(known, null);
   }
 
-  static UaEnumeratedType[] merge(UaEnumeratedType[] known, EnumValues<?> decoded) {
-    if (known == null
-        || decoded == null
-        || decoded.unknown == null
-        || decoded.unknown.length != known.length) return known;
-    UaEnumeratedType[] merged = Arrays.copyOf(known, known.length, UaEnumeratedType[].class);
-    for (int i = 0; i < merged.length; i++) {
-      if (merged[i] == null) merged[i] = decoded.unknown[i];
+  static UaEnumeratedType[] merge(Object[] known, EnumValues<?> decoded) {
+    if (known == null) return null;
+    var unknown = decoded == null ? null : decoded.unknown;
+    boolean hasFallback = unknown != null && unknown.length == known.length;
+    if (!hasFallback && known instanceof UaEnumeratedType[] typed) return typed;
+    var merged = Arrays.copyOf(known, known.length, UaEnumeratedType[].class);
+    if (hasFallback) {
+      for (int i = 0; i < merged.length; i++) {
+        if (merged[i] == null) merged[i] = unknown[i];
+      }
     }
     return merged;
   }
 
   static Matrix merge(Matrix known, EnumValues<Matrix> decoded) {
     if (known == null || known.isNull() || decoded == null || decoded.unknown == null) return known;
-    var elements = merge((UaEnumeratedType[]) known.getElements(), decoded);
+    var elements = merge((Object[]) known.getElements(), decoded);
     return new Matrix(elements, known.getDimensions(), OpcUaDataType.Int32);
   }
 
@@ -82,16 +84,16 @@ record EnumValues<T>(T known, UaEnumeratedType[] unknown) {
     return value == null ? null : value.getValue();
   }
 
-  static Integer[] numbers(UaEnumeratedType[] values) {
+  static Integer[] numbers(Object[] values) {
     if (values == null) return null;
     Integer[] numbers = new Integer[values.length];
-    for (int i = 0; i < values.length; i++) numbers[i] = number(values[i]);
+    for (int i = 0; i < values.length; i++) numbers[i] = number((UaEnumeratedType) values[i]);
     return numbers;
   }
 
   static Matrix numbers(Matrix matrix) {
     if (matrix == null || matrix.isNull()) return matrix;
-    var elements = numbers((UaEnumeratedType[]) matrix.getElements());
+    var elements = numbers((Object[]) matrix.getElements());
     return new Matrix(elements, matrix.getDimensions().clone(), OpcUaDataType.Int32);
   }
 

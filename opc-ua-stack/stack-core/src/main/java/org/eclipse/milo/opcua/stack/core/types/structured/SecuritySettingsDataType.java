@@ -99,7 +99,8 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
     return this.securityModes == null ? null : this.securityModes.known();
   }
 
-  UaEnumeratedType @Nullable [] opcUaEnumSecurityModes() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected UaEnumeratedType @Nullable [] opcUaEnumSecurityModes() {
     return EnumValues.merge(getSecurityModes(), this.securityModes);
   }
 

@@ -96,7 +96,8 @@ public class RedundantServerDataType extends Structure implements UaStructuredTy
     return this.serverState instanceof ServerState ? (ServerState) this.serverState : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumServerState() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumServerState() {
     ServerState known = getServerState();
     return known != null ? known : this.serverState;
   }

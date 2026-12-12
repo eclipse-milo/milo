@@ -121,7 +121,8 @@ public class BrokerDataSetReaderTransportDataType extends DataSetReaderTransport
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumRequestedDeliveryGuarantee() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumRequestedDeliveryGuarantee() {
     BrokerTransportQualityOfService known = getRequestedDeliveryGuarantee();
     return known != null ? known : this.requestedDeliveryGuarantee;
   }

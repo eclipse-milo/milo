@@ -106,7 +106,8 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumMonitoringMode() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumMonitoringMode() {
     MonitoringMode known = getMonitoringMode();
     return known != null ? known : this.monitoringMode;
   }

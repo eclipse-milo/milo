@@ -139,7 +139,8 @@ public class ReferenceDescription extends Structure implements UaStructuredType 
     return this.nodeClass instanceof NodeClass ? (NodeClass) this.nodeClass : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumNodeClass() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumNodeClass() {
     NodeClass known = getNodeClass();
     return known != null ? known : this.nodeClass;
   }

@@ -23,6 +23,10 @@
  * Re-encode the decoded structure itself to retain unknown values. Constructing a new structure
  * from the typed getters alone cannot recover the numbers behind nulls.
  *
+ * <p>A generated subtype in another package can retain a number that the base constructor cannot
+ * accept as a Java enum. Protected {@code opcUaEnum...} methods let the base codec read that value
+ * from the subtype. Applications can use the public numeric getters.
+ *
  * <p>Binary and JSON can encode the numbers directly. XML enumeration fields require a symbolic
  * name, so encoding a field without a known name fails with {@code Bad_EncodingError}.
  */

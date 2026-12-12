@@ -115,7 +115,8 @@ public class AxisInformation extends Structure implements UaStructuredType {
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumAxisScaleType() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumAxisScaleType() {
     AxisScaleEnumeration known = getAxisScaleType();
     return known != null ? known : this.axisScaleType;
   }

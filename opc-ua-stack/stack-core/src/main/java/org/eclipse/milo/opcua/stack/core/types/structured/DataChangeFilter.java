@@ -85,7 +85,8 @@ public class DataChangeFilter extends MonitoringFilter implements UaStructuredTy
     return this.trigger instanceof DataChangeTrigger ? (DataChangeTrigger) this.trigger : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumTrigger() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTrigger() {
     DataChangeTrigger known = getTrigger();
     return known != null ? known : this.trigger;
   }

@@ -113,7 +113,8 @@ public class UadpWriterGroupMessageDataType extends WriterGroupMessageDataType
         : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumDataSetOrdering() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumDataSetOrdering() {
     DataSetOrderingType known = getDataSetOrdering();
     return known != null ? known : this.dataSetOrdering;
   }

@@ -122,7 +122,8 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
     return this.ifSubtype instanceof ManAddrIfSubtype ? (ManAddrIfSubtype) this.ifSubtype : null;
   }
 
-  @Nullable UaEnumeratedType opcUaEnumIfSubtype() {
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumIfSubtype() {
     ManAddrIfSubtype known = getIfSubtype();
     return known != null ? known : this.ifSubtype;
   }
