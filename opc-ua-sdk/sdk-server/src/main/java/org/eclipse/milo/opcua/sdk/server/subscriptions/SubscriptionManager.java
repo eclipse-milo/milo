@@ -901,7 +901,7 @@ public class SubscriptionManager {
         },
         eventItems -> {
           try {
-            registerEventItems(eventItems);
+            eventItems.forEach(item -> updateEventRegistration(subscription, item));
             server.getAddressSpaceManager().onEventItemsCreated(eventItems);
           } finally {
             reportEventItemDeletions(subscription, eventItems);
@@ -1912,11 +1912,7 @@ public class SubscriptionManager {
 
     for (MonitoredItem item : modified) {
       if (item instanceof EventItem eventItem) {
-        if (eventItem.isSamplingEnabled()) {
-          server.getEventNotifier().register(eventItem);
-        } else {
-          server.getEventNotifier().unregister(eventItem);
-        }
+        updateEventRegistration(subscription, eventItem);
       }
     }
 
@@ -2628,19 +2624,27 @@ public class SubscriptionManager {
   }
 
   /**
-   * Register or unregister {@code eventItems} with the Server's {@link
-   * org.eclipse.milo.opcua.sdk.server.EventNotifier} according to each item's sampling state.
-   *
-   * <p>Registration is SDK-owned and idempotent, for items from all namespaces; the {@code
-   * AddressSpace.onEventItems*} callbacks are lifecycle notifications only.
+   * Keep listener registration in sync with sampling, even when notifier calls finish out of order.
    */
-  private void registerEventItems(List<EventItem> eventItems) {
-    for (EventItem item : eventItems) {
-      if (item.isSamplingEnabled()) {
+  private void updateEventRegistration(Subscription subscription, EventItem item) {
+    // A concurrent mode change can finish its notifier call first. If the mode changed
+    // during ours, apply the new sampling state without holding a lock across the call.
+    boolean enabled;
+    do {
+      enabled = item.isSamplingEnabled();
+      if (enabled) {
         server.getEventNotifier().register(item);
       } else {
         server.getEventNotifier().unregister(item);
       }
+    } while (enabled != item.isSamplingEnabled());
+
+    // Deletion can unregister the item while this registration is in progress.
+    // A transfer alone leaves the same item on the same Subscription.
+    if (enabled
+        && (subscription.isClosed()
+            || subscription.getMonitoredItems().get(item.getId()) != item)) {
+      server.getEventNotifier().unregister(item);
     }
   }
 

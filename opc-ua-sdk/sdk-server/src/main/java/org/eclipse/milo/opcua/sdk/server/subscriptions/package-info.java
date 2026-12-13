@@ -240,6 +240,12 @@
  * to the new Session's count under the Subscription's lock. The server-wide count stays the same.
  * The new Session's limit applies when it creates more items.
  *
+ * <p>An Event item's registration with the server's EventNotifier follows the item across
+ * transfers. Creation and SetMonitoringMode check the sampling state after the notifier call. A
+ * concurrent mode change may have completed its call first. Both paths also check that the
+ * Subscription is still open and still owns the item, in case a deletion already unregistered it.
+ * Modifying an item's parameters leaves its mode and registration alone.
+ *
  * <p>Read access control for data items is split. CreateMonitoredItems fails an item only for
  * denials that are not about read access, such as an AccessRestriction the channel does not
  * satisfy. Part 4 §5.13.2.1 requires an item the Session may not read to be created anyway and to
