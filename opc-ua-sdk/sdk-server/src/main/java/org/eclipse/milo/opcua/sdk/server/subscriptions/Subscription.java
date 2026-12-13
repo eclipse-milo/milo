@@ -42,6 +42,7 @@ import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SubscriptionDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -95,6 +96,10 @@ public class Subscription {
   private int lastReadyItemCount = 16;
 
   private final AtomicLong itemIds = new AtomicLong(1L);
+
+  // Creations in progress follow the Subscription through a transfer. Guarded by its lock.
+  private @Nullable Set<MonitoredItem> creatingItems;
+
   private final Map<UInteger, BaseMonitoredItem<?>> itemsById = new ConcurrentHashMap<>();
 
   private final AtomicReference<State> state = new AtomicReference<>(State.Normal);
@@ -260,7 +265,53 @@ public class Subscription {
         publishingEnabled ? "publishing enabled." : "publishing disabled.");
   }
 
+  /** Called under the same lock that adds the items, before any deletion can see them. */
+  synchronized void beginItemCreation(List<BaseMonitoredItem<?>> items) {
+    if (!items.isEmpty()) {
+      if (creatingItems == null) {
+        creatingItems = Collections.newSetFromMap(new IdentityHashMap<>());
+      }
+      creatingItems.addAll(items);
+    }
+  }
+
+  /** The manager must release the quota if an override closes us before adding the batch. */
+  static final class ClosedDuringAdd extends IllegalStateException {}
+
+  /**
+   * Return the items whose deletion the AddressSpace can hear about now. Called once after the
+   * creation callback and once on deletion, in either order. The first removes the item from the
+   * set. The second reports the deletion, so a listener that deletes during creation need not wait
+   * for its own callback to return.
+   */
+  synchronized <T extends MonitoredItem> List<T> deletionsToReport(List<T> items) {
+    if (creatingItems == null) {
+      return items;
+    }
+
+    var ready = new ArrayList<T>();
+    for (T item : items) {
+      if (!creatingItems.remove(item)) {
+        ready.add(item);
+      }
+    }
+
+    if (creatingItems.isEmpty()) {
+      creatingItems = null;
+    }
+    return ready;
+  }
+
   public synchronized void addMonitoredItems(List<BaseMonitoredItem<?>> createdItems) {
+    // Check at insertion. A deletion that runs after this point owns the quota even when
+    // its callbacks and the release are deferred until the publishing cycle ends.
+    if (isClosed()
+        && creatingItems != null
+        && !createdItems.isEmpty()
+        && creatingItems.containsAll(createdItems)) {
+      throw new ClosedDuringAdd();
+    }
+
     for (BaseMonitoredItem<?> item : createdItems) {
       itemsById.put(item.getId(), item);
     }

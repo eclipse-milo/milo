@@ -45,6 +45,9 @@ public class AddressSpaceSamplingGroup extends SamplingGroup {
 
   private final AddressSpace addressSpace;
 
+  // A group runs one Read at a time. Reuse the buffer across batches and sampling cycles.
+  private long[] readMoves = new long[0];
+
   /**
    * Create a group that reads its items from {@code addressSpace}.
    *
@@ -140,9 +143,16 @@ public class AddressSpaceSamplingGroup extends SamplingGroup {
 
   private void read(Session session, List<DataItem> items) {
     int size = items.size();
+    if (readMoves.length < size) {
+      readMoves = new long[size];
+    }
+
+    long userEpoch = session.getUserEpoch();
     var readValueIds = new ArrayList<ReadValueId>(size);
     for (int i = 0; i < size; i++) {
-      readValueIds.add(items.get(i).getReadValueId());
+      DataItem item = items.get(i);
+      readMoves[i] = movesOf(item);
+      readValueIds.add(item.getReadValueId());
     }
 
     List<DataValue> values =
@@ -159,7 +169,19 @@ public class AddressSpaceSamplingGroup extends SamplingGroup {
           && (timestamps == TimestampsToReturn.Server || timestamps == TimestampsToReturn.Both)) {
         deliveryTime = DateTime.now();
       }
-      deliver(item, values.get(i), deliveryTime);
+
+      DataValue value = values.get(i);
+
+      // A change of user can clear the queue while the Read is in flight. Check under the
+      // same lock as setValue and the queue refresh, so an old sample cannot follow the clear.
+      // A transfer can also take just this item away and back during the Read.
+      synchronized (item) {
+        if (item.getSession() == session
+            && movesOf(item) == readMoves[i]
+            && session.getUserEpoch() == userEpoch) {
+          deliver(item, value, deliveryTime);
+        }
+      }
     }
   }
 }

@@ -21,7 +21,6 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -32,6 +31,7 @@ import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.events.EventContentFilter;
 import org.eclipse.milo.opcua.sdk.server.events.FilterContext;
+import org.eclipse.milo.opcua.sdk.server.events.internal.SessionFilterContext;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ConditionTypeNode;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
@@ -893,7 +893,10 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     if (filter instanceof EventFilter eventFilter) {
       this.filter = eventFilter;
 
-      filterResult = EventContentFilter.validate(filterContext(session), this.filter);
+      filterResult =
+          eventFilter instanceof SessionFilterContext.ValidatedFilter validated
+              ? validated.result()
+              : EventContentFilter.validate(filterContext(session), eventFilter);
 
       ContentFilterElementResult[] elementResults =
           requireNonNullElse(
@@ -992,24 +995,6 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    */
   private record Authorization(
       Session session, long moves, long accessEpoch, long userGeneration) {}
-
-  /**
-   * Evaluates an item's filter for one Session: the one an Event is checked for, so the where
-   * clause, the select clauses, and the ReceiveEvents check all answer for the same Session.
-   */
-  private record SessionFilterContext(OpcUaServer server, Session session)
-      implements FilterContext {
-
-    @Override
-    public OpcUaServer getServer() {
-      return server;
-    }
-
-    @Override
-    public Optional<Session> getSession() {
-      return Optional.of(session);
-    }
-  }
 
   /**
    * Told what the notifications of one {@linkplain #getNotifications(List, int, OriginCollector)

@@ -40,6 +40,12 @@
  * timer drains those queues into NotificationMessages and completes queued Publish requests with
  * them.
  *
+ * <p>Deletion can overtake an item's creation callbacks, including when a listener deletes the
+ * Subscription from inside a callback. The server-wide data item listener still hears of the
+ * deletion synchronously. The AddressSpace hears of it once its creation callback finishes, so it
+ * never starts sampling an item after it has already stopped sampling it. The Subscription keeps
+ * track of pending creations through a transfer. Neither callback waits for the other.
+ *
  * <p>New items join a Subscription under its lock, and only if it still belongs to the Session that
  * created them. The manager's map and the Subscription's owner must agree. TransferSubscriptions
  * takes the same lock and verifies that the owner it checked still owns the Subscription before
@@ -51,6 +57,13 @@
  * anything. A request that looked the Subscription up before a transfer, a deletion or the end of
  * the lifetime returns {@code Bad_SubscriptionIdInvalid}, so it neither deletes another Session's
  * items nor counts items out a second time.
+ *
+ * <p>The same ownership check protects changes to the Subscription, its monitored items and
+ * triggering links, and acknowledgements in Publish. A delayed request cannot stop the new owner's
+ * updates or retire a message it can still recover. ModifyMonitoredItems asks the AddressSpace to
+ * revise parameters and validates Event filters before taking the lock. Under the lock it checks
+ * the owner and applies the prepared changes to items that still belong to the Subscription. It
+ * reports the changes to the AddressSpace after releasing the lock.
  *
  * <p>A Subscription is deleted under the same lock. DeleteSubscriptions, and a Session that closes
  * and deletes its Subscriptions, verify that the Session still owns the Subscription, then take it
@@ -99,6 +112,10 @@
  * way every Subscription that a closing Session took is deleted, and none is left on the server
  * without a live owner. A transfer whose arrival was deleted has still happened and answers Good,
  * but hands nothing over to the closed Session.
+ *
+ * <p>If the Subscription's setter throws after the old manager lets go and the new Session does not
+ * delete the Subscription, neither Session lists it. Another Session can still transfer it. Until
+ * then the server alone counts its items and releases them when the lifetime runs out.
  *
  * <p>{@code SubscriptionManager.transferSubscription} makes the whole move: the old Session is told
  * and gives the Subscription up, and the new Session lists it only once it owns it. The manager's
