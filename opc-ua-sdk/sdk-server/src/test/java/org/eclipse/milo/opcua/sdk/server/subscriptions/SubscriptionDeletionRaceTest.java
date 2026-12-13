@@ -44,12 +44,12 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -364,15 +364,8 @@ class SubscriptionDeletionRaceTest {
   void sessionCloseArrivingWhileATransferJoinsItDeletesTheSubscription() throws Exception {
     ServiceRequestContext thirdContext = contextOfAThirdSession();
 
-    // The new Session has a Subscription of its own, and a Publish request that waits for it.
-    SubscriptionManager newManager = destination.getSubscriptionManager();
-    var own = new Subscription(newManager, OWN_ID, 1_000.0, 3, 10, 0, true, 0);
-    registry.put(OWN_ID, own);
-    newManager.addSubscription(own);
-
     var movedOn = new AtomicReference<StatusCode>();
-    newManager
-        .publish(context, new PublishRequest(header(), null))
+    pendingDestinationPublish()
         .whenComplete((response, fault) -> movedOn.set(transferFromACallback(thirdContext, ID)));
 
     CompletableFuture<Void> close =
@@ -505,19 +498,11 @@ class SubscriptionDeletionRaceTest {
           throw failure;
         });
 
-    var reportedUnderLock = new AtomicBoolean();
-    doAnswer(
-            invocation -> {
-              reportedUnderLock.set(Thread.holdsLock(subscription));
-              return null;
-            })
-        .when(server.getInternalEventBus())
-        .post(argThat(deletionOf(subscription)));
+    List<Boolean> lockHeldAtDeletion = observeDeletions();
 
     assertSame(failure, assertThrows(IllegalStateException.class, this::deleteSubscription));
 
-    verify(server.getInternalEventBus()).post(argThat(deletionOf(subscription)));
-    assertFalse(reportedUnderLock.get(), "the deletion was reported under the Subscription's lock");
+    assertEquals(List.of(false), lockHeldAtDeletion, "expected one deletion outside the lock");
     verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
     assertDeleted();
   }
@@ -587,17 +572,7 @@ class SubscriptionDeletionRaceTest {
     ServiceRequestContext thirdContext = contextOfAThirdSession();
     onMove.set(() -> close(destination, true));
 
-    // Counts the events that report the deletion once the Subscription's lock is released.
-    var deletionsReported = new AtomicInteger();
-    doAnswer(
-            invocation -> {
-              if (!Thread.holdsLock(subscription)) {
-                deletionsReported.incrementAndGet();
-              }
-              return null;
-            })
-        .when(server.getInternalEventBus())
-        .post(argThat(deletionOf(subscription)));
+    List<Boolean> lockHeldAtDeletion = observeDeletions();
 
     var reportedUnderLock = new AtomicBoolean();
     doAnswer(
@@ -648,10 +623,7 @@ class SubscriptionDeletionRaceTest {
     assertNull(registry.get(ID), "a Subscription is left on a Session that deleted its own");
     assertNull(destination.getSubscriptionManager().getSubscription(ID));
     assertEquals(0, monitoredItemCount.get(), "the deleted Subscription's item still counts");
-    assertEquals(
-        1,
-        deletionsReported.get(),
-        "the deletion was not reported once, outside the Subscription's lock");
+    assertEquals(List.of(false), lockHeldAtDeletion, "expected one deletion outside the lock");
     verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
     assertFalse(
         reportedUnderLock.get(),
@@ -677,28 +649,11 @@ class SubscriptionDeletionRaceTest {
 
     (closedBeforeTheMove ? beforeMove : onMove).set(() -> close(destination, true));
 
-    // The new Session has a Subscription of its own, and a Publish request that waits for it.
-    SubscriptionManager newManager = destination.getSubscriptionManager();
-    var own = new Subscription(newManager, OWN_ID, 1_000.0, 3, 10, 0, true, 0);
-    registry.put(OWN_ID, own);
-    newManager.addSubscription(own);
-
     var movedOn = new AtomicReference<StatusCode>();
-    newManager
-        .publish(context, new PublishRequest(header(), null))
+    pendingDestinationPublish()
         .whenComplete((response, fault) -> movedOn.set(transferFromACallback(thirdContext, ID)));
 
-    // Counts the events that report the deletion once the Subscription's lock is released.
-    var deletionsReported = new AtomicInteger();
-    doAnswer(
-            invocation -> {
-              if (!Thread.holdsLock(subscription)) {
-                deletionsReported.incrementAndGet();
-              }
-              return null;
-            })
-        .when(server.getInternalEventBus())
-        .post(argThat(deletionOf(subscription)));
+    List<Boolean> lockHeldAtDeletion = observeDeletions();
 
     assertEquals(StatusCode.GOOD, transfer());
 
@@ -711,14 +666,13 @@ class SubscriptionDeletionRaceTest {
     assertTrue(
         third.getSubscriptionManager().getSubscriptions().isEmpty(),
         "the third Session lists a deleted Subscription");
-    assertTrue(newManager.getSubscriptions().isEmpty(), "the closed Session lists a Subscription");
+    assertTrue(
+        destination.getSubscriptionManager().getSubscriptions().isEmpty(),
+        "the closed Session lists a Subscription");
     assertNull(source.getSubscriptionManager().getSubscription(ID));
     assertSame(destination, subscription.getSession());
     assertEquals(0, monitoredItemCount.get(), "the deleted Subscription's item still counts");
-    assertEquals(
-        1,
-        deletionsReported.get(),
-        "the deletion was not reported once, outside the Subscription's lock");
+    assertEquals(List.of(false), lockHeldAtDeletion, "expected one deletion outside the lock");
     verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
     verify(server.getDataItemListener(), never()).onDataItemsTransferred(any(), any(), eq(third));
   }
@@ -1020,10 +974,7 @@ class SubscriptionDeletionRaceTest {
     var failure = new IllegalStateException("move");
 
     if (failed == FailedMove.CLOSE) {
-      SubscriptionManager newManager = destination.getSubscriptionManager();
-      var own = new Subscription(newManager, OWN_ID, 1_000.0, 3, 10, 0, true, 0);
-      registry.put(OWN_ID, own);
-      newManager.addSubscription(own);
+      Subscription own = addDestinationSubscription();
 
       doReturn(timerFailingWith(failure))
           .when(server.getScheduledExecutorService())
@@ -1040,16 +991,7 @@ class SubscriptionDeletionRaceTest {
               });
     }
 
-    var deletionsReported = new AtomicInteger();
-    doAnswer(
-            invocation -> {
-              if (!Thread.holdsLock(subscription)) {
-                deletionsReported.incrementAndGet();
-              }
-              return null;
-            })
-        .when(server.getInternalEventBus())
-        .post(argThat(deletionOf(subscription)));
+    List<Boolean> lockHeldAtDeletion = observeDeletions();
 
     UaException thrown = assertThrows(UaException.class, this::transfer);
 
@@ -1058,10 +1000,7 @@ class SubscriptionDeletionRaceTest {
     assertNull(source.getSubscriptionManager().getSubscription(ID));
     assertNull(destination.getSubscriptionManager().getSubscription(ID));
     assertEquals(0, monitoredItemCount.get(), "the deleted Subscription's item still counts");
-    assertEquals(
-        1,
-        deletionsReported.get(),
-        "the deletion was not reported once, outside the Subscription's lock");
+    assertEquals(List.of(false), lockHeldAtDeletion, "expected one deletion outside the lock");
     verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
   }
 
@@ -1087,15 +1026,8 @@ class SubscriptionDeletionRaceTest {
   void moveThatFailsBeforeTheOldSessionGivesTheSubscriptionUpLeavesItThere() throws Exception {
     ServiceRequestContext thirdContext = contextOfAThirdSession();
 
-    // The new Session has a Subscription of its own, and a Publish request that waits for it.
-    SubscriptionManager newManager = destination.getSubscriptionManager();
-    var own = new Subscription(newManager, OWN_ID, 1_000.0, 3, 10, 0, true, 0);
-    registry.put(OWN_ID, own);
-    newManager.addSubscription(own);
-
     var movedOn = new AtomicReference<StatusCode>();
-    newManager
-        .publish(context, new PublishRequest(header(), null))
+    pendingDestinationPublish()
         .whenComplete((response, fault) -> movedOn.set(transferFromACallback(thirdContext, ID)));
 
     var failure = new IllegalStateException("status");
@@ -1128,15 +1060,7 @@ class SubscriptionDeletionRaceTest {
   void moveWhoseOldSessionDeletedTheSubscriptionBeforeGivingItUpMovesNothing(boolean moveFails)
       throws Exception {
 
-    // The new Session has a Subscription of its own, and a Publish request that waits for it.
-    SubscriptionManager newManager = destination.getSubscriptionManager();
-    var own = new Subscription(newManager, OWN_ID, 1_000.0, 3, 10, 0, true, 0);
-    registry.put(OWN_ID, own);
-    newManager.addSubscription(own);
-
-    newManager
-        .publish(context, new PublishRequest(header(), null))
-        .whenComplete((response, fault) -> close(source, true));
+    pendingDestinationPublish().whenComplete((response, fault) -> close(source, true));
 
     var failure = new IllegalStateException("status");
     onTransferCommit.set(
@@ -1148,14 +1072,7 @@ class SubscriptionDeletionRaceTest {
           }
         });
 
-    var deletionsReported = new AtomicInteger();
-    doAnswer(
-            invocation -> {
-              deletionsReported.incrementAndGet();
-              return null;
-            })
-        .when(server.getInternalEventBus())
-        .post(argThat(deletionOf(subscription)));
+    List<Boolean> lockHeldAtDeletion = observeDeletions();
 
     if (moveFails) {
       UaException thrown = assertThrows(UaException.class, this::transfer);
@@ -1170,7 +1087,7 @@ class SubscriptionDeletionRaceTest {
     assertNull(destination.getSubscriptionManager().getSubscription(ID));
     assertSame(source, subscription.getSession(), "a deleted Subscription was moved");
     assertEquals(0, monitoredItemCount.get(), "the deleted Subscription's item was counted twice");
-    assertEquals(1, deletionsReported.get(), "the deletion was not reported once");
+    assertEquals(1, lockHeldAtDeletion.size(), "the deletion was not reported once");
     verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
   }
 
@@ -1183,14 +1100,7 @@ class SubscriptionDeletionRaceTest {
   void moveThatFailsAfterItsOldSessionLetGoOfTheSubscriptionPutsItBackOnTheServer()
       throws Exception {
 
-    SubscriptionManager newManager = destination.getSubscriptionManager();
-    var own = new Subscription(newManager, OWN_ID, 1_000.0, 3, 10, 0, true, 0);
-    registry.put(OWN_ID, own);
-    newManager.addSubscription(own);
-
-    newManager
-        .publish(context, new PublishRequest(header(), null))
-        .whenComplete((response, fault) -> close(source, false));
+    pendingDestinationPublish().whenComplete((response, fault) -> close(source, false));
 
     var failure = new IllegalStateException("status");
     onTransferCommit.set(
@@ -1440,6 +1350,38 @@ class SubscriptionDeletionRaceTest {
     return timer;
   }
 
+  /** Record every notice. Counting only unlocked notices would miss a duplicate under the lock. */
+  private List<Boolean> observeDeletions() {
+    var lockHeldAtDeletion = new CopyOnWriteArrayList<Boolean>();
+    doAnswer(
+            invocation -> {
+              lockHeldAtDeletion.add(Thread.holdsLock(subscription));
+              return null;
+            })
+        .when(server.getInternalEventBus())
+        .post(argThat(deletionOf(subscription)));
+
+    return lockHeldAtDeletion;
+  }
+
+  private Subscription addDestinationSubscription() {
+    SubscriptionManager manager = destination.getSubscriptionManager();
+    var own = new Subscription(manager, OWN_ID, 1_000.0, 3, 10, 0, true, 0);
+    registry.put(OWN_ID, own);
+    manager.addSubscription(own);
+
+    return own;
+  }
+
+  /** Give the destination a Subscription of its own so that a pending Publish waits for it. */
+  private CompletableFuture<PublishResponse> pendingDestinationPublish() {
+    addDestinationSubscription();
+
+    return destination
+        .getSubscriptionManager()
+        .publish(context, new PublishRequest(header(), null));
+  }
+
   /** Matches the event that reports the deletion of {@code subscription}. */
   private static ArgumentMatcher<Object> deletionOf(Subscription subscription) {
     return event ->
@@ -1581,13 +1523,7 @@ class SubscriptionDeletionRaceTest {
    * so the close has a request to fault.
    */
   private void closeResumingFromAFault(boolean deleteSubscriptions, CompletableFuture<?> parked) {
-    SubscriptionManager manager = destination.getSubscriptionManager();
-    var own = new Subscription(manager, OWN_ID, 1_000.0, 3, 10, 0, true, 0);
-    registry.put(OWN_ID, own);
-    manager.addSubscription(own);
-
-    manager
-        .publish(context, new PublishRequest(header(), null))
+    pendingDestinationPublish()
         .whenComplete(
             (response, fault) -> {
               resume.complete(null);
