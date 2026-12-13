@@ -2364,6 +2364,10 @@ public class SubscriptionManager {
       moved = true;
     } finally {
       deleted = endArrival(subscriptionId, subscription, source, left, moved);
+
+      if (released != null && !moved && !deleted) {
+        watchUnclaimedSubscription(subscription);
+      }
     }
 
     if (deleted) {
@@ -2383,6 +2387,26 @@ public class SubscriptionManager {
     server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
 
     return true;
+  }
+
+  /**
+   * The setter threw after release detached the old listener. No Session counts the items now. A
+   * later transfer installs its own listener. Otherwise the server still has to release them when
+   * the lifetime runs out, whichever Session the setter left the Subscription on.
+   */
+  private void watchUnclaimedSubscription(Subscription subscription) {
+    subscription.setStateListener(
+        (s, previous, current) -> {
+          if (current == State.Closing) {
+            server.getSubscriptions().remove(s.getId(), s);
+            s.getSubscriptionManager().getPublishQueue().removeSubscription(s.getId(), s);
+
+            var items = List.copyOf(s.getMonitoredItems().values());
+            s.getMonitoredItems().clear();
+
+            Subscription.afterPublishing(s, () -> reportDeleted(s, items));
+          }
+        });
   }
 
   /**
