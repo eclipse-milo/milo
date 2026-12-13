@@ -253,7 +253,9 @@ class DefaultSubscriptionServiceSetTransferTest {
       throws Exception {
     MonitoredDataItem dataItem = publishedDataItem(uint(1), 42);
     monitoredItems.put(dataItem.getId(), dataItem);
-    var accessEpoch = new AtomicLong();
+    // After the change, the access epoch must differ from the item's single move. Otherwise
+    // swapping the two arguments when applying the second check passes this test.
+    var accessEpoch = new AtomicLong(7);
     when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(newSession), anyList()))
         .thenAnswer(
