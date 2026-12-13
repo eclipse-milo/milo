@@ -52,6 +52,13 @@
  * the lifetime returns {@code Bad_SubscriptionIdInvalid}, so it neither deletes another Session's
  * items nor counts items out a second time.
  *
+ * <p>The same ownership check protects changes to the Subscription, its monitored items and
+ * triggering links, and acknowledgements in Publish. A delayed request cannot stop the new owner's
+ * updates or retire a message it can still recover. ModifyMonitoredItems asks the AddressSpace to
+ * revise parameters and validates Event filters before taking the lock. Under the lock it checks
+ * the owner and applies the prepared changes to items that still belong to the Subscription. It
+ * reports the changes to the AddressSpace after releasing the lock.
+ *
  * <p>A Subscription is deleted under the same lock. DeleteSubscriptions, and a Session that closes
  * and deletes its Subscriptions, verify that the Session still owns the Subscription, then take it
  * off the Session and off the server and close it, as one step. A transfer and a deletion of the

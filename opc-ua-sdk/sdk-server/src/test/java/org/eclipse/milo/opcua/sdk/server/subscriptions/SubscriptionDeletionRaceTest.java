@@ -40,6 +40,7 @@ import java.lang.management.ThreadInfo;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -54,30 +55,52 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.LongStream;
+import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedDataItemParameters;
+import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedEventItemParameters;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.identity.DefaultUsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingTestItems;
 import org.eclipse.milo.opcua.sdk.server.servicesets.impl.DefaultSubscriptionServiceSet;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
+import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
+import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteMonitoredItemsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteMonitoredItemsResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteSubscriptionsRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
+import org.eclipse.milo.opcua.stack.core.types.structured.ModifyMonitoredItemsRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.ModifySubscriptionRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemModifyRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.MonitoringParameters;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.PublishResponse;
+import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.SetMonitoringModeRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.SetPublishingModeRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.SetTriggeringRequest;
+import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
+import org.eclipse.milo.opcua.stack.core.types.structured.SubscriptionAcknowledgement;
 import org.eclipse.milo.opcua.stack.core.types.structured.TransferResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.TransferSubscriptionsRequest;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
@@ -114,8 +137,8 @@ import org.mockito.ArgumentMatcher;
  * each test fails as soon as the JVM reports them deadlocked, so a failing run neither waits nor
  * keeps the suite from finishing.
  *
- * <p>The last tests let a transfer or a deletion overtake a DeleteMonitoredItems request that has
- * already looked its Subscription up.
+ * <p>The last tests let a transfer or a deletion overtake requests that have already looked up
+ * their Subscription. Some of the requests call the AddressSpace before they can commit.
  */
 class SubscriptionDeletionRaceTest {
 
@@ -238,6 +261,10 @@ class SubscriptionDeletionRaceTest {
     when(destination.getSubscriptionManager()).thenReturn(destinationManager);
 
     for (Session session : List.of(source, destination)) {
+      // Transfer reads the client description for diagnostics while a Publish or a second
+      // transfer can still be using the same Session mock.
+      session.getClientDescription();
+      session.getSessionDiagnostics();
       when(session.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
       when(session.isClosed()).thenAnswer(invocation -> closed.contains(session));
     }
@@ -876,14 +903,7 @@ class SubscriptionDeletionRaceTest {
           meet(step);
         });
 
-    // Made here, like the stubs in setUp: both threads reach them. Each transfer counts its
-    // request on the Session it moves to while the other one still reads that Session.
     ServiceRequestContext oppositeContext = contextOf(source);
-
-    for (Session session : List.of(source, destination)) {
-      session.getClientDescription();
-      session.getSessionDiagnostics();
-    }
 
     var transfer = new CompletableFuture<StatusCode>();
     var oppositeTransfer = new CompletableFuture<StatusCode>();
@@ -1141,6 +1161,205 @@ class SubscriptionDeletionRaceTest {
     }
 
     assertNotTransferred();
+  }
+
+  // A delayed disable used to return Good and leave the receiving client with only keep-alives.
+  @Test
+  void theOldSessionCannotStopPublishingAfterTransfer() throws Exception {
+    var request = new SetPublishingModeRequest(header(), false, new UInteger[] {ID});
+    CompletableFuture<StatusCode> disabled =
+        duringTransferCommit(
+            () ->
+                source
+                    .getSubscriptionManager()
+                    .setPublishingMode(request)
+                    .get(5, TimeUnit.SECONDS)
+                    .getResults()[0]);
+
+    assertEquals(StatusCode.GOOD, transfer());
+    StatusCode status = disabled.get(5, TimeUnit.SECONDS);
+
+    item.setValue(new DataValue(new Variant(42)));
+    var publish =
+        destination.getSubscriptionManager().publish(context, new PublishRequest(header(), null));
+    subscription.onPublishingTimer();
+    var data = publish.get(5, TimeUnit.SECONDS).getNotificationMessage().getNotificationData();
+    assertAll(
+        () -> assertEquals(GONE, status),
+        () -> assertEquals(1, data.length, "expected a data change"));
+  }
+
+  // The delayed request used to replace the publishing interval the new owner inherited.
+  @Test
+  void theOldSessionCannotModifyTheTransferredSubscription() throws Exception {
+    var request =
+        new ModifySubscriptionRequest(header(), ID, 5000d, uint(300), uint(3), uint(0), ubyte(0));
+
+    assertOvertaken(() -> source.getSubscriptionManager().modifySubscription(request));
+    assertEquals(1000.0, subscription.getPublishingInterval());
+  }
+
+  // A stale mode change can stop sampling and clear the queue after a successful transfer.
+  @Test
+  void theOldSessionCannotDisableMonitoringAfterTransfer() throws Exception {
+    var request =
+        new SetMonitoringModeRequest(
+            header(), ID, MonitoringMode.Disabled, new UInteger[] {item.getId()});
+
+    assertOvertaken(() -> source.getSubscriptionManager().setMonitoringMode(context, request));
+    assertEquals(MonitoringMode.Reporting, item.getMonitoringMode());
+  }
+
+  // A stale SetTriggering added a link the new owner never requested.
+  @Test
+  void theOldSessionCannotSetTriggeringAfterTransfer() throws Exception {
+    var link = SamplingTestItems.item(server, source, "linked");
+    subscription.addMonitoredItems(List.of(link));
+    when(server.getAccessController().checkReadAccess(eq(destination), anyList()))
+        .thenReturn(
+            Map.of(
+                item.getReadValueId(),
+                AccessResult.ALLOWED,
+                link.getReadValueId(),
+                AccessResult.ALLOWED));
+    var request =
+        new SetTriggeringRequest(header(), ID, item.getId(), new UInteger[] {link.getId()}, null);
+
+    assertOvertaken(() -> source.getSubscriptionManager().setTriggering(context, request));
+    assertTrue(item.getTriggeredItems().isEmpty(), "the old Session added a link");
+  }
+
+  /** These services fault the whole request if the Subscription moves before they get the lock. */
+  private void assertOvertaken(Callable<CompletableFuture<?>> operation) throws Exception {
+    var answer = duringTransferCommit(operation);
+    assertEquals(StatusCode.GOOD, transfer());
+
+    var response = answer.get(5, TimeUnit.SECONDS);
+    var fault = assertThrows(ExecutionException.class, () -> response.get(5, TimeUnit.SECONDS));
+    assertEquals(GONE, ((UaException) fault.getCause()).getStatusCode());
+  }
+
+  // An acknowledgement waiting for the move used to retire the very message offered for Republish.
+  @Test
+  void theOldSessionCannotAcknowledgeAMessageAfterTransfer() throws Exception {
+    var first =
+        source.getSubscriptionManager().publish(context, new PublishRequest(header(), null));
+    item.setValue(new DataValue(new Variant(1)));
+    subscription.onPublishingTimer();
+    var message = first.get(5, TimeUnit.SECONDS).getNotificationMessage();
+    var sequenceNumber = message.getSequenceNumber();
+    var ack = new SubscriptionAcknowledgement(ID, sequenceNumber);
+    var request = new PublishRequest(header(), new SubscriptionAcknowledgement[] {ack});
+    var answer =
+        duringTransferCommit(() -> source.getSubscriptionManager().publish(context, request));
+    assertEquals(StatusCode.GOOD, transfer());
+    var response = answer.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+    assertAll(
+        () -> assertEquals(GONE, response.getResults()[0]),
+        () -> assertEquals(message, subscription.republish(sequenceNumber)));
+  }
+
+  // The AddressSpace can transfer the Subscription while revising parameters. A late handle
+  // change makes the next notification unrecognizable to the receiving client.
+  @Test
+  void theOldSessionCannotChangeTheClientHandleAfterTransfer() throws Exception {
+    long handle = item.getClientHandle();
+    stubMonitoringAttributes(NodeClass.Variable);
+    var moved = new AtomicReference<StatusCode>();
+    doAnswer(
+            invocation -> {
+              moved.set(transferFromACallback(ID));
+              return new RevisedDataItemParameters(100d, uint(1));
+            })
+        .when(server.getAddressSpaceManager())
+        .onModifyDataItem(any(), any(), any());
+
+    assertModificationOvertaken(item.getId(), null, moved);
+    assertEquals(handle, item.getClientHandle());
+  }
+
+  // Resolving the EventType calls application code. The lookup can move the Subscription before
+  // the new filter is installed. Holding the lock across that call also lets two threads deadlock.
+  @Test
+  void aTransferDuringFilterValidationKeepsTheOriginalEventFilter() throws Exception {
+    var node = new ReadValueId(NodeIds.Server, AttributeId.EventNotifier.uid(), null, null);
+    var event =
+        new MonitoredEventItem(
+            server,
+            source,
+            uint(7287),
+            ID,
+            node,
+            MonitoringMode.Reporting,
+            TimestampsToReturn.Both,
+            uint(11),
+            0d,
+            uint(1),
+            true);
+    when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
+    event.installFilter(eventFilter(NodeIds.BaseEventType));
+    var original = event.getFilterResult();
+    subscription.addMonitoredItems(List.of(event));
+
+    stubMonitoringAttributes(NodeClass.Object);
+    doReturn(new RevisedEventItemParameters(uint(1)))
+        .when(server.getAddressSpaceManager())
+        .onModifyEventItem(any(), any());
+
+    var eventType = new NodeId(2, "CustomEvent");
+    var moved = new AtomicReference<StatusCode>();
+    var locked = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              locked.set(Thread.holdsLock(subscription));
+              moved.set(transferFromACallback(ID));
+              return Optional.empty();
+            })
+        .when(server.getAddressSpaceManager())
+        .getManagedNode(eventType);
+
+    var filter = ExtensionObject.encode(DefaultEncodingContext.INSTANCE, eventFilter(eventType));
+    assertModificationOvertaken(event.getId(), filter, moved);
+    assertFalse(locked.get(), "filter validation held the Subscription lock");
+    assertEquals(11, event.getClientHandle());
+    assertEquals(original, event.getFilterResult());
+  }
+
+  private static EventFilter eventFilter(NodeId type) {
+    var select =
+        new SimpleAttributeOperand(
+            type,
+            new QualifiedName[] {new QualifiedName(0, "Message")},
+            AttributeId.Value.uid(),
+            null);
+    return new EventFilter(new SimpleAttributeOperand[] {select}, new ContentFilter(null));
+  }
+
+  private void assertModificationOvertaken(
+      UInteger itemId, ExtensionObject filter, AtomicReference<StatusCode> moved) {
+    var params = new MonitoringParameters(uint(99999), 100d, filter, uint(1), true);
+    var change = new MonitoredItemModifyRequest(itemId, params);
+    var request =
+        new ModifyMonitoredItemsRequest(
+            header(), ID, TimestampsToReturn.Both, new MonitoredItemModifyRequest[] {change});
+
+    UaException fault =
+        assertThrows(
+            UaException.class,
+            () -> source.getSubscriptionManager().modifyMonitoredItems(context, request));
+    assertEquals(StatusCode.GOOD, moved.get());
+    assertEquals(GONE, fault.getStatusCode());
+  }
+
+  private void stubMonitoringAttributes(NodeClass nodeClass) {
+    doReturn(
+            List.of(
+                new DataValue(new Variant(nodeClass)),
+                new DataValue(new Variant(ubyte(1))),
+                new DataValue(new Variant(NodeIds.BaseDataType)),
+                new DataValue(new Variant(1d))))
+        .when(server.getAddressSpaceManager())
+        .read(any(), eq(0d), eq(TimestampsToReturn.Neither), anyList());
   }
 
   // DeleteMonitoredItems looked its Subscription up in its Session's manager, then removed the
