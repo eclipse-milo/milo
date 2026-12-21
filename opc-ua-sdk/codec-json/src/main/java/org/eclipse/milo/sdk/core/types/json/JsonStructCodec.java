@@ -359,10 +359,8 @@ public class JsonStructCodec extends GenericDataTypeCodec<JsonStruct> {
   static JsonElement decodeBuiltinDataTypeMatrix(Matrix matrix) {
     return matrix
         .getDataType()
-        .map(
-            dataType ->
-                decodeBuiltinDataTypeMatrix(
-                    matrix.getElements(), dataType, matrix.getDimensions(), 0))
+        .map(dataType ->
+            decodeBuiltinDataTypeMatrix(matrix.getElements(), dataType, matrix.getDimensions(), 0))
         .orElse(JsonNull.INSTANCE);
   }
 
@@ -867,29 +865,28 @@ public class JsonStructCodec extends GenericDataTypeCodec<JsonStruct> {
 
   private @Nullable Object getHint(StructureField field) {
     Map<StructureField, Object> hints =
-        this.hints.get(
-            () -> {
-              Map<StructureField, Object> map = new HashMap<>();
+        this.hints.get(() -> {
+          Map<StructureField, Object> map = new HashMap<>();
 
-              StructureField[] fields =
-                  requireNonNullElse(definition.getFields(), new StructureField[0]);
+          StructureField[] fields =
+              requireNonNullElse(definition.getFields(), new StructureField[0]);
 
-              for (StructureField f : fields) {
-                NodeId dataTypeId = f.getDataType();
-                if (OpcUaDataType.isBuiltin(dataTypeId)) {
-                  map.put(f, OpcUaDataType.fromNodeId(dataTypeId));
-                } else if (dataTypeTree.isEnumType(dataTypeId)) {
-                  map.put(f, new EnumHint());
-                } else if (dataTypeTree.isStructType(dataTypeId)) {
-                  map.put(f, new StructHint());
-                } else {
-                  // alias/simple type, find the builtin parent
-                  map.put(f, dataTypeTree.getBuiltinType(dataTypeId));
-                }
-              }
+          for (StructureField f : fields) {
+            NodeId dataTypeId = f.getDataType();
+            if (OpcUaDataType.isBuiltin(dataTypeId)) {
+              map.put(f, OpcUaDataType.fromNodeId(dataTypeId));
+            } else if (dataTypeTree.isEnumType(dataTypeId)) {
+              map.put(f, new EnumHint());
+            } else if (dataTypeTree.isStructType(dataTypeId)) {
+              map.put(f, new StructHint());
+            } else {
+              // alias/simple type, find the builtin parent
+              map.put(f, dataTypeTree.getBuiltinType(dataTypeId));
+            }
+          }
 
-              return map;
-            });
+          return map;
+        });
 
     return hints.get(field);
   }

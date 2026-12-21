@@ -113,15 +113,14 @@ public class SystemStatusChangeEventTypeNode extends SystemEventTypeNode
   public CompletableFuture<? extends ServerState> readSystemStateAsync() {
     return getSystemStateNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return ServerState.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return ServerState.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

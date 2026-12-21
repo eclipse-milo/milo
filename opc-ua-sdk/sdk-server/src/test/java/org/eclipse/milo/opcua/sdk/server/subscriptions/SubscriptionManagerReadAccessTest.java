@@ -293,11 +293,10 @@ class SubscriptionManagerReadAccessTest {
     var accessEpoch = new AtomicLong();
     when(session.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              accessEpoch.incrementAndGet();
-              return Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS);
-            });
+        .thenAnswer(invocation -> {
+          accessEpoch.incrementAndGet();
+          return Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS);
+        });
 
     manager.refreshReadAccess();
 
@@ -350,11 +349,10 @@ class SubscriptionManagerReadAccessTest {
 
     var gatheredDuringTheCheck = new ArrayList<DataValue>();
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              gatheredDuringTheCheck.addAll(drain(item));
-              return Map.of(itemToMonitor, AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          gatheredDuringTheCheck.addAll(drain(item));
+          return Map.of(itemToMonitor, AccessResult.ALLOWED);
+        });
 
     manager.refreshReadAccess();
 
@@ -445,21 +443,19 @@ class SubscriptionManagerReadAccessTest {
 
     var publishableDuringTheSecondCheck = new AtomicBoolean();
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              if (changeOfUser) {
-                changeUser();
-              } else {
-                changeChannel();
-              }
-              return Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS);
-            })
-        .thenAnswer(
-            invocation -> {
-              BaseMonitoredItem<?> created = ownedMonitoredItems.values().iterator().next();
-              publishableDuringTheSecondCheck.set(created.hasNotifications());
-              return Map.of(itemToMonitor, AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          if (changeOfUser) {
+            changeUser();
+          } else {
+            changeChannel();
+          }
+          return Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS);
+        })
+        .thenAnswer(invocation -> {
+          BaseMonitoredItem<?> created = ownedMonitoredItems.values().iterator().next();
+          publishableDuringTheSecondCheck.set(created.hasNotifications());
+          return Map.of(itemToMonitor, AccessResult.ALLOWED);
+        });
 
     manager.createMonitoredItems(context, createRequest(createItem()));
 
@@ -505,11 +501,10 @@ class SubscriptionManagerReadAccessTest {
   @Test
   void aDenialFromAnOvertakenCreateCheckIsEnforcedWhenTheSecondCheckFails() throws Exception {
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              changeChannel();
-              return Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS);
-            })
+        .thenAnswer(invocation -> {
+          changeChannel();
+          return Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS);
+        })
         .thenThrow(new IllegalStateException("attribute filter failed"));
 
     manager.createMonitoredItems(context, createRequest(createItem()));
@@ -542,15 +537,14 @@ class SubscriptionManagerReadAccessTest {
     beforeItemsJoin = this::changeChannel;
     when(accessController.checkReadAccess(eq(session), anyList()))
         .thenReturn(Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS))
-        .thenAnswer(
-            invocation -> {
-              var created = (MonitoredDataItem) ownedMonitoredItems.values().iterator().next();
-              created.setSession(
-                  destination, sessionUserEpoch.get(), 0L, false, AccessResult.NODE_UNKNOWN);
-              created.setReadAccessResultAfterTransfer(AccessResult.NODE_UNKNOWN, destination, 0L);
+        .thenAnswer(invocation -> {
+          var created = (MonitoredDataItem) ownedMonitoredItems.values().iterator().next();
+          created.setSession(
+              destination, sessionUserEpoch.get(), 0L, false, AccessResult.NODE_UNKNOWN);
+          created.setReadAccessResultAfterTransfer(AccessResult.NODE_UNKNOWN, destination, 0L);
 
-              return Map.of(itemToMonitor, AccessResult.ALLOWED);
-            });
+          return Map.of(itemToMonitor, AccessResult.ALLOWED);
+        });
 
     manager.createMonitoredItems(context, createRequest(createItem()));
 
@@ -603,14 +597,13 @@ class SubscriptionManagerReadAccessTest {
     beforeItemsJoin = this::changeChannel;
     when(accessController.checkReadAccess(eq(session), anyList()))
         .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED))
-        .thenAnswer(
-            invocation -> {
-              // The create's second check is in flight. The refresh begins, and applies its
-              // answer, the third, before this one returns.
-              manager.refreshReadAccess();
+        .thenAnswer(invocation -> {
+          // The create's second check is in flight. The refresh begins, and applies its
+          // answer, the third, before this one returns.
+          manager.refreshReadAccess();
 
-              return Map.of(itemToMonitor, AccessResult.ALLOWED);
-            })
+          return Map.of(itemToMonitor, AccessResult.ALLOWED);
+        })
         .thenReturn(Map.of(itemToMonitor, AccessResult.DENIED_USER_ACCESS));
 
     manager.createMonitoredItems(context, createRequest(createItem()));
@@ -634,18 +627,14 @@ class SubscriptionManagerReadAccessTest {
     MonitoredDataItem item = createAllowedItemWithQueuedValues(1, 2);
 
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              item.setSession(mock(Session.class));
-              item.setSession(session);
-              item.setReadAccessResultAfterSessionChange(
-                  AccessResult.DENIED_USER_ACCESS,
-                  session,
-                  item.getMoves(),
-                  session.getAccessEpoch());
+        .thenAnswer(invocation -> {
+          item.setSession(mock(Session.class));
+          item.setSession(session);
+          item.setReadAccessResultAfterSessionChange(
+              AccessResult.DENIED_USER_ACCESS, session, item.getMoves(), session.getAccessEpoch());
 
-              return Map.of(itemToMonitor, AccessResult.ALLOWED);
-            });
+          return Map.of(itemToMonitor, AccessResult.ALLOWED);
+        });
 
     manager.refreshReadAccess();
 

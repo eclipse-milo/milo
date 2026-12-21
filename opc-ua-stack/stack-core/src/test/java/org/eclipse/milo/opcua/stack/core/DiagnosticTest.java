@@ -70,15 +70,14 @@ class DiagnosticTest {
   // them as they are.
   @Test
   void canonicalConstructorAcceptsValuesTheFactoriesReject() {
-    assertDoesNotThrow(
-        () ->
-            new Diagnostic(
-                "http://opcfoundation.org/UA/",
-                "x".repeat(64),
-                null,
-                null,
-                new StatusCode(StatusCodes.Bad_InternalError),
-                null));
+    assertDoesNotThrow(() ->
+        new Diagnostic(
+            "http://opcfoundation.org/UA/",
+            "x".repeat(64),
+            null,
+            null,
+            new StatusCode(StatusCodes.Bad_InternalError),
+            null));
   }
 
   @Test

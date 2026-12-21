@@ -313,11 +313,10 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
 
     subscription
         .getMonitoredItems()
-        .forEach(
-            item -> {
-              item.setSamplingInterval(100.0);
-              item.setQueueSize(uint(2));
-            });
+        .forEach(item -> {
+          item.setSamplingInterval(100.0);
+          item.setQueueSize(uint(2));
+        });
 
     List<MonitoredItemServiceOperationResult> modifyResults = subscription.modifyMonitoredItems();
     assertEquals(10, modifyResults.size());

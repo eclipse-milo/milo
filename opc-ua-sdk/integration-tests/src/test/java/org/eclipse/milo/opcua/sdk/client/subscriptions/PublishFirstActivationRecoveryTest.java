@@ -158,14 +158,13 @@ public class PublishFirstActivationRecoveryTest {
                   // keep-alive traffic competes with the requests these tests script.
                   cfg.setRequestTimeout(uint(60_000)).setKeepAliveInterval(uint(60_000)));
 
-      scriptable.setRepublishResponder(
-          request -> {
-            republishes.add(request.getRetransmitSequenceNumber().longValue());
-            republishRequested.countDown();
+      scriptable.setRepublishResponder(request -> {
+        republishes.add(request.getRetransmitSequenceNumber().longValue());
+        republishRequested.countDown();
 
-            // The termination condition of the §6.7 loop: the Server holds nothing to retransmit.
-            throw new UaException(StatusCodes.Bad_MessageNotAvailable);
-          });
+        // The termination condition of the §6.7 loop: the Server holds nothing to retransmit.
+        throw new UaException(StatusCodes.Bad_MessageNotAvailable);
+      });
 
       client.connect();
 

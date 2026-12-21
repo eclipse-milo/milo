@@ -43,12 +43,11 @@ final class TestPki {
   }
 
   static X509Certificate certificate(KeyPair keyPair, String commonName) {
-    return unchecked(
-        () ->
-            new SelfSignedCertificateBuilder(keyPair)
-                .setCommonName(commonName)
-                .setApplicationUri("urn:eclipse:milo:test:" + commonName)
-                .build());
+    return unchecked(() ->
+        new SelfSignedCertificateBuilder(keyPair)
+            .setCommonName(commonName)
+            .setApplicationUri("urn:eclipse:milo:test:" + commonName)
+            .build());
   }
 
   static X509Certificate certificate(String commonName) {
@@ -56,26 +55,24 @@ final class TestPki {
   }
 
   static X509CRL crl(X509Certificate issuer, KeyPair issuerKeyPair) {
-    return unchecked(
-        () -> {
-          var builder =
-              new X509v2CRLBuilder(
-                  X500Name.getInstance(issuer.getSubjectX500Principal().getEncoded()), new Date());
+    return unchecked(() -> {
+      var builder =
+          new X509v2CRLBuilder(
+              X500Name.getInstance(issuer.getSubjectX500Principal().getEncoded()), new Date());
 
-          builder.setNextUpdate(new Date(System.currentTimeMillis() + 60_000));
+      builder.setNextUpdate(new Date(System.currentTimeMillis() + 60_000));
 
-          String signatureAlgorithm =
-              "EC".equals(issuerKeyPair.getPrivate().getAlgorithm())
-                  ? SelfSignedCertificateBuilder.SA_SHA256_ECDSA
-                  : "SHA256WithRSAEncryption";
+      String signatureAlgorithm =
+          "EC".equals(issuerKeyPair.getPrivate().getAlgorithm())
+              ? SelfSignedCertificateBuilder.SA_SHA256_ECDSA
+              : "SHA256WithRSAEncryption";
 
-          X509CRLHolder holder =
-              builder.build(
-                  new JcaContentSignerBuilder(signatureAlgorithm)
-                      .build(issuerKeyPair.getPrivate()));
+      X509CRLHolder holder =
+          builder.build(
+              new JcaContentSignerBuilder(signatureAlgorithm).build(issuerKeyPair.getPrivate()));
 
-          return new JcaX509CRLConverter().getCRL(holder);
-        });
+      return new JcaX509CRLConverter().getCRL(holder);
+    });
   }
 
   static X509CRL crl() {

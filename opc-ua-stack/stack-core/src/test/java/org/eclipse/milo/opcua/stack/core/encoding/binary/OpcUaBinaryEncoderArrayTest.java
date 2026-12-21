@@ -75,34 +75,32 @@ class OpcUaBinaryEncoderArrayTest {
 
   static Stream<Arguments> blockBoundaryArrays() {
     return Stream.of(2048, 8192)
-        .flatMap(
-            perBlock ->
-                Stream.of(0, 1, perBlock - 1, perBlock, perBlock + 1, 2 * perBlock)
-                    .flatMap(
-                        length ->
-                            perBlock == 2048
-                                ? Stream.of(
-                                    Arguments.of(
-                                        "int[]",
-                                        OpcUaDataType.Int32,
-                                        length,
-                                        primitive(int.class, length, i -> i * 7)),
-                                    Arguments.of(
-                                        "Integer[]",
-                                        OpcUaDataType.Int32,
-                                        length,
-                                        boxed(Integer.class, length, i -> i * 7)))
-                                : Stream.of(
-                                    Arguments.of(
-                                        "boolean[]",
-                                        OpcUaDataType.Boolean,
-                                        length,
-                                        primitive(boolean.class, length, i -> i % 2 == 0)),
-                                    Arguments.of(
-                                        "Boolean[]",
-                                        OpcUaDataType.Boolean,
-                                        length,
-                                        boxed(Boolean.class, length, i -> i % 2 == 0)))));
+        .flatMap(perBlock ->
+            Stream.of(0, 1, perBlock - 1, perBlock, perBlock + 1, 2 * perBlock)
+                .flatMap(length ->
+                    perBlock == 2048
+                        ? Stream.of(
+                            Arguments.of(
+                                "int[]",
+                                OpcUaDataType.Int32,
+                                length,
+                                primitive(int.class, length, i -> i * 7)),
+                            Arguments.of(
+                                "Integer[]",
+                                OpcUaDataType.Int32,
+                                length,
+                                boxed(Integer.class, length, i -> i * 7)))
+                        : Stream.of(
+                            Arguments.of(
+                                "boolean[]",
+                                OpcUaDataType.Boolean,
+                                length,
+                                primitive(boolean.class, length, i -> i % 2 == 0)),
+                            Arguments.of(
+                                "Boolean[]",
+                                OpcUaDataType.Boolean,
+                                length,
+                                boxed(Boolean.class, length, i -> i % 2 == 0)))));
   }
 
   // A Matrix writes its flattened elements through the same bulk path.
@@ -178,14 +176,13 @@ class OpcUaBinaryEncoderArrayTest {
   static Stream<Arguments> arraysWithNulls() {
     return arrays()
         .filter(arguments -> !arguments.get()[2].getClass().getComponentType().isPrimitive())
-        .map(
-            arguments -> {
-              Object[] array = ((Object[]) arguments.get()[2]).clone();
-              for (int i = 0; i < array.length; i += 5) {
-                array[i] = null;
-              }
-              return Arguments.of(arguments.get()[0], arguments.get()[1], array);
-            });
+        .map(arguments -> {
+          Object[] array = ((Object[]) arguments.get()[2]).clone();
+          for (int i = 0; i < array.length; i += 5) {
+            array[i] = null;
+          }
+          return Arguments.of(arguments.get()[0], arguments.get()[1], array);
+        });
   }
 
   // Values at and above 2^63 have the sign bit set in their two's complement encoding.

@@ -164,16 +164,15 @@ class SessionNoneEndpointCertificateRenewalTest {
               .setProductUri("urn:eclipse:milo:test")
               .setCertificateManager(certificateManager)
               .setIdentityValidator(
-                  new UsernameIdentityValidator(
-                      challenge -> {
-                        boolean ok =
-                            USERNAME.equals(challenge.getUsername())
-                                && PASSWORD.equals(challenge.getPassword());
-                        if (ok) {
-                          authenticatedUsers.add(challenge.getUsername());
-                        }
-                        return ok;
-                      }))
+                  new UsernameIdentityValidator(challenge -> {
+                    boolean ok =
+                        USERNAME.equals(challenge.getUsername())
+                            && PASSWORD.equals(challenge.getPassword());
+                    if (ok) {
+                      authenticatedUsers.add(challenge.getUsername());
+                    }
+                    return ok;
+                  }))
               .setEndpoints(Set.of(endpoint))
               .build();
 

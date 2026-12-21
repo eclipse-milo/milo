@@ -199,354 +199,330 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     NodeId unconstrainedEnumTypeId = newNodeId("DataType.UnconstrainedEnum");
     writableNodeClassId = newNodeId("WritableNodeClass");
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          // Custom structure with HasEncoding but no registered codec.
-          addCustomDataType(
-              context, nodeManager, opaqueStructTypeId, "OpaqueStruct", NodeIds.Structure, null);
-          addBinaryEncodingNode(context, nodeManager, opaqueStructTypeId, opaqueStructEncodingId);
+    namespace.configure((context, nodeManager) -> {
+      // Custom structure with HasEncoding but no registered codec.
+      addCustomDataType(
+          context, nodeManager, opaqueStructTypeId, "OpaqueStruct", NodeIds.Structure, null);
+      addBinaryEncodingNode(context, nodeManager, opaqueStructTypeId, opaqueStructEncodingId);
 
-          // Custom structure publishing both Default Binary and a custom-named binary encoding
-          // whose codec is registered on the server's dynamic DataTypeManager.
-          var intField =
-              new StructureField(
-                  "Value",
-                  LocalizedText.NULL_VALUE,
-                  NodeIds.Int32,
-                  ValueRanks.Scalar,
-                  null,
-                  uint(0),
-                  false);
-          addCustomDataType(
-              context,
-              nodeManager,
-              altEncodedStructTypeId,
-              "AltEncodedStruct",
+      // Custom structure publishing both Default Binary and a custom-named binary encoding
+      // whose codec is registered on the server's dynamic DataTypeManager.
+      var intField =
+          new StructureField(
+              "Value",
+              LocalizedText.NULL_VALUE,
+              NodeIds.Int32,
+              ValueRanks.Scalar,
+              null,
+              uint(0),
+              false);
+      addCustomDataType(
+          context,
+          nodeManager,
+          altEncodedStructTypeId,
+          "AltEncodedStruct",
+          NodeIds.Structure,
+          new StructureDefinition(
+              altEncodedStructDefaultEncodingId,
               NodeIds.Structure,
-              new StructureDefinition(
-                  altEncodedStructDefaultEncodingId,
-                  NodeIds.Structure,
-                  StructureType.Structure,
-                  new StructureField[] {intField}));
-          addBinaryEncodingNode(
-              context, nodeManager, altEncodedStructTypeId, altEncodedStructDefaultEncodingId);
-          addEncodingNode(
-              context,
-              nodeManager,
-              altEncodedStructTypeId,
-              altEncodedStructCustomEncodingId,
-              newQualifiedName("CustomBinary"));
+              StructureType.Structure,
+              new StructureField[] {intField}));
+      addBinaryEncodingNode(
+          context, nodeManager, altEncodedStructTypeId, altEncodedStructDefaultEncodingId);
+      addEncodingNode(
+          context,
+          nodeManager,
+          altEncodedStructTypeId,
+          altEncodedStructCustomEncodingId,
+          newQualifiedName("CustomBinary"));
 
-          // Custom structure whose binary encoding id is supplied only via StructureDefinition
-          // (no managed DataTypeEncoding Object in the AddressSpace).
-          addCustomDataType(
-              context,
-              nodeManager,
-              definitionOnlyStructTypeId,
-              "DefinitionOnlyStruct",
+      // Custom structure whose binary encoding id is supplied only via StructureDefinition
+      // (no managed DataTypeEncoding Object in the AddressSpace).
+      addCustomDataType(
+          context,
+          nodeManager,
+          definitionOnlyStructTypeId,
+          "DefinitionOnlyStruct",
+          NodeIds.Structure,
+          new StructureDefinition(
+              definitionOnlyStructEncodingId,
               NodeIds.Structure,
-              new StructureDefinition(
-                  definitionOnlyStructEncodingId,
-                  NodeIds.Structure,
-                  StructureType.Structure,
-                  new StructureField[] {intField}));
+              StructureType.Structure,
+              new StructureField[] {intField}));
 
-          // Custom structure publishing an encoding Object whose BrowseName names a custom
-          // DataTypeEncoding provider registered in EncodingManager.
-          addCustomDataType(
-              context,
-              nodeManager,
-              compactStructTypeId,
-              "CompactStruct",
-              NodeIds.Structure,
-              new StructureDefinition(
-                  compactStructEncodingId,
-                  NodeIds.Structure,
-                  StructureType.Structure,
-                  new StructureField[] {intField}));
-          addEncodingNode(
-              context,
-              nodeManager,
-              compactStructTypeId,
+      // Custom structure publishing an encoding Object whose BrowseName names a custom
+      // DataTypeEncoding provider registered in EncodingManager.
+      addCustomDataType(
+          context,
+          nodeManager,
+          compactStructTypeId,
+          "CompactStruct",
+          NodeIds.Structure,
+          new StructureDefinition(
               compactStructEncodingId,
-              newQualifiedName("CompactBinary"));
-
-          // Custom structure whose earlier binary registration is superseded by a newer one
-          // without a managed encoding Object.
-          addCustomDataType(
-              context,
-              nodeManager,
-              retainedStructTypeId,
-              "RetainedStruct",
               NodeIds.Structure,
-              new StructureDefinition(
-                  retainedStructNewEncodingId,
-                  NodeIds.Structure,
-                  StructureType.Structure,
-                  new StructureField[] {intField}));
+              StructureType.Structure,
+              new StructureField[] {intField}));
+      addEncodingNode(
+          context,
+          nodeManager,
+          compactStructTypeId,
+          compactStructEncodingId,
+          newQualifiedName("CompactBinary"));
 
-          // Custom subtype whose StructureDefinition.defaultEncodingId is replaced live after
-          // validation has warmed up on the Structure supertype.
-          addCustomDataType(
-              context,
-              nodeManager,
-              liveDefaultStructTypeId,
-              "LiveDefaultIdStruct",
+      // Custom structure whose earlier binary registration is superseded by a newer one
+      // without a managed encoding Object.
+      addCustomDataType(
+          context,
+          nodeManager,
+          retainedStructTypeId,
+          "RetainedStruct",
+          NodeIds.Structure,
+          new StructureDefinition(
+              retainedStructNewEncodingId,
               NodeIds.Structure,
-              new StructureDefinition(
-                  liveDefaultStructInitialEncodingId,
-                  NodeIds.Structure,
-                  StructureType.Structure,
-                  new StructureField[] {intField}));
+              StructureType.Structure,
+              new StructureField[] {intField}));
 
-          // Custom structure whose codec decodes a nested ExtensionObject to test recursion depth.
-          addCustomDataType(
-              context,
-              nodeManager,
-              recursiveStructTypeId,
-              "RecursiveStruct",
+      // Custom subtype whose StructureDefinition.defaultEncodingId is replaced live after
+      // validation has warmed up on the Structure supertype.
+      addCustomDataType(
+          context,
+          nodeManager,
+          liveDefaultStructTypeId,
+          "LiveDefaultIdStruct",
+          NodeIds.Structure,
+          new StructureDefinition(
+              liveDefaultStructInitialEncodingId,
               NodeIds.Structure,
-              null);
-          addBinaryEncodingNode(
-              context, nodeManager, recursiveStructTypeId, recursiveStructEncodingId);
+              StructureType.Structure,
+              new StructureField[] {intField}));
 
-          // Outer structure whose codec is registered in both static and dynamic managers, with a
-          // nested concrete structure known only to the dynamic manager (A9).
-          addCustomDataType(
-              context,
-              nodeManager,
-              outerEnvelopeTypeId,
-              "OuterEnvelopeStruct",
+      // Custom structure whose codec decodes a nested ExtensionObject to test recursion depth.
+      addCustomDataType(
+          context, nodeManager, recursiveStructTypeId, "RecursiveStruct", NodeIds.Structure, null);
+      addBinaryEncodingNode(context, nodeManager, recursiveStructTypeId, recursiveStructEncodingId);
+
+      // Outer structure whose codec is registered in both static and dynamic managers, with a
+      // nested concrete structure known only to the dynamic manager (A9).
+      addCustomDataType(
+          context,
+          nodeManager,
+          outerEnvelopeTypeId,
+          "OuterEnvelopeStruct",
+          NodeIds.Structure,
+          null);
+      addBinaryEncodingNode(context, nodeManager, outerEnvelopeTypeId, outerEnvelopeEncodingId);
+      addCustomDataType(
+          context,
+          nodeManager,
+          dynamicInnerTypeId,
+          "DynamicInnerStruct",
+          NodeIds.Structure,
+          new StructureDefinition(
+              dynamicInnerEncodingId,
               NodeIds.Structure,
-              null);
-          addBinaryEncodingNode(context, nodeManager, outerEnvelopeTypeId, outerEnvelopeEncodingId);
-          addCustomDataType(
-              context,
-              nodeManager,
-              dynamicInnerTypeId,
-              "DynamicInnerStruct",
-              NodeIds.Structure,
-              new StructureDefinition(
-                  dynamicInnerEncodingId,
-                  NodeIds.Structure,
-                  StructureType.Structure,
-                  new StructureField[] {intField}));
-          addBinaryEncodingNode(context, nodeManager, dynamicInnerTypeId, dynamicInnerEncodingId);
+              StructureType.Structure,
+              new StructureField[] {intField}));
+      addBinaryEncodingNode(context, nodeManager, dynamicInnerTypeId, dynamicInnerEncodingId);
 
-          // UInt32-backed OptionSet with an EnumDefinition (bits 0 and 1).
-          var uintOptionSetDefinition =
-              new EnumDefinition(
-                  new EnumField[] {
-                    new EnumField(
-                        0L, LocalizedText.english("FlagA"), LocalizedText.NULL_VALUE, "FlagA"),
-                    new EnumField(
-                        1L, LocalizedText.english("FlagB"), LocalizedText.NULL_VALUE, "FlagB")
-                  });
-          addCustomDataType(
-              context,
-              nodeManager,
-              uintOptionSetTypeId,
-              "CustomUInt32OptionSet",
-              NodeIds.UInt32,
-              uintOptionSetDefinition);
-
-          // OptionSet structure subtype defining bits 0 to 2, with no registered codec.
-          var structuredOptionSetDefinition =
-              new EnumDefinition(
-                  new EnumField[] {
-                    new EnumField(0L, LocalizedText.english("A"), LocalizedText.NULL_VALUE, "A"),
-                    new EnumField(1L, LocalizedText.english("B"), LocalizedText.NULL_VALUE, "B"),
-                    new EnumField(2L, LocalizedText.english("C"), LocalizedText.NULL_VALUE, "C")
-                  });
-          addCustomDataType(
-              context,
-              nodeManager,
-              structuredOptionSetTypeId,
-              "CustomStructuredOptionSet",
-              NodeIds.OptionSet,
-              structuredOptionSetDefinition);
-          addBinaryEncodingNode(
-              context, nodeManager, structuredOptionSetTypeId, structuredOptionSetEncodingId);
-
-          // Enumeration defined only through EnumStrings (no DataTypeDefinition).
-          UaDataTypeNode enumStringsType =
-              addCustomDataType(
-                  context,
-                  nodeManager,
-                  enumStringsTypeId,
-                  "EnumStringsOnly",
-                  NodeIds.Enumeration,
-                  null);
-          enumStringsType.setEnumStrings(
-              new LocalizedText[] {LocalizedText.english("Off"), LocalizedText.english("On")});
-
-          // Sparse enumeration defined only through EnumValues (no DataTypeDefinition).
-          UaDataTypeNode enumValuesType =
-              addCustomDataType(
-                  context,
-                  nodeManager,
-                  enumValuesTypeId,
-                  "EnumValuesOnly",
-                  NodeIds.Enumeration,
-                  null);
-          enumValuesType.setEnumValues(
-              new EnumValueType[] {
-                new EnumValueType(1L, LocalizedText.english("One"), LocalizedText.NULL_VALUE),
-                new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE),
-                new EnumValueType(-2L, LocalizedText.english("MinusTwo"), LocalizedText.NULL_VALUE)
+      // UInt32-backed OptionSet with an EnumDefinition (bits 0 and 1).
+      var uintOptionSetDefinition =
+          new EnumDefinition(
+              new EnumField[] {
+                new EnumField(
+                    0L, LocalizedText.english("FlagA"), LocalizedText.NULL_VALUE, "FlagA"),
+                new EnumField(1L, LocalizedText.english("FlagB"), LocalizedText.NULL_VALUE, "FlagB")
               });
+      addCustomDataType(
+          context,
+          nodeManager,
+          uintOptionSetTypeId,
+          "CustomUInt32OptionSet",
+          NodeIds.UInt32,
+          uintOptionSetDefinition);
 
-          // Dedicated enumeration whose EnumValues array is mutated in place and republished.
-          UaDataTypeNode mutableEnumValuesType =
-              addCustomDataType(
-                  context,
-                  nodeManager,
-                  mutableEnumValuesTypeId,
-                  "MutableEnumValues",
-                  NodeIds.Enumeration,
-                  null);
-          mutableEnumValuesType.setEnumValues(
-              new EnumValueType[] {
-                new EnumValueType(1L, LocalizedText.english("One"), LocalizedText.NULL_VALUE),
-                new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE)
+      // OptionSet structure subtype defining bits 0 to 2, with no registered codec.
+      var structuredOptionSetDefinition =
+          new EnumDefinition(
+              new EnumField[] {
+                new EnumField(0L, LocalizedText.english("A"), LocalizedText.NULL_VALUE, "A"),
+                new EnumField(1L, LocalizedText.english("B"), LocalizedText.NULL_VALUE, "B"),
+                new EnumField(2L, LocalizedText.english("C"), LocalizedText.NULL_VALUE, "C")
               });
+      addCustomDataType(
+          context,
+          nodeManager,
+          structuredOptionSetTypeId,
+          "CustomStructuredOptionSet",
+          NodeIds.OptionSet,
+          structuredOptionSetDefinition);
+      addBinaryEncodingNode(
+          context, nodeManager, structuredOptionSetTypeId, structuredOptionSetEncodingId);
 
-          // Enumeration with a filter-backed binary-encoded EnumValues property whose bytes are
-          // edited in place while reusing the same DataValue wrapper.
-          UaDataTypeNode filteredEnumType =
-              addCustomDataType(
-                  context,
-                  nodeManager,
-                  filteredEnumTypeId,
-                  "FilteredEnum",
-                  NodeIds.Enumeration,
-                  null);
-          filteredEnumType.setEnumValues(
-              new EnumValueType[] {
-                new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE)
-              });
-          ExtensionObject.Binary encodedFour =
-              (ExtensionObject.Binary)
-                  ExtensionObject.encode(
-                      DefaultEncodingContext.INSTANCE,
-                      new EnumValueType(
-                          4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE));
-          filteredEnumBytes = encodedFour.getBody().bytesOrEmpty().clone();
-          ExtensionObject mutableEntry =
-              ExtensionObject.of(
-                  ByteString.of(filteredEnumBytes), encodedFour.getEncodingOrTypeId());
-          filteredEnumValueRef =
-              new AtomicReference<>(
-                  DataValue.valueOnly(new Variant(new ExtensionObject[] {mutableEntry})));
-          UaVariableNode filteredEnumValuesProp =
-              (UaVariableNode)
-                  filteredEnumType
-                      .getPropertyNode(new QualifiedName(0, "EnumValues"))
-                      .orElseThrow();
-          filteredEnumValuesProp
-              .getFilterChain()
-              .addLast(
-                  AttributeFilters.getSetValue(
-                      ctx -> filteredEnumValueRef.get(),
-                      (ctx, dv) -> filteredEnumValueRef.set(dv)));
-
-          // Enumeration subtype with neither DataTypeDefinition nor EnumValues/EnumStrings.
+      // Enumeration defined only through EnumStrings (no DataTypeDefinition).
+      UaDataTypeNode enumStringsType =
           addCustomDataType(
               context,
               nodeManager,
-              unconstrainedEnumTypeId,
-              "UnconstrainedEnum",
+              enumStringsTypeId,
+              "EnumStringsOnly",
               NodeIds.Enumeration,
               null);
+      enumStringsType.setEnumStrings(
+          new LocalizedText[] {LocalizedText.english("Off"), LocalizedText.english("On")});
 
-          // Node with writable NodeClass attribute to verify sibling enum attribute validation.
-          nodeManager.addNode(
-              new UaVariableNode.UaVariableNodeBuilder(context)
-                  .setNodeId(writableNodeClassId)
-                  .setBrowseName(newQualifiedName("WritableNodeClass"))
-                  .setDisplayName(LocalizedText.english("WritableNodeClass"))
-                  .setDataType(NodeIds.Int32)
-                  .setWriteMask(uint(WriteMask.NodeClass.getValue()))
-                  .setUserWriteMask(uint(WriteMask.NodeClass.getValue()))
-                  .build());
+      // Sparse enumeration defined only through EnumValues (no DataTypeDefinition).
+      UaDataTypeNode enumValuesType =
+          addCustomDataType(
+              context, nodeManager, enumValuesTypeId, "EnumValuesOnly", NodeIds.Enumeration, null);
+      enumValuesType.setEnumValues(
+          new EnumValueType[] {
+            new EnumValueType(1L, LocalizedText.english("One"), LocalizedText.NULL_VALUE),
+            new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE),
+            new EnumValueType(-2L, LocalizedText.english("MinusTwo"), LocalizedText.NULL_VALUE)
+          });
 
-          // Register dynamic codecs on the server's dynamic DataTypeManager.
-          DataTypeTree dataTypeTree = context.getServer().updateDataTypeTree();
+      // Dedicated enumeration whose EnumValues array is mutated in place and republished.
+      UaDataTypeNode mutableEnumValuesType =
+          addCustomDataType(
+              context,
+              nodeManager,
+              mutableEnumValuesTypeId,
+              "MutableEnumValues",
+              NodeIds.Enumeration,
+              null);
+      mutableEnumValuesType.setEnumValues(
+          new EnumValueType[] {
+            new EnumValueType(1L, LocalizedText.english("One"), LocalizedText.NULL_VALUE),
+            new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE)
+          });
 
-          DataType altStructType = dataTypeTree.getDataType(altEncodedStructTypeId);
-          assert altStructType != null;
-          context
-              .getServer()
-              .getDynamicDataTypeManager()
-              .registerType(
-                  altEncodedStructTypeId,
-                  DynamicCodecFactory.create(altStructType, dataTypeTree),
-                  altEncodedStructCustomEncodingId,
-                  null,
-                  null);
+      // Enumeration with a filter-backed binary-encoded EnumValues property whose bytes are
+      // edited in place while reusing the same DataValue wrapper.
+      UaDataTypeNode filteredEnumType =
+          addCustomDataType(
+              context, nodeManager, filteredEnumTypeId, "FilteredEnum", NodeIds.Enumeration, null);
+      filteredEnumType.setEnumValues(
+          new EnumValueType[] {
+            new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE)
+          });
+      ExtensionObject.Binary encodedFour =
+          (ExtensionObject.Binary)
+              ExtensionObject.encode(
+                  DefaultEncodingContext.INSTANCE,
+                  new EnumValueType(4L, LocalizedText.english("Four"), LocalizedText.NULL_VALUE));
+      filteredEnumBytes = encodedFour.getBody().bytesOrEmpty().clone();
+      ExtensionObject mutableEntry =
+          ExtensionObject.of(ByteString.of(filteredEnumBytes), encodedFour.getEncodingOrTypeId());
+      filteredEnumValueRef =
+          new AtomicReference<>(
+              DataValue.valueOnly(new Variant(new ExtensionObject[] {mutableEntry})));
+      UaVariableNode filteredEnumValuesProp =
+          (UaVariableNode)
+              filteredEnumType.getPropertyNode(new QualifiedName(0, "EnumValues")).orElseThrow();
+      filteredEnumValuesProp
+          .getFilterChain()
+          .addLast(
+              AttributeFilters.getSetValue(
+                  ctx -> filteredEnumValueRef.get(), (ctx, dv) -> filteredEnumValueRef.set(dv)));
 
-          DataType compactStructType = dataTypeTree.getDataType(compactStructTypeId);
-          assert compactStructType != null;
-          context
-              .getServer()
-              .getDynamicDataTypeManager()
-              .registerType(
-                  compactStructTypeId,
-                  DynamicCodecFactory.create(compactStructType, dataTypeTree),
-                  compactStructEncodingId,
-                  null,
-                  null);
+      // Enumeration subtype with neither DataTypeDefinition nor EnumValues/EnumStrings.
+      addCustomDataType(
+          context,
+          nodeManager,
+          unconstrainedEnumTypeId,
+          "UnconstrainedEnum",
+          NodeIds.Enumeration,
+          null);
 
-          DataType retainedStructType = dataTypeTree.getDataType(retainedStructTypeId);
-          assert retainedStructType != null;
-          DataTypeCodec retainedCodec =
-              DynamicCodecFactory.create(retainedStructType, dataTypeTree);
-          context
-              .getServer()
-              .getDynamicDataTypeManager()
-              .registerType(
-                  retainedStructTypeId, retainedCodec, retainedStructOldEncodingId, null, null);
-          context
-              .getServer()
-              .getDynamicDataTypeManager()
-              .registerType(
-                  retainedStructTypeId, retainedCodec, retainedStructNewEncodingId, null, null);
+      // Node with writable NodeClass attribute to verify sibling enum attribute validation.
+      nodeManager.addNode(
+          new UaVariableNode.UaVariableNodeBuilder(context)
+              .setNodeId(writableNodeClassId)
+              .setBrowseName(newQualifiedName("WritableNodeClass"))
+              .setDisplayName(LocalizedText.english("WritableNodeClass"))
+              .setDataType(NodeIds.Int32)
+              .setWriteMask(uint(WriteMask.NodeClass.getValue()))
+              .setUserWriteMask(uint(WriteMask.NodeClass.getValue()))
+              .build());
 
-          context
-              .getServer()
-              .getDynamicDataTypeManager()
-              .registerType(
-                  recursiveStructTypeId,
-                  new RecursiveStructCodec(recursiveStructTypeId, recursiveStructEncodingId),
-                  recursiveStructEncodingId,
-                  null,
-                  null);
+      // Register dynamic codecs on the server's dynamic DataTypeManager.
+      DataTypeTree dataTypeTree = context.getServer().updateDataTypeTree();
 
-          DataTypeCodec outerEnvelopeCodec =
-              new RecursiveStructCodec(outerEnvelopeTypeId, outerEnvelopeEncodingId);
-          context
-              .getServer()
-              .getStaticDataTypeManager()
-              .registerType(
-                  outerEnvelopeTypeId, outerEnvelopeCodec, outerEnvelopeEncodingId, null, null);
-          context
-              .getServer()
-              .getDynamicDataTypeManager()
-              .registerType(
-                  outerEnvelopeTypeId, outerEnvelopeCodec, outerEnvelopeEncodingId, null, null);
+      DataType altStructType = dataTypeTree.getDataType(altEncodedStructTypeId);
+      assert altStructType != null;
+      context
+          .getServer()
+          .getDynamicDataTypeManager()
+          .registerType(
+              altEncodedStructTypeId,
+              DynamicCodecFactory.create(altStructType, dataTypeTree),
+              altEncodedStructCustomEncodingId,
+              null,
+              null);
 
-          DataType dynamicInnerType = dataTypeTree.getDataType(dynamicInnerTypeId);
-          assert dynamicInnerType != null;
-          context
-              .getServer()
-              .getDynamicDataTypeManager()
-              .registerType(
-                  dynamicInnerTypeId,
-                  DynamicCodecFactory.create(dynamicInnerType, dataTypeTree),
-                  dynamicInnerEncodingId,
-                  null,
-                  null);
-        });
+      DataType compactStructType = dataTypeTree.getDataType(compactStructTypeId);
+      assert compactStructType != null;
+      context
+          .getServer()
+          .getDynamicDataTypeManager()
+          .registerType(
+              compactStructTypeId,
+              DynamicCodecFactory.create(compactStructType, dataTypeTree),
+              compactStructEncodingId,
+              null,
+              null);
+
+      DataType retainedStructType = dataTypeTree.getDataType(retainedStructTypeId);
+      assert retainedStructType != null;
+      DataTypeCodec retainedCodec = DynamicCodecFactory.create(retainedStructType, dataTypeTree);
+      context
+          .getServer()
+          .getDynamicDataTypeManager()
+          .registerType(
+              retainedStructTypeId, retainedCodec, retainedStructOldEncodingId, null, null);
+      context
+          .getServer()
+          .getDynamicDataTypeManager()
+          .registerType(
+              retainedStructTypeId, retainedCodec, retainedStructNewEncodingId, null, null);
+
+      context
+          .getServer()
+          .getDynamicDataTypeManager()
+          .registerType(
+              recursiveStructTypeId,
+              new RecursiveStructCodec(recursiveStructTypeId, recursiveStructEncodingId),
+              recursiveStructEncodingId,
+              null,
+              null);
+
+      DataTypeCodec outerEnvelopeCodec =
+          new RecursiveStructCodec(outerEnvelopeTypeId, outerEnvelopeEncodingId);
+      context
+          .getServer()
+          .getStaticDataTypeManager()
+          .registerType(
+              outerEnvelopeTypeId, outerEnvelopeCodec, outerEnvelopeEncodingId, null, null);
+      context
+          .getServer()
+          .getDynamicDataTypeManager()
+          .registerType(
+              outerEnvelopeTypeId, outerEnvelopeCodec, outerEnvelopeEncodingId, null, null);
+
+      DataType dynamicInnerType = dataTypeTree.getDataType(dynamicInnerTypeId);
+      assert dynamicInnerType != null;
+      context
+          .getServer()
+          .getDynamicDataTypeManager()
+          .registerType(
+              dynamicInnerTypeId,
+              DynamicCodecFactory.create(dynamicInnerType, dataTypeTree),
+              dynamicInnerEncodingId,
+              null,
+              null);
+    });
 
     opaqueStructId = addVariable(namespace, "OpaqueStruct", opaqueStructTypeId, ValueRanks.Scalar);
     altEncodedStructVarId =
@@ -726,12 +702,10 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     NodeId lateTypeId = newNodeId("DataType.LateStruct");
     NodeId lateEncodingId = newNodeId("DataType.LateStruct.BinaryEncoding");
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          addCustomDataType(
-              context, nodeManager, lateTypeId, "LateStruct", NodeIds.Structure, null);
-          addBinaryEncodingNode(context, nodeManager, lateTypeId, lateEncodingId);
-        });
+    testNamespace.configure((context, nodeManager) -> {
+      addCustomDataType(context, nodeManager, lateTypeId, "LateStruct", NodeIds.Structure, null);
+      addBinaryEncodingNode(context, nodeManager, lateTypeId, lateEncodingId);
+    });
 
     var lateValue = ExtensionObject.of(ByteString.of(new byte[] {42}), lateEncodingId);
     assertEquals(StatusCode.GOOD, write(structureId, Variant.ofExtensionObject(lateValue)));
@@ -1302,32 +1276,31 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
             Reference.Direction.FORWARD);
     Reference inverse = forward.invert(server.getNamespaceTable()).orElseThrow();
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          addCustomDataType(
-              context,
-              nodeManager,
-              subtypeId,
-              "InverseOnlyStruct",
+    testNamespace.configure((context, nodeManager) -> {
+      addCustomDataType(
+          context,
+          nodeManager,
+          subtypeId,
+          "InverseOnlyStruct",
+          NodeIds.Structure,
+          new StructureDefinition(
+              encodingId,
               NodeIds.Structure,
-              new StructureDefinition(
-                  encodingId,
-                  NodeIds.Structure,
-                  StructureType.Structure,
-                  new StructureField[] {
-                    new StructureField(
-                        "X",
-                        LocalizedText.NULL_VALUE,
-                        NodeIds.Int32,
-                        ValueRanks.Scalar,
-                        null,
-                        uint(0),
-                        false)
-                  }));
-          addBinaryEncodingNode(context, nodeManager, subtypeId, encodingId);
-          nodeManager.removeReference(forward);
-          assertTrue(nodeManager.getReferences(subtypeId).contains(inverse));
-        });
+              StructureType.Structure,
+              new StructureField[] {
+                new StructureField(
+                    "X",
+                    LocalizedText.NULL_VALUE,
+                    NodeIds.Int32,
+                    ValueRanks.Scalar,
+                    null,
+                    uint(0),
+                    false)
+              }));
+      addBinaryEncodingNode(context, nodeManager, subtypeId, encodingId);
+      nodeManager.removeReference(forward);
+      assertTrue(nodeManager.getReferences(subtypeId).contains(inverse));
+    });
 
     Variant value =
         Variant.ofExtensionObject(
@@ -1345,32 +1318,31 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     NodeId typeId = newNodeId("DataType.FragmentStruct");
     NodeId encodingId = new NodeId(fragment.getNamespaceIndex(), "BinaryEncoding");
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          addCustomDataType(
-              context,
-              nodeManager,
-              typeId,
-              "FragmentStruct",
+    testNamespace.configure((context, nodeManager) -> {
+      addCustomDataType(
+          context,
+          nodeManager,
+          typeId,
+          "FragmentStruct",
+          NodeIds.Structure,
+          new StructureDefinition(
+              encodingId,
               NodeIds.Structure,
-              new StructureDefinition(
-                  encodingId,
-                  NodeIds.Structure,
-                  StructureType.Structure,
-                  new StructureField[] {
-                    new StructureField(
-                        "X",
-                        LocalizedText.NULL_VALUE,
-                        NodeIds.Int32,
-                        ValueRanks.Scalar,
-                        null,
-                        uint(0),
-                        false)
-                  }));
-          nodeManager.addReference(
-              new Reference(
-                  typeId, NodeIds.HasEncoding, encodingId.expanded(), Reference.Direction.FORWARD));
-        });
+              StructureType.Structure,
+              new StructureField[] {
+                new StructureField(
+                    "X",
+                    LocalizedText.NULL_VALUE,
+                    NodeIds.Int32,
+                    ValueRanks.Scalar,
+                    null,
+                    uint(0),
+                    false)
+              }));
+      nodeManager.addReference(
+          new Reference(
+              typeId, NodeIds.HasEncoding, encodingId.expanded(), Reference.Direction.FORWARD));
+    });
     addBinaryEncodingNode(fragment.getNodeContext(), fragment.getNodeManager(), typeId, encodingId);
 
     AddressSpaceManager asm = server.getAddressSpaceManager();
@@ -1407,14 +1379,13 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
   @Test
   void mixedAndIncompleteEncodedEnumValuesFollowCompleteEvidence() throws Exception {
     NodeId altEncodingId = newNodeId("DataType.EnumValueType.DynamicOnlyAltBinary");
-    testNamespace.configure(
-        (context, nodeManager) ->
-            addEncodingNode(
-                context,
-                nodeManager,
-                NodeIds.EnumValueType,
-                altEncodingId,
-                newQualifiedName("DynamicOnlyAltBinary")));
+    testNamespace.configure((context, nodeManager) ->
+        addEncodingNode(
+            context,
+            nodeManager,
+            NodeIds.EnumValueType,
+            altEncodingId,
+            newQualifiedName("DynamicOnlyAltBinary")));
     server
         .getDynamicDataTypeManager()
         .registerType(NodeIds.EnumValueType, new EnumValueType.Codec(), altEncodingId, null, null);
@@ -1494,12 +1465,11 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         new Reference(
             enumTypeId, NodeIds.HasProperty, propertyId.expanded(), Reference.Direction.FORWARD);
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          addCustomDataType(
-              context, nodeManager, enumTypeId, "FragmentEnumValues", NodeIds.Enumeration, null);
-          nodeManager.addReference(hasProperty);
-        });
+    testNamespace.configure((context, nodeManager) -> {
+      addCustomDataType(
+          context, nodeManager, enumTypeId, "FragmentEnumValues", NodeIds.Enumeration, null);
+      nodeManager.addReference(hasProperty);
+    });
     UaVariableNode propertyNode =
         new UaVariableNode.UaVariableNodeBuilder(fragment.getNodeContext())
             .setNodeId(propertyId)
@@ -1566,18 +1536,17 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
     NodeId stringsPropId = new NodeId(fragment.getNamespaceIndex(), "EnumStrings");
     NodeId childValuesPropId = new NodeId(fragment.getNamespaceIndex(), "ChildEnumValues");
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          addCustomDataType(
-              context,
-              nodeManager,
-              parentEnumId,
-              "FragmentEnumStringsParent",
-              NodeIds.Enumeration,
-              null);
-          addCustomDataType(
-              context, nodeManager, childEnumId, "FragmentEnumStringsChild", parentEnumId, null);
-        });
+    testNamespace.configure((context, nodeManager) -> {
+      addCustomDataType(
+          context,
+          nodeManager,
+          parentEnumId,
+          "FragmentEnumStringsParent",
+          NodeIds.Enumeration,
+          null);
+      addCustomDataType(
+          context, nodeManager, childEnumId, "FragmentEnumStringsChild", parentEnumId, null);
+    });
 
     UaVariableNode stringsNode =
         new UaVariableNode.UaVariableNodeBuilder(fragment.getNodeContext())
@@ -1694,23 +1663,22 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
 
     NodeId nodeId = newNodeId(name);
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          UaVariableNode node =
-              new UaVariableNode.UaVariableNodeBuilder(context)
-                  .setNodeId(nodeId)
-                  .setBrowseName(newQualifiedName(name))
-                  .setDisplayName(LocalizedText.english(name))
-                  .setDataType(dataTypeId)
-                  .setValueRank(valueRank)
-                  .setAccessLevel(AccessLevel.READ_WRITE)
-                  .setUserAccessLevel(AccessLevel.READ_WRITE)
-                  .build();
-          if (allowNulls) {
-            node.setAllowNulls(true);
-          }
-          nodeManager.addNode(node);
-        });
+    namespace.configure((context, nodeManager) -> {
+      UaVariableNode node =
+          new UaVariableNode.UaVariableNodeBuilder(context)
+              .setNodeId(nodeId)
+              .setBrowseName(newQualifiedName(name))
+              .setDisplayName(LocalizedText.english(name))
+              .setDataType(dataTypeId)
+              .setValueRank(valueRank)
+              .setAccessLevel(AccessLevel.READ_WRITE)
+              .setUserAccessLevel(AccessLevel.READ_WRITE)
+              .build();
+      if (allowNulls) {
+        node.setAllowNulls(true);
+      }
+      nodeManager.addNode(node);
+    });
 
     return nodeId;
   }

@@ -52,13 +52,12 @@ final class TrustListEdits {
     // commits, so the flag it leaves behind is the right one.
     var removed = new AtomicBoolean();
 
-    manager.update(
-        current -> {
-          var certificates = new ArrayList<>(list.apply(current));
-          removed.set(certificates.removeIf(c -> thumbprintMatches(c, thumbprint)));
+    manager.update(current -> {
+      var certificates = new ArrayList<>(list.apply(current));
+      removed.set(certificates.removeIf(c -> thumbprintMatches(c, thumbprint)));
 
-          return removed.get() ? with.apply(current, certificates) : current;
-        });
+      return removed.get() ? with.apply(current, certificates) : current;
+    });
 
     return removed.get();
   }

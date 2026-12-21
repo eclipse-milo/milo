@@ -116,15 +116,14 @@ public class IIetfBaseNetworkInterfaceTypeNode extends BaseInterfaceTypeNode
   public CompletableFuture<? extends InterfaceAdminStatus> readAdminStatusAsync() {
     return getAdminStatusNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return InterfaceAdminStatus.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return InterfaceAdminStatus.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override
@@ -205,15 +204,14 @@ public class IIetfBaseNetworkInterfaceTypeNode extends BaseInterfaceTypeNode
   public CompletableFuture<? extends InterfaceOperStatus> readOperStatusAsync() {
     return getOperStatusNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return InterfaceOperStatus.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return InterfaceOperStatus.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

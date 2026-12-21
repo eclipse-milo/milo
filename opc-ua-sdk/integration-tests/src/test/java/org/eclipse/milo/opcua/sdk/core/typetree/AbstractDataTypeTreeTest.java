@@ -82,12 +82,11 @@ public abstract class AbstractDataTypeTreeTest extends AbstractClientServerTest 
   private void checkSubtypes(NodeId dataTypeId, Class<?> expectedBackingClass) {
     Tree<DataType> nodeIdNode = dataTypeTree.getTreeNode(dataTypeId);
     assertNotNull(nodeIdNode);
-    nodeIdNode.traverse(
-        dataType -> {
-          Class<?> backingClass = dataTypeTree.getBackingClass(dataType.getNodeId());
-          LOGGER.debug("{} : {}", dataType.getBrowseName().toParseableString(), backingClass);
-          assertEquals(expectedBackingClass, backingClass);
-        });
+    nodeIdNode.traverse(dataType -> {
+      Class<?> backingClass = dataTypeTree.getBackingClass(dataType.getNodeId());
+      LOGGER.debug("{} : {}", dataType.getBrowseName().toParseableString(), backingClass);
+      assertEquals(expectedBackingClass, backingClass);
+    });
   }
 
   @Test
@@ -162,19 +161,18 @@ public abstract class AbstractDataTypeTreeTest extends AbstractClientServerTest 
     Tree<DataType> treeNode = dataTypeTree.getTreeNode(NodeIds.Structure);
     assertNotNull(treeNode);
 
-    treeNode.traverse(
-        dataType -> {
-          String name = dataType.getBrowseName().name();
+    treeNode.traverse(dataType -> {
+      String name = dataType.getBrowseName().name();
 
-          if (!Objects.equals(name, "Structure") && !Objects.equals(name, "MatrixTestType")) {
-            assertNotNull(dataType.getBinaryEncodingId());
-            assertNotNull(dataType.getXmlEncodingId());
-            assertNotNull(dataType.getJsonEncodingId());
-            assertNotNull(dataTypeTree.getBinaryEncodingId(dataType.getNodeId()));
-            assertNotNull(dataTypeTree.getXmlEncodingId(dataType.getNodeId()));
-            assertNotNull(dataTypeTree.getJsonEncodingId(dataType.getNodeId()));
-          }
-        });
+      if (!Objects.equals(name, "Structure") && !Objects.equals(name, "MatrixTestType")) {
+        assertNotNull(dataType.getBinaryEncodingId());
+        assertNotNull(dataType.getXmlEncodingId());
+        assertNotNull(dataType.getJsonEncodingId());
+        assertNotNull(dataTypeTree.getBinaryEncodingId(dataType.getNodeId()));
+        assertNotNull(dataTypeTree.getXmlEncodingId(dataType.getNodeId()));
+        assertNotNull(dataTypeTree.getJsonEncodingId(dataType.getNodeId()));
+      }
+    });
   }
 
   @Test
@@ -182,13 +180,12 @@ public abstract class AbstractDataTypeTreeTest extends AbstractClientServerTest 
     Tree<DataType> treeNode = dataTypeTree.getTreeNode(NodeIds.Enumeration);
     assertNotNull(treeNode);
 
-    treeNode.traverse(
-        dataType -> {
-          if (!Objects.equals(dataType.getBrowseName().name(), "Enumeration")) {
-            assertNotNull(dataType.getDataTypeDefinition());
-            assertNotNull(dataTypeTree.getDataTypeDefinition(dataType.getNodeId()));
-          }
-        });
+    treeNode.traverse(dataType -> {
+      if (!Objects.equals(dataType.getBrowseName().name(), "Enumeration")) {
+        assertNotNull(dataType.getDataTypeDefinition());
+        assertNotNull(dataTypeTree.getDataTypeDefinition(dataType.getNodeId()));
+      }
+    });
   }
 
   @Test
@@ -196,13 +193,12 @@ public abstract class AbstractDataTypeTreeTest extends AbstractClientServerTest 
     Tree<DataType> treeNode = dataTypeTree.getTreeNode(NodeIds.Structure);
     assertNotNull(treeNode);
 
-    treeNode.traverse(
-        dataType -> {
-          if (!Objects.equals(dataType.getBrowseName().name(), "Structure")) {
-            assertNotNull(dataType.getDataTypeDefinition());
-            assertNotNull(dataTypeTree.getDataTypeDefinition(dataType.getNodeId()));
-          }
-        });
+    treeNode.traverse(dataType -> {
+      if (!Objects.equals(dataType.getBrowseName().name(), "Structure")) {
+        assertNotNull(dataType.getDataTypeDefinition());
+        assertNotNull(dataTypeTree.getDataTypeDefinition(dataType.getNodeId()));
+      }
+    });
   }
 
   @Test

@@ -92,88 +92,86 @@ public interface LogObjectType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "StartTime",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "EndTime",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "MaxReturnRecords",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=7")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "MinimumSeverity",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=5")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "RequestMask",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=19749")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "ContinuationPointIn",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "StartTime",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "EndTime",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "MaxReturnRecords",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=7")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "MinimumSeverity",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=5")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "RequestMask",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=19749")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "ContinuationPointIn",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "Results",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=19745")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "ContinuationPointOut",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "Results",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=19745")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "ContinuationPointOut",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -223,21 +221,20 @@ public interface LogObjectType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "ContinuationPointIn",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "ContinuationPointIn",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override

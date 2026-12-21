@@ -164,40 +164,38 @@ public interface PubSubKeyPushTargetType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "SecurityGroupIds",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  1,
-                  new UInteger[] {UInteger.valueOf(0)},
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "SecurityGroupIds",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              1,
+              new UInteger[] {UInteger.valueOf(0)},
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "ConnectResults",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=19")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  1,
-                  new UInteger[] {UInteger.valueOf(0)},
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "ConnectResults",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=19")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              1,
+              new UInteger[] {UInteger.valueOf(0)},
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -228,40 +226,38 @@ public interface PubSubKeyPushTargetType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "SecurityGroupIds",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  1,
-                  new UInteger[] {UInteger.valueOf(0)},
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "SecurityGroupIds",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              1,
+              new UInteger[] {UInteger.valueOf(0)},
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "DisconnectResults",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=19")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  1,
-                  new UInteger[] {UInteger.valueOf(0)},
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "DisconnectResults",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=19")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              1,
+              new UInteger[] {UInteger.valueOf(0)},
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override

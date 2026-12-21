@@ -697,19 +697,18 @@ public class PublishReconnectRecoveryTest {
      * reconnect, so the client cannot have sent its next PublishRequest by then.
      */
     void enqueueDataChange(long sequenceNumber) {
-      scriptable.enqueue(
-          request -> {
-            retransmissionQueue.send(sequenceNumber);
+      scriptable.enqueue(request -> {
+        retransmissionQueue.send(sequenceNumber);
 
-            return CompletableFuture.completedFuture(
-                scriptable.buildPublishResponse(
-                    request,
-                    subscriptionId,
-                    sequenceNumber,
-                    notificationData(sequenceNumber),
-                    retransmissionQueue.available(),
-                    false));
-          });
+        return CompletableFuture.completedFuture(
+            scriptable.buildPublishResponse(
+                request,
+                subscriptionId,
+                sequenceNumber,
+                notificationData(sequenceNumber),
+                retransmissionQueue.available(),
+                false));
+      });
     }
 
     /**

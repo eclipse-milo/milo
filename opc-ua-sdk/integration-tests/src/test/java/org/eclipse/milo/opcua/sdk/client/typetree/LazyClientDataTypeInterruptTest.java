@@ -168,10 +168,9 @@ class LazyClientDataTypeInterruptTest {
     void interruptDuringSecondInverseBrowseHopDoesNotPoisonCache() throws Exception {
       var fixture = new MockClientFixture();
       var gate = new InterruptGate();
-      fixture.singleBrowseGate.set(
-          bd ->
-              bd.getNodeId().equals(CUSTOM_STRUCT_ID)
-                  && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
+      fixture.singleBrowseGate.set(bd ->
+          bd.getNodeId().equals(CUSTOM_STRUCT_ID)
+              && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
       fixture.gate = gate;
 
       var tree = new LazyClientDataTypeTree(fixture.client);
@@ -1505,10 +1504,9 @@ class LazyClientDataTypeInterruptTest {
     void interruptDuringGetCodecByDataTypeIdDoesNotPoisonTreeOrManager() throws Exception {
       var fixture = new MockClientFixture();
       var gate = new InterruptGate();
-      fixture.singleBrowseGate.set(
-          bd ->
-              bd.getNodeId().equals(CUSTOM_STRUCT_ID)
-                  && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
+      fixture.singleBrowseGate.set(bd ->
+          bd.getNodeId().equals(CUSTOM_STRUCT_ID)
+              && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
       fixture.gate = gate;
 
       var tree = new LazyClientDataTypeTree(fixture.client);
@@ -1567,20 +1565,18 @@ class LazyClientDataTypeInterruptTest {
               "inverse HasEncoding browse",
               (InterruptStage)
                   (fixture, gate) -> {
-                    fixture.singleBrowseGate.set(
-                        bd ->
-                            bd.getNodeId().equals(CUSTOM_STRUCT_BINARY_ENCODING_ID)
-                                && bd.getReferenceTypeId().equals(NodeIds.HasEncoding));
+                    fixture.singleBrowseGate.set(bd ->
+                        bd.getNodeId().equals(CUSTOM_STRUCT_BINARY_ENCODING_ID)
+                            && bd.getReferenceTypeId().equals(NodeIds.HasEncoding));
                     fixture.gate = gate;
                   }),
           Arguments.of(
               "lazy tree resolution of discovered DataType",
               (InterruptStage)
                   (fixture, gate) -> {
-                    fixture.singleBrowseGate.set(
-                        bd ->
-                            bd.getNodeId().equals(CUSTOM_STRUCT_ID)
-                                && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
+                    fixture.singleBrowseGate.set(bd ->
+                        bd.getNodeId().equals(CUSTOM_STRUCT_ID)
+                            && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
                     fixture.gate = gate;
                   }));
     }
@@ -1592,10 +1588,9 @@ class LazyClientDataTypeInterruptTest {
     void interruptDuringEncodingIdLookupDoesNotPoisonTreeOrManager() throws Exception {
       var fixture = new MockClientFixture();
       var gate = new InterruptGate();
-      fixture.singleBrowseGate.set(
-          bd ->
-              bd.getNodeId().equals(CUSTOM_STRUCT_ID)
-                  && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
+      fixture.singleBrowseGate.set(bd ->
+          bd.getNodeId().equals(CUSTOM_STRUCT_ID)
+              && bd.getReferenceTypeId().equals(NodeIds.HasSubtype));
       fixture.gate = gate;
 
       var tree = new LazyClientDataTypeTree(fixture.client);
@@ -1665,14 +1660,13 @@ class LazyClientDataTypeInterruptTest {
           fixture -> {
             var calls = new AtomicInteger();
             when(fixture.client.getSessionAsync())
-                .thenAnswer(
-                    invocation -> {
-                      if (calls.incrementAndGet() == 1) {
-                        return CompletableFuture.failedFuture(
-                            new InterruptedException("session future failed"));
-                      }
-                      return CompletableFuture.completedFuture(fixture.session);
-                    });
+                .thenAnswer(invocation -> {
+                  if (calls.incrementAndGet() == 1) {
+                    return CompletableFuture.failedFuture(
+                        new InterruptedException("session future failed"));
+                  }
+                  return CompletableFuture.completedFuture(fixture.session);
+                });
           };
 
       Consumer<MockClientFixture> failInitialGetSession =
@@ -1680,14 +1674,13 @@ class LazyClientDataTypeInterruptTest {
             var calls = new AtomicInteger();
             try {
               when(fixture.client.getSession())
-                  .thenAnswer(
-                      invocation -> {
-                        if (calls.incrementAndGet() == 1) {
-                          throw new UaException(
-                              new InterruptedException("initial session future failed"));
-                        }
-                        return fixture.session;
-                      });
+                  .thenAnswer(invocation -> {
+                    if (calls.incrementAndGet() == 1) {
+                      throw new UaException(
+                          new InterruptedException("initial session future failed"));
+                    }
+                    return fixture.session;
+                  });
             } catch (UaException e) {
               throw new AssertionError(e);
             }
@@ -4184,12 +4177,11 @@ class LazyClientDataTypeInterruptTest {
   private static int countOccurrencesInSnapshot(LazyClientDataTypeTree tree, NodeId targetId) {
     var count = new AtomicInteger();
     tree.getRoot()
-        .traverse(
-            dataType -> {
-              if (targetId.equals(dataType.getNodeId())) {
-                count.incrementAndGet();
-              }
-            });
+        .traverse(dataType -> {
+          if (targetId.equals(dataType.getNodeId())) {
+            count.incrementAndGet();
+          }
+        });
     return count.get();
   }
 

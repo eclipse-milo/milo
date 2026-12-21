@@ -113,11 +113,10 @@ public abstract class LimitAlarm extends AlarmCondition {
    */
   @Override
   public void setSeverity(UShort severity) {
-    runLocked(
-        () -> {
-          baseSeverity = severity;
-          super.setSeverity(severity);
-        });
+    runLocked(() -> {
+      baseSeverity = severity;
+      super.setSeverity(severity);
+    });
   }
 
   /**

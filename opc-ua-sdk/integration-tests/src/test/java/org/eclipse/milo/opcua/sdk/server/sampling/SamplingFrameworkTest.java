@@ -228,23 +228,22 @@ public class SamplingFrameworkTest extends AbstractClientServerTest {
       super(server, "urn:eclipse:milo:test:sampling-framework");
 
       getLifecycleManager()
-          .addStartupTask(
-              () ->
-                  variable =
-                      UaVariableNode.build(
-                          getNodeContext(),
-                          b -> {
-                            b.setNodeId(newNodeId("Variable"));
-                            b.setBrowseName(new QualifiedName(getNamespaceIndex(), "Variable"));
-                            b.setDisplayName(LocalizedText.english("Variable"));
-                            b.setDataType(NodeIds.Int32);
-                            b.setAccessLevel(AccessLevel.READ_WRITE);
-                            b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                            // Report-by-exception is allowed, so a requested 0 reaches the floor.
-                            b.setMinimumSamplingInterval(0.0);
-                            b.setValue(new DataValue(new Variant(INITIAL_VALUE)));
-                            return b.buildAndAdd();
-                          }));
+          .addStartupTask(() ->
+              variable =
+                  UaVariableNode.build(
+                      getNodeContext(),
+                      b -> {
+                        b.setNodeId(newNodeId("Variable"));
+                        b.setBrowseName(new QualifiedName(getNamespaceIndex(), "Variable"));
+                        b.setDisplayName(LocalizedText.english("Variable"));
+                        b.setDataType(NodeIds.Int32);
+                        b.setAccessLevel(AccessLevel.READ_WRITE);
+                        b.setUserAccessLevel(AccessLevel.READ_WRITE);
+                        // Report-by-exception is allowed, so a requested 0 reaches the floor.
+                        b.setMinimumSamplingInterval(0.0);
+                        b.setValue(new DataValue(new Variant(INITIAL_VALUE)));
+                        return b.buildAndAdd();
+                      }));
     }
 
     // The base class samples and revises through this configuration; the four data item callbacks

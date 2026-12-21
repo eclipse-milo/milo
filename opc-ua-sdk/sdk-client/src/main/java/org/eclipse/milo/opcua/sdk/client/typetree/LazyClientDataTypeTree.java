@@ -852,12 +852,11 @@ public class LazyClientDataTypeTree extends DataTypeTree {
     }
 
     var treeNode = new AtomicReference<Tree<DataType>>();
-    snapshot.traverseNodes(
-        node -> {
-          if (node.getValue().getNodeId().equals(dataTypeId)) {
-            treeNode.set(node);
-          }
-        });
+    snapshot.traverseNodes(node -> {
+      if (node.getValue().getNodeId().equals(dataTypeId)) {
+        treeNode.set(node);
+      }
+    });
     return treeNode.get();
   }
 

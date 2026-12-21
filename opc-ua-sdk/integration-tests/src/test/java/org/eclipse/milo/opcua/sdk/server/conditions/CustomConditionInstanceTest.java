@@ -160,9 +160,8 @@ public class CustomConditionInstanceTest {
 
     assertTrue(
         exception.getDiagnostics().stream()
-            .anyMatch(
-                diagnostic ->
-                    diagnostic.code() == InstantiationDiagnostic.Code.INVALID_ROOT_CLASS));
+            .anyMatch(diagnostic ->
+                diagnostic.code() == InstantiationDiagnostic.Code.INVALID_ROOT_CLASS));
     assertFalse(testNamespace.getNodeManager().containsNode(instanceId));
   }
 
@@ -390,11 +389,10 @@ public class CustomConditionInstanceTest {
     assertEquals(fixture.typeId(), condition.getNode().getEventType());
     assertTrue(
         condition.getNode().getReferences().stream()
-            .anyMatch(
-                reference ->
-                    reference.isForward()
-                        && NodeIds.HasTypeDefinition.equals(reference.getReferenceTypeId())
-                        && fixture.typeId().expanded().equals(reference.getTargetNodeId())));
+            .anyMatch(reference ->
+                reference.isForward()
+                    && NodeIds.HasTypeDefinition.equals(reference.getReferenceTypeId())
+                    && fixture.typeId().expanded().equals(reference.getTargetNodeId())));
   }
 
   private record VendorType(NodeId typeId, QualifiedName memberName) {}

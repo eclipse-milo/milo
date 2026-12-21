@@ -90,76 +90,75 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          UaObjectNode areaA = addObjectNode(context, nodeManager, "AreaA");
-          UaObjectNode areaB = addObjectNode(context, nodeManager, "AreaB");
-          UaObjectNode sourceA = addObjectNode(context, nodeManager, "AreaA/Source");
-          UaObjectNode sourceB = addObjectNode(context, nodeManager, "AreaB/Source");
+    namespace.configure((context, nodeManager) -> {
+      UaObjectNode areaA = addObjectNode(context, nodeManager, "AreaA");
+      UaObjectNode areaB = addObjectNode(context, nodeManager, "AreaB");
+      UaObjectNode sourceA = addObjectNode(context, nodeManager, "AreaA/Source");
+      UaObjectNode sourceB = addObjectNode(context, nodeManager, "AreaB/Source");
 
-          nodeManager.addReferences(
-              new Reference(
-                  areaA.getNodeId(), NodeIds.HasEventSource, sourceA.getNodeId().expanded(), true),
-              server.getNamespaceTable());
-          nodeManager.addReferences(
-              new Reference(
-                  areaB.getNodeId(), NodeIds.HasEventSource, sourceB.getNodeId().expanded(), true),
-              server.getNamespaceTable());
+      nodeManager.addReferences(
+          new Reference(
+              areaA.getNodeId(), NodeIds.HasEventSource, sourceA.getNodeId().expanded(), true),
+          server.getNamespaceTable());
+      nodeManager.addReferences(
+          new Reference(
+              areaB.getNodeId(), NodeIds.HasEventSource, sourceB.getNodeId().expanded(), true),
+          server.getNamespaceTable());
 
-          namespace.registerEventNotifier(areaA);
-          namespace.registerEventNotifier(areaB);
-          areaAId = areaA.getNodeId();
-          areaBId = areaB.getNodeId();
+      namespace.registerEventNotifier(areaA);
+      namespace.registerEventNotifier(areaB);
+      areaAId = areaA.getNodeId();
+      areaBId = areaB.getNodeId();
 
-          try {
-            condition =
-                AcknowledgeableCondition.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionRefreshTest/Condition"))
-                            .browseName(newQualifiedName("TestRefreshCondition"))
-                            .conditionSource(sourceA)
-                            .severity(ushort(TEST_SEVERITY))
-                            .withConfirm());
+      try {
+        condition =
+            AcknowledgeableCondition.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionRefreshTest/Condition"))
+                        .browseName(newQualifiedName("TestRefreshCondition"))
+                        .conditionSource(sourceA)
+                        .severity(ushort(TEST_SEVERITY))
+                        .withConfirm());
 
-            conditionB =
-                AcknowledgeableCondition.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionRefreshTest/ConditionB"))
-                            .browseName(newQualifiedName("TestRefreshConditionB"))
-                            .conditionSource(sourceB)
-                            .severity(ushort(TEST_SEVERITY))
-                            .withConfirm());
+        conditionB =
+            AcknowledgeableCondition.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionRefreshTest/ConditionB"))
+                        .browseName(newQualifiedName("TestRefreshConditionB"))
+                        .conditionSource(sourceB)
+                        .severity(ushort(TEST_SEVERITY))
+                        .withConfirm());
 
-            AcknowledgeableCondition pausingBase =
-                AcknowledgeableCondition.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionRefreshTest/PausingCondition"))
-                            .browseName(newQualifiedName("PausingCondition"))
-                            .conditionSource(sourceA)
-                            .severity(ushort(TEST_SEVERITY)));
-            pausingCondition = new PausingAcknowledgeableCondition(pausingBase.getNode());
+        AcknowledgeableCondition pausingBase =
+            AcknowledgeableCondition.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionRefreshTest/PausingCondition"))
+                        .browseName(newQualifiedName("PausingCondition"))
+                        .conditionSource(sourceA)
+                        .severity(ushort(TEST_SEVERITY)));
+        pausingCondition = new PausingAcknowledgeableCondition(pausingBase.getNode());
 
-            AcknowledgeableCondition cleanupFailingBase =
-                AcknowledgeableCondition.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionRefreshTest/CleanupFailingCondition"))
-                            .browseName(newQualifiedName("CleanupFailingCondition"))
-                            .conditionSource(sourceA)
-                            .severity(ushort(TEST_SEVERITY)));
-            cleanupFailingCondition = new CleanupFailingCondition(cleanupFailingBase.getNode());
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+        AcknowledgeableCondition cleanupFailingBase =
+            AcknowledgeableCondition.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionRefreshTest/CleanupFailingCondition"))
+                        .browseName(newQualifiedName("CleanupFailingCondition"))
+                        .conditionSource(sourceA)
+                        .severity(ushort(TEST_SEVERITY)));
+        cleanupFailingCondition = new CleanupFailingCondition(cleanupFailingBase.getNode());
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          server.getConditionManager().register(condition);
-          server.getConditionManager().register(conditionB);
-          server.getConditionManager().register(pausingCondition);
-          conditionId = condition.getConditionId();
-        });
+      server.getConditionManager().register(condition);
+      server.getConditionManager().register(conditionB);
+      server.getConditionManager().register(pausingCondition);
+      conditionId = condition.getConditionId();
+    });
   }
 
   private UaObjectNode addObjectNode(
@@ -519,15 +518,14 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
 
       var firstRefresh = new CompletableFuture<Void>();
       var refreshThread =
-          new Thread(
-              () -> {
-                try {
-                  server.getConditionManager().conditionRefresh(serverSession, subscription1Id);
-                  firstRefresh.complete(null);
-                } catch (Throwable t) {
-                  firstRefresh.completeExceptionally(t);
-                }
-              });
+          new Thread(() -> {
+            try {
+              server.getConditionManager().conditionRefresh(serverSession, subscription1Id);
+              firstRefresh.complete(null);
+            } catch (Throwable t) {
+              firstRefresh.completeExceptionally(t);
+            }
+          });
       refreshThread.start();
 
       // Wait until the refresh is parked at snapshot creation: its guard is engaged from that
@@ -545,15 +543,14 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
       // Condition lock but is not rejected by subscription 1's guard).
       var secondRefresh = new CompletableFuture<Void>();
       var refresh2Thread =
-          new Thread(
-              () -> {
-                try {
-                  server.getConditionManager().conditionRefresh(serverSession, subscription2Id);
-                  secondRefresh.complete(null);
-                } catch (Throwable t) {
-                  secondRefresh.completeExceptionally(t);
-                }
-              });
+          new Thread(() -> {
+            try {
+              server.getConditionManager().conditionRefresh(serverSession, subscription2Id);
+              secondRefresh.complete(null);
+            } catch (Throwable t) {
+              secondRefresh.completeExceptionally(t);
+            }
+          });
       refresh2Thread.start();
 
       // Both refreshes must finish creating their transient marker nodes before the Condition lock
@@ -622,15 +619,14 @@ public class ConditionRefreshTest extends AbstractClientServerTest {
       Session serverSession = server.getSubscriptions().get(subscriptionId).getSession();
       var refreshResult = new CompletableFuture<Void>();
       var refreshThread =
-          new Thread(
-              () -> {
-                try {
-                  server.getConditionManager().conditionRefresh(serverSession, subscriptionId);
-                  refreshResult.complete(null);
-                } catch (Throwable t) {
-                  refreshResult.completeExceptionally(t);
-                }
-              });
+          new Thread(() -> {
+            try {
+              server.getConditionManager().conditionRefresh(serverSession, subscriptionId);
+              refreshResult.complete(null);
+            } catch (Throwable t) {
+              refreshResult.completeExceptionally(t);
+            }
+          });
       refreshThread.start();
 
       assertTrue(

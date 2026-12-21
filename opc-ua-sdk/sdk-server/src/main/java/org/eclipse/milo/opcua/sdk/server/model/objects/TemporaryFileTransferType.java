@@ -62,56 +62,54 @@ public interface TemporaryFileTransferType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "GenerateOptions",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=24")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "GenerateOptions",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=24")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "FileNodeId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "FileHandle",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=7")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "CompletionStateMachine",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "FileNodeId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "FileHandle",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=7")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "CompletionStateMachine",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -150,48 +148,46 @@ public interface TemporaryFileTransferType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "GenerateOptions",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=24")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "GenerateOptions",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=24")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "FileNodeId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "FileHandle",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=7")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "FileNodeId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "FileHandle",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=7")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -224,40 +220,38 @@ public interface TemporaryFileTransferType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "FileHandle",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=7")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "FileHandle",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=7")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "CompletionStateMachine",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "CompletionStateMachine",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override

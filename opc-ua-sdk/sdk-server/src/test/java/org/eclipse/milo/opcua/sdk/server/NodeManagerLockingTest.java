@@ -36,13 +36,11 @@ class NodeManagerLockingTest {
     var node = mock(Node.class);
     var nodeId = new NodeId(1, "Observed");
     when(node.getNodeId())
-        .thenAnswer(
-            invocation -> {
-              assertFalse(
-                  Thread.holdsLock(manager),
-                  "node attribute access must not hold the manager monitor");
-              return nodeId;
-            });
+        .thenAnswer(invocation -> {
+          assertFalse(
+              Thread.holdsLock(manager), "node attribute access must not hold the manager monitor");
+          return nodeId;
+        });
     switch (operation) {
       case "add" -> manager.addNode(node);
       case "conditional" -> manager.addNodeIfAbsent(node);
@@ -66,13 +64,11 @@ class NodeManagerLockingTest {
     manager.addReference(reference);
 
     List<Reference> found =
-        manager.findReferences(
-            r -> {
-              assertFalse(
-                  Thread.holdsLock(manager),
-                  "a reference filter must not hold the manager monitor");
-              return true;
-            });
+        manager.findReferences(r -> {
+          assertFalse(
+              Thread.holdsLock(manager), "a reference filter must not hold the manager monitor");
+          return true;
+        });
 
     assertEquals(List.of(reference), found);
   }

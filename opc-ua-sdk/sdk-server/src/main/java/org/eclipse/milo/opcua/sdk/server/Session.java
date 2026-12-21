@@ -231,10 +231,9 @@ public class Session {
   public Optional<List<NodeId>> getRoleIds() {
     return server
         .getRoleMapper()
-        .map(
-            roleMapper ->
-                roleMapper.getRoleIds(
-                    accessState.identity(), clientDescription.getApplicationUri(), endpoint));
+        .map(roleMapper ->
+            roleMapper.getRoleIds(
+                accessState.identity(), clientDescription.getApplicationUri(), endpoint));
   }
 
   /**

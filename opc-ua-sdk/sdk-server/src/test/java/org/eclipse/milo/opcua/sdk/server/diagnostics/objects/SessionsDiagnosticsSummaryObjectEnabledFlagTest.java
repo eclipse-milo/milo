@@ -144,13 +144,12 @@ class SessionsDiagnosticsSummaryObjectEnabledFlagTest {
     var subscriptionManager = session.getSubscriptionManager();
     // getSubscriptionManager() is first called by the Object's startup, after its nodes exist.
     when(session.getSubscriptionManager())
-        .thenAnswer(
-            invocation -> {
-              holdsFlagMonitor.set(Thread.holdsLock(enabledFlagNode));
-              enteredCreation.countDown();
-              assertTrue(finishCreation.await(10, TimeUnit.SECONDS), "creation never released");
-              return subscriptionManager;
-            });
+        .thenAnswer(invocation -> {
+          holdsFlagMonitor.set(Thread.holdsLock(enabledFlagNode));
+          enteredCreation.countDown();
+          assertTrue(finishCreation.await(10, TimeUnit.SECONDS), "creation never released");
+          return subscriptionManager;
+        });
 
     var callback = new Thread(() -> listener.onSessionCreated(session), "callback");
     var disable = new Thread(() -> diagnosticsNode.setEnabledFlag(false), "disable");

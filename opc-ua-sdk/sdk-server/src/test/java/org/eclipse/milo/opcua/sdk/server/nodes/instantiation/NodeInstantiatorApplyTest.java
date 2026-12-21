@@ -112,11 +112,10 @@ public class NodeInstantiatorApplyTest {
       boolean forward) {
 
     return manager.getReferences(sourceNodeId).stream()
-        .filter(
-            r ->
-                r.getReferenceTypeId().equals(referenceTypeId)
-                    && r.getTargetNodeId().equals(targetNodeId.expanded())
-                    && r.isForward() == forward)
+        .filter(r ->
+            r.getReferenceTypeId().equals(referenceTypeId)
+                && r.getTargetNodeId().equals(targetNodeId.expanded())
+                && r.isForward() == forward)
         .count();
   }
 
@@ -475,10 +474,9 @@ public class NodeInstantiatorApplyTest {
                   fx.instantiator()
                       .instantiate(
                           objectRequest(typeNode.getNodeId(), "HookFail1")
-                              .onNode(
-                                  (declaration, node, parent, graph) -> {
-                                    throw new IllegalStateException("injected hook failure");
-                                  })
+                              .onNode((declaration, node, parent, graph) -> {
+                                throw new IllegalStateException("injected hook failure");
+                              })
                               .build()));
 
       assertTrue(hasDiagnostic(e, InstantiationDiagnostic.Code.CUSTOMIZATION_FAILED));
@@ -771,21 +769,20 @@ public class NodeInstantiatorApplyTest {
           fx.instantiator()
               .instantiate(
                   objectRequest(typeNode.getNodeId(), "Hook1")
-                      .onNode(
-                          (declaration, node, parent, graph) -> {
-                            invocations.merge(node.getNodeId(), 1, Integer::sum);
+                      .onNode((declaration, node, parent, graph) -> {
+                        invocations.merge(node.getNodeId(), 1, Integer::sum);
 
-                            if (target.containsNode(node.getNodeId())) {
-                              failures.add(node.getNodeId() + " already published during hook");
-                            }
-                            boolean isRoot = declaration == null;
-                            if (isRoot != (parent == null)) {
-                              failures.add("parent nullity wrong for " + node.getNodeId());
-                            }
-                            if (graph.node(BrowsePath.root()).isEmpty()) {
-                              failures.add("staged graph missing the root");
-                            }
-                          })
+                        if (target.containsNode(node.getNodeId())) {
+                          failures.add(node.getNodeId() + " already published during hook");
+                        }
+                        boolean isRoot = declaration == null;
+                        if (isRoot != (parent == null)) {
+                          failures.add("parent nullity wrong for " + node.getNodeId());
+                        }
+                        if (graph.node(BrowsePath.root()).isEmpty()) {
+                          failures.add("staged graph missing the root");
+                        }
+                      })
                       .build());
 
       assertTrue(failures.isEmpty(), failures::toString);
@@ -861,10 +858,9 @@ public class NodeInstantiatorApplyTest {
           fx.instantiator()
               .instantiate(
                   objectRequest(typeNode.getNodeId(), "Observer1")
-                      .afterCommit(
-                          r -> {
-                            throw new IllegalStateException("observer failure is swallowed");
-                          })
+                      .afterCommit(r -> {
+                        throw new IllegalStateException("observer failure is swallowed");
+                      })
                       .afterCommit(observed::set)
                       .build());
 
@@ -888,19 +884,17 @@ public class NodeInstantiatorApplyTest {
       assertFalse(result.materializedNodes().isEmpty());
       result
           .materializedNodes()
-          .forEach(
-              m -> {
-                assertNotNull(m.node());
-                assertTrue(result.node(m.browsePath()).isPresent());
-              });
+          .forEach(m -> {
+            assertNotNull(m.node());
+            assertTrue(result.node(m.browsePath()).isPresent());
+          });
 
       // Skipped occurrences are indexed, not silently absent.
       assertTrue(
           result.skippedDeclarations().stream()
-              .anyMatch(
-                  s ->
-                      s.declaration().browsePath().equals(path("Extra"))
-                          && s.reason() == SkippedDeclaration.Reason.OPTIONAL_NOT_SELECTED));
+              .anyMatch(s ->
+                  s.declaration().browsePath().equals(path("Extra"))
+                      && s.reason() == SkippedDeclaration.Reason.OPTIONAL_NOT_SELECTED));
 
       // Checked lookups fail with precise status codes instead of returning null.
       UaException notFound =
@@ -976,12 +970,11 @@ public class NodeInstantiatorApplyTest {
         List<Future<InstantiationResult<UaObjectNode>>> futures = new ArrayList<>();
         for (int i = 0; i < 2; i++) {
           futures.add(
-              executor.submit(
-                  () -> {
-                    start.await();
-                    return instantiator.instantiate(
-                        objectRequest(typeNode.getNodeId(), "Race1").build());
-                  }));
+              executor.submit(() -> {
+                start.await();
+                return instantiator.instantiate(
+                    objectRequest(typeNode.getNodeId(), "Race1").build());
+              }));
         }
         start.countDown();
 

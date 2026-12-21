@@ -992,29 +992,28 @@ public abstract class UaNode implements Node {
     CompletableFuture<ReadResponse> future =
         client.readAsync(0.0, TimestampsToReturn.Neither, readValueIds);
 
-    return future.thenApply(
-        response -> {
-          DataValue[] values = requireNonNullElse(response.getResults(), new DataValue[0]);
+    return future.thenApply(response -> {
+      DataValue[] values = requireNonNullElse(response.getResults(), new DataValue[0]);
 
-          assert attributeIds.size() == values.length;
+      assert attributeIds.size() == values.length;
 
-          Iterator<AttributeId> ai = attributeIds.iterator();
-          Iterator<DataValue> vi = Arrays.stream(values).iterator();
+      Iterator<AttributeId> ai = attributeIds.iterator();
+      Iterator<DataValue> vi = Arrays.stream(values).iterator();
 
-          synchronized (UaNode.this) {
-            while (ai.hasNext() && vi.hasNext()) {
-              AttributeId attributeId = ai.next();
-              DataValue value = vi.next();
-              StatusCode statusCode = value.statusCode();
+      synchronized (UaNode.this) {
+        while (ai.hasNext() && vi.hasNext()) {
+          AttributeId attributeId = ai.next();
+          DataValue value = vi.next();
+          StatusCode statusCode = value.statusCode();
 
-              if (statusCode.isGood()) {
-                setAttributeValue(attributeId, value);
-              }
-            }
+          if (statusCode.isGood()) {
+            setAttributeValue(attributeId, value);
           }
+        }
+      }
 
-          return List.of(values);
-        });
+      return List.of(values);
+    });
   }
 
   /**
@@ -1047,12 +1046,11 @@ public abstract class UaNode implements Node {
 
     return client
         .writeAsync(writeValues)
-        .thenApply(
-            response -> {
-              StatusCode[] results = requireNonNullElse(response.getResults(), new StatusCode[0]);
+        .thenApply(response -> {
+          StatusCode[] results = requireNonNullElse(response.getResults(), new StatusCode[0]);
 
-              return List.of(results);
-            });
+          return List.of(results);
+        });
   }
 
   /**
@@ -1126,21 +1124,19 @@ public abstract class UaNode implements Node {
       String namespaceUri, String name, ExpandedNodeId referenceTypeId, boolean includeSubtypes) {
 
     return readNamespaceIndex(namespaceUri)
-        .thenCompose(
-            index -> {
-              QualifiedName qualifiedName = new QualifiedName(index, name);
+        .thenCompose(index -> {
+          QualifiedName qualifiedName = new QualifiedName(index, name);
 
-              return findMemberNodeId(qualifiedName, referenceTypeId, includeSubtypes)
-                  .thenCompose(
-                      nodeXni -> {
-                        AddressSpace addressSpace = client.getAddressSpace();
+          return findMemberNodeId(qualifiedName, referenceTypeId, includeSubtypes)
+              .thenCompose(nodeXni -> {
+                AddressSpace addressSpace = client.getAddressSpace();
 
-                        return addressSpace
-                            .toNodeIdAsync(nodeXni)
-                            .thenCompose(addressSpace::getNodeAsync)
-                            .thenApply(UaNode.class::cast);
-                      });
-            });
+                return addressSpace
+                    .toNodeIdAsync(nodeXni)
+                    .thenCompose(addressSpace::getNodeAsync)
+                    .thenApply(UaNode.class::cast);
+              });
+        });
   }
 
   protected CompletableFuture<ExpandedNodeId> findMemberNodeId(
@@ -1168,17 +1164,16 @@ public abstract class UaNode implements Node {
 
     return client
         .translateBrowsePathsAsync(browsePaths)
-        .thenCompose(
-            r -> {
-              BrowsePathResult result = requireNonNull(r.getResults())[0];
+        .thenCompose(r -> {
+          BrowsePathResult result = requireNonNull(r.getResults())[0];
 
-              if (result.getStatusCode().isGood()) {
-                BrowsePathTarget[] targets = requireNonNull(result.getTargets());
-                return completedFuture(targets[0].getTargetId());
-              } else {
-                return failedUaFuture(result.getStatusCode());
-              }
-            });
+          if (result.getStatusCode().isGood()) {
+            BrowsePathTarget[] targets = requireNonNull(result.getTargets());
+            return completedFuture(targets[0].getTargetId());
+          } else {
+            return failedUaFuture(result.getStatusCode());
+          }
+        });
   }
 
   protected CompletableFuture<UShort> readNamespaceIndex(String namespaceUri) {
@@ -1189,15 +1184,14 @@ public abstract class UaNode implements Node {
     } else {
       return client
           .readNamespaceTableAsync()
-          .thenCompose(
-              namespaceTable -> {
-                UShort index = client.getNamespaceTable().getIndex(namespaceUri);
-                if (index != null) {
-                  return completedFuture(index);
-                } else {
-                  return failedFuture(new Exception("unknown namespace: " + namespaceUri));
-                }
-              });
+          .thenCompose(namespaceTable -> {
+            UShort index = client.getNamespaceTable().getIndex(namespaceUri);
+            if (index != null) {
+              return completedFuture(index);
+            } else {
+              return failedFuture(new Exception("unknown namespace: " + namespaceUri));
+            }
+          });
     }
   }
 
@@ -1216,27 +1210,25 @@ public abstract class UaNode implements Node {
                 nodeClassMask,
                 resultMask));
 
-    return future.thenCompose(
-        result -> {
-          ReferenceDescription[] references =
-              requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
+    return future.thenCompose(result -> {
+      ReferenceDescription[] references =
+          requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
 
-          Optional<CompletableFuture<? extends UaNode>> node =
-              Stream.of(references)
-                  .filter(r -> browseName.equals(r.getBrowseName()))
-                  .flatMap(
-                      r -> {
-                        Optional<CompletableFuture<? extends UaNode>> opt =
-                            r.getNodeId()
-                                .toNodeId(client.getNamespaceTable())
-                                .map(id -> client.getAddressSpace().getNodeAsync(id));
+      Optional<CompletableFuture<? extends UaNode>> node =
+          Stream.of(references)
+              .filter(r -> browseName.equals(r.getBrowseName()))
+              .flatMap(r -> {
+                Optional<CompletableFuture<? extends UaNode>> opt =
+                    r.getNodeId()
+                        .toNodeId(client.getNamespaceTable())
+                        .map(id -> client.getAddressSpace().getNodeAsync(id));
 
-                        return opt.stream();
-                      })
-                  .findFirst();
+                return opt.stream();
+              })
+              .findFirst();
 
-          return node.orElse(failedUaFuture(StatusCodes.Bad_NotFound));
-        });
+      return node.orElse(failedUaFuture(StatusCodes.Bad_NotFound));
+    });
   }
 
   protected CompletableFuture<PropertyTypeNode> getPropertyNodeAsync(
@@ -1261,32 +1253,29 @@ public abstract class UaNode implements Node {
                 nodeClassMask,
                 resultMask));
 
-    return future.thenCompose(
-        result -> {
-          ReferenceDescription[] references =
-              requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
+    return future.thenCompose(result -> {
+      ReferenceDescription[] references =
+          requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
 
-          Optional<CompletableFuture<PropertyTypeNode>> node =
-              Stream.of(references)
-                  .filter(r -> browseName.equals(r.getBrowseName()))
-                  .flatMap(
-                      r -> {
-                        Optional<CompletableFuture<PropertyTypeNode>> opt =
-                            r.getNodeId()
-                                .toNodeId(client.getNamespaceTable())
-                                .map(
-                                    id ->
-                                        client
-                                            .getAddressSpace()
-                                            .getNodeAsync(id)
-                                            .thenApply(n -> (PropertyTypeNode) n));
+      Optional<CompletableFuture<PropertyTypeNode>> node =
+          Stream.of(references)
+              .filter(r -> browseName.equals(r.getBrowseName()))
+              .flatMap(r -> {
+                Optional<CompletableFuture<PropertyTypeNode>> opt =
+                    r.getNodeId()
+                        .toNodeId(client.getNamespaceTable())
+                        .map(id ->
+                            client
+                                .getAddressSpace()
+                                .getNodeAsync(id)
+                                .thenApply(n -> (PropertyTypeNode) n));
 
-                        return opt.stream();
-                      })
-                  .findFirst();
+                return opt.stream();
+              })
+              .findFirst();
 
-          return node.orElse(failedUaFuture(StatusCodes.Bad_NotFound));
-        });
+      return node.orElse(failedUaFuture(StatusCodes.Bad_NotFound));
+    });
   }
 
   public <T> CompletableFuture<T> getProperty(QualifiedProperty<T> property) {
@@ -1297,10 +1286,8 @@ public abstract class UaNode implements Node {
 
   protected <T> CompletableFuture<StatusCode> setProperty(QualifiedProperty<T> property, T value) {
     return getPropertyNodeAsync(property)
-        .thenCompose(
-            node ->
-                node.writeAttributeAsync(
-                    AttributeId.Value, DataValue.valueOnly(new Variant(value))));
+        .thenCompose(node ->
+            node.writeAttributeAsync(AttributeId.Value, DataValue.valueOnly(new Variant(value))));
   }
 
   protected CompletableFuture<DataValue> readProperty(QualifiedProperty<?> property) {

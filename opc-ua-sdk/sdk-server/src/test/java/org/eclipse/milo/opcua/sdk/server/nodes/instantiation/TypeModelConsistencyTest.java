@@ -61,27 +61,26 @@ class TypeModelConsistencyTest {
     var pauseFirst = new AtomicBoolean(true);
     fx.rebuildReferenceTypeTree();
     var cache =
-        new TypeModelCache(
-            () ->
-                new TypeModelCompiler(fx.server()) {
-                  @Override
-                  public TypeInstantiationModel compile(NodeId typeId)
-                      throws ModelCompilationException {
-                    TypeInstantiationModel model = super.compile(typeId);
-                    if (pauseFirst.compareAndSet(true, false)) {
-                      compiled.countDown();
-                      try {
-                        if (!release.await(10, TimeUnit.SECONDS)) {
-                          throw new AssertionError("test did not release compilation");
-                        }
-                      } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new AssertionError(e);
-                      }
+        new TypeModelCache(() ->
+            new TypeModelCompiler(fx.server()) {
+              @Override
+              public TypeInstantiationModel compile(NodeId typeId)
+                  throws ModelCompilationException {
+                TypeInstantiationModel model = super.compile(typeId);
+                if (pauseFirst.compareAndSet(true, false)) {
+                  compiled.countDown();
+                  try {
+                    if (!release.await(10, TimeUnit.SECONDS)) {
+                      throw new AssertionError("test did not release compilation");
                     }
-                    return model;
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
                   }
-                });
+                }
+                return model;
+              }
+            });
     when(fx.server().getTypeModelCache()).thenReturn(cache);
     var executor = Executors.newSingleThreadExecutor();
     try {

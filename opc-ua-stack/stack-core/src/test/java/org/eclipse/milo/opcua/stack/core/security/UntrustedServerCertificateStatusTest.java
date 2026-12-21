@@ -373,10 +373,9 @@ class UntrustedServerCertificateStatusTest {
 
     var caQuarantine = new MemoryCertificateQuarantine();
     var caValidator = new DefaultClientCertificateValidator(trustList(caRoot), caQuarantine);
-    assertDoesNotThrow(
-        () ->
-            caValidator.validateCertificateChain(
-                List.of(caSignedLeaf, caIntermediate, caRoot), null, null));
+    assertDoesNotThrow(() ->
+        caValidator.validateCertificateChain(
+            List.of(caSignedLeaf, caIntermediate, caRoot), null, null));
     assertTrue(caQuarantine.getRejectedCertificates().isEmpty());
   }
 

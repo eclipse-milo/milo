@@ -221,13 +221,12 @@ class SynchronousMethodServiceTest extends AbstractClientServerTest {
 
         if (name.equals("malformed")) {
           // A raw handler builds wire diagnostics itself; it cannot know the string table.
-          method.setInvocationHandler(
-              (context, request) ->
-                  new CallMethodResult(
-                      new StatusCode(StatusCodes.Bad_InvalidArgument),
-                      new StatusCode[] {new StatusCode(StatusCodes.Bad_OutOfRange)},
-                      new DiagnosticInfo[] {new DiagnosticInfo(-1, 999, -1, -1, null, null, null)},
-                      new Variant[0]));
+          method.setInvocationHandler((context, request) ->
+              new CallMethodResult(
+                  new StatusCode(StatusCodes.Bad_InvalidArgument),
+                  new StatusCode[] {new StatusCode(StatusCodes.Bad_OutOfRange)},
+                  new DiagnosticInfo[] {new DiagnosticInfo(-1, 999, -1, -1, null, null, null)},
+                  new Variant[0]));
           continue;
         }
 

@@ -104,12 +104,11 @@ class OperationDiagnosticsCollectorTest {
       var futures = new ArrayList<Future<?>>();
       for (WriteValue operation : operations) {
         futures.add(
-            executor.submit(
-                () -> {
-                  start.await();
-                  collector.report(operation, Diagnostic.text(operation.getNodeId().toString()));
-                  return null;
-                }));
+            executor.submit(() -> {
+              start.await();
+              collector.report(operation, Diagnostic.text(operation.getNodeId().toString()));
+              return null;
+            }));
       }
 
       start.countDown();
@@ -159,19 +158,16 @@ class OperationDiagnosticsCollectorTest {
         .thenReturn(SimpleAddressSpaceFilter.create(nodeId -> nodeId.getIdentifier().equals(id)));
 
     when(fragment.write(any(), anyList()))
-        .thenAnswer(
-            invocation -> {
-              WriteContext context = invocation.getArgument(0);
-              List<WriteValue> group = invocation.getArgument(1);
+        .thenAnswer(invocation -> {
+          WriteContext context = invocation.getArgument(0);
+          List<WriteValue> group = invocation.getArgument(1);
 
-              for (WriteValue writeValue : group) {
-                context
-                    .getOperationDiagnostics()
-                    .report(writeValue, Diagnostic.text("blocked " + id));
-              }
+          for (WriteValue writeValue : group) {
+            context.getOperationDiagnostics().report(writeValue, Diagnostic.text("blocked " + id));
+          }
 
-              return group.stream().map(writeValue -> StatusCode.BAD).toList();
-            });
+          return group.stream().map(writeValue -> StatusCode.BAD).toList();
+        });
 
     return fragment;
   }

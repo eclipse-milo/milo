@@ -46,36 +46,35 @@ public class OpcTcpServerTransport implements OpcServerTransport {
       ServerApplicationContext applicationContext, InetSocketAddress bindAddress) throws Exception {
 
     ServerBootstrap bootstrap =
-        serverBootstrap.get(
-            () ->
-                new ServerBootstrap()
-                    .channel(NioServerSocketChannel.class)
-                    .group(config.getEventLoop())
-                    .handler(new LoggingHandler(OpcTcpServerTransport.class))
-                    .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
-                    .childOption(ChannelOption.TCP_NODELAY, true)
-                    .childHandler(
-                        new ChannelInitializer<SocketChannel>() {
-                          @Override
-                          protected void initChannel(SocketChannel channel) {
-                            channel.pipeline().addLast(RateLimitingHandler.getInstance());
-                            channel.pipeline().addLast(new CoalescingFlushHandler());
-                            channel
-                                .pipeline()
-                                .addLast(
-                                    new UascServerHelloHandler(
-                                        config,
-                                        applicationContext,
-                                        TransportProfile.TCP_UASC_UABINARY));
+        serverBootstrap.get(() ->
+            new ServerBootstrap()
+                .channel(NioServerSocketChannel.class)
+                .group(config.getEventLoop())
+                .handler(new LoggingHandler(OpcTcpServerTransport.class))
+                .childOption(ChannelOption.ALLOCATOR, PooledByteBufAllocator.DEFAULT)
+                .childOption(ChannelOption.TCP_NODELAY, true)
+                .childHandler(
+                    new ChannelInitializer<SocketChannel>() {
+                      @Override
+                      protected void initChannel(SocketChannel channel) {
+                        channel.pipeline().addLast(RateLimitingHandler.getInstance());
+                        channel.pipeline().addLast(new CoalescingFlushHandler());
+                        channel
+                            .pipeline()
+                            .addLast(
+                                new UascServerHelloHandler(
+                                    config,
+                                    applicationContext,
+                                    TransportProfile.TCP_UASC_UABINARY));
 
-                            config.getChannelPipelineCustomizer().accept(channel.pipeline());
+                        config.getChannelPipelineCustomizer().accept(channel.pipeline());
 
-                            childChannelReferences.add(channel);
-                            channel
-                                .closeFuture()
-                                .addListener(future -> childChannelReferences.remove(channel));
-                          }
-                        }));
+                        childChannelReferences.add(channel);
+                        channel
+                            .closeFuture()
+                            .addListener(future -> childChannelReferences.remove(channel));
+                      }
+                    }));
 
     assert bootstrap != null;
 
@@ -101,11 +100,10 @@ public class OpcTcpServerTransport implements OpcServerTransport {
       childChannels = new HashSet<>(childChannelReferences);
       childChannelReferences.clear();
     }
-    childChannels.forEach(
-        channel -> {
-          LoggerFactory.getLogger(getClass()).info("Closing child channel: {}", channel);
-          channel.close().syncUninterruptibly();
-        });
+    childChannels.forEach(channel -> {
+      LoggerFactory.getLogger(getClass()).info("Closing child channel: {}", channel);
+      channel.close().syncUninterruptibly();
+    });
 
     serverBootstrap.reset();
   }

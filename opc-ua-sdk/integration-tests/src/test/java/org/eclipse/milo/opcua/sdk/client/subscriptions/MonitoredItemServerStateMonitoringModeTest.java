@@ -396,9 +396,8 @@ public class MonitoredItemServerStateMonitoringModeTest {
 
       fixture.serviceSet.gateNextSetMonitoringMode(false);
       CompletableFuture<List<MonitoredItemServiceOperationResult>> modeCallA =
-          CompletableFuture.supplyAsync(
-              () ->
-                  subscriptionA.setMonitoringMode(MonitoringMode.Disabled, List.of(item1, item2)));
+          CompletableFuture.supplyAsync(() ->
+              subscriptionA.setMonitoringMode(MonitoringMode.Disabled, List.of(item1, item2)));
 
       try {
         fixture.serviceSet.awaitSetMonitoringModeArrived();
@@ -544,12 +543,11 @@ public class MonitoredItemServerStateMonitoringModeTest {
       var callerResults = new AtomicReference<List<MonitoredItemServiceOperationResult>>();
       var callerInterrupted = new AtomicBoolean(false);
       Thread caller =
-          new Thread(
-              () -> {
-                callerResults.set(
-                    subscription.setMonitoringMode(MonitoringMode.Sampling, List.of(item)));
-                callerInterrupted.set(Thread.currentThread().isInterrupted());
-              });
+          new Thread(() -> {
+            callerResults.set(
+                subscription.setMonitoringMode(MonitoringMode.Sampling, List.of(item)));
+            callerInterrupted.set(Thread.currentThread().isInterrupted());
+          });
       caller.start();
 
       try {

@@ -85,11 +85,10 @@ class SubscriptionDiagnosticsVariableArrayCatchUpTest {
 
     // A FutureTask carries any failure inside startup back to the test thread.
     catchUpTask =
-        new FutureTask<>(
-            () -> {
-              array.startup();
-              return null;
-            });
+        new FutureTask<>(() -> {
+          array.startup();
+          return null;
+        });
     catchUp = new Thread(catchUpTask, "catch-up");
     target.pauseFirstCommitOn(catchUp);
   }

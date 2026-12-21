@@ -148,29 +148,28 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
 
     channelFsm = factory.newChannelFsm();
 
-    channelFsm.addTransitionListener(
-        (from, to, via) -> {
-          ChannelSnapshot next;
-          if (to == State.Connected && via instanceof Event.ConnectSuccess connectSuccess) {
-            next = new ChannelSnapshot(ChannelState.CONNECTED, connectSuccess.channel);
-          } else if (to == State.Connected) {
-            next = new ChannelSnapshot(ChannelState.CONNECTED, snapshot.channel());
-          } else {
-            next = new ChannelSnapshot(toChannelState(to), null);
-          }
-          snapshot = next;
-          activeChannel = next.channel();
-          flushDeferredCompletions(executor);
+    channelFsm.addTransitionListener((from, to, via) -> {
+      ChannelSnapshot next;
+      if (to == State.Connected && via instanceof Event.ConnectSuccess connectSuccess) {
+        next = new ChannelSnapshot(ChannelState.CONNECTED, connectSuccess.channel);
+      } else if (to == State.Connected) {
+        next = new ChannelSnapshot(ChannelState.CONNECTED, snapshot.channel());
+      } else {
+        next = new ChannelSnapshot(toChannelState(to), null);
+      }
+      snapshot = next;
+      activeChannel = next.channel();
+      flushDeferredCompletions(executor);
 
-          if (via instanceof Event.ConnectFailure connectFailure) {
-            notifyConnectFailure(connectFailure.failure);
-          }
-          if (from != State.Connected && to == State.Connected) {
-            notifyTransitionListeners(true);
-          } else if (from == State.Connected && to != State.Connected) {
-            notifyTransitionListeners(false);
-          }
-        });
+      if (via instanceof Event.ConnectFailure connectFailure) {
+        notifyConnectFailure(connectFailure.failure);
+      }
+      if (from != State.Connected && to == State.Connected) {
+        notifyTransitionListeners(true);
+      } else if (from == State.Connected && to != State.Connected) {
+        notifyTransitionListeners(false);
+      }
+    });
   }
 
   @Override
@@ -198,11 +197,10 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
     }
     return channelFsm
         .disconnect()
-        .thenApply(
-            v -> {
-              secureChannel = null;
-              return Unit.VALUE;
-            });
+        .thenApply(v -> {
+          secureChannel = null;
+          return Unit.VALUE;
+        });
   }
 
   @Override
@@ -290,21 +288,20 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
         return;
       }
 
-      delegate.execute(
-          () -> {
-            List<Runnable> batch = new ArrayList<>(2);
-            deferredCompletions.set(batch);
-            try {
-              command.run();
-            } finally {
-              if (deferredCompletions.get() == batch) {
-                deferredCompletions.remove();
-                for (Runnable task : batch) {
-                  delegate.execute(task);
-                }
-              }
+      delegate.execute(() -> {
+        List<Runnable> batch = new ArrayList<>(2);
+        deferredCompletions.set(batch);
+        try {
+          command.run();
+        } finally {
+          if (deferredCompletions.get() == batch) {
+            deferredCompletions.remove();
+            for (Runnable task : batch) {
+              delegate.execute(task);
             }
-          });
+          }
+        }
+      });
     };
   }
 
@@ -401,37 +398,35 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
         connection.channel().close();
         handshakeFuture.completeExceptionally(new UaException(StatusCodes.Bad_ConnectionClosed));
       }
-      connection.addListener(
-          (ChannelFuture f) -> {
-            if (!f.isSuccess()) {
-              Throwable cause = f.cause();
+      connection.addListener((ChannelFuture f) -> {
+        if (!f.isSuccess()) {
+          Throwable cause = f.cause();
 
-              if (cause instanceof ConnectTimeoutException) {
-                handshakeFuture.completeExceptionally(
-                    new UaException(StatusCodes.Bad_Timeout, f.cause()));
-              } else if (cause instanceof ConnectException) {
-                handshakeFuture.completeExceptionally(
-                    new UaException(StatusCodes.Bad_ConnectionRejected, f.cause()));
-              } else {
-                handshakeFuture.completeExceptionally(cause);
-              }
-            }
-          });
+          if (cause instanceof ConnectTimeoutException) {
+            handshakeFuture.completeExceptionally(
+                new UaException(StatusCodes.Bad_Timeout, f.cause()));
+          } else if (cause instanceof ConnectException) {
+            handshakeFuture.completeExceptionally(
+                new UaException(StatusCodes.Bad_ConnectionRejected, f.cause()));
+          } else {
+            handshakeFuture.completeExceptionally(cause);
+          }
+        }
+      });
 
       // One completion step clears the in-flight references before the channel is published, so
       // disconnect() cannot close a channel the ChannelFsm is about to own.
-      return handshakeFuture.handle(
-          (secureChannel, error) -> {
-            connectingChannel.compareAndSet(connection.channel(), null);
-            pendingHandshake.compareAndSet(handshakeFuture, null);
-            if (error != null) throw new CompletionException(error);
-            if (!connectionRequested) {
-              secureChannel.getChannel().close();
-              throw new CompletionException(new UaException(StatusCodes.Bad_ConnectionClosed));
-            }
-            OpcTcpClientTransport.this.secureChannel = secureChannel;
-            return secureChannel.getChannel();
-          });
+      return handshakeFuture.handle((secureChannel, error) -> {
+        connectingChannel.compareAndSet(connection.channel(), null);
+        pendingHandshake.compareAndSet(handshakeFuture, null);
+        if (error != null) throw new CompletionException(error);
+        if (!connectionRequested) {
+          secureChannel.getChannel().close();
+          throw new CompletionException(new UaException(StatusCodes.Bad_ConnectionClosed));
+        }
+        OpcTcpClientTransport.this.secureChannel = secureChannel;
+        return secureChannel.getChannel();
+      });
     }
 
     @Override
@@ -447,15 +442,14 @@ public class OpcTcpClientTransport extends AbstractUascClientTransport
       // channel that is already closed or closing.
       channel
           .closeFuture()
-          .addListener(
-              f -> {
-                try (MDC.MDCCloseable ignored = MDC.putCloseable("instance-id", instanceId)) {
-                  logger.debug("Channel closed, disconnect complete");
-                }
+          .addListener(f -> {
+            try (MDC.MDCCloseable ignored = MDC.putCloseable("instance-id", instanceId)) {
+              logger.debug("Channel closed, disconnect complete");
+            }
 
-                timeout.cancel();
-                disconnectFuture.complete(null);
-              });
+            timeout.cancel();
+            disconnectFuture.complete(null);
+          });
 
       var requestHeader =
           new RequestHeader(

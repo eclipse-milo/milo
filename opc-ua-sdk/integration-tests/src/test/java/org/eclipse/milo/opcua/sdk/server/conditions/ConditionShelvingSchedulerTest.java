@@ -76,55 +76,53 @@ public class ConditionShelvingSchedulerTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          var source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("ConditionShelvingSchedulerTest/Source"),
-                  newQualifiedName("ConditionShelvingSchedulerTest/Source"),
-                  LocalizedText.english("ConditionShelvingSchedulerTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
+    namespace.configure((context, nodeManager) -> {
+      var source =
+          new UaObjectNode(
+              context,
+              newNodeId("ConditionShelvingSchedulerTest/Source"),
+              newQualifiedName("ConditionShelvingSchedulerTest/Source"),
+              LocalizedText.english("ConditionShelvingSchedulerTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
-          nodeManager.addNode(source);
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
+      nodeManager.addNode(source);
 
-          try {
-            alarm =
-                AlarmCondition.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionShelvingSchedulerTest/Alarm"))
-                            .browseName(newQualifiedName("SchedulerTestAlarm"))
-                            .conditionSource(source)
-                            .severity(ushort(558))
-                            .withShelving(Duration.ofMillis((long) MAX_TIME_SHELVED_MILLIS)));
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+      try {
+        alarm =
+            AlarmCondition.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionShelvingSchedulerTest/Alarm"))
+                        .browseName(newQualifiedName("SchedulerTestAlarm"))
+                        .conditionSource(source)
+                        .severity(ushort(558))
+                        .withShelving(Duration.ofMillis((long) MAX_TIME_SHELVED_MILLIS)));
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          server.getConditionManager().register(alarm);
+      server.getConditionManager().register(alarm);
 
-          ShelvedStateMachineTypeNode shelvingState = requireNonNull(alarm.getShelvingState());
-          shelvingStateId = shelvingState.getNodeId();
-          timedShelveMethodId =
-              requireNonNull(shelvingState.getTimedShelveMethodNode()).getNodeId();
-          unshelveTimeId = requireNonNull(shelvingState.getUnshelveTimeNode()).getNodeId();
-        });
+      ShelvedStateMachineTypeNode shelvingState = requireNonNull(alarm.getShelvingState());
+      shelvingStateId = shelvingState.getNodeId();
+      timedShelveMethodId = requireNonNull(shelvingState.getTimedShelveMethodNode()).getNodeId();
+      unshelveTimeId = requireNonNull(shelvingState.getUnshelveTimeNode()).getNodeId();
+    });
   }
 
   @BeforeEach

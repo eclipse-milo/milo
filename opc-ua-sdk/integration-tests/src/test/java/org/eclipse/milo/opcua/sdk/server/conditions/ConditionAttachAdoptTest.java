@@ -85,33 +85,32 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("ConditionAttachAdoptTest/Source"),
-                  newQualifiedName("ConditionAttachAdoptTest/Source"),
-                  LocalizedText.english("ConditionAttachAdoptTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
-          nodeManager.addNode(source);
+    namespace.configure((context, nodeManager) -> {
+      source =
+          new UaObjectNode(
+              context,
+              newNodeId("ConditionAttachAdoptTest/Source"),
+              newQualifiedName("ConditionAttachAdoptTest/Source"),
+              LocalizedText.english("ConditionAttachAdoptTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
+      nodeManager.addNode(source);
 
-          try {
-            prepareAttachedCondition(context);
-            prepareAdoptedAlarm(context);
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
-        });
+      try {
+        prepareAttachedCondition(context);
+        prepareAdoptedAlarm(context);
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
+    });
   }
 
   private void prepareAttachedCondition(
@@ -209,9 +208,8 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
         source.getReferences().stream()
             .filter(reference -> NodeIds.HasCondition.equals(reference.getReferenceTypeId()))
             .filter(Reference::isForward)
-            .filter(
-                reference ->
-                    reference.getTargetNodeId().equals(attached.getConditionId().expanded()))
+            .filter(reference ->
+                reference.getTargetNodeId().equals(attached.getConditionId().expanded()))
             .count();
     assertEquals(1, hasConditionReferences);
 
@@ -404,12 +402,11 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
     assertEquals(NodeIds.ExclusiveLimitAlarmType, genericBehavior.getNode().getEventType());
     assertTrue(
         genericBehavior.getNode().getReferences().stream()
-            .anyMatch(
-                reference ->
-                    reference.isForward()
-                        && NodeIds.HasTypeDefinition.equals(reference.getReferenceTypeId())
-                        && NodeIds.ExclusiveLimitAlarmType.expanded()
-                            .equals(reference.getTargetNodeId())));
+            .anyMatch(reference ->
+                reference.isForward()
+                    && NodeIds.HasTypeDefinition.equals(reference.getReferenceTypeId())
+                    && NodeIds.ExclusiveLimitAlarmType.expanded()
+                        .equals(reference.getTargetNodeId())));
     assertNull(((ExclusiveLimitAlarmTypeNode) genericBehavior.getNode()).getHighLimit());
   }
 
@@ -437,26 +434,24 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
     assertEquals(loadedNode.getNodeId(), attached.getConditionId());
     assertTrue(
         loadedNode.getReferences().stream()
-            .anyMatch(
-                reference ->
-                    reference.isForward()
-                        && NodeIds.HasTypeDefinition.equals(reference.getReferenceTypeId())
-                        && fixture.typeId().expanded().equals(reference.getTargetNodeId())));
+            .anyMatch(reference ->
+                reference.isForward()
+                    && NodeIds.HasTypeDefinition.equals(reference.getReferenceTypeId())
+                    && fixture.typeId().expanded().equals(reference.getTargetNodeId())));
     assertEquals(fixture.typeId(), loadedNode.getEventType());
     assertSame(
         fixture.vendorMember(),
         testNamespace.getNodeManager().getNode(fixture.vendorMember().getNodeId()).orElseThrow());
     assertTrue(
         loadedNode.getReferences().stream()
-            .anyMatch(
-                reference ->
-                    reference.isForward()
-                        && NodeIds.HasComponent.equals(reference.getReferenceTypeId())
-                        && fixture
-                            .vendorMember()
-                            .getNodeId()
-                            .expanded()
-                            .equals(reference.getTargetNodeId())));
+            .anyMatch(reference ->
+                reference.isForward()
+                    && NodeIds.HasComponent.equals(reference.getReferenceTypeId())
+                    && fixture
+                        .vendorMember()
+                        .getNodeId()
+                        .expanded()
+                        .equals(reference.getTargetNodeId())));
     assertEquals(uint(0x5A), requireNonNull(fixture.vendorMember().getValue().value().value()));
 
     assertSame(highState, loadedNode.getHighStateNode());
@@ -946,13 +941,12 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
     try {
       for (int i = 0; i < taskCount; i++) {
         futures.add(
-            executor.submit(
-                () -> {
-                  ready.countDown();
-                  assertTrue(start.await(10, TimeUnit.SECONDS));
-                  ConditionWiring.wire(node, concurrentSource);
-                  return null;
-                }));
+            executor.submit(() -> {
+              ready.countDown();
+              assertTrue(start.await(10, TimeUnit.SECONDS));
+              ConditionWiring.wire(node, concurrentSource);
+              return null;
+            }));
       }
 
       assertTrue(ready.await(10, TimeUnit.SECONDS));
@@ -1062,13 +1056,12 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
                     .displayName(LocalizedText.english(name))
                     .target(nodeManager)
                     .assignNodeId(vendorMemberPath, vendorMemberId)
-                    .includeOptionals(
-                        declaration -> {
-                          String browseName = declaration.browseName().name();
-                          return includedOptionalNames.contains(browseName)
-                              || activeEffectiveDisplayName.equals(declaration.browsePath())
-                              || activeEffectiveTransitionTime.equals(declaration.browsePath());
-                        })
+                    .includeOptionals(declaration -> {
+                      String browseName = declaration.browseName().name();
+                      return includedOptionalNames.contains(browseName)
+                          || activeEffectiveDisplayName.equals(declaration.browsePath())
+                          || activeEffectiveTransitionTime.equals(declaration.browsePath());
+                    })
                     .build())
             .root();
 
@@ -1122,10 +1115,9 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
             .methodInstantiation(methodInstantiation);
 
     if (withConfirm) {
-      builder.includeOptionals(
-          declaration ->
-              Set.of("ConfirmedState", "Confirm", "TransitionTime")
-                  .contains(declaration.browseName().name()));
+      builder.includeOptionals(declaration ->
+          Set.of("ConfirmedState", "Confirm", "TransitionTime")
+              .contains(declaration.browseName().name()));
     }
 
     AcknowledgeableConditionTypeNode node =
@@ -1149,14 +1141,13 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
             .target(testNamespace.getNodeManager());
 
     if (withShelving) {
-      builder.includeOptionals(
-          declaration -> {
-            String browseName = declaration.browseName().name();
-            return "ShelvingState".equals(browseName)
-                || "LastTransition".equals(browseName)
-                || "TransitionTime".equals(browseName)
-                || (withMaxTimeShelved && "MaxTimeShelved".equals(browseName));
-          });
+      builder.includeOptionals(declaration -> {
+        String browseName = declaration.browseName().name();
+        return "ShelvingState".equals(browseName)
+            || "LastTransition".equals(browseName)
+            || "TransitionTime".equals(browseName)
+            || (withMaxTimeShelved && "MaxTimeShelved".equals(browseName));
+      });
     }
 
     AlarmConditionTypeNode node = server.getNodeInstantiator().instantiate(builder.build()).root();

@@ -277,13 +277,12 @@ public class LazyClientDataTypeTreeTest extends AbstractDataTypeTreeTest {
     var foundString = new AtomicInteger(0);
     var foundStructure = new AtomicInteger(0);
 
-    snapshot.traverse(
-        dataType -> {
-          if (NodeIds.Int32.equals(dataType.getNodeId())) foundInt32.incrementAndGet();
-          if (NodeIds.Double.equals(dataType.getNodeId())) foundDouble.incrementAndGet();
-          if (NodeIds.String.equals(dataType.getNodeId())) foundString.incrementAndGet();
-          if (NodeIds.Structure.equals(dataType.getNodeId())) foundStructure.incrementAndGet();
-        });
+    snapshot.traverse(dataType -> {
+      if (NodeIds.Int32.equals(dataType.getNodeId())) foundInt32.incrementAndGet();
+      if (NodeIds.Double.equals(dataType.getNodeId())) foundDouble.incrementAndGet();
+      if (NodeIds.String.equals(dataType.getNodeId())) foundString.incrementAndGet();
+      if (NodeIds.Structure.equals(dataType.getNodeId())) foundStructure.incrementAndGet();
+    });
 
     assertEquals(1, foundInt32.get(), "Should find Int32 in snapshot");
     assertEquals(1, foundDouble.get(), "Should find Double in snapshot");

@@ -224,14 +224,13 @@ class RsaCryptoInteropTest {
 
   private static Stream<Arguments> invalidPssParameters() {
     return Stream.of(false, true)
-        .flatMap(
-            secureChannel ->
-                Stream.of(
-                    Arguments.of(
-                        secureChannel,
-                        new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, 32, 1)),
-                    Arguments.of(
-                        secureChannel,
-                        new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 20, 1))));
+        .flatMap(secureChannel ->
+            Stream.of(
+                Arguments.of(
+                    secureChannel,
+                    new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, 32, 1)),
+                Arguments.of(
+                    secureChannel,
+                    new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 20, 1))));
   }
 }

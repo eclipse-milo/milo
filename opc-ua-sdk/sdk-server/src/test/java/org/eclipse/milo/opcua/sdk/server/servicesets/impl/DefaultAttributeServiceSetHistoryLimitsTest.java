@@ -109,41 +109,37 @@ class DefaultAttributeServiceSetHistoryLimitsTest {
     AccessController accessController = mock(AccessController.class);
     when(server.getAccessController()).thenReturn(accessController);
     when(accessController.checkHistoryReadAccess(any(), any()))
-        .thenAnswer(
-            invocation -> {
-              List<HistoryReadValueId> nodesToRead = invocation.getArgument(1);
+        .thenAnswer(invocation -> {
+          List<HistoryReadValueId> nodesToRead = invocation.getArgument(1);
 
-              var results = new IdentityHashMap<HistoryReadValueId, AccessResult>();
-              nodesToRead.forEach(id -> results.put(id, AccessResult.ALLOWED));
-              return results;
-            });
+          var results = new IdentityHashMap<HistoryReadValueId, AccessResult>();
+          nodesToRead.forEach(id -> results.put(id, AccessResult.ALLOWED));
+          return results;
+        });
     when(accessController.checkHistoryUpdateAccess(any(), any()))
-        .thenAnswer(
-            invocation -> {
-              List<HistoryUpdateDetails> details = invocation.getArgument(1);
+        .thenAnswer(invocation -> {
+          List<HistoryUpdateDetails> details = invocation.getArgument(1);
 
-              var results = new IdentityHashMap<HistoryUpdateDetails, AccessResult>();
-              details.forEach(d -> results.put(d, AccessResult.ALLOWED));
-              return results;
-            });
+          var results = new IdentityHashMap<HistoryUpdateDetails, AccessResult>();
+          details.forEach(d -> results.put(d, AccessResult.ALLOWED));
+          return results;
+        });
 
     when(addressSpaceManager.historyRead(any(), any(), any(), any()))
-        .thenAnswer(
-            invocation -> {
-              List<HistoryReadValueId> nodesToRead = invocation.getArgument(3);
+        .thenAnswer(invocation -> {
+          List<HistoryReadValueId> nodesToRead = invocation.getArgument(3);
 
-              return Collections.nCopies(
-                  nodesToRead.size(), new HistoryReadResult(StatusCode.GOOD, null, null));
-            });
+          return Collections.nCopies(
+              nodesToRead.size(), new HistoryReadResult(StatusCode.GOOD, null, null));
+        });
 
     when(addressSpaceManager.historyUpdate(any(), any()))
-        .thenAnswer(
-            invocation -> {
-              List<HistoryUpdateDetails> details = invocation.getArgument(1);
+        .thenAnswer(invocation -> {
+          List<HistoryUpdateDetails> details = invocation.getArgument(1);
 
-              return Collections.nCopies(
-                  details.size(), new HistoryUpdateResult(StatusCode.GOOD, null, null));
-            });
+          return Collections.nCopies(
+              details.size(), new HistoryUpdateResult(StatusCode.GOOD, null, null));
+        });
 
     serviceSet = new DefaultAttributeServiceSet(server);
   }

@@ -139,9 +139,8 @@ public final class DefaultCertificateIdentitySelector implements CertificateIden
     NodeId policyPreferredCertificateTypeId =
         context.securityPolicyProfile().preferredCertificateTypeId().orElse(null);
 
-    return Comparator.comparingInt(
-            (CertificateIdentity identity) ->
-                matchesCertificateType(requestedCertificateTypeId, identity) ? 0 : 1)
+    return Comparator.comparingInt((CertificateIdentity identity) ->
+            matchesCertificateType(requestedCertificateTypeId, identity) ? 0 : 1)
         .thenComparingInt(
             identity -> matchesCertificateType(policyPreferredCertificateTypeId, identity) ? 0 : 1);
   }

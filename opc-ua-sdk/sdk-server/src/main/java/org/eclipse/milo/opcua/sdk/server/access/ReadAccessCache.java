@@ -174,12 +174,11 @@ public final class ReadAccessCache {
       Map<Key, AccessResult> target =
           entries.computeIfAbsent(session, s -> new ConcurrentHashMap<>());
 
-      checked.forEach(
-          (readValueId, result) -> {
-            if (result.isDecision()) {
-              target.put(key(readValueId), result);
-            }
-          });
+      checked.forEach((readValueId, result) -> {
+        if (result.isDecision()) {
+          target.put(key(readValueId), result);
+        }
+      });
 
       return true;
     } finally {

@@ -152,16 +152,15 @@ class ReadAccessCacheTest {
     var checks = new AtomicInteger();
 
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              if (checks.getAndIncrement() == 0) {
-                // The first check is overtaken: access is revoked while it is in flight.
-                checkStarted.countDown();
-                assertTrue(releaseCheck.await(5, TimeUnit.SECONDS));
-                return Map.of(a, AccessResult.ALLOWED);
-              }
-              return Map.of(a, AccessResult.DENIED_USER_ACCESS);
-            });
+        .thenAnswer(invocation -> {
+          if (checks.getAndIncrement() == 0) {
+            // The first check is overtaken: access is revoked while it is in flight.
+            checkStarted.countDown();
+            assertTrue(releaseCheck.await(5, TimeUnit.SECONDS));
+            return Map.of(a, AccessResult.ALLOWED);
+          }
+          return Map.of(a, AccessResult.DENIED_USER_ACCESS);
+        });
 
     ExecutorService pool = Executors.newSingleThreadExecutor();
     try {
@@ -189,11 +188,10 @@ class ReadAccessCacheTest {
   @Test
   void aCheckOvertakenRepeatedlyGivesUpWithTheLastAnswersUnstored() {
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              cache.invalidate(ReadAccessScope.node(a.getNodeId()));
-              return Map.of(a, AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          cache.invalidate(ReadAccessScope.node(a.getNodeId()));
+          return Map.of(a, AccessResult.ALLOWED);
+        });
 
     assertEquals(Map.of(a, AccessResult.ALLOWED), cache.getOrCheck(session, List.of(a)));
 
@@ -212,21 +210,17 @@ class ReadAccessCacheTest {
 
     var checks = new AtomicInteger();
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              if (checks.getAndIncrement() == 0) {
-                cache.invalidate(ReadAccessScope.node(a.getNodeId()));
-              }
-              List<ReadValueId> readValueIds = invocation.getArgument(1);
-              return readValueIds.stream()
-                  .collect(
-                      Collectors.toMap(
-                          id -> id,
-                          id ->
-                              id.equals(a)
-                                  ? AccessResult.DENIED_USER_ACCESS
-                                  : AccessResult.ALLOWED));
-            });
+        .thenAnswer(invocation -> {
+          if (checks.getAndIncrement() == 0) {
+            cache.invalidate(ReadAccessScope.node(a.getNodeId()));
+          }
+          List<ReadValueId> readValueIds = invocation.getArgument(1);
+          return readValueIds.stream()
+              .collect(
+                  Collectors.toMap(
+                      id -> id,
+                      id -> id.equals(a) ? AccessResult.DENIED_USER_ACCESS : AccessResult.ALLOWED));
+        });
 
     Map<ReadValueId, AccessResult> results = cache.getOrCheck(session, List.of(a, b));
 
@@ -242,11 +236,10 @@ class ReadAccessCacheTest {
   @Test
   void anInvalidationOfAnotherSessionDoesNotOvertakeACheck() {
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              cache.invalidate(ReadAccessScope.session(otherSession));
-              return allowAll(invocation.getArgument(1));
-            });
+        .thenAnswer(invocation -> {
+          cache.invalidate(ReadAccessScope.session(otherSession));
+          return allowAll(invocation.getArgument(1));
+        });
 
     cache.getOrCheck(session, List.of(a));
 

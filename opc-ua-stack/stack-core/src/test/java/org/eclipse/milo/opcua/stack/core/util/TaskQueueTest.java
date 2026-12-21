@@ -228,11 +228,10 @@ class TaskQueueTest {
     triggeredTask.awaitEntered();
     var shutdownEntered = new CountDownLatch(1);
     var shutdown =
-        executor.submit(
-            () -> {
-              shutdownEntered.countDown();
-              return taskExecutor.shutdown(true);
-            });
+        executor.submit(() -> {
+          shutdownEntered.countDown();
+          return taskExecutor.shutdown(true);
+        });
     await(shutdownEntered);
     try {
       assertThrows(
@@ -334,10 +333,9 @@ class TaskQueueTest {
   @Test
   void rejectedTasksRunInOrderOnFallbackThread() throws Exception {
     var taskQueue =
-        new TaskQueue(
-            command -> {
-              throw new RejectedExecutionException("saturated");
-            });
+        new TaskQueue(command -> {
+          throw new RejectedExecutionException("saturated");
+        });
 
     var completed = new CopyOnWriteArrayList<Integer>();
     for (int i = 0; i < 5; i++) {

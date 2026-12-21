@@ -263,15 +263,14 @@ public class LldpRemoteSystemTypeNode extends BaseObjectTypeNode implements Lldp
   public CompletableFuture<? extends ChassisIdSubtype> readChassisIdSubtypeAsync() {
     return getChassisIdSubtypeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return ChassisIdSubtype.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return ChassisIdSubtype.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override
@@ -429,15 +428,14 @@ public class LldpRemoteSystemTypeNode extends BaseObjectTypeNode implements Lldp
   public CompletableFuture<? extends PortIdSubtype> readPortIdSubtypeAsync() {
     return getPortIdSubtypeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return PortIdSubtype.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return PortIdSubtype.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

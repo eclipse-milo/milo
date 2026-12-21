@@ -183,14 +183,13 @@ public class ConditionBranch {
    */
   List<ConditionSnapshot.AcceptedEventId> captureEventIdWindow() {
     return eventStateWindow.stream()
-        .map(
-            eventState ->
-                new ConditionSnapshot.AcceptedEventId(
-                    eventState.eventId(),
-                    eventState.acked(),
-                    eventState.confirmed(),
-                    eventState.ackedStateGeneration() == ackedStateGeneration,
-                    eventState.confirmedStateGeneration() == confirmedStateGeneration))
+        .map(eventState ->
+            new ConditionSnapshot.AcceptedEventId(
+                eventState.eventId(),
+                eventState.acked(),
+                eventState.confirmed(),
+                eventState.ackedStateGeneration() == ackedStateGeneration,
+                eventState.confirmedStateGeneration() == confirmedStateGeneration))
         .toList();
   }
 

@@ -122,24 +122,23 @@ class GdsEncodingContractsTest extends AbstractGdsClientTest {
   void generatedBlockingWriterReportsOperationFailureAndStillAcceptsGoodWrites() throws Exception {
     NodeId id = newNodeId("ReadOnlyAuthorizationService");
     UaVariableNode[] property = new UaVariableNode[1];
-    testNamespace.configure(
-        (context, nodes) -> {
-          UaObjectNode object =
-              UaObjectNode.builder(context)
-                  .setNodeId(id)
-                  .setBrowseName(newQualifiedName("AuthorizationService"))
-                  .setDisplayName(LocalizedText.english("AuthorizationService"))
-                  .build();
-          nodes.addNode(object);
-          object.setProperty(AuthorizationServiceType.SERVICE_URI, "urn:original");
-          property[0] =
-              (UaVariableNode)
-                  object.getPropertyNode(AuthorizationServiceType.SERVICE_URI).orElseThrow();
-          // The Node allows writing; only this user may not, so the operation result is
-          // Bad_UserAccessDenied rather than the Node-level Bad_NotWritable.
-          property[0].setAccessLevel(AccessLevel.toValue(AccessLevel.READ_WRITE));
-          property[0].setUserAccessLevel(AccessLevel.toValue(AccessLevel.READ_ONLY));
-        });
+    testNamespace.configure((context, nodes) -> {
+      UaObjectNode object =
+          UaObjectNode.builder(context)
+              .setNodeId(id)
+              .setBrowseName(newQualifiedName("AuthorizationService"))
+              .setDisplayName(LocalizedText.english("AuthorizationService"))
+              .build();
+      nodes.addNode(object);
+      object.setProperty(AuthorizationServiceType.SERVICE_URI, "urn:original");
+      property[0] =
+          (UaVariableNode)
+              object.getPropertyNode(AuthorizationServiceType.SERVICE_URI).orElseThrow();
+      // The Node allows writing; only this user may not, so the operation result is
+      // Bad_UserAccessDenied rather than the Node-level Bad_NotWritable.
+      property[0].setAccessLevel(AccessLevel.toValue(AccessLevel.READ_WRITE));
+      property[0].setUserAccessLevel(AccessLevel.toValue(AccessLevel.READ_ONLY));
+    });
     var node =
         new AuthorizationServiceTypeNode(
             client,

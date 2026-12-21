@@ -146,11 +146,10 @@ public final class DeviceNamespace extends ManagedNamespaceWithLifecycle {
       // changes and the namespace invalidates.
       node.getFilterChain()
           .addLast(
-              new RestrictedAccessFilter(
-                  identity ->
-                      device.isLocked() && !isAdmin(identity)
-                          ? AccessLevel.NONE
-                          : AccessLevel.READ_ONLY));
+              new RestrictedAccessFilter(identity ->
+                  device.isLocked() && !isAdmin(identity)
+                      ? AccessLevel.NONE
+                      : AccessLevel.READ_ONLY));
 
       getNodeManager().addNode(node);
       folder.addOrganizes(node);

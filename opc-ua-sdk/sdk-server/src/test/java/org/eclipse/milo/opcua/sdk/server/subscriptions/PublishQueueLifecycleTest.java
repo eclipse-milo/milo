@@ -93,13 +93,12 @@ class PublishQueueLifecycleTest {
               super.setStateListener(null);
               return;
             }
-            super.setStateListener(
-                (s, previous, current) -> {
-                  if (current == State.Closing) {
-                    beforeRemoval.run();
-                  }
-                  listener.onStateChange(s, previous, current);
-                });
+            super.setStateListener((s, previous, current) -> {
+              if (current == State.Closing) {
+                beforeRemoval.run();
+              }
+              listener.onStateChange(s, previous, current);
+            });
           }
         };
     manager.addSubscription(created);
@@ -308,11 +307,10 @@ class PublishQueueLifecycleTest {
     CompletableFuture<PublishResponse> fourth = match(4);
     Subscription b = addWaiter(2, 2);
     addWaiter(3, 1);
-    first.whenComplete(
-        (r, e) -> {
-          second.cancel(false);
-          failNextEncoding();
-        });
+    first.whenComplete((r, e) -> {
+      second.cancel(false);
+      failNextEncoding();
+    });
     failNextEncoding();
 
     expire(subscription);
@@ -385,11 +383,10 @@ class PublishQueueLifecycleTest {
     CompletableFuture<PublishResponse> second = match(2);
     Subscription other = addWaiter(2, 1);
     CompletableFuture<PublishResponse> replacement =
-        first.thenCompose(
-            r -> {
-              second.cancel(false);
-              return publish(3);
-            });
+        first.thenCompose(r -> {
+          second.cancel(false);
+          return publish(3);
+        });
 
     expire(subscription);
     runDeliveries();
@@ -416,12 +413,10 @@ class PublishQueueLifecycleTest {
     var b = new ExpiringWaiter();
     Subscription c = addWaiter(3, 1);
     CompletableFuture<Void> nested =
-        first.thenRun(
-            () -> {
-              when(timed.receivedAtNanos())
-                  .thenReturn(System.nanoTime() - TimeUnit.HOURS.toNanos(1));
-              b.finish();
-            });
+        first.thenRun(() -> {
+          when(timed.receivedAtNanos()).thenReturn(System.nanoTime() - TimeUnit.HOURS.toNanos(1));
+          b.finish();
+        });
 
     expire(subscription);
     nested.get(0, TimeUnit.SECONDS);
@@ -447,11 +442,10 @@ class PublishQueueLifecycleTest {
     failNextEncoding();
     CompletableFuture<PublishResponse> fourth =
         first
-            .handle(
-                (r, e) -> {
-                  second.cancel(false);
-                  return publish(4);
-                })
+            .handle((r, e) -> {
+              second.cancel(false);
+              return publish(4);
+            })
             .thenCompose(f -> f);
 
     expire(subscription);
@@ -476,13 +470,12 @@ class PublishQueueLifecycleTest {
     CompletableFuture<PublishResponse> cancelled = match(2);
     Subscription other = waiting ? addWaiter(2, 1) : null;
     var arrivals = new ArrayList<CompletableFuture<PublishResponse>>();
-    expired.whenComplete(
-        (r, e) -> {
-          cancelled.cancel(false);
-          failNextEncoding();
-          arrivals.add(publish(3));
-          arrivals.add(publish(4));
-        });
+    expired.whenComplete((r, e) -> {
+      cancelled.cancel(false);
+      failNextEncoding();
+      arrivals.add(publish(3));
+      arrivals.add(publish(4));
+    });
 
     expire(subscription);
     runDeliveries();
@@ -510,14 +503,13 @@ class PublishQueueLifecycleTest {
     PendingPublish taken = requireNonNull(queue.poll());
     CompletableFuture<PublishResponse> failed =
         expired
-            .handle(
-                (r, e) -> {
-                  cancelled.cancel(false);
-                  failNextEncoding();
-                  CompletableFuture<PublishResponse> request = publish(4);
-                  queue.restoreRequest(taken);
-                  return request;
-                })
+            .handle((r, e) -> {
+              cancelled.cancel(false);
+              failNextEncoding();
+              CompletableFuture<PublishResponse> request = publish(4);
+              queue.restoreRequest(taken);
+              return request;
+            })
             .thenCompose(f -> f);
 
     expire(subscription);
@@ -540,16 +532,15 @@ class PublishQueueLifecycleTest {
 
     CompletableFuture<PublishResponse> surplus =
         expired
-            .handle(
-                (r, e) -> {
-                  other.onPublishingTimer();
-                  lifetimes.add(other.getLifetimeCounter());
+            .handle((r, e) -> {
+              other.onPublishingTimer();
+              lifetimes.add(other.getLifetimeCounter());
 
-                  var next = publish(3);
-                  other.onPublishingTimer();
-                  lifetimes.add(other.getLifetimeCounter());
-                  return next;
-                })
+              var next = publish(3);
+              other.onPublishingTimer();
+              lifetimes.add(other.getLifetimeCounter());
+              return next;
+            })
             .thenCompose(f -> f);
 
     expire(subscription);
@@ -568,14 +559,13 @@ class PublishQueueLifecycleTest {
     CompletableFuture<PublishResponse> expired = matchExpired();
     CompletableFuture<PublishResponse> cancelled = match(2);
     var arrivals = new ArrayList<CompletableFuture<PublishResponse>>();
-    expired.whenComplete(
-        (r, e) -> {
-          cancelled.cancel(false);
-          failNextEncoding();
-          for (int i = 3; i <= 6; i++) {
-            arrivals.add(publish(i));
-          }
-        });
+    expired.whenComplete((r, e) -> {
+      cancelled.cancel(false);
+      failNextEncoding();
+      for (int i = 3; i <= 6; i++) {
+        arrivals.add(publish(i));
+      }
+    });
     expire(subscription);
     runDeliveries();
 
@@ -594,13 +584,12 @@ class PublishQueueLifecycleTest {
     var b = new ExpiringWaiter();
     Subscription c = addWaiter(3, 1);
     var surplus = new ArrayList<CompletableFuture<PublishResponse>>();
-    expired.whenComplete(
-        (r, e) -> {
-          surplus.add(publish(3));
-          surplus.add(publish(4));
-          b.finish();
-          cancelled.cancel(false);
-        });
+    expired.whenComplete((r, e) -> {
+      surplus.add(publish(3));
+      surplus.add(publish(4));
+      b.finish();
+      cancelled.cancel(false);
+    });
 
     expire(subscription);
     runDeliveries();
@@ -623,11 +612,10 @@ class PublishQueueLifecycleTest {
     CompletableFuture<PublishResponse> surplus = match(3);
     var other = new Subscription(manager, uint(2), 1_000.0, 1, 10, 0, true, 0);
     manager.addSubscription(other);
-    expired.whenComplete(
-        (r, e) -> {
-          other.onPublishingTimer();
-          cancelled.cancel(false);
-        });
+    expired.whenComplete((r, e) -> {
+      other.onPublishingTimer();
+      cancelled.cancel(false);
+    });
 
     expire(subscription);
     runDeliveries();
@@ -649,12 +637,11 @@ class PublishQueueLifecycleTest {
     CompletableFuture<PublishResponse> second = match(2);
     expired.whenComplete((r, e) -> publish(3).cancel(false));
     var arrivals = new ArrayList<CompletableFuture<PublishResponse>>();
-    second.thenRun(
-        () -> {
-          arrivals.add(publish(4));
-          arrivals.add(publish(5));
-          arrivals.add(publish(6));
-        });
+    second.thenRun(() -> {
+      arrivals.add(publish(4));
+      arrivals.add(publish(5));
+      arrivals.add(publish(6));
+    });
 
     expire(subscription);
     runDeliveries();
@@ -677,12 +664,11 @@ class PublishQueueLifecycleTest {
     failNextEncoding();
     CompletableFuture<PublishResponse> surplus =
         failed
-            .handle(
-                (r, e) -> {
-                  CompletableFuture<PublishResponse> next = publish(3);
-                  b.onPublishingTimer();
-                  return next;
-                })
+            .handle((r, e) -> {
+              CompletableFuture<PublishResponse> next = publish(3);
+              b.onPublishingTimer();
+              return next;
+            })
             .thenCompose(f -> f);
 
     expire(subscription);

@@ -160,11 +160,10 @@ public class OperationLimitsTest extends AbstractClientServerTest {
     when(mockClient.readValues(anyDouble(), any(), anyList()))
         .thenThrow(new UaException(StatusCodes.Bad_TooManyOperations));
     when(mockClient.readValue(anyDouble(), any(), any(NodeId.class)))
-        .thenAnswer(
-            invocation -> {
-              NodeId nodeId = invocation.getArgument(2);
-              return values.get(OPERATION_LIMIT_NODES.indexOf(nodeId));
-            });
+        .thenAnswer(invocation -> {
+          NodeId nodeId = invocation.getArgument(2);
+          return values.get(OPERATION_LIMIT_NODES.indexOf(nodeId));
+        });
 
     OperationLimits operationLimits = OperationLimits.read(mockClient);
 
@@ -221,16 +220,15 @@ public class OperationLimitsTest extends AbstractClientServerTest {
     when(mockClient.readValues(anyDouble(), any(), anyList()))
         .thenThrow(new UaException(StatusCodes.Bad_TooManyOperations));
     when(mockClient.readValue(anyDouble(), any(), any(NodeId.class)))
-        .thenAnswer(
-            invocation -> {
-              NodeId nodeId = invocation.getArgument(2);
-              int index = OPERATION_LIMIT_NODES.indexOf(nodeId);
-              return switch (index) {
-                case 0 -> new DataValue(StatusCodes.Bad_NodeIdUnknown);
-                case 1 -> null;
-                default -> values.get(index);
-              };
-            });
+        .thenAnswer(invocation -> {
+          NodeId nodeId = invocation.getArgument(2);
+          int index = OPERATION_LIMIT_NODES.indexOf(nodeId);
+          return switch (index) {
+            case 0 -> new DataValue(StatusCodes.Bad_NodeIdUnknown);
+            case 1 -> null;
+            default -> values.get(index);
+          };
+        });
 
     OperationLimits operationLimits = OperationLimits.read(mockClient);
 

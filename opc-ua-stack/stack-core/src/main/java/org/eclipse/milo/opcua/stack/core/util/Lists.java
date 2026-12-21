@@ -54,12 +54,11 @@ public final class Lists {
     int fullChunks = (size - 1) / partitionSize;
 
     return IntStream.range(0, fullChunks + 1)
-        .mapToObj(
-            n -> {
-              int fromIndex = n * partitionSize;
-              int toIndex = n == fullChunks ? size : (n + 1) * partitionSize;
+        .mapToObj(n -> {
+          int fromIndex = n * partitionSize;
+          int toIndex = n == fullChunks ? size : (n + 1) * partitionSize;
 
-              return source.subList(fromIndex, toIndex);
-            });
+          return source.subList(fromIndex, toIndex);
+        });
   }
 }

@@ -73,12 +73,11 @@ class RejectedExecutionHandoffTest {
           sharedLoop,
           () ->
               readCurrentTime(a.client)
-                  .whenComplete(
-                      (values, ex) -> {
-                        thread.complete(Thread.currentThread().getName());
-                        started.countDown();
-                        BoundedPool.awaitQuietly(release);
-                      }));
+                  .whenComplete((values, ex) -> {
+                    thread.complete(Thread.currentThread().getName());
+                    started.countDown();
+                    BoundedPool.awaitQuietly(release);
+                  }));
 
       try {
         assertTrue(started.await(10, TimeUnit.SECONDS), "client A's continuation did not run");
@@ -110,19 +109,18 @@ class RejectedExecutionHandoffTest {
           loop,
           () ->
               readCurrentTime(fixture.client)
-                  .whenComplete(
-                      (values, ex) -> {
-                        try {
-                          fixture.client.readValues(
-                              0.0,
-                              TimestampsToReturn.Both,
-                              List.of(NodeIds.Server_ServerStatus_CurrentTime));
+                  .whenComplete((values, ex) -> {
+                    try {
+                      fixture.client.readValues(
+                          0.0,
+                          TimestampsToReturn.Both,
+                          List.of(NodeIds.Server_ServerStatus_CurrentTime));
 
-                          thread.complete(Thread.currentThread().getName());
-                        } catch (Throwable t) {
-                          thread.completeExceptionally(t);
-                        }
-                      }));
+                      thread.complete(Thread.currentThread().getName());
+                    } catch (Throwable t) {
+                      thread.completeExceptionally(t);
+                    }
+                  }));
 
       assertOnFallbackThread(thread.get(10, TimeUnit.SECONDS));
     }
@@ -261,11 +259,10 @@ class RejectedExecutionHandoffTest {
 
       var busy = new CountDownLatch(threads);
       for (int i = 0; i < threads; i++) {
-        executor.execute(
-            () -> {
-              busy.countDown();
-              awaitQuietly(release);
-            });
+        executor.execute(() -> {
+          busy.countDown();
+          awaitQuietly(release);
+        });
       }
       assertTrue(busy.await(10, TimeUnit.SECONDS), "pool workers did not start");
 

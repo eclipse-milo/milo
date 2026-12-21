@@ -96,12 +96,11 @@ public class InstantiationPlanTest {
       InstantiationPlan<?> plan, NodeId sourceNodeId, NodeId referenceTypeId, NodeId targetNodeId) {
 
     return plan.references().stream()
-        .filter(
-            r ->
-                r.getSourceNodeId().equals(sourceNodeId)
-                    && r.getReferenceTypeId().equals(referenceTypeId)
-                    && r.getTargetNodeId().equals(targetNodeId.expanded())
-                    && r.isForward())
+        .filter(r ->
+            r.getSourceNodeId().equals(sourceNodeId)
+                && r.getReferenceTypeId().equals(referenceTypeId)
+                && r.getTargetNodeId().equals(targetNodeId.expanded())
+                && r.isForward())
         .count();
   }
 
@@ -208,10 +207,9 @@ public class InstantiationPlanTest {
           "an unmatched include must not materialize its ancestors");
       assertTrue(
           plan.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == InstantiationDiagnostic.Code.UNMATCHED_PATH
-                          && path("OptA", "Typo").equals(d.browsePath())),
+              .anyMatch(d ->
+                  d.code() == InstantiationDiagnostic.Code.UNMATCHED_PATH
+                      && path("OptA", "Typo").equals(d.browsePath())),
           "the typo'd include is reported as unmatched");
     }
 
@@ -909,10 +907,9 @@ public class InstantiationPlanTest {
       NodeId aId2 = omitted.plannedNode(path("A")).orElseThrow().nodeId();
       assertTrue(
           omitted.references().stream()
-              .noneMatch(
-                  r ->
-                      r.getSourceNodeId().equals(aId2)
-                          && r.getReferenceTypeId().equals(refType.getNodeId())),
+              .noneMatch(r ->
+                  r.getSourceNodeId().equals(aId2)
+                      && r.getReferenceTypeId().equals(refType.getNodeId())),
           "external rows droppable by policy");
     }
 
@@ -990,11 +987,10 @@ public class InstantiationPlanTest {
                   InstantiationRequest.of(UaObjectNode.class, typeNode.getNodeId())
                       .nodeId(rootId)
                       .target(target)
-                      .nodeIdStrategy(
-                          ctx -> {
-                            contexts.add(ctx);
-                            return new NodeId(1, uint(1000 + ctx.path().depth()));
-                          })
+                      .nodeIdStrategy(ctx -> {
+                        contexts.add(ctx);
+                        return new NodeId(1, uint(1000 + ctx.path().depth()));
+                      })
                       .assignNodeId(path("B"), pinnedId)
                       .build());
 

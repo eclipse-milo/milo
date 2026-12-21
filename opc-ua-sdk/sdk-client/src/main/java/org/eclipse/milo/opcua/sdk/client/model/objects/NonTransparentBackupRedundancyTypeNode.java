@@ -196,15 +196,14 @@ public class NonTransparentBackupRedundancyTypeNode extends NonTransparentRedund
   public CompletableFuture<? extends RedundantServerMode> readModeAsync() {
     return getModeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return RedundantServerMode.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return RedundantServerMode.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

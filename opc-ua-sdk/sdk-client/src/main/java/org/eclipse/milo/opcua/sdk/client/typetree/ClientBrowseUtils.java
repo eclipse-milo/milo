@@ -426,15 +426,14 @@ final class ClientBrowseUtils {
 
     List<BrowseDescription> browseDescriptions =
         dataTypeIds.stream()
-            .map(
-                dataTypeId ->
-                    new BrowseDescription(
-                        dataTypeId,
-                        BrowseDirection.Forward,
-                        NodeIds.HasEncoding,
-                        false,
-                        uint(NodeClass.Object.getValue()),
-                        uint(BrowseResultMask.All.getValue())))
+            .map(dataTypeId ->
+                new BrowseDescription(
+                    dataTypeId,
+                    BrowseDirection.Forward,
+                    NodeIds.HasEncoding,
+                    false,
+                    uint(NodeClass.Object.getValue()),
+                    uint(BrowseResultMask.All.getValue())))
             .toList();
 
     return browseWithOperationLimits(client, browseDescriptions, limits);

@@ -86,17 +86,16 @@ class DefaultMethodServiceSetTest {
 
     AtomicBoolean deniedMethodInvoked = new AtomicBoolean();
     when(addressSpaceManager.call(any(CallContext.class), any()))
-        .thenAnswer(
-            invocation -> {
-              List<CallMethodRequest> dispatched = invocation.getArgument(1);
-              if (dispatched.contains(deniedRequest)) {
-                deniedMethodInvoked.set(true);
-              }
+        .thenAnswer(invocation -> {
+          List<CallMethodRequest> dispatched = invocation.getArgument(1);
+          if (dispatched.contains(deniedRequest)) {
+            deniedMethodInvoked.set(true);
+          }
 
-              return dispatched.stream()
-                  .map(ignored -> new CallMethodResult(StatusCode.GOOD, null, null, null))
-                  .toList();
-            });
+          return dispatched.stream()
+              .map(ignored -> new CallMethodResult(StatusCode.GOOD, null, null, null))
+              .toList();
+        });
 
     CallResponse response = new DefaultMethodServiceSet(server).onCall(context, request);
 

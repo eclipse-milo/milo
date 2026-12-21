@@ -203,11 +203,10 @@ class OpcUaClientDisconnectReconnectTest {
                       && createSessionCalls.incrementAndGet() == 1) {
                     return delegate
                         .sendRequestMessage(requestMessage)
-                        .thenCompose(
-                            response -> {
-                              firstCreateSessionHeld.countDown();
-                              return releaseFirstCreateSession.thenApply(ignored -> response);
-                            });
+                        .thenCompose(response -> {
+                          firstCreateSessionHeld.countDown();
+                          return releaseFirstCreateSession.thenApply(ignored -> response);
+                        });
                   }
                   return delegate.sendRequestMessage(requestMessage);
                 }

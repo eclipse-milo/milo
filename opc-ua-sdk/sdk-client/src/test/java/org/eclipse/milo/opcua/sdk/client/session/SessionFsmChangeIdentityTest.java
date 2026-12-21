@@ -210,11 +210,10 @@ class SessionFsmChangeIdentityTest {
       OpcUaClient client = newClient(transport, AnonymousProvider.INSTANCE);
       var initializerEntered = new CountDownLatch(1);
       var releaseInitializer = new CompletableFuture<Unit>();
-      client.addSessionInitializer(
-          (c, s) -> {
-            initializerEntered.countDown();
-            return releaseInitializer;
-          });
+      client.addSessionInitializer((c, s) -> {
+        initializerEntered.countDown();
+        return releaseInitializer;
+      });
 
       try {
         transport.parkNextActivateSession();
@@ -1023,12 +1022,11 @@ class SessionFsmChangeIdentityTest {
     private static final long FAST_BACKOFF_MILLIS = 5L;
 
     private final ScheduledExecutorService delegate =
-        Executors.newSingleThreadScheduledExecutor(
-            r -> {
-              Thread thread = new Thread(r, "session-fsm-change-identity-test-scheduler");
-              thread.setDaemon(true);
-              return thread;
-            });
+        Executors.newSingleThreadScheduledExecutor(r -> {
+          Thread thread = new Thread(r, "session-fsm-change-identity-test-scheduler");
+          thread.setDaemon(true);
+          return thread;
+        });
     private final AtomicReference<@Nullable CompletableFuture<Void>> backoffGate =
         new AtomicReference<>();
 
@@ -1050,15 +1048,14 @@ class SessionFsmChangeIdentityTest {
         if (gate != null) {
           var triggeredOrCancelled = new AtomicBoolean(false);
           ScheduledFuture<?> placeholder = delegate.schedule(() -> {}, 60, TimeUnit.SECONDS);
-          gate.thenRun(
-              () -> {
-                if (triggeredOrCancelled.compareAndSet(false, true)) {
-                  placeholder.cancel(false);
-                  if (!delegate.isShutdown()) {
-                    delegate.execute(command);
-                  }
-                }
-              });
+          gate.thenRun(() -> {
+            if (triggeredOrCancelled.compareAndSet(false, true)) {
+              placeholder.cancel(false);
+              if (!delegate.isShutdown()) {
+                delegate.execute(command);
+              }
+            }
+          });
           return new CancellableBackoffFuture<>(placeholder, triggeredOrCancelled);
         }
         return delegate.schedule(command, FAST_BACKOFF_MILLIS, TimeUnit.MILLISECONDS);

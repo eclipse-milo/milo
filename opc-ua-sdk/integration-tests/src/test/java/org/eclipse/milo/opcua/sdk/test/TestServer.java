@@ -200,43 +200,40 @@ public final class TestServer {
     var userIdentityCertificateQuarantine = new MemoryCertificateQuarantine();
 
     UsernameIdentityValidator usernameIdentityValidator =
-        new UsernameIdentityValidator(
-            authChallenge -> {
-              String username = authChallenge.getUsername();
-              String password = authChallenge.getPassword();
+        new UsernameIdentityValidator(authChallenge -> {
+          String username = authChallenge.getUsername();
+          String password = authChallenge.getPassword();
 
-              boolean user1 = "user1".equals(username) && "password".equals(password);
-              boolean user2 = "user2".equals(username) && "password".equals(password);
-              boolean admin = "admin".equals(username) && "password".equals(password);
+          boolean user1 = "user1".equals(username) && "password".equals(password);
+          boolean user2 = "user2".equals(username) && "password".equals(password);
+          boolean admin = "admin".equals(username) && "password".equals(password);
 
-              return user1 || user2 || admin;
-            });
+          return user1 || user2 || admin;
+        });
 
     var x509IdentityValidator =
-        new X509IdentityValidator(
-            cert -> {
-              var validator =
-                  new DefaultServerCertificateValidator(
-                      userIdentityTrustListManager, userIdentityCertificateQuarantine);
+        new X509IdentityValidator(cert -> {
+          var validator =
+              new DefaultServerCertificateValidator(
+                  userIdentityTrustListManager, userIdentityCertificateQuarantine);
 
-              try {
-                validator.validateCertificateChain(List.of(cert), null, null);
-                return true;
-              } catch (UaException e) {
-                return false;
-              }
-            });
+          try {
+            validator.validateCertificateChain(List.of(cert), null, null);
+            return true;
+          } catch (UaException e) {
+            return false;
+          }
+        });
 
     X509Certificate certificate = loader.getServerCertificate();
 
     // The configured application URI must match the one in the certificate(s)
     String applicationUri =
         CertificateUtil.getSanUri(certificate)
-            .orElseThrow(
-                () ->
-                    new UaRuntimeException(
-                        StatusCodes.Bad_ConfigurationError,
-                        "certificate is missing the application URI"));
+            .orElseThrow(() ->
+                new UaRuntimeException(
+                    StatusCodes.Bad_ConfigurationError,
+                    "certificate is missing the application URI"));
 
     Set<EndpointConfig> endpointConfigurations = createEndpointConfigs(certificate, port);
 

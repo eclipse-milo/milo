@@ -196,11 +196,10 @@ public class UascServerHelloHandler extends ByteToMessageDecoder implements Head
     boolean endpointMatch =
         endpointUrl != null
             && application.getEndpointDescriptions().stream()
-                .anyMatch(
-                    endpoint ->
-                        Objects.equals(
-                            EndpointUtil.getPath(endpointUrl),
-                            EndpointUtil.getPath(endpoint.getEndpointUrl())));
+                .anyMatch(endpoint ->
+                    Objects.equals(
+                        EndpointUtil.getPath(endpointUrl),
+                        EndpointUtil.getPath(endpoint.getEndpointUrl())));
 
     if (!endpointMatch) {
       throw new UaException(

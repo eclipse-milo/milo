@@ -364,31 +364,28 @@ public class OpcUaXmlEncoderMatrixTest {
     Set<OpcUaDataType> seen = new HashSet<>();
 
     return MatrixArguments.matrixOfBuiltinTypeArguments()
-        .filter(
-            arguments -> {
-              OpcUaDataType dataType = ((Matrix) arguments.get()[0]).getDataType().orElseThrow();
-              return representative.contains(dataType) && seen.add(dataType);
-            })
-        .flatMap(
-            arguments -> {
-              Matrix matrix = (Matrix) arguments.get()[0];
-              Object expected = arguments.get()[1];
-              Object elements = matrix.getElements();
+        .filter(arguments -> {
+          OpcUaDataType dataType = ((Matrix) arguments.get()[0]).getDataType().orElseThrow();
+          return representative.contains(dataType) && seen.add(dataType);
+        })
+        .flatMap(arguments -> {
+          Matrix matrix = (Matrix) arguments.get()[0];
+          Object expected = arguments.get()[1];
+          Object elements = matrix.getElements();
 
-              Stream.Builder<Arguments> variants = Stream.builder();
-              variants.add(withFlatArray(matrix, Object.class, expected));
-              if (elements.getClass().getComponentType().isPrimitive()) {
-                variants.add(withFlatArray(matrix, ArrayUtil.getBoxedType(elements), expected));
-              }
-              return variants.build();
-            });
+          Stream.Builder<Arguments> variants = Stream.builder();
+          variants.add(withFlatArray(matrix, Object.class, expected));
+          if (elements.getClass().getComponentType().isPrimitive()) {
+            variants.add(withFlatArray(matrix, ArrayUtil.getBoxedType(elements), expected));
+          }
+          return variants.build();
+        });
   }
 
   static Stream<Arguments> matrixOfEnumeratedTypeWithObjectFlatArray() {
     return MatrixArguments.matrixOfEnumeratedTypeArguments()
-        .map(
-            arguments ->
-                withFlatArray((Matrix) arguments.get()[0], Object.class, arguments.get()[1]));
+        .map(arguments ->
+            withFlatArray((Matrix) arguments.get()[0], Object.class, arguments.get()[1]));
   }
 
   static Stream<Arguments> matricesWithMismatchedElements() {

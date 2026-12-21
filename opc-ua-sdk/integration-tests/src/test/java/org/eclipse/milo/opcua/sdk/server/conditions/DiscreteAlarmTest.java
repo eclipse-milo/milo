@@ -64,91 +64,90 @@ public class DiscreteAlarmTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          var source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("DiscreteAlarmTest/Source"),
-                  newQualifiedName("DiscreteAlarmTest/Source"),
-                  LocalizedText.english("DiscreteAlarmTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
+    namespace.configure((context, nodeManager) -> {
+      var source =
+          new UaObjectNode(
+              context,
+              newNodeId("DiscreteAlarmTest/Source"),
+              newQualifiedName("DiscreteAlarmTest/Source"),
+              LocalizedText.english("DiscreteAlarmTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(source);
+      nodeManager.addNode(source);
 
-          inputNodeId = newNodeId("DiscreteAlarmTest/Input");
-          normalStateNodeId = newNodeId("DiscreteAlarmTest/NormalState");
+      inputNodeId = newNodeId("DiscreteAlarmTest/Input");
+      normalStateNodeId = newNodeId("DiscreteAlarmTest/NormalState");
 
-          try {
-            lifecycleAlarm =
-                OffNormalAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("DiscreteAlarmTest/OffNormalLifecycle"))
-                            .browseName(newQualifiedName("OffNormalLifecycle"))
-                            .conditionSource(source)
-                            .inputNode(inputNodeId)
-                            .normalState(normalStateNodeId));
+      try {
+        lifecycleAlarm =
+            OffNormalAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("DiscreteAlarmTest/OffNormalLifecycle"))
+                        .browseName(newQualifiedName("OffNormalLifecycle"))
+                        .conditionSource(source)
+                        .inputNode(inputNodeId)
+                        .normalState(normalStateNodeId));
 
-            smokeAlarms.add(
-                new SmokeAlarm(
-                    "SmokeDiscreteAlarm",
-                    NodeIds.DiscreteAlarmType,
-                    DiscreteAlarm.create(context, smokeConfig("SmokeDiscreteAlarm", source))));
-            smokeAlarms.add(
-                new SmokeAlarm(
-                    "SmokeOffNormalAlarm",
-                    NodeIds.OffNormalAlarmType,
-                    OffNormalAlarm.create(context, smokeConfig("SmokeOffNormalAlarm", source))));
-            smokeAlarms.add(
-                new SmokeAlarm(
-                    "SmokeSystemOffNormalAlarm",
-                    NodeIds.SystemOffNormalAlarmType,
-                    SystemOffNormalAlarm.create(
-                        context, smokeConfig("SmokeSystemOffNormalAlarm", source))));
-            smokeAlarms.add(
-                new SmokeAlarm(
-                    "SmokeTripAlarm",
-                    NodeIds.TripAlarmType,
-                    TripAlarm.create(context, smokeConfig("SmokeTripAlarm", source))));
-            smokeAlarms.add(
-                new SmokeAlarm(
-                    "SmokeInstrumentDiagnosticAlarm",
-                    NodeIds.InstrumentDiagnosticAlarmType,
-                    InstrumentDiagnosticAlarm.create(
-                        context, smokeConfig("SmokeInstrumentDiagnosticAlarm", source))));
-            smokeAlarms.add(
-                new SmokeAlarm(
-                    "SmokeSystemDiagnosticAlarm",
-                    NodeIds.SystemDiagnosticAlarmType,
-                    SystemDiagnosticAlarm.create(
-                        context, smokeConfig("SmokeSystemDiagnosticAlarm", source))));
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+        smokeAlarms.add(
+            new SmokeAlarm(
+                "SmokeDiscreteAlarm",
+                NodeIds.DiscreteAlarmType,
+                DiscreteAlarm.create(context, smokeConfig("SmokeDiscreteAlarm", source))));
+        smokeAlarms.add(
+            new SmokeAlarm(
+                "SmokeOffNormalAlarm",
+                NodeIds.OffNormalAlarmType,
+                OffNormalAlarm.create(context, smokeConfig("SmokeOffNormalAlarm", source))));
+        smokeAlarms.add(
+            new SmokeAlarm(
+                "SmokeSystemOffNormalAlarm",
+                NodeIds.SystemOffNormalAlarmType,
+                SystemOffNormalAlarm.create(
+                    context, smokeConfig("SmokeSystemOffNormalAlarm", source))));
+        smokeAlarms.add(
+            new SmokeAlarm(
+                "SmokeTripAlarm",
+                NodeIds.TripAlarmType,
+                TripAlarm.create(context, smokeConfig("SmokeTripAlarm", source))));
+        smokeAlarms.add(
+            new SmokeAlarm(
+                "SmokeInstrumentDiagnosticAlarm",
+                NodeIds.InstrumentDiagnosticAlarmType,
+                InstrumentDiagnosticAlarm.create(
+                    context, smokeConfig("SmokeInstrumentDiagnosticAlarm", source))));
+        smokeAlarms.add(
+            new SmokeAlarm(
+                "SmokeSystemDiagnosticAlarm",
+                NodeIds.SystemDiagnosticAlarmType,
+                SystemDiagnosticAlarm.create(
+                    context, smokeConfig("SmokeSystemDiagnosticAlarm", source))));
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          server.getConditionManager().register(lifecycleAlarm);
-          smokeAlarms.forEach(smoke -> server.getConditionManager().register(smoke.alarm()));
+      server.getConditionManager().register(lifecycleAlarm);
+      smokeAlarms.forEach(smoke -> server.getConditionManager().register(smoke.alarm()));
 
-          conditionId = lifecycleAlarm.getConditionId();
-        });
+      conditionId = lifecycleAlarm.getConditionId();
+    });
   }
 
   private Consumer<ConditionBuilder> smokeConfig(String name, UaNode source) {

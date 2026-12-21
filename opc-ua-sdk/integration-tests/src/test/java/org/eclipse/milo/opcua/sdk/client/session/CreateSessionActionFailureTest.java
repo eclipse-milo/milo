@@ -78,10 +78,9 @@ class CreateSessionActionFailureTest {
                 null,
                 null));
 
-    config.setSessionName(
-        () -> {
-          throw failure;
-        });
+    config.setSessionName(() -> {
+      throw failure;
+    });
 
     assertOpenSessionFails(config, failure);
   }

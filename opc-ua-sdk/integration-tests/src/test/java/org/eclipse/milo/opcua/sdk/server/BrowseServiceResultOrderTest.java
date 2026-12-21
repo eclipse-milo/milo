@@ -82,9 +82,8 @@ class BrowseServiceResultOrderTest extends AbstractClientServerTest {
 
   @Override
   protected TestServer createTestServer() throws Exception {
-    return TestServer.create(
-        configBuilder ->
-            configBuilder.setAccessControllerFactory(BrowseDenyingAccessController::new));
+    return TestServer.create(configBuilder ->
+        configBuilder.setAccessControllerFactory(BrowseDenyingAccessController::new));
   }
 
   Stream<Arguments> earlyResolvedOperations() {

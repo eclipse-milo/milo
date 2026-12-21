@@ -48,12 +48,11 @@ class NodeTable {
     List<BrowsePath> childPaths = grouping.get(parentPath);
 
     if (childPaths != null) {
-      childPaths.forEach(
-          childPath -> {
-            Tree<BrowsePath> child = parent.addChild(childPath);
+      childPaths.forEach(childPath -> {
+        Tree<BrowsePath> child = parent.addChild(childPath);
 
-            addChildren(grouping, child);
-          });
+        addChildren(grouping, child);
+      });
     }
   }
 

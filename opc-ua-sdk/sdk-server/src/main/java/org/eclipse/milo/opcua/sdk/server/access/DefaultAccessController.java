@@ -933,10 +933,9 @@ public class DefaultAccessController implements AccessController {
       AccessControlContext context, List<CallMethodRequest> requests) {
     List<PendingResult<NodeId>> pending =
         requests.stream()
-            .flatMap(
-                r ->
-                    Stream.of(
-                        new PendingResult<>(r.getObjectId()), new PendingResult<>(r.getMethodId())))
+            .flatMap(r ->
+                Stream.of(
+                    new PendingResult<>(r.getObjectId()), new PendingResult<>(r.getMethodId())))
             .toList();
 
     var nodeIds = new ArrayList<NodeId>();
@@ -1485,15 +1484,14 @@ public class DefaultAccessController implements AccessController {
     // OPC 10000-3 §4.9.1 assigns WellKnownRole_Anonymous to every Session, even when a RoleMapper
     // returns only explicit non-anonymous roles.
     return Stream.of(userRolePermissions)
-        .anyMatch(
-            rp ->
-                rp != null
-                    && rp.getRoleId() != null
-                    && rp.getPermissions() != null
-                    && rp.getPermissions().getValue() != null
-                    && (NodeIds.WellKnownRole_Anonymous.equals(rp.getRoleId())
-                        || roleIds.contains(rp.getRoleId()))
-                    && permission.test(rp.getPermissions()));
+        .anyMatch(rp ->
+            rp != null
+                && rp.getRoleId() != null
+                && rp.getPermissions() != null
+                && rp.getPermissions().getValue() != null
+                && (NodeIds.WellKnownRole_Anonymous.equals(rp.getRoleId())
+                    || roleIds.contains(rp.getRoleId()))
+                && permission.test(rp.getPermissions()));
   }
 
   private static <T> void checkAccessRestrictions(

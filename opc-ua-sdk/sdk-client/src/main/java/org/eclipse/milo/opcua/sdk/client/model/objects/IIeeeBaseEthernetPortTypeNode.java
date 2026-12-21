@@ -189,15 +189,14 @@ public class IIeeeBaseEthernetPortTypeNode extends BaseInterfaceTypeNode
   public CompletableFuture<? extends Duplex> readDuplexAsync() {
     return getDuplexNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return Duplex.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return Duplex.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

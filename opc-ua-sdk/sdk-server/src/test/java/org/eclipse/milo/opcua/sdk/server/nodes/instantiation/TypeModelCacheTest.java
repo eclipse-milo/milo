@@ -50,11 +50,10 @@ public class TypeModelCacheTest {
 
   /** A cache that counts how many times it asks its factory for a compiler. */
   private TypeModelCache newCountingCache(AtomicInteger compilerRequests) {
-    return new TypeModelCache(
-        () -> {
-          compilerRequests.incrementAndGet();
-          return fx.compiler();
-        });
+    return new TypeModelCache(() -> {
+      compilerRequests.incrementAndGet();
+      return fx.compiler();
+    });
   }
 
   /** Model caching is per server; identical NodeIds in different servers never share models. */

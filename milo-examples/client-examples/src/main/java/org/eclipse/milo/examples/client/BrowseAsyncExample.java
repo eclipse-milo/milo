@@ -59,18 +59,17 @@ public class BrowseAsyncExample implements ClientExample {
     return client
         .getAddressSpace()
         .browseNodesAsync(tree.node)
-        .thenCompose(
-            nodes -> {
-              // Add each child node to the tree
-              nodes.forEach(tree::addChild);
+        .thenCompose(nodes -> {
+          // Add each child node to the tree
+          nodes.forEach(tree::addChild);
 
-              // For each child node browse for its children
-              Stream<CompletableFuture<Void>> futures =
-                  tree.children.stream().map(child -> browseRecursive(client, child));
+          // For each child node browse for its children
+          Stream<CompletableFuture<Void>> futures =
+              tree.children.stream().map(child -> browseRecursive(client, child));
 
-              // Return a CompletableFuture that completes when the child browses complete
-              return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
-            });
+          // Return a CompletableFuture that completes when the child browses complete
+          return CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new));
+        });
   }
 
   private static String indent(int depth) {

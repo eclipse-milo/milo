@@ -111,10 +111,9 @@ public class NonBlockingLazyTest {
     assertThrows(
         Exception.class,
         () ->
-            lazy.getOrThrow(
-                () -> {
-                  throw new Exception("boom");
-                }));
+            lazy.getOrThrow(() -> {
+              throw new Exception("boom");
+            }));
 
     assertEquals("foo", lazy.getOrThrow(() -> "foo"));
   }
@@ -129,28 +128,25 @@ public class NonBlockingLazyTest {
     ExecutorService executor = Executors.newCachedThreadPool();
     try {
       Future<String> computing =
-          executor.submit(
-              () ->
-                  lazy.get(
-                      () -> {
-                        computeStarted.countDown();
-                        try {
-                          computeRelease.await();
-                        } catch (InterruptedException e) {
-                          throw new RuntimeException(e);
-                        }
-                        return "stale";
-                      }));
+          executor.submit(() ->
+              lazy.get(() -> {
+                computeStarted.countDown();
+                try {
+                  computeRelease.await();
+                } catch (InterruptedException e) {
+                  throw new RuntimeException(e);
+                }
+                return "stale";
+              }));
 
       assertTrue(computeStarted.await(5, TimeUnit.SECONDS));
 
       // reset() must return promptly even though a computation is in progress
       var resetDone = new CountDownLatch(1);
-      executor.submit(
-          () -> {
-            lazy.reset();
-            resetDone.countDown();
-          });
+      executor.submit(() -> {
+        lazy.reset();
+        resetDone.countDown();
+      });
 
       assertTrue(
           resetDone.await(1, TimeUnit.SECONDS),
@@ -179,31 +175,28 @@ public class NonBlockingLazyTest {
     ExecutorService executor = Executors.newCachedThreadPool();
     try {
       Future<String> computing =
-          executor.submit(
-              () ->
-                  lazy.get(
-                      () -> {
-                        supplierInvocations.incrementAndGet();
-                        computeStarted.countDown();
-                        try {
-                          computeRelease.await();
-                        } catch (InterruptedException e) {
-                          throw new RuntimeException(e);
-                        }
-                        return "value";
-                      }));
+          executor.submit(() ->
+              lazy.get(() -> {
+                supplierInvocations.incrementAndGet();
+                computeStarted.countDown();
+                try {
+                  computeRelease.await();
+                } catch (InterruptedException e) {
+                  throw new RuntimeException(e);
+                }
+                return "value";
+              }));
 
       assertTrue(computeStarted.await(5, TimeUnit.SECONDS));
 
       var waiterStarted = new CountDownLatch(1);
       var waiterThread = new AtomicReference<Thread>();
       Future<String> waiting =
-          executor.submit(
-              () -> {
-                waiterThread.set(Thread.currentThread());
-                waiterStarted.countDown();
-                return lazy.get(() -> "unexpected");
-              });
+          executor.submit(() -> {
+            waiterThread.set(Thread.currentThread());
+            waiterStarted.countDown();
+            return lazy.get(() -> "unexpected");
+          });
 
       assertTrue(waiterStarted.await(5, TimeUnit.SECONDS));
       awaitBlockedInLazyGet(waiterThread.get());
@@ -229,30 +222,27 @@ public class NonBlockingLazyTest {
     ExecutorService executor = Executors.newCachedThreadPool();
     try {
       Future<?> computing =
-          executor.submit(
-              () ->
-                  lazy.getOrThrow(
-                      () -> {
-                        computeStarted.countDown();
-                        try {
-                          computeRelease.await();
-                        } catch (InterruptedException e) {
-                          throw new RuntimeException(e);
-                        }
-                        throw new Exception("boom");
-                      }));
+          executor.submit(() ->
+              lazy.getOrThrow(() -> {
+                computeStarted.countDown();
+                try {
+                  computeRelease.await();
+                } catch (InterruptedException e) {
+                  throw new RuntimeException(e);
+                }
+                throw new Exception("boom");
+              }));
 
       assertTrue(computeStarted.await(5, TimeUnit.SECONDS));
 
       var waiterStarted = new CountDownLatch(1);
       var waiterThread = new AtomicReference<Thread>();
       Future<String> waiting =
-          executor.submit(
-              () -> {
-                waiterThread.set(Thread.currentThread());
-                waiterStarted.countDown();
-                return lazy.<Exception>getOrThrow(() -> "after failure");
-              });
+          executor.submit(() -> {
+            waiterThread.set(Thread.currentThread());
+            waiterStarted.countDown();
+            return lazy.<Exception>getOrThrow(() -> "after failure");
+          });
 
       assertTrue(waiterStarted.await(5, TimeUnit.SECONDS));
       awaitBlockedInLazyGet(waiterThread.get());

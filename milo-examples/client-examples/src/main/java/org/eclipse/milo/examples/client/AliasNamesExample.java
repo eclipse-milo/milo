@@ -150,10 +150,9 @@ public class AliasNamesExample implements ClientExample {
     NodeId targetNodeId =
         firstTarget
             .toNodeId(client.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_NodeIdUnknown, "target is not local: " + firstTarget));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_NodeIdUnknown, "target is not local: " + firstTarget));
 
     DataValue value = client.readValue(0.0, TimestampsToReturn.Both, targetNodeId);
 

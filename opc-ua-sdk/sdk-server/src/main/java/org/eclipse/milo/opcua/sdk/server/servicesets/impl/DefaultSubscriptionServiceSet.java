@@ -641,11 +641,8 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
       // beside this check. Each item keeps the decision of the check that began last.
       itemChecks =
           items.stream()
-              .mapToLong(
-                  item ->
-                      item instanceof MonitoredDataItem dataItem
-                          ? dataItem.beginReadAccessCheck()
-                          : 0L)
+              .mapToLong(item ->
+                  item instanceof MonitoredDataItem dataItem ? dataItem.beginReadAccessCheck() : 0L)
               .toArray();
     }
 

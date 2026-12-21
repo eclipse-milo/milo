@@ -314,10 +314,8 @@ public final class RolePermissionsSupport {
     }
 
     return rolePermissions
-        .filter(
-            rolePermission ->
-                isValidRolePermission(rolePermission)
-                    && roleIds.contains(rolePermission.getRoleId()))
+        .filter(rolePermission ->
+            isValidRolePermission(rolePermission) && roleIds.contains(rolePermission.getRoleId()))
         .toArray(RolePermissionType[]::new);
   }
 

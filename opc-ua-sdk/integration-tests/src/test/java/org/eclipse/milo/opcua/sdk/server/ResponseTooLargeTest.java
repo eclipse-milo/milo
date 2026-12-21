@@ -51,25 +51,23 @@ class ResponseTooLargeTest extends AbstractClientServerTest {
   protected void configureTestNamespace(TestNamespace namespace) {
     folderId = newNodeId("Wide");
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          var folder =
-              new UaFolderNode(
-                  context, folderId, newQualifiedName("Wide"), LocalizedText.english("Wide"));
-          nodeManager.addNode(folder);
+    namespace.configure((context, nodeManager) -> {
+      var folder =
+          new UaFolderNode(
+              context, folderId, newQualifiedName("Wide"), LocalizedText.english("Wide"));
+      nodeManager.addNode(folder);
 
-          for (int i = 0; i < CHILD_COUNT; i++) {
-            NodeId childId = newNodeId("Wide.Child" + i);
-            nodeManager.addNode(
-                new UaFolderNode(
-                    context,
-                    childId,
-                    newQualifiedName("Wide.Child" + i),
-                    LocalizedText.english("Wide.Child" + i)));
-            folder.addReference(
-                new Reference(folderId, NodeIds.Organizes, childId.expanded(), true));
-          }
-        });
+      for (int i = 0; i < CHILD_COUNT; i++) {
+        NodeId childId = newNodeId("Wide.Child" + i);
+        nodeManager.addNode(
+            new UaFolderNode(
+                context,
+                childId,
+                newQualifiedName("Wide.Child" + i),
+                LocalizedText.english("Wide.Child" + i)));
+        folder.addReference(new Reference(folderId, NodeIds.Organizes, childId.expanded(), true));
+      }
+    });
   }
 
   // The server used to log Bad_ResponseTooLarge but send Bad_InternalError, because the status of

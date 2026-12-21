@@ -171,16 +171,15 @@ public class ExampleServer {
     var certificateManager = new DefaultCertificateManager(defaultGroup);
 
     var identityValidator =
-        new UsernameIdentityValidator(
-            authChallenge -> {
-              String username = authChallenge.getUsername();
-              String password = authChallenge.getPassword();
+        new UsernameIdentityValidator(authChallenge -> {
+          String username = authChallenge.getUsername();
+          String password = authChallenge.getPassword();
 
-              boolean userOk = "user".equals(username) && "password1".equals(password);
-              boolean adminOk = "admin".equals(username) && "password2".equals(password);
+          boolean userOk = "user".equals(username) && "password1".equals(password);
+          boolean adminOk = "admin".equals(username) && "password2".equals(password);
 
-              return userOk || adminOk;
-            });
+          return userOk || adminOk;
+        });
 
     var x509IdentityValidator = new X509IdentityValidator(c -> true);
 
@@ -189,11 +188,10 @@ public class ExampleServer {
     // The configured application URI must match the one in the certificate(s)
     String applicationUri =
         CertificateUtil.getSanUri(certificate)
-            .orElseThrow(
-                () ->
-                    new UaRuntimeException(
-                        StatusCodes.Bad_ConfigurationError,
-                        "certificate is missing the application URI"));
+            .orElseThrow(() ->
+                new UaRuntimeException(
+                    StatusCodes.Bad_ConfigurationError,
+                    "certificate is missing the application URI"));
 
     Set<EndpointConfig> endpointConfigurations = createEndpointConfigs(certificate);
 
@@ -366,21 +364,20 @@ public class ExampleServer {
   public CompletableFuture<OpcUaServer> startup() {
     return server
         .startup()
-        .thenApply(
-            s -> {
-              // The standard alias Objects and their FindAlias Method Nodes exist once the
-              // OpcUaServer is constructed, but the AliasManager is documented to start after
-              // the server itself has started.
-              aliasManager.startup();
+        .thenApply(s -> {
+          // The standard alias Objects and their FindAlias Method Nodes exist once the
+          // OpcUaServer is constructed, but the AliasManager is documented to start after
+          // the server itself has started.
+          aliasManager.startup();
 
-              try {
-                addDemoAliases();
-              } catch (UaException e) {
-                throw new CompletionException(e);
-              }
+          try {
+            addDemoAliases();
+          } catch (UaException e) {
+            throw new CompletionException(e);
+          }
 
-              return s;
-            });
+          return s;
+        });
   }
 
   public CompletableFuture<OpcUaServer> shutdown() {
@@ -394,13 +391,12 @@ public class ExampleServer {
 
     return server
         .shutdown()
-        .whenComplete(
-            (server, ex) -> {
-              try {
-                trustListManager.close();
-              } catch (IOException e) {
-                throw new CompletionException(e);
-              }
-            });
+        .whenComplete((server, ex) -> {
+          try {
+            trustListManager.close();
+          } catch (IOException e) {
+            throw new CompletionException(e);
+          }
+        });
   }
 }

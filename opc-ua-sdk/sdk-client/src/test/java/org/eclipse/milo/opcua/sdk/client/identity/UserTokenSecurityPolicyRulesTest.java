@@ -93,10 +93,9 @@ class UserTokenSecurityPolicyRulesTest {
       boolean explicit) {
     EndpointDescription endpoint = endpoint(channelPolicy, securityMode);
 
-    assertDoesNotThrow(
-        () ->
-            UserTokenSecurityPolicyRules.requireSamePublicKeyAlgorithmAsChannel(
-                endpoint, tokenPolicy, explicit));
+    assertDoesNotThrow(() ->
+        UserTokenSecurityPolicyRules.requireSamePublicKeyAlgorithmAsChannel(
+            endpoint, tokenPolicy, explicit));
   }
 
   static Stream<Arguments> allowedFamilyRuleCombinations() {
@@ -159,10 +158,8 @@ class UserTokenSecurityPolicyRulesTest {
       SecurityPolicy tokenPolicy) {
     EndpointDescription endpoint = endpoint(channelPolicy, securityMode);
 
-    assertDoesNotThrow(
-        () ->
-            UserTokenSecurityPolicyRules.requireSecuredChannelForEnhancedSecret(
-                endpoint, tokenPolicy));
+    assertDoesNotThrow(() ->
+        UserTokenSecurityPolicyRules.requireSecuredChannelForEnhancedSecret(endpoint, tokenPolicy));
   }
 
   static Stream<Arguments> allowedEnhancedSecretCombinations() {

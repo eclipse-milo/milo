@@ -108,10 +108,9 @@ class CreateMonitoredItemsTransferRaceTest extends AbstractClientServerTest {
 
       // Hold the creation after it has checked access for its item, before it adds the item.
       pause =
-          arm(
-              (session, readValueIds) ->
-                  readValueIds.stream()
-                      .anyMatch(r -> AttributeId.EventNotifier.uid().equals(r.getAttributeId())));
+          arm((session, readValueIds) ->
+              readValueIds.stream()
+                  .anyMatch(r -> AttributeId.EventNotifier.uid().equals(r.getAttributeId())));
       CompletableFuture<CreateMonitoredItemsResponse> creation =
           client.createMonitoredItemsAsync(
               subscriptionId, TimestampsToReturn.Both, List.of(eventItemRequest()));
@@ -161,10 +160,8 @@ class CreateMonitoredItemsTransferRaceTest extends AbstractClientServerTest {
       // it found the Subscription on the first client's Session and before it takes the lock.
       NodeId thirdSessionId = third.getSession().getSessionId();
       pause =
-          arm(
-              (session, readValueIds) ->
-                  session.getSessionId().equals(thirdSessionId)
-                      && readValueIds.contains(START_TIME));
+          arm((session, readValueIds) ->
+              session.getSessionId().equals(thirdSessionId) && readValueIds.contains(START_TIME));
       CompletableFuture<TransferSubscriptionsResponse> thirdTransfer =
           third.transferSubscriptionsAsync(List.of(subscriptionId), false);
       assertTrue(pause.checking().await(10, SECONDS), "the third client's transfer is held");

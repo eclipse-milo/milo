@@ -447,12 +447,9 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
     Map<AddressSpace, List<DataItem>> byAddressSpace =
         dataItems.stream()
             .collect(
-                groupingBy(
-                    item ->
-                        getAddressSpace(
-                            asx ->
-                                asx.getFilter()
-                                    .filterOnDataItemsCreated(server, item.getReadValueId()))));
+                groupingBy(item ->
+                    getAddressSpace(asx ->
+                        asx.getFilter().filterOnDataItemsCreated(server, item.getReadValueId()))));
 
     byAddressSpace.forEach(AddressSpace::onDataItemsCreated);
   }
@@ -462,12 +459,9 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
     Map<AddressSpace, List<DataItem>> byAddressSpace =
         dataItems.stream()
             .collect(
-                groupingBy(
-                    item ->
-                        getAddressSpace(
-                            asx ->
-                                asx.getFilter()
-                                    .filterOnDataItemsModified(server, item.getReadValueId()))));
+                groupingBy(item ->
+                    getAddressSpace(asx ->
+                        asx.getFilter().filterOnDataItemsModified(server, item.getReadValueId()))));
 
     byAddressSpace.forEach(AddressSpace::onDataItemsModified);
   }
@@ -477,12 +471,9 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
     Map<AddressSpace, List<DataItem>> byAddressSpace =
         dataItems.stream()
             .collect(
-                groupingBy(
-                    item ->
-                        getAddressSpace(
-                            asx ->
-                                asx.getFilter()
-                                    .filterOnDataItemsDeleted(server, item.getReadValueId()))));
+                groupingBy(item ->
+                    getAddressSpace(asx ->
+                        asx.getFilter().filterOnDataItemsDeleted(server, item.getReadValueId()))));
 
     byAddressSpace.forEach(AddressSpace::onDataItemsDeleted);
   }
@@ -492,12 +483,10 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
     Map<AddressSpace, List<DataItem>> byAddressSpace =
         dataItems.stream()
             .collect(
-                groupingBy(
-                    item ->
-                        getAddressSpace(
-                            asx ->
-                                asx.getFilter()
-                                    .filterOnDataItemsTransferred(server, item.getReadValueId()))));
+                groupingBy(item ->
+                    getAddressSpace(asx ->
+                        asx.getFilter()
+                            .filterOnDataItemsTransferred(server, item.getReadValueId()))));
 
     byAddressSpace.forEach(AddressSpace::onDataItemsTransferred);
   }
@@ -507,12 +496,9 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
     Map<AddressSpace, List<EventItem>> byAddressSpace =
         eventItems.stream()
             .collect(
-                groupingBy(
-                    item ->
-                        getAddressSpace(
-                            asx ->
-                                asx.getFilter()
-                                    .filterOnEventItemsCreated(server, item.getReadValueId()))));
+                groupingBy(item ->
+                    getAddressSpace(asx ->
+                        asx.getFilter().filterOnEventItemsCreated(server, item.getReadValueId()))));
 
     byAddressSpace.forEach(AddressSpace::onEventItemsCreated);
   }
@@ -522,12 +508,10 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
     Map<AddressSpace, List<EventItem>> byAddressSpace =
         eventItems.stream()
             .collect(
-                groupingBy(
-                    item ->
-                        getAddressSpace(
-                            asx ->
-                                asx.getFilter()
-                                    .filterOnEventItemsModified(server, item.getReadValueId()))));
+                groupingBy(item ->
+                    getAddressSpace(asx ->
+                        asx.getFilter()
+                            .filterOnEventItemsModified(server, item.getReadValueId()))));
 
     byAddressSpace.forEach(AddressSpace::onEventItemsModified);
   }
@@ -537,12 +521,9 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
     Map<AddressSpace, List<EventItem>> byAddressSpace =
         eventItems.stream()
             .collect(
-                groupingBy(
-                    item ->
-                        getAddressSpace(
-                            asx ->
-                                asx.getFilter()
-                                    .filterOnEventItemsDeleted(server, item.getReadValueId()))));
+                groupingBy(item ->
+                    getAddressSpace(asx ->
+                        asx.getFilter().filterOnEventItemsDeleted(server, item.getReadValueId()))));
 
     byAddressSpace.forEach(AddressSpace::onEventItemsDeleted);
   }
@@ -552,13 +533,10 @@ public class AddressSpaceComposite implements AddressSpaceFragment {
     Map<AddressSpace, List<MonitoredItem>> byAddressSpace =
         monitoredItems.stream()
             .collect(
-                groupingBy(
-                    item ->
-                        getAddressSpace(
-                            asx ->
-                                asx.getFilter()
-                                    .filterOnMonitoringModeChanged(
-                                        server, item.getReadValueId()))));
+                groupingBy(item ->
+                    getAddressSpace(asx ->
+                        asx.getFilter()
+                            .filterOnMonitoringModeChanged(server, item.getReadValueId()))));
 
     byAddressSpace.forEach(AddressSpace::onMonitoringModeChanged);
   }

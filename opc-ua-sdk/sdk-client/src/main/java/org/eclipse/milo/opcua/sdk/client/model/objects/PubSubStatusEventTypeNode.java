@@ -259,15 +259,14 @@ public class PubSubStatusEventTypeNode extends SystemEventTypeNode
   public CompletableFuture<? extends PubSubState> readStateAsync() {
     return getStateNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return PubSubState.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return PubSubState.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

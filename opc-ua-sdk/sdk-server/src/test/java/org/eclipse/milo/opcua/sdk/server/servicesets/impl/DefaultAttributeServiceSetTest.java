@@ -116,22 +116,20 @@ class DefaultAttributeServiceSetTest {
     var dispatched = new ArrayList<HistoryReadValueId>();
     when(addressSpaceManager.historyRead(
             any(HistoryReadContext.class), eq(details), eq(TimestampsToReturn.Both), any()))
-        .thenAnswer(
-            invocation -> {
-              List<HistoryReadValueId> group = invocation.getArgument(3);
-              dispatched.addAll(group);
+        .thenAnswer(invocation -> {
+          List<HistoryReadValueId> group = invocation.getArgument(3);
+          dispatched.addAll(group);
 
-              return group.stream()
-                  .map(
-                      id ->
-                          new HistoryReadResult(
-                              id == unknown
-                                  ? new StatusCode(StatusCodes.Bad_NodeIdUnknown)
-                                  : StatusCode.GOOD,
-                              null,
-                              null))
-                  .toList();
-            });
+          return group.stream()
+              .map(id ->
+                  new HistoryReadResult(
+                      id == unknown
+                          ? new StatusCode(StatusCodes.Bad_NodeIdUnknown)
+                          : StatusCode.GOOD,
+                      null,
+                      null))
+              .toList();
+        });
 
     HistoryReadResponse response =
         new DefaultAttributeServiceSet(server).onHistoryRead(context, request);
@@ -187,38 +185,33 @@ class DefaultAttributeServiceSetTest {
 
     // Keyed by identity, as DefaultAccessController answers: the two denied entries are equal.
     when(accessController.checkHistoryUpdateAccess(eq(session), anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<HistoryUpdateDetails> checked = invocation.getArgument(1);
+        .thenAnswer(invocation -> {
+          List<HistoryUpdateDetails> checked = invocation.getArgument(1);
 
-              var results = new IdentityHashMap<HistoryUpdateDetails, AccessResult>();
-              for (HistoryUpdateDetails details : checked) {
-                results.put(details, accessResult(details));
-              }
-              return results;
-            });
+          var results = new IdentityHashMap<HistoryUpdateDetails, AccessResult>();
+          for (HistoryUpdateDetails details : checked) {
+            results.put(details, accessResult(details));
+          }
+          return results;
+        });
 
     var dispatched = new ArrayList<NodeId>();
     when(addressSpaceManager.historyUpdate(any(HistoryUpdateContext.class), anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<HistoryUpdateDetails> group = invocation.getArgument(1);
+        .thenAnswer(invocation -> {
+          List<HistoryUpdateDetails> group = invocation.getArgument(1);
 
-              return group.stream()
-                  .map(
-                      details -> {
-                        NodeId nodeId = nodeId(details);
-                        dispatched.add(nodeId);
+          return group.stream()
+              .map(details -> {
+                NodeId nodeId = nodeId(details);
+                dispatched.add(nodeId);
 
-                        long status =
-                            nodeId.equals(UNKNOWN)
-                                ? StatusCodes.Bad_NodeIdUnknown
-                                : StatusCodes.Good;
+                long status =
+                    nodeId.equals(UNKNOWN) ? StatusCodes.Bad_NodeIdUnknown : StatusCodes.Good;
 
-                        return new HistoryUpdateResult(new StatusCode(status), null, null);
-                      })
-                  .toList();
-            });
+                return new HistoryUpdateResult(new StatusCode(status), null, null);
+              })
+              .toList();
+        });
 
     HistoryUpdateResponse response =
         new DefaultAttributeServiceSet(server).onHistoryUpdate(context, request);

@@ -589,31 +589,30 @@ public abstract class SamplingGroup {
       stage = CompletableFuture.failedStage(t);
     }
 
-    stage.whenComplete(
-        (ignored, failure) -> {
-          disarmOverrunWatchdog(watchdog);
+    stage.whenComplete((ignored, failure) -> {
+      disarmOverrunWatchdog(watchdog);
 
-          if (failure != null) {
-            logger.warn("{} failed for the {} ms group", what, intervalMillis, failure);
-          }
+      if (failure != null) {
+        logger.warn("{} failed for the {} ms group", what, intervalMillis, failure);
+      }
 
-          if (overrunReported) {
-            overrunReported = false;
-            logger.info(
-                "{} turn for the {} ms group completed after {} ms",
-                what,
-                intervalMillis,
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
-          }
+      if (overrunReported) {
+        overrunReported = false;
+        logger.info(
+            "{} turn for the {} ms group completed after {} ms",
+            what,
+            intervalMillis,
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
+      }
 
-          try {
-            if (afterCompletion != null) {
-              afterCompletion.run();
-            }
-          } finally {
-            releaseTurn();
-          }
-        });
+      try {
+        if (afterCompletion != null) {
+          afterCompletion.run();
+        }
+      } finally {
+        releaseTurn();
+      }
+    });
   }
 
   private void scheduleNextCycle(long startNanos) {

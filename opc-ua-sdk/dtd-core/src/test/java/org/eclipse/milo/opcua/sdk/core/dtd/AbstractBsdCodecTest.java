@@ -91,30 +91,25 @@ public abstract class AbstractBsdCodecTest {
 
     typeDictionary
         .getOpaqueTypeOrEnumeratedTypeOrStructuredType()
-        .forEach(
-            typeDescription -> {
-              if (typeDescription instanceof StructuredType structuredType) {
-                BinaryDataTypeCodec codec =
-                    createCodec(
-                        BSD_CODEC_TEST_NAMESPACE,
-                        NodeId.NULL_VALUE,
-                        NodeId.NULL_VALUE,
-                        structuredType);
+        .forEach(typeDescription -> {
+          if (typeDescription instanceof StructuredType structuredType) {
+            BinaryDataTypeCodec codec =
+                createCodec(
+                    BSD_CODEC_TEST_NAMESPACE, NodeId.NULL_VALUE, NodeId.NULL_VALUE, structuredType);
 
-                binaryDictionary.registerType(
-                    new BinaryDataTypeDictionary.BinaryType(
-                        structuredType.getName(), NodeId.NULL_VALUE, NodeId.NULL_VALUE, codec));
-              }
-            });
+            binaryDictionary.registerType(
+                new BinaryDataTypeDictionary.BinaryType(
+                    structuredType.getName(), NodeId.NULL_VALUE, NodeId.NULL_VALUE, codec));
+          }
+        });
 
     dataTypeManager.registerTypeDictionary(binaryDictionary);
 
     binaryDictionary
         .getTypes()
-        .forEach(
-            type ->
-                dataTypeManager.registerType(
-                    type.getDataTypeId(), type.getCodec(), type.getEncodingId(), null, null));
+        .forEach(type ->
+            dataTypeManager.registerType(
+                type.getDataTypeId(), type.getCodec(), type.getEncodingId(), null, null));
   }
 
   protected abstract BinaryDataTypeCodec createCodec(

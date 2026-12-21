@@ -262,20 +262,19 @@ public class PublishingManager {
 
     subscription
         .getSubscriptionId()
-        .ifPresent(
-            id -> {
-              // Construct outside registrationLock because this reads the subscription lifecycle.
-              var details = new SubscriptionDetails(subscription, id, executor);
-              synchronized (registrationLock) {
-                var updated = new HashMap<>(subscriptionDetails);
-                SubscriptionDetails displaced = updated.put(id, details);
-                if (displaced != null) {
-                  displaced.registered = false;
-                }
-                subscriptionDetails = Map.copyOf(updated);
-                subscriptionGeneration.incrementAndGet();
-              }
-            });
+        .ifPresent(id -> {
+          // Construct outside registrationLock because this reads the subscription lifecycle.
+          var details = new SubscriptionDetails(subscription, id, executor);
+          synchronized (registrationLock) {
+            var updated = new HashMap<>(subscriptionDetails);
+            SubscriptionDetails displaced = updated.put(id, details);
+            if (displaced != null) {
+              displaced.registered = false;
+            }
+            subscriptionDetails = Map.copyOf(updated);
+            subscriptionGeneration.incrementAndGet();
+          }
+        });
 
     // The client wants a deeper pipeline than it did when any ceiling was learned, and Part 4
     // §5.14.5.1 requires a Server to accept at least one more queued PublishRequest per
@@ -364,44 +363,42 @@ public class PublishingManager {
 
       client
           .getSessionAsync()
-          .whenComplete(
-              (session, ex) -> {
-                if (session != null) {
-                  if (!isPublishingAllowed(session)) {
-                    // The Republish loop Part 4 §6.7 requires before Publish resumes has not
-                    // finished yet for this Session. Tested here, once the Session is in hand,
-                    // rather than on the way in: a caller that found no Session is parked on the
-                    // one being established, and must not send the instant it arrives either.
-                    // Whatever deficit builds up while the pipeline is shut is made good by
-                    // resumePublishing(), which every recovery reaches.
-                    logger.debug("Publish suspended pending reconnect recovery");
-                    return;
-                  }
+          .whenComplete((session, ex) -> {
+            if (session != null) {
+              if (!isPublishingAllowed(session)) {
+                // The Republish loop Part 4 §6.7 requires before Publish resumes has not
+                // finished yet for this Session. Tested here, once the Session is in hand,
+                // rather than on the way in: a caller that found no Session is parked on the
+                // one being established, and must not send the instant it arrives either.
+                // Whatever deficit builds up while the pipeline is shut is made good by
+                // resumePublishing(), which every recovery reaches.
+                logger.debug("Publish suspended pending reconnect recovery");
+                return;
+              }
 
-                  AtomicLong pendingCount =
-                      pendingCountMap.computeIfAbsent(
-                          session.getSessionId(), id -> new AtomicLong(0L));
+              AtomicLong pendingCount =
+                  pendingCountMap.computeIfAbsent(session.getSessionId(), id -> new AtomicLong(0L));
 
-                  for (long i = pendingCount.get(); i < maxPendingPublishes; i++) {
-                    if (pendingCount.incrementAndGet() <= maxPendingPublishes) {
-                      sendPublishRequest(session, pendingCount);
-                    } else {
-                      pendingCount.getAndUpdate(p -> (p > 0) ? p - 1 : 0);
-                    }
-                  }
-
-                  if (pendingCountMap.size() > 1) {
-                    // Prune any old sessions...
-                    pendingCountMap
-                        .entrySet()
-                        .removeIf(e -> !e.getKey().equals(session.getSessionId()));
-                  }
+              for (long i = pendingCount.get(); i < maxPendingPublishes; i++) {
+                if (pendingCount.incrementAndGet() <= maxPendingPublishes) {
+                  sendPublishRequest(session, pendingCount);
                 } else {
-                  logger.debug("Session not available", ex);
-
-                  pendingCountMap.clear();
+                  pendingCount.getAndUpdate(p -> (p > 0) ? p - 1 : 0);
                 }
-              });
+              }
+
+              if (pendingCountMap.size() > 1) {
+                // Prune any old sessions...
+                pendingCountMap
+                    .entrySet()
+                    .removeIf(e -> !e.getKey().equals(session.getSessionId()));
+              }
+            } else {
+              logger.debug("Session not available", ex);
+
+              pendingCountMap.clear();
+            }
+          });
     }
   }
 
@@ -553,22 +550,20 @@ public class PublishingManager {
     var recovered = new CompletableFuture<Unit>();
 
     boolean queued =
-        details.processingQueue.execute(
-            () -> {
-              // Safe from here because this task is running on the queue it pauses, so no other
-              // task for this Subscription can be in flight.
-              details.processingQueue.pause();
+        details.processingQueue.execute(() -> {
+          // Safe from here because this task is running on the queue it pauses, so no other
+          // task for this Subscription can be in flight.
+          details.processingQueue.pause();
 
-              try {
-                republishUntilUnavailable(session, details, activation)
-                    .whenComplete((unit, ex) -> finishRecovery(details, recovered));
-              } catch (Exception e) {
-                logger.error(
-                    "Reconnect recovery failed, subscriptionId={}", details.subscriptionId, e);
+          try {
+            republishUntilUnavailable(session, details, activation)
+                .whenComplete((unit, ex) -> finishRecovery(details, recovered));
+          } catch (Exception e) {
+            logger.error("Reconnect recovery failed, subscriptionId={}", details.subscriptionId, e);
 
-                finishRecovery(details, recovered);
-              }
-            });
+            finishRecovery(details, recovered);
+          }
+        });
 
     if (!queued) {
       // The queue is shut down or saturated, so the task above will never run and there is no loop
@@ -740,68 +735,66 @@ public class PublishingManager {
     }
 
     return republish(session, details.subscriptionId, uint(sequenceNumber))
-        .handle(
-            (response, ex) -> {
-              if (!details.registered || activation != sessionActivations.get()) {
-                // The response belongs to a recovery that a later Session activation superseded.
-                // It cannot update sequence accounting or deliver a NotificationMessage for the
-                // replacement activation.
-                return false;
-              }
+        .handle((response, ex) -> {
+          if (!details.registered || activation != sessionActivations.get()) {
+            // The response belongs to a recovery that a later Session activation superseded.
+            // It cannot update sequence accounting or deliver a NotificationMessage for the
+            // replacement activation.
+            return false;
+          }
 
-              if (ex != null) {
-                StatusCode statusCode =
-                    UaException.extract(ex).map(UaException::getStatusCode).orElse(StatusCode.BAD);
+          if (ex != null) {
+            StatusCode statusCode =
+                UaException.extract(ex).map(UaException::getStatusCode).orElse(StatusCode.BAD);
 
-                if (statusCode.value() == StatusCodes.Bad_MessageNotAvailable) {
-                  // The termination condition of Part 4 §6.7's loop, and not lost data: the Server
-                  // is holding nothing with this sequence number because it never sent one, which
-                  // is the normal case when nothing was missed.
-                  logger.debug(
-                      "Reconnect recovery complete, subscriptionId={}, sequenceNumber={} is not "
-                          + "available for retransmission",
-                      details.subscriptionId,
-                      sequenceNumber);
-                } else {
-                  logger.warn(
-                      "Republish service failure during reconnect recovery, subscriptionId={}, "
-                          + "sequenceNumber={}: {}",
-                      details.subscriptionId,
-                      sequenceNumber,
-                      statusCode);
-                }
+            if (statusCode.value() == StatusCodes.Bad_MessageNotAvailable) {
+              // The termination condition of Part 4 §6.7's loop, and not lost data: the Server
+              // is holding nothing with this sequence number because it never sent one, which
+              // is the normal case when nothing was missed.
+              logger.debug(
+                  "Reconnect recovery complete, subscriptionId={}, sequenceNumber={} is not "
+                      + "available for retransmission",
+                  details.subscriptionId,
+                  sequenceNumber);
+            } else {
+              logger.warn(
+                  "Republish service failure during reconnect recovery, subscriptionId={}, "
+                      + "sequenceNumber={}: {}",
+                  details.subscriptionId,
+                  sequenceNumber,
+                  statusCode);
+            }
 
-                return false;
-              }
+            return false;
+          }
 
-              // The processing queue is paused for the duration of the loop, so nothing else is
-              // accounting for this Subscription's sequence numbers and nothing else is queueing
-              // deliveries for it. Advancing lastSequenceNumber here is what stops the first
-              // PublishResponse after the recovery from finding a gap the recovery has just closed
-              // and delivering these NotificationMessages a second time.
-              details.availableAcknowledgements.add(uint(sequenceNumber));
-              details.lastSequenceNumber = sequenceNumber;
+          // The processing queue is paused for the duration of the loop, so nothing else is
+          // accounting for this Subscription's sequence numbers and nothing else is queueing
+          // deliveries for it. Advancing lastSequenceNumber here is what stops the first
+          // PublishResponse after the recovery from finding a gap the recovery has just closed
+          // and delivering these NotificationMessages a second time.
+          details.availableAcknowledgements.add(uint(sequenceNumber));
+          details.lastSequenceNumber = sequenceNumber;
 
-              NotificationMessage notificationMessage = response.getNotificationMessage();
+          NotificationMessage notificationMessage = response.getNotificationMessage();
 
-              details
-                  .subscription
-                  .getDeliveryQueue()
-                  .execute(() -> deliverNotificationMessage(details, notificationMessage));
+          details
+              .subscription
+              .getDeliveryQueue()
+              .execute(() -> deliverNotificationMessage(details, notificationMessage));
 
-              return true;
-            })
-        .thenCompose(
-            recovered ->
-                recovered
-                    ? republishNext(
-                        session,
-                        details,
-                        SequenceNumbers.successor(sequenceNumber),
-                        maxRepublishes - 1,
-                        heldByServer,
-                        activation)
-                    : CompletableFuture.completedFuture(Unit.VALUE));
+          return true;
+        })
+        .thenCompose(recovered ->
+            recovered
+                ? republishNext(
+                    session,
+                    details,
+                    SequenceNumbers.successor(sequenceNumber),
+                    maxRepublishes - 1,
+                    heldByServer,
+                    activation)
+                : CompletableFuture.completedFuture(Unit.VALUE));
   }
 
   /**
@@ -931,10 +924,8 @@ public class PublishingManager {
       if (logger.isDebugEnabled()) {
         String[] ackStrings =
             subscriptionAcknowledgements.stream()
-                .map(
-                    ack ->
-                        String.format(
-                            "id=%s/seq=%s", ack.getSubscriptionId(), ack.getSequenceNumber()))
+                .map(ack ->
+                    String.format("id=%s/seq=%s", ack.getSubscriptionId(), ack.getSequenceNumber()))
                 .toArray(String[]::new);
 
         logger.debug(
@@ -945,73 +936,69 @@ public class PublishingManager {
 
       client
           .sendRequestAsync(request)
-          .whenComplete(
-              (response, ex) -> {
-                if (response instanceof PublishResponse publishResponse) {
-                  // This handler runs inline on the transport's serial PublishResponse queue (see
-                  // AbstractUascClientTransport#handleResponse), which is the only place the order
-                  // the Server sent NotificationMessages in still exists. Queueing the work here,
-                  // rather than hopping through the general-purpose executor first, is what carries
-                  // that order into the Subscription's processing queue, which is itself serial.
-                  // Nothing that can block belongs in this handler.
-                  logger.debug(
-                      "Received PublishResponse, requestHandle={}, sequenceNumber={}",
-                      publishResponse.getResponseHeader().getRequestHandle(),
-                      publishResponse.getNotificationMessage().getSequenceNumber());
+          .whenComplete((response, ex) -> {
+            if (response instanceof PublishResponse publishResponse) {
+              // This handler runs inline on the transport's serial PublishResponse queue (see
+              // AbstractUascClientTransport#handleResponse), which is the only place the order
+              // the Server sent NotificationMessages in still exists. Queueing the work here,
+              // rather than hopping through the general-purpose executor first, is what carries
+              // that order into the Subscription's processing queue, which is itself serial.
+              // Nothing that can block belongs in this handler.
+              logger.debug(
+                  "Received PublishResponse, requestHandle={}, sequenceNumber={}",
+                  publishResponse.getResponseHeader().getRequestHandle(),
+                  publishResponse.getNotificationMessage().getSequenceNumber());
 
-                  reportRefusedAcknowledgements(subscriptionAcknowledgements, publishResponse);
+              reportRefusedAcknowledgements(subscriptionAcknowledgements, publishResponse);
 
-                  UInteger subscriptionId = publishResponse.getSubscriptionId();
-                  SubscriptionDetails details = subscriptionDetails.get(subscriptionId);
+              UInteger subscriptionId = publishResponse.getSubscriptionId();
+              SubscriptionDetails details = subscriptionDetails.get(subscriptionId);
 
-                  boolean queued = false;
+              boolean queued = false;
 
-                  SubscriptionDetails requestedDetails = requestRegistrations.get(subscriptionId);
-                  if (details != null
-                      && (requestedDetails == null || requestedDetails == details)) {
-                    // A queued Publish may serve a subscription created after the request. Only
-                    // reject a known id that now belongs to another registration: its delayed
-                    // response cannot safely be attributed to the replacement incarnation.
-                    // Cheap and non-blocking: cancels and re-schedules a timer. The watchdog
-                    // watches for the Server going quiet, so it is reset when the response is
-                    // received rather than when it is eventually processed.
-                    details.subscription.resetWatchdogTimer();
+              SubscriptionDetails requestedDetails = requestRegistrations.get(subscriptionId);
+              if (details != null && (requestedDetails == null || requestedDetails == details)) {
+                // A queued Publish may serve a subscription created after the request. Only
+                // reject a known id that now belongs to another registration: its delayed
+                // response cannot safely be attributed to the replacement incarnation.
+                // Cheap and non-blocking: cancels and re-schedules a timer. The watchdog
+                // watches for the Server going quiet, so it is reset when the response is
+                // received rather than when it is eventually processed.
+                details.subscription.resetWatchdogTimer();
 
-                    // The entry resolved here rides along with the task: by the time the task
-                    // runs, the entry registered under this SubscriptionId may be a different
-                    // one, and this task was queued for this one.
-                    queued =
-                        details.processingQueue.execute(
-                            () ->
-                                processPublishResponse(
-                                    details, publishResponse, pendingCount, activation));
-                  }
+                // The entry resolved here rides along with the task: by the time the task
+                // runs, the entry registered under this SubscriptionId may be a different
+                // one, and this task was queued for this one.
+                queued =
+                    details.processingQueue.execute(() ->
+                        processPublishResponse(details, publishResponse, pendingCount, activation));
+              }
 
-                  if (!queued) {
-                    // Nothing to process — no entry, or a queue already shut down — but the
-                    // permit still has to be released, and doing it here would re-enter
-                    // sendPublishRequest() on this thread.
-                    RejectedExecutionFallback.execute(
-                        client.getTransport().getConfig().getExecutor(),
-                        () -> releasePendingPublish(pendingCount, activation));
-                  }
-                } else {
-                  // The failure path is dispatched asynchronously: it may run on a wheel timer
-                  // thread (request timeout) or inline on the caller's thread (a request that
-                  // fails before it is sent), and it re-enters maybeSendPublishRequests(), which
-                  // would otherwise recurse into sendPublishRequest() on that same thread.
-                  RejectedExecutionFallback.execute(
-                      client.getTransport().getConfig().getExecutor(),
-                      () ->
-                          handlePublishFailure(
-                              ex,
-                              requestHandle,
-                              pendingCount,
-                              drainedAcknowledgements,
-                              generation,
-                              activation));
-                }
-              });
+              if (!queued) {
+                // Nothing to process — no entry, or a queue already shut down — but the
+                // permit still has to be released, and doing it here would re-enter
+                // sendPublishRequest() on this thread.
+                RejectedExecutionFallback.execute(
+                    client.getTransport().getConfig().getExecutor(),
+                    () -> releasePendingPublish(pendingCount, activation));
+              }
+            } else {
+              // The failure path is dispatched asynchronously: it may run on a wheel timer
+              // thread (request timeout) or inline on the caller's thread (a request that
+              // fails before it is sent), and it re-enters maybeSendPublishRequests(), which
+              // would otherwise recurse into sendPublishRequest() on that same thread.
+              RejectedExecutionFallback.execute(
+                  client.getTransport().getConfig().getExecutor(),
+                  () ->
+                      handlePublishFailure(
+                          ex,
+                          requestHandle,
+                          pendingCount,
+                          drainedAcknowledgements,
+                          generation,
+                          activation));
+            }
+          });
     } catch (Exception e) {
       // The caller took a pending-publish permit before invoking this method. If building or
       // sending the request fails synchronously no completion handler will ever run, so release
@@ -1379,15 +1366,14 @@ public class PublishingManager {
       details.processingQueue.pause();
 
       republishMissingNotificationMessages(details, subscriptionId, missingSequenceNumbers)
-          .whenComplete(
-              (unit, ex) -> {
-                try {
-                  deliverAndReleasePendingPublish(
-                      details, notificationMessage, pendingCount, activation);
-                } finally {
-                  details.processingQueue.resume();
-                }
-              });
+          .whenComplete((unit, ex) -> {
+            try {
+              deliverAndReleasePendingPublish(
+                  details, notificationMessage, pendingCount, activation);
+            } finally {
+              details.processingQueue.resume();
+            }
+          });
     }
   }
 
@@ -1492,11 +1478,10 @@ public class PublishingManager {
     long natural = getNaturalMaxPendingPublishes();
 
     PendingPublishCeiling before =
-        pendingPublishCeiling.getAndUpdate(
-            c ->
-                c.activation() == activation && c.ceiling() != NO_PENDING_PUBLISH_CEILING
-                    ? c.roundTrip(natural)
-                    : c);
+        pendingPublishCeiling.getAndUpdate(c ->
+            c.activation() == activation && c.ceiling() != NO_PENDING_PUBLISH_CEILING
+                ? c.roundTrip(natural)
+                : c);
 
     if (before.activation() != activation || before.ceiling() == NO_PENDING_PUBLISH_CEILING) {
       // Either this response belongs to a superseded Session or no ceiling has been learned, so
@@ -1740,18 +1725,16 @@ public class PublishingManager {
 
     for (UInteger sequenceNumber : sequenceNumbers) {
       chain =
-          chain.thenCompose(
-              unit ->
-                  republishNotificationMessage(
-                      session, details, subscriptionId, sequenceNumber, recovery));
+          chain.thenCompose(unit ->
+              republishNotificationMessage(
+                  session, details, subscriptionId, sequenceNumber, recovery));
     }
 
-    return chain.whenComplete(
-        (unit, ex) -> {
-          if (ex != null || recovery.dataLost) {
-            details.subscription.notifyNotificationDataLost();
-          }
-        });
+    return chain.whenComplete((unit, ex) -> {
+      if (ex != null || recovery.dataLost) {
+        details.subscription.notifyNotificationDataLost();
+      }
+    });
   }
 
   /**
@@ -1778,43 +1761,41 @@ public class PublishingManager {
     }
 
     return republish(session, subscriptionId, sequenceNumber)
-        .handle(
-            (republishResponse, ex) -> {
-              if (ex != null) {
-                StatusCode statusCode =
-                    UaException.extract(ex).map(UaException::getStatusCode).orElse(StatusCode.BAD);
+        .handle((republishResponse, ex) -> {
+          if (ex != null) {
+            StatusCode statusCode =
+                UaException.extract(ex).map(UaException::getStatusCode).orElse(StatusCode.BAD);
 
-                recovery.dataLost = true;
+            recovery.dataLost = true;
 
-                if (statusCode.value() != StatusCodes.Bad_MessageNotAvailable) {
-                  // Bad_MessageNotAvailable is an answer about this one NotificationMessage: the
-                  // Server no longer holds it, but it may well still hold the ones after it, so
-                  // the rest of the recovery is still worth attempting. Any other failure is the
-                  // service call itself failing — a lost Session, a closed connection, a timeout —
-                  // and repeating it for every remaining sequence number can only fail the same
-                  // way.
-                  recovery.abandoned = true;
-                }
+            if (statusCode.value() != StatusCodes.Bad_MessageNotAvailable) {
+              // Bad_MessageNotAvailable is an answer about this one NotificationMessage: the
+              // Server no longer holds it, but it may well still hold the ones after it, so
+              // the rest of the recovery is still worth attempting. Any other failure is the
+              // service call itself failing — a lost Session, a closed connection, a timeout —
+              // and repeating it for every remaining sequence number can only fail the same
+              // way.
+              recovery.abandoned = true;
+            }
 
-                logger.warn(
-                    "Republish service failure, subscriptionId={}, sequenceNumber={}: {}",
-                    subscriptionId,
-                    sequenceNumber,
-                    statusCode);
-              } else {
-                NotificationMessage notificationMessage =
-                    republishResponse.getNotificationMessage();
+            logger.warn(
+                "Republish service failure, subscriptionId={}, sequenceNumber={}: {}",
+                subscriptionId,
+                sequenceNumber,
+                statusCode);
+          } else {
+            NotificationMessage notificationMessage = republishResponse.getNotificationMessage();
 
-                details.availableAcknowledgements.add(sequenceNumber);
+            details.availableAcknowledgements.add(sequenceNumber);
 
-                details
-                    .subscription
-                    .getDeliveryQueue()
-                    .execute(() -> deliverNotificationMessage(details, notificationMessage));
-              }
+            details
+                .subscription
+                .getDeliveryQueue()
+                .execute(() -> deliverNotificationMessage(details, notificationMessage));
+          }
 
-              return Unit.VALUE;
-            });
+          return Unit.VALUE;
+        });
   }
 
   /**

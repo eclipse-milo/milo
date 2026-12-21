@@ -797,20 +797,19 @@ public class EndpointConfigTest {
 
     EndpointConfig endpoint =
         EndpointConfig.newBuilder()
-            .setCertificate(
-                () -> {
-                  X509Certificate certificate = certificateRef.get();
-                  if (gateSupplier.get()) {
-                    supplierEntered.countDown();
-                    try {
-                      resumeSupplier.await();
-                    } catch (InterruptedException e) {
-                      Thread.currentThread().interrupt();
-                      throw new RuntimeException(e);
-                    }
-                  }
-                  return certificate;
-                })
+            .setCertificate(() -> {
+              X509Certificate certificate = certificateRef.get();
+              if (gateSupplier.get()) {
+                supplierEntered.countDown();
+                try {
+                  resumeSupplier.await();
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new RuntimeException(e);
+                }
+              }
+              return certificate;
+            })
             .setSecurityPolicy(SecurityPolicy.Basic256Sha256)
             .setSecurityMode(MessageSecurityMode.SignAndEncrypt)
             .build();
@@ -977,10 +976,9 @@ public class EndpointConfigTest {
     @Override
     public List<Entry> getCertificateEntries() {
       return certificates.values().stream()
-          .map(
-              certificate ->
-                  new CertificateGroup.Entry(
-                      certificate.certificateTypeId(), certificate.certificateChain()))
+          .map(certificate ->
+              new CertificateGroup.Entry(
+                  certificate.certificateTypeId(), certificate.certificateChain()))
           .toList();
     }
 

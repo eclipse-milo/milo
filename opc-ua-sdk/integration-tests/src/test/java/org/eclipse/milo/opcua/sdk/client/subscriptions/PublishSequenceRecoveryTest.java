@@ -390,10 +390,9 @@ public class PublishSequenceRecoveryTest {
 
   private boolean acknowledged(long sequenceNumber) {
     return scriptable.getReceivedAcknowledgements().stream()
-        .anyMatch(
-            ack ->
-                ack.getSubscriptionId().equals(subscriptionId)
-                    && ack.getSequenceNumber().longValue() == sequenceNumber);
+        .anyMatch(ack ->
+            ack.getSubscriptionId().equals(subscriptionId)
+                && ack.getSequenceNumber().longValue() == sequenceNumber);
   }
 
   private boolean awaitAcknowledgement(long sequenceNumber) throws Exception {

@@ -77,15 +77,14 @@ class SubscriptionLifecycleRecoveryTest {
     assertTrue(item.entered.await(5, TimeUnit.SECONDS));
     var readded = new CompletableFuture<Void>();
     Thread adding =
-        new Thread(
-            () -> {
-              try {
-                fixture.subscription.addMonitoredItem(item);
-                readded.complete(null);
-              } catch (Throwable t) {
-                readded.completeExceptionally(t);
-              }
-            });
+        new Thread(() -> {
+          try {
+            fixture.subscription.addMonitoredItem(item);
+            readded.complete(null);
+          } catch (Throwable t) {
+            readded.completeExceptionally(t);
+          }
+        });
     adding.start();
     try {
       // Wait until add either acquires the collection lock or is blocked on reset's ownership.
@@ -116,10 +115,9 @@ class SubscriptionLifecycleRecoveryTest {
 
   @Test
   void rejectedTransitionHandoffPreservesSuccessAndDrainsWaiters() throws Exception {
-    assertHandoffCompletes(
-        command -> {
-          throw new RejectedExecutionException("executor stopped");
-        });
+    assertHandoffCompletes(command -> {
+      throw new RejectedExecutionException("executor stopped");
+    });
   }
 
   @Test
@@ -156,26 +154,23 @@ class SubscriptionLifecycleRecoveryTest {
     var limitsEntered = new CountDownLatch(1);
     var sessionActive = new CompletableFuture<OperationLimits>();
     when(fixture.client.getOperationLimits())
-        .thenAnswer(
-            invocation -> {
-              limitsEntered.countDown();
-              return sessionActive.get(10, TimeUnit.SECONDS);
-            });
+        .thenAnswer(invocation -> {
+          limitsEntered.countDown();
+          return sessionActive.get(10, TimeUnit.SECONDS);
+        });
     var create =
-        workers.submit(
-            () -> {
-              return fixture.subscription.createMonitoredItems();
-            });
+        workers.submit(() -> {
+          return fixture.subscription.createMonitoredItems();
+        });
     assertTrue(limitsEntered.await(5, TimeUnit.SECONDS));
     var cleanup =
-        workers.submit(
-            () -> {
-              fixture.subscription.handleTransferFailure(
-                  new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid));
-              // Session initialization must finish transfer cleanup before publishing its active
-              // Session.
-              sessionActive.complete(Fixture.limits());
-            });
+        workers.submit(() -> {
+          fixture.subscription.handleTransferFailure(
+              new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid));
+          // Session initialization must finish transfer cleanup before publishing its active
+          // Session.
+          sessionActive.complete(Fixture.limits());
+        });
     try {
       cleanup.get(5, TimeUnit.SECONDS);
       assertTrue(sessionActive.isDone());
@@ -197,15 +192,14 @@ class SubscriptionLifecycleRecoveryTest {
     fixture.addItem();
     var calls = new AtomicInteger();
     when(fixture.client.createMonitoredItemsAsync(any(), any(), anyList()))
-        .thenAnswer(
-            invocation -> {
-              calls.incrementAndGet();
-              List<MonitoredItemCreateRequest> requests = invocation.getArgument(2);
-              var results = new MonitoredItemCreateResult[requests.size()];
-              for (int i = 0; i < results.length; i++) results[i] = createdItem(100 + i);
-              return CompletableFuture.completedFuture(
-                  new CreateMonitoredItemsResponse(null, results, null));
-            });
+        .thenAnswer(invocation -> {
+          calls.incrementAndGet();
+          List<MonitoredItemCreateRequest> requests = invocation.getArgument(2);
+          var results = new MonitoredItemCreateResult[requests.size()];
+          for (int i = 0; i < results.length; i++) results[i] = createdItem(100 + i);
+          return CompletableFuture.completedFuture(
+              new CreateMonitoredItemsResponse(null, results, null));
+        });
     assertEquals(2, fixture.subscription.createMonitoredItems().size());
     assertEquals(2, calls.get(), "replacement must discover the current singleton server limit");
   }
@@ -243,61 +237,55 @@ class SubscriptionLifecycleRecoveryTest {
     switch (operation) {
       case CREATE ->
           when(fixture.client.createMonitoredItemsAsync(any(), any(), anyList()))
-              .thenAnswer(
-                  invocation ->
-                      gatedResponse(
-                          firstCall,
-                          entered,
-                          release,
-                          new CreateMonitoredItemsResponse(
-                              null, new MonitoredItemCreateResult[] {createdItem(41)}, null)));
+              .thenAnswer(invocation ->
+                  gatedResponse(
+                      firstCall,
+                      entered,
+                      release,
+                      new CreateMonitoredItemsResponse(
+                          null, new MonitoredItemCreateResult[] {createdItem(41)}, null)));
       case MODIFY ->
           when(fixture.client.modifyMonitoredItemsAsync(any(), any(), anyList()))
-              .thenAnswer(
-                  invocation ->
-                      gatedResponse(
-                          firstCall,
-                          entered,
-                          release,
-                          new ModifyMonitoredItemsResponse(
-                              null,
-                              new MonitoredItemModifyResult[] {
-                                new MonitoredItemModifyResult(StatusCode.GOOD, 250.0, uint(1), null)
-                              },
-                              null)));
+              .thenAnswer(invocation ->
+                  gatedResponse(
+                      firstCall,
+                      entered,
+                      release,
+                      new ModifyMonitoredItemsResponse(
+                          null,
+                          new MonitoredItemModifyResult[] {
+                            new MonitoredItemModifyResult(StatusCode.GOOD, 250.0, uint(1), null)
+                          },
+                          null)));
       case DELETE ->
           when(fixture.client.deleteMonitoredItemsAsync(any(), anyList()))
-              .thenAnswer(
-                  invocation ->
-                      gatedResponse(
-                          firstCall,
-                          entered,
-                          release,
-                          new DeleteMonitoredItemsResponse(
-                              null, new StatusCode[] {StatusCode.GOOD}, null)));
+              .thenAnswer(invocation ->
+                  gatedResponse(
+                      firstCall,
+                      entered,
+                      release,
+                      new DeleteMonitoredItemsResponse(
+                          null, new StatusCode[] {StatusCode.GOOD}, null)));
       case MODE ->
           when(fixture.client.setMonitoringModeAsync(any(), any(), anyList()))
-              .thenAnswer(
-                  invocation ->
-                      gatedResponse(
-                          firstCall,
-                          entered,
-                          release,
-                          new SetMonitoringModeResponse(
-                              null, new StatusCode[] {StatusCode.GOOD}, null)));
+              .thenAnswer(invocation ->
+                  gatedResponse(
+                      firstCall,
+                      entered,
+                      release,
+                      new SetMonitoringModeResponse(
+                          null, new StatusCode[] {StatusCode.GOOD}, null)));
     }
     var oldId = fixture.subscription.getSubscriptionId().orElseThrow();
     var pending =
-        workers.submit(
-            () ->
-                switch (operation) {
-                  case CREATE -> fixture.subscription.createMonitoredItems();
-                  case MODIFY -> fixture.subscription.modifyMonitoredItems();
-                  case DELETE -> fixture.subscription.deleteMonitoredItems();
-                  case MODE ->
-                      fixture.subscription.setMonitoringMode(
-                          MonitoringMode.Disabled, List.of(item));
-                });
+        workers.submit(() ->
+            switch (operation) {
+              case CREATE -> fixture.subscription.createMonitoredItems();
+              case MODIFY -> fixture.subscription.modifyMonitoredItems();
+              case DELETE -> fixture.subscription.deleteMonitoredItems();
+              case MODE ->
+                  fixture.subscription.setMonitoringMode(MonitoringMode.Disabled, List.of(item));
+            });
     assertTrue(entered.await(5, TimeUnit.SECONDS));
     try {
       fixture.subscription.reset();
@@ -332,23 +320,22 @@ class SubscriptionLifecycleRecoveryTest {
     }
 
     var future = new CompletableFuture<T>();
-    workers.execute(
-        () -> {
-          entered.countDown();
-          try {
-            if (!release.await(5, TimeUnit.SECONDS)) {
-              future.completeExceptionally(
-                  new AssertionError("timed out waiting for gated response release"));
-              return;
-            }
-            future.complete(response);
-          } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            future.completeExceptionally(e);
-          } catch (Throwable t) {
-            future.completeExceptionally(t);
-          }
-        });
+    workers.execute(() -> {
+      entered.countDown();
+      try {
+        if (!release.await(5, TimeUnit.SECONDS)) {
+          future.completeExceptionally(
+              new AssertionError("timed out waiting for gated response release"));
+          return;
+        }
+        future.complete(response);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        future.completeExceptionally(e);
+      } catch (Throwable t) {
+        future.completeExceptionally(t);
+      }
+    });
     return future;
   }
 

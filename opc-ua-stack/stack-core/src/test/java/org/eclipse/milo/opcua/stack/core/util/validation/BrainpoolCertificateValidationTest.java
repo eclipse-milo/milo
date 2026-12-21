@@ -97,10 +97,9 @@ class BrainpoolCertificateValidationTest {
     X509Certificate selfSigned = sunDecode(generateSelfSignedBrainpoolP384());
 
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(selfSigned));
-    assertDoesNotThrow(
-        () ->
-            serverValidator(selfSigned, Set.of())
-                .validateCertificateChain(List.of(selfSigned), null, null, BRAINPOOL_P384_PROFILE));
+    assertDoesNotThrow(() ->
+        serverValidator(selfSigned, Set.of())
+            .validateCertificateChain(List.of(selfSigned), null, null, BRAINPOOL_P384_PROFILE));
   }
 
   // The same path must also work when BC is registered as the lowest-precedence provider; SunEC
@@ -112,10 +111,9 @@ class BrainpoolCertificateValidationTest {
     X509Certificate selfSigned = sunDecode(generateSelfSignedBrainpoolP384());
 
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(selfSigned));
-    assertDoesNotThrow(
-        () ->
-            serverValidator(selfSigned, Set.of())
-                .validateCertificateChain(List.of(selfSigned), null, null, BRAINPOOL_P384_PROFILE));
+    assertDoesNotThrow(() ->
+        serverValidator(selfSigned, Set.of())
+            .validateCertificateChain(List.of(selfSigned), null, null, BRAINPOOL_P384_PROFILE));
   }
 
   // CA-signed Brainpool chains fail the same way inside the SUN PKIX validator, which verifies each
@@ -128,11 +126,9 @@ class BrainpoolCertificateValidationTest {
     BrainpoolChain chain = generateCaSignedBrainpoolP384Chain();
 
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(chain.root()));
-    assertDoesNotThrow(
-        () ->
-            serverValidator(chain.root(), Set.of(chain.root()))
-                .validateCertificateChain(
-                    List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
+    assertDoesNotThrow(() ->
+        serverValidator(chain.root(), Set.of(chain.root()))
+            .validateCertificateChain(List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
   }
 
   @Test
@@ -141,11 +137,9 @@ class BrainpoolCertificateValidationTest {
 
     BrainpoolChain chain = generateCaSignedBrainpoolP384Chain();
 
-    assertDoesNotThrow(
-        () ->
-            serverValidator(chain.root(), Set.of(chain.root()))
-                .validateCertificateChain(
-                    List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
+    assertDoesNotThrow(() ->
+        serverValidator(chain.root(), Set.of(chain.root()))
+            .validateCertificateChain(List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
   }
 
   // A valid CRL must reach the revocation checker even when missing CRLs are allowed. Otherwise

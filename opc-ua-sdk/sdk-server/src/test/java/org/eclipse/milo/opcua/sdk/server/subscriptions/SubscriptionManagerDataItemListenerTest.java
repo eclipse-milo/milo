@@ -275,14 +275,13 @@ class SubscriptionManagerDataItemListenerTest {
     var created =
         manager
             .publish(publish, new PublishRequest(requestHeader(), null))
-            .thenApply(
-                response -> {
-                  try {
-                    return manager.createMonitoredItems(context, createRequest(createItem()));
-                  } catch (Exception e) {
-                    throw new AssertionError(e);
-                  }
-                });
+            .thenApply(response -> {
+              try {
+                return manager.createMonitoredItems(context, createRequest(createItem()));
+              } catch (Exception e) {
+                throw new AssertionError(e);
+              }
+            });
 
     subscription.onPublishingTimer();
 

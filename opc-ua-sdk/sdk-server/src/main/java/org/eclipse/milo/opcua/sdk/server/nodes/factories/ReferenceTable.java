@@ -43,45 +43,41 @@ class ReferenceTable {
 
     mergedTable.references.addAll(table1.references);
 
-    table2.references.forEach(
-        row -> {
-          BrowsePath browsePath = row.browsePath;
-          NodeId referenceTypeId = row.nodeId;
-          RefTarget target = row.target;
+    table2.references.forEach(row -> {
+      BrowsePath browsePath = row.browsePath;
+      NodeId referenceTypeId = row.nodeId;
+      RefTarget target = row.target;
 
-          if (NodeIds.HasProperty.equals(referenceTypeId)) {
+      if (NodeIds.HasProperty.equals(referenceTypeId)) {
 
-            boolean hasPropertyReference =
-                mergedTable.references.stream()
-                    .anyMatch(
-                        r ->
-                            r.browsePath.equals(browsePath)
-                                && r.nodeId.equals(NodeIds.HasProperty)
-                                && r.target.equals(target));
+        boolean hasPropertyReference =
+            mergedTable.references.stream()
+                .anyMatch(r ->
+                    r.browsePath.equals(browsePath)
+                        && r.nodeId.equals(NodeIds.HasProperty)
+                        && r.target.equals(target));
 
-            if (!hasPropertyReference) {
-              mergedTable.references.add(row);
-            }
-          } else if (NodeIds.HasTypeDefinition.equals(referenceTypeId)) {
-            // Don't merge a HasTypeDefinition reference if there's already one present
-            // for a given BrowsePath.
-            // This logic may need to be extended to include other Reference types for
-            // which there should only be one.
+        if (!hasPropertyReference) {
+          mergedTable.references.add(row);
+        }
+      } else if (NodeIds.HasTypeDefinition.equals(referenceTypeId)) {
+        // Don't merge a HasTypeDefinition reference if there's already one present
+        // for a given BrowsePath.
+        // This logic may need to be extended to include other Reference types for
+        // which there should only be one.
 
-            boolean hasTypeDefinitionReference =
-                mergedTable.references.stream()
-                    .anyMatch(
-                        r ->
-                            r.browsePath.equals(browsePath)
-                                && r.nodeId.equals(NodeIds.HasTypeDefinition));
+        boolean hasTypeDefinitionReference =
+            mergedTable.references.stream()
+                .anyMatch(r ->
+                    r.browsePath.equals(browsePath) && r.nodeId.equals(NodeIds.HasTypeDefinition));
 
-            if (!hasTypeDefinitionReference) {
-              mergedTable.references.add(row);
-            }
-          } else if (!mergedTable.references.contains(row)) {
-            mergedTable.references.add(row);
-          }
-        });
+        if (!hasTypeDefinitionReference) {
+          mergedTable.references.add(row);
+        }
+      } else if (!mergedTable.references.contains(row)) {
+        mergedTable.references.add(row);
+      }
+    });
 
     return mergedTable;
   }

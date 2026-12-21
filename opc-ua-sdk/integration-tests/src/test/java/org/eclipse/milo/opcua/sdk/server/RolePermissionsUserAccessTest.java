@@ -85,45 +85,44 @@ class RolePermissionsUserAccessTest extends AbstractClientServerTest {
     call = newNodeId("RolePermissions.Call()");
     noCall = newNodeId("RolePermissions.NoCall()");
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          addVariable(
-              context,
-              nodeManager,
-              noWrite,
-              EnumSet.of(AccessLevel.CurrentRead, AccessLevel.CurrentWrite),
-              PermissionType.Field.Browse,
-              PermissionType.Field.Read);
+    namespace.configure((context, nodeManager) -> {
+      addVariable(
+          context,
+          nodeManager,
+          noWrite,
+          EnumSet.of(AccessLevel.CurrentRead, AccessLevel.CurrentWrite),
+          PermissionType.Field.Browse,
+          PermissionType.Field.Read);
 
-          addVariable(
-              context,
-              nodeManager,
-              noRead,
-              EnumSet.of(AccessLevel.CurrentRead, AccessLevel.CurrentWrite),
-              PermissionType.Field.Browse,
-              PermissionType.Field.Write);
+      addVariable(
+          context,
+          nodeManager,
+          noRead,
+          EnumSet.of(AccessLevel.CurrentRead, AccessLevel.CurrentWrite),
+          PermissionType.Field.Browse,
+          PermissionType.Field.Write);
 
-          addVariable(
-              context,
-              nodeManager,
-              noBrowse,
-              EnumSet.of(AccessLevel.CurrentRead),
-              PermissionType.Field.Read,
-              PermissionType.Field.ReadRolePermissions);
+      addVariable(
+          context,
+          nodeManager,
+          noBrowse,
+          EnumSet.of(AccessLevel.CurrentRead),
+          PermissionType.Field.Read,
+          PermissionType.Field.ReadRolePermissions);
 
-          addVariable(
-              context,
-              nodeManager,
-              onlyNarrowed,
-              EnumSet.of(AccessLevel.CurrentRead, AccessLevel.HistoryWrite),
-              PermissionType.Field.Browse,
-              PermissionType.Field.Read,
-              PermissionType.Field.Write,
-              PermissionType.Field.DeleteHistory);
+      addVariable(
+          context,
+          nodeManager,
+          onlyNarrowed,
+          EnumSet.of(AccessLevel.CurrentRead, AccessLevel.HistoryWrite),
+          PermissionType.Field.Browse,
+          PermissionType.Field.Read,
+          PermissionType.Field.Write,
+          PermissionType.Field.DeleteHistory);
 
-          addMethod(context, call, PermissionType.Field.Browse, PermissionType.Field.Call);
-          addMethod(context, noCall, PermissionType.Field.Browse);
-        });
+      addMethod(context, call, PermissionType.Field.Browse, PermissionType.Field.Call);
+      addMethod(context, noCall, PermissionType.Field.Browse);
+    });
   }
 
   // The bug: an application Node's RolePermissions applied to nothing. Read and Write of the Value

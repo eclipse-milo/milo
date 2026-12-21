@@ -113,15 +113,14 @@ public class LldpLocalSystemTypeNode extends BaseObjectTypeNode implements LldpL
   public CompletableFuture<? extends ChassisIdSubtype> readChassisIdSubtypeAsync() {
     return getChassisIdSubtypeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return ChassisIdSubtype.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return ChassisIdSubtype.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

@@ -488,21 +488,20 @@ public class OpcUaSubscription {
             diff.maxKeepAliveCount().orElse(serverState.getMaxKeepAliveCount()),
             diff.maxNotificationsPerPublish().orElse(maxNotificationsPerPublish),
             diff.priority().orElse(priority))
-        .whenComplete(
-            (response, ex) -> {
-              if (ex != null) {
-                synchronized (lifecycleLock) {
-                  if (this.incarnation == incarnation) {
-                    // The service call failed, so the Subscription remains UNSYNCHRONIZED. Restore
-                    // the pending modifications so the next modify() retries them instead of
-                    // finding nothing to send. Not restored if a reset() overtook the call: it
-                    // cleared them on purpose, and they describe a Subscription that no longer
-                    // exists.
-                    restorePendingModifications(sentDiff);
-                  }
-                }
+        .whenComplete((response, ex) -> {
+          if (ex != null) {
+            synchronized (lifecycleLock) {
+              if (this.incarnation == incarnation) {
+                // The service call failed, so the Subscription remains UNSYNCHRONIZED. Restore
+                // the pending modifications so the next modify() retries them instead of
+                // finding nothing to send. Not restored if a reset() overtook the call: it
+                // cleared them on purpose, and they describe a Subscription that no longer
+                // exists.
+                restorePendingModifications(sentDiff);
               }
-            })
+            }
+          }
+        })
         .thenCompose(response -> applyModifyResponse(response, previousState, incarnation));
   }
 
@@ -793,19 +792,18 @@ public class OpcUaSubscription {
 
     client
         .deleteSubscriptionsAsync(List.of(subscriptionId))
-        .whenComplete(
-            (response, ex) -> {
-              if (ex != null) {
-                LOGGER.warn("id={}, failed to delete abandoned Subscription", subscriptionId, ex);
-              } else {
-                StatusCode result = requireNonNull(response.getResults())[0];
+        .whenComplete((response, ex) -> {
+          if (ex != null) {
+            LOGGER.warn("id={}, failed to delete abandoned Subscription", subscriptionId, ex);
+          } else {
+            StatusCode result = requireNonNull(response.getResults())[0];
 
-                if (!result.isGood() && result.value() != StatusCodes.Bad_SubscriptionIdInvalid) {
-                  LOGGER.warn(
-                      "id={}, failed to delete abandoned Subscription: {}", subscriptionId, result);
-                }
-              }
-            });
+            if (!result.isGood() && result.value() != StatusCodes.Bad_SubscriptionIdInvalid) {
+              LOGGER.warn(
+                  "id={}, failed to delete abandoned Subscription: {}", subscriptionId, result);
+            }
+          }
+        });
   }
 
   // endregion
@@ -1057,15 +1055,14 @@ public class OpcUaSubscription {
       // Tie result application and reservation release to completion of the async request so
       // interrupting the caller thread cannot release createInFlight while the request is active.
       CompletableFuture<MonitoredItemPartitionAttempt> attemptFuture =
-          responseFuture.handle(
-              (response, ex) -> {
-                try {
-                  return applyCreateMonitoredItemsOutcome(
-                      context, items, itemRequests, itemsToCreate.size(), response, ex);
-                } finally {
-                  releaseCreateRequests(items, itemRequests);
-                }
-              });
+          responseFuture.handle((response, ex) -> {
+            try {
+              return applyCreateMonitoredItemsOutcome(
+                  context, items, itemRequests, itemsToCreate.size(), response, ex);
+            } finally {
+              releaseCreateRequests(items, itemRequests);
+            }
+          });
 
       releaseTransferred = true;
 
@@ -1273,15 +1270,14 @@ public class OpcUaSubscription {
       // Tie result application and activeModifies release to completion of the async request so
       // interrupting the caller thread cannot release activeModifies while the request is active.
       CompletableFuture<MonitoredItemPartitionAttempt> attemptFuture =
-          responseFuture.handle(
-              (response, ex) -> {
-                try {
-                  return applyModifyMonitoredItemsOutcome(
-                      context, items, itemRequests, itemsToModify.size(), response, ex);
-                } finally {
-                  releaseModifyRequests(items, itemRequests);
-                }
-              });
+          responseFuture.handle((response, ex) -> {
+            try {
+              return applyModifyMonitoredItemsOutcome(
+                  context, items, itemRequests, itemsToModify.size(), response, ex);
+            } finally {
+              releaseModifyRequests(items, itemRequests);
+            }
+          });
 
       releaseTransferred = true;
 
@@ -1499,16 +1495,15 @@ public class OpcUaSubscription {
                 context.serverState().getSubscriptionId(), monitoredItemIds));
 
     CompletableFuture<MonitoredItemPartitionAttempt> attemptFuture =
-        responseFuture.handle(
-            (response, ex) ->
-                applyDeleteMonitoredItemsOutcome(
-                    context,
-                    items,
-                    itemRequests,
-                    clientHandles,
-                    monitoredItemIds.size(),
-                    response,
-                    ex));
+        responseFuture.handle((response, ex) ->
+            applyDeleteMonitoredItemsOutcome(
+                context,
+                items,
+                itemRequests,
+                clientHandles,
+                monitoredItemIds.size(),
+                response,
+                ex));
 
     return awaitMonitoredItemPartitionAttempt(
         attemptFuture, context, items, itemRequests, monitoredItemIds.size());
@@ -1802,25 +1797,24 @@ public class OpcUaSubscription {
   }
 
   private UInteger getMonitoredItemPartitionSize() {
-    return monitoredItemPartitionSize.get(
-        () -> {
-          UInteger serverMaxMonitoredItemsPerCall;
-          try {
-            serverMaxMonitoredItemsPerCall =
-                client.getOperationLimits().maxMonitoredItemsPerCall().orElse(UInteger.MAX);
+    return monitoredItemPartitionSize.get(() -> {
+      UInteger serverMaxMonitoredItemsPerCall;
+      try {
+        serverMaxMonitoredItemsPerCall =
+            client.getOperationLimits().maxMonitoredItemsPerCall().orElse(UInteger.MAX);
 
-            if (serverMaxMonitoredItemsPerCall.intValue() == 0) {
-              serverMaxMonitoredItemsPerCall = UInteger.MAX;
-            }
-          } catch (UaException e) {
-            serverMaxMonitoredItemsPerCall = UInteger.MAX;
-          }
+        if (serverMaxMonitoredItemsPerCall.intValue() == 0) {
+          serverMaxMonitoredItemsPerCall = UInteger.MAX;
+        }
+      } catch (UaException e) {
+        serverMaxMonitoredItemsPerCall = UInteger.MAX;
+      }
 
-          int configuredMax = Ints.saturatedCast(maxMonitoredItemsPerCall.longValue());
-          int serverMax = Ints.saturatedCast(serverMaxMonitoredItemsPerCall.longValue());
+      int configuredMax = Ints.saturatedCast(maxMonitoredItemsPerCall.longValue());
+      int serverMax = Ints.saturatedCast(serverMaxMonitoredItemsPerCall.longValue());
 
-          return uint(Math.min(configuredMax, serverMax));
-        });
+      return uint(Math.min(configuredMax, serverMax));
+    });
   }
 
   private record MonitoredItemPartitionAttempt(
@@ -1958,21 +1952,20 @@ public class OpcUaSubscription {
       // Tie result application and reservation release to completion of the async request so
       // interrupting the caller thread cannot release setMonitoringModeInFlight early.
       CompletableFuture<MonitoredItemPartitionAttempt> attemptFuture =
-          responseFuture.handle(
-              (response, ex) -> {
-                try {
-                  return applySetMonitoringModeOutcome(
-                      context,
-                      monitoringMode,
-                      items,
-                      itemRequests,
-                      monitoredItemIds.size(),
-                      response,
-                      ex);
-                } finally {
-                  releaseSetMonitoringModeRequests(items, itemRequests);
-                }
-              });
+          responseFuture.handle((response, ex) -> {
+            try {
+              return applySetMonitoringModeOutcome(
+                  context,
+                  monitoringMode,
+                  items,
+                  itemRequests,
+                  monitoredItemIds.size(),
+                  response,
+                  ex);
+            } finally {
+              releaseSetMonitoringModeRequests(items, itemRequests);
+            }
+          });
 
       releaseTransferred = true;
 
@@ -2154,9 +2147,8 @@ public class OpcUaSubscription {
 
     return client
         .setPublishingModeAsync(enabled, List.of(serverState.getSubscriptionId()))
-        .thenCompose(
-            response ->
-                applySetPublishingModeResponse(response, previousState, enabled, incarnation));
+        .thenCompose(response ->
+            applySetPublishingModeResponse(response, previousState, enabled, incarnation));
   }
 
   /**
@@ -2719,11 +2711,10 @@ public class OpcUaSubscription {
           // MonitoredItemIds are scoped to the Subscription that no longer exists, so the items
           // pending deletion are already gone and their ids must never be sent again. Detach them
           // completely, including the ClientHandle, so they can be added to a Subscription again.
-          itemsToDelete.forEach(
-              item -> {
-                item.reset();
-                item.setClientHandle(null);
-              });
+          itemsToDelete.forEach(item -> {
+            item.reset();
+            item.setClientHandle(null);
+          });
           itemsToDelete.clear();
         }
 
@@ -3177,28 +3168,26 @@ public class OpcUaSubscription {
     /** Must be called while holding {@link #lock}. */
     private void scheduleNext() {
       getServerState()
-          .ifPresent(
-              state -> {
-                long delay =
-                    Math.round(
-                        (state.publishingInterval * (state.maxKeepAliveCount.longValue() + 1))
-                            * watchdogMultiplier);
+          .ifPresent(state -> {
+            long delay =
+                Math.round(
+                    (state.publishingInterval * (state.maxKeepAliveCount.longValue() + 1))
+                        * watchdogMultiplier);
 
-                long scheduledEpoch = epoch;
+            long scheduledEpoch = epoch;
 
-                scheduledFuture =
-                    client
-                        .getTransport()
-                        .getConfig()
-                        .getScheduledExecutor()
-                        .schedule(
-                            () -> notifyWatchdogTimerElapsed(scheduledEpoch, delay),
-                            delay,
-                            TimeUnit.MILLISECONDS);
+            scheduledFuture =
+                client
+                    .getTransport()
+                    .getConfig()
+                    .getScheduledExecutor()
+                    .schedule(
+                        () -> notifyWatchdogTimerElapsed(scheduledEpoch, delay),
+                        delay,
+                        TimeUnit.MILLISECONDS);
 
-                LOGGER.debug(
-                    "id={} watchdog timer scheduled for +{}ms", state.subscriptionId, delay);
-              });
+            LOGGER.debug("id={} watchdog timer scheduled for +{}ms", state.subscriptionId, delay);
+          });
     }
 
     private void notifyWatchdogTimerElapsed(long scheduledEpoch, long delay) {
@@ -3214,23 +3203,22 @@ public class OpcUaSubscription {
       SubscriptionListener listener = OpcUaSubscription.this.listener;
 
       if (listener != null) {
-        deliveryQueue.execute(
-            () -> {
-              synchronized (lock) {
-                // Reset, pause, or rearm may have invalidated this expiry while delivery was
-                // queued.
-                if (cancelled || scheduledEpoch != epoch) {
-                  return;
-                }
-              }
+        deliveryQueue.execute(() -> {
+          synchronized (lock) {
+            // Reset, pause, or rearm may have invalidated this expiry while delivery was
+            // queued.
+            if (cancelled || scheduledEpoch != epoch) {
+              return;
+            }
+          }
 
-              LOGGER.debug(
-                  "id={}, watchdog timer expired after {}ms",
-                  getServerState().map(ServerState::getSubscriptionId).orElse(null),
-                  delay);
+          LOGGER.debug(
+              "id={}, watchdog timer expired after {}ms",
+              getServerState().map(ServerState::getSubscriptionId).orElse(null),
+              delay);
 
-              listener.onWatchdogTimerElapsed(OpcUaSubscription.this);
-            });
+          listener.onWatchdogTimerElapsed(OpcUaSubscription.this);
+        });
       }
     }
 

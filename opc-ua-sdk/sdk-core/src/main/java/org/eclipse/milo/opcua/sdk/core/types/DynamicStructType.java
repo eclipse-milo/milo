@@ -112,16 +112,15 @@ public final class DynamicStructType extends DynamicType implements UaStructured
 
   private static String joinMembers(LinkedHashMap<String, Object> members) {
     return members.entrySet().stream()
-        .map(
-            e -> {
-              String k = e.getKey();
-              Object v = e.getValue();
-              if (v instanceof Object[]) {
-                return String.format("%s=%s", k, Arrays.toString((Object[]) v));
-              } else {
-                return String.format("%s=%s", k, v);
-              }
-            })
+        .map(e -> {
+          String k = e.getKey();
+          Object v = e.getValue();
+          if (v instanceof Object[]) {
+            return String.format("%s=%s", k, Arrays.toString((Object[]) v));
+          } else {
+            return String.format("%s=%s", k, v);
+          }
+        })
         .collect(Collectors.joining(", "));
   }
 

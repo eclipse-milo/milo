@@ -100,22 +100,20 @@ public class BinaryDataTypeDictionaryReader {
                 uint(BrowseResultMask.All.getValue())));
 
     CompletableFuture<Stream<NodeId>> dictionaryNodeIds =
-        browseFuture.thenApply(
-            references ->
-                references.stream()
-                    .filter(r -> r.getTypeDefinition().equalTo(NodeIds.DataTypeDictionaryType))
-                    .flatMap(r -> r.getNodeId().toNodeId(client.getNamespaceTable()).stream()));
+        browseFuture.thenApply(references ->
+            references.stream()
+                .filter(r -> r.getTypeDefinition().equalTo(NodeIds.DataTypeDictionaryType))
+                .flatMap(r -> r.getNodeId().toNodeId(client.getNamespaceTable()).stream()));
 
     return dictionaryNodeIds
         .thenApply(
             nodeIds -> nodeIds.map(this::readDataTypeDictionary).collect(Collectors.toList()))
         .thenCompose(FutureUtils::sequence)
-        .thenApply(
-            list ->
-                list.stream()
-                    .filter(Objects::nonNull)
-                    .map(info -> createDataTypeDictionary(info, codecFactory))
-                    .collect(Collectors.toList()));
+        .thenApply(list ->
+            list.stream()
+                .filter(Objects::nonNull)
+                .map(info -> createDataTypeDictionary(info, codecFactory))
+                .collect(Collectors.toList()));
   }
 
   private DataTypeDictionary createDataTypeDictionary(
@@ -129,35 +127,34 @@ public class BinaryDataTypeDictionaryReader {
         .map(StructuredType.class::cast)
         .forEach(structuredType -> structuredTypes.put(structuredType.getName(), structuredType));
 
-    info.structEncodingInfos.forEach(
-        structEncodingInfo -> {
-          if (structEncodingInfo == null) {
-            System.out.println("sei null");
-            return;
-          }
-          if (structEncodingInfo.description == null) {
-            System.out.println("sei desc null");
-            return;
-          }
+    info.structEncodingInfos.forEach(structEncodingInfo -> {
+      if (structEncodingInfo == null) {
+        System.out.println("sei null");
+        return;
+      }
+      if (structEncodingInfo.description == null) {
+        System.out.println("sei desc null");
+        return;
+      }
 
-          StructuredType structuredType = structuredTypes.get(structEncodingInfo.description);
+      StructuredType structuredType = structuredTypes.get(structEncodingInfo.description);
 
-          BinaryDataTypeCodec codec =
-              codecFactory.createCodec(
-                  info.typeDictionary.getTargetNamespace(),
-                  structEncodingInfo.dataTypeId,
-                  structEncodingInfo.encodingId,
-                  structuredType);
+      BinaryDataTypeCodec codec =
+          codecFactory.createCodec(
+              info.typeDictionary.getTargetNamespace(),
+              structEncodingInfo.dataTypeId,
+              structEncodingInfo.encodingId,
+              structuredType);
 
-          BinaryDataTypeDictionary.BinaryType binaryType =
-              new BinaryDataTypeDictionary.BinaryType(
-                  structEncodingInfo.description,
-                  structEncodingInfo.dataTypeId,
-                  structEncodingInfo.encodingId,
-                  codec);
+      BinaryDataTypeDictionary.BinaryType binaryType =
+          new BinaryDataTypeDictionary.BinaryType(
+              structEncodingInfo.description,
+              structEncodingInfo.dataTypeId,
+              structEncodingInfo.encodingId,
+              codec);
 
-          dictionary.registerType(binaryType);
-        });
+      dictionary.registerType(binaryType);
+    });
 
     return dictionary;
   }
@@ -167,11 +164,10 @@ public class BinaryDataTypeDictionaryReader {
 
     return readDataTypeDictionaryBytes(nodeId, DEFAULT_FRAGMENT_SIZE)
         .thenCompose(bs -> createTypeDictionaryInfo(nodeId, bs))
-        .exceptionally(
-            ex -> {
-              logger.warn("Failed to create DataTypeDictionary nodeId={}", nodeId, ex);
-              return null;
-            });
+        .exceptionally(ex -> {
+          logger.warn("Failed to create DataTypeDictionary nodeId={}", nodeId, ex);
+          return null;
+        });
   }
 
   CompletableFuture<ByteString> readDataTypeDictionaryBytes(NodeId nodeId, int fragmentSize) {
@@ -192,35 +188,34 @@ public class BinaryDataTypeDictionaryReader {
 
       CompletableFuture<ByteBuf> future = readFragments(nodeId, fragmentBuffer, fragmentSize, 0);
 
-      return future.thenApply(
-          buffer -> {
-            // trim any junk at the end. some servers have a bug
-            // that cause a null byte to be appended to the end,
-            // which makes it invalid XML.
-            int length = buffer.readableBytes();
+      return future.thenApply(buffer -> {
+        // trim any junk at the end. some servers have a bug
+        // that cause a null byte to be appended to the end,
+        // which makes it invalid XML.
+        int length = buffer.readableBytes();
 
-            for (int i = buffer.writerIndex() - 1; i >= 0; i--) {
-              byte lastByte = buffer.getByte(i);
+        for (int i = buffer.writerIndex() - 1; i >= 0; i--) {
+          byte lastByte = buffer.getByte(i);
 
-              boolean empty =
-                  (lastByte == 0
-                      || Character.isWhitespace(lastByte)
-                      || Character.isSpaceChar(lastByte));
+          boolean empty =
+              (lastByte == 0
+                  || Character.isWhitespace(lastByte)
+                  || Character.isSpaceChar(lastByte));
 
-              if (!empty) break;
-              else length -= 1;
-            }
+          if (!empty) break;
+          else length -= 1;
+        }
 
-            byte[] bs = new byte[length];
-            buffer.readBytes(bs, 0, length);
+        byte[] bs = new byte[length];
+        buffer.readBytes(bs, 0, length);
 
-            if (logger.isDebugEnabled()) {
-              String xmlString = new String(bs);
-              logger.debug("Dictionary XML: {}", xmlString);
-            }
+        if (logger.isDebugEnabled()) {
+          String xmlString = new String(bs);
+          logger.debug("Dictionary XML: {}", xmlString);
+        }
 
-            return ByteString.of(bs);
-          });
+        return ByteString.of(bs);
+      });
     }
   }
 
@@ -327,22 +322,21 @@ public class BinaryDataTypeDictionaryReader {
 
     List<StructEncodingInfo> structEncodingInfos =
         structuredTypes.stream()
-            .map(
-                structuredType -> {
-                  String description = structuredType.getName();
+            .map(structuredType -> {
+              String description = structuredType.getName();
 
-                  BinaryDataTypeInfo.DataTypeInfo dataTypeInfo =
-                      BinaryDataTypeInfo.getDataTypeInfo(description);
+              BinaryDataTypeInfo.DataTypeInfo dataTypeInfo =
+                  BinaryDataTypeInfo.getDataTypeInfo(description);
 
-                  if (dataTypeInfo != null) {
-                    return new StructEncodingInfo(
-                        description, dataTypeInfo.dataTypeId, dataTypeInfo.encodingId);
-                  } else {
-                    // expected for some types
-                    logger.debug("no builtin DataTypeInfo found: {}", description);
-                    return null;
-                  }
-                })
+              if (dataTypeInfo != null) {
+                return new StructEncodingInfo(
+                    description, dataTypeInfo.dataTypeId, dataTypeInfo.encodingId);
+              } else {
+                // expected for some types
+                logger.debug("no builtin DataTypeInfo found: {}", description);
+                return null;
+              }
+            })
             .filter(Objects::nonNull)
             .collect(Collectors.toList());
 
@@ -381,86 +375,77 @@ public class BinaryDataTypeDictionaryReader {
     CompletableFuture<List<NodeId>> encodingIdsFuture =
         descriptionNodeIds.thenCompose(this::browseDataTypeEncodingNodeIds);
 
-    return encodingIdsFuture.thenCompose(
-        encodingIds ->
-            browseDataTypeIds(encodingIds)
-                .thenCompose(
-                    dataTypeIds ->
-                        descriptionValues.thenApply(
-                            descriptions -> {
-                              Map<String, NodeId> encodingIdMap = new HashMap<>();
-                              Map<String, NodeId> dataTypeIdMap = new HashMap<>();
+    return encodingIdsFuture.thenCompose(encodingIds ->
+        browseDataTypeIds(encodingIds)
+            .thenCompose(dataTypeIds ->
+                descriptionValues.thenApply(descriptions -> {
+                  Map<String, NodeId> encodingIdMap = new HashMap<>();
+                  Map<String, NodeId> dataTypeIdMap = new HashMap<>();
 
-                              if (descriptions.size() != encodingIds.size()) {
-                                throw new IllegalStateException(
-                                    String.format(
-                                        "descriptions.size() != encodingIds.size() (%s != %s)",
-                                        descriptions.size(), encodingIds.size()));
-                              }
+                  if (descriptions.size() != encodingIds.size()) {
+                    throw new IllegalStateException(
+                        String.format(
+                            "descriptions.size() != encodingIds.size() (%s != %s)",
+                            descriptions.size(), encodingIds.size()));
+                  }
 
-                              if (encodingIds.size() != dataTypeIds.size()) {
-                                throw new IllegalStateException(
-                                    String.format(
-                                        "encodingIds.size() != dataTypeIds.size() (%s != %s)",
-                                        encodingIds.size(), dataTypeIds.size()));
-                              }
+                  if (encodingIds.size() != dataTypeIds.size()) {
+                    throw new IllegalStateException(
+                        String.format(
+                            "encodingIds.size() != dataTypeIds.size() (%s != %s)",
+                            encodingIds.size(), dataTypeIds.size()));
+                  }
 
-                              Iterator<String> descriptionIter = descriptions.iterator();
-                              Iterator<NodeId> encodingIdIter = encodingIds.iterator();
-                              Iterator<NodeId> dataTypeIdIter = dataTypeIds.iterator();
+                  Iterator<String> descriptionIter = descriptions.iterator();
+                  Iterator<NodeId> encodingIdIter = encodingIds.iterator();
+                  Iterator<NodeId> dataTypeIdIter = dataTypeIds.iterator();
 
-                              while (descriptionIter.hasNext()
-                                  && encodingIdIter.hasNext()
-                                  && dataTypeIdIter.hasNext()) {
-                                String description = descriptionIter.next();
-                                encodingIdMap.put(description, encodingIdIter.next());
-                                dataTypeIdMap.put(description, dataTypeIdIter.next());
-                              }
+                  while (descriptionIter.hasNext()
+                      && encodingIdIter.hasNext()
+                      && dataTypeIdIter.hasNext()) {
+                    String description = descriptionIter.next();
+                    encodingIdMap.put(description, encodingIdIter.next());
+                    dataTypeIdMap.put(description, dataTypeIdIter.next());
+                  }
 
-                              return structuredTypes.stream()
-                                  .map(
-                                      structuredType -> {
-                                        String description = structuredType.getName();
-                                        NodeId encodingId = encodingIdMap.get(description);
-                                        NodeId dataTypeId = dataTypeIdMap.get(description);
+                  return structuredTypes.stream()
+                      .map(structuredType -> {
+                        String description = structuredType.getName();
+                        NodeId encodingId = encodingIdMap.get(description);
+                        NodeId dataTypeId = dataTypeIdMap.get(description);
 
-                                        if (encodingId == null || encodingId.isNull()) {
-                                          if (dataTypeId != null
-                                              && dataTypeId.getNamespaceIndex().intValue() != 0) {
-                                            logger.warn(
-                                                "encodingId is null for description={}",
-                                                description);
-                                          } else {
-                                            // There's a number of missing structures in the
-                                            // built-in type dictionary;
-                                            // namely the service request and response structures.
-                                            // It's expected that
-                                            // we won't be able to create codecs for these.
-                                            logger.debug(
-                                                "dataTypeId and encodingId is null for"
-                                                    + " description={}",
-                                                description);
-                                          }
-                                          return null;
-                                        } else if (dataTypeId == null || dataTypeId.isNull()) {
-                                          logger.warn(
-                                              "dataTypeId is null for description={}", description);
+                        if (encodingId == null || encodingId.isNull()) {
+                          if (dataTypeId != null
+                              && dataTypeId.getNamespaceIndex().intValue() != 0) {
+                            logger.warn("encodingId is null for description={}", description);
+                          } else {
+                            // There's a number of missing structures in the
+                            // built-in type dictionary;
+                            // namely the service request and response structures.
+                            // It's expected that
+                            // we won't be able to create codecs for these.
+                            logger.debug(
+                                "dataTypeId and encodingId is null for" + " description={}",
+                                description);
+                          }
+                          return null;
+                        } else if (dataTypeId == null || dataTypeId.isNull()) {
+                          logger.warn("dataTypeId is null for description={}", description);
 
-                                          return null;
-                                        } else {
-                                          logger.debug(
-                                              "Found description={} dataTypeId={} encodingId={}",
-                                              description,
-                                              dataTypeId,
-                                              encodingId);
+                          return null;
+                        } else {
+                          logger.debug(
+                              "Found description={} dataTypeId={} encodingId={}",
+                              description,
+                              dataTypeId,
+                              encodingId);
 
-                                          return new StructEncodingInfo(
-                                              description, dataTypeId, encodingId);
-                                        }
-                                      })
-                                  .filter(Objects::nonNull)
-                                  .collect(Collectors.toList());
-                            })));
+                          return new StructEncodingInfo(description, dataTypeId, encodingId);
+                        }
+                      })
+                      .filter(Objects::nonNull)
+                      .collect(Collectors.toList());
+                })));
   }
 
   private CompletableFuture<List<NodeId>> browseDataTypeDescriptionNodeIds(
@@ -475,12 +460,11 @@ public class BinaryDataTypeDictionaryReader {
                 uint(NodeClass.Variable.getValue()),
                 uint(BrowseResultMask.All.getValue())));
 
-    return browseResult.thenApply(
-        references ->
-            references.stream()
-                .filter(r -> NodeIds.DataTypeDescriptionType.equalTo(r.getTypeDefinition()))
-                .flatMap(r -> r.getNodeId().toNodeId(client.getNamespaceTable()).stream())
-                .collect(Collectors.toList()));
+    return browseResult.thenApply(references ->
+        references.stream()
+            .filter(r -> NodeIds.DataTypeDescriptionType.equalTo(r.getTypeDefinition()))
+            .flatMap(r -> r.getNodeId().toNodeId(client.getNamespaceTable()).stream())
+            .collect(Collectors.toList()));
   }
 
   CompletableFuture<List<String>> readDataTypeDescriptionValues(List<NodeId> nodeIds) {
@@ -497,35 +481,28 @@ public class BinaryDataTypeDictionaryReader {
             .exceptionally(ex -> new OperationLimits(Map.of()))
             .thenApply(this::getReadPartitionSize);
 
-    return getPartitionSize.thenCompose(
-        partitionSize -> {
-          Stream<List<NodeId>> partitions = Lists.partition(nodeIds, partitionSize);
+    return getPartitionSize.thenCompose(partitionSize -> {
+      Stream<List<NodeId>> partitions = Lists.partition(nodeIds, partitionSize);
 
-          CompletableFuture<List<List<DataValue>>> sequence =
-              FutureUtils.sequence(
-                  partitions.map(
-                      list -> {
-                        List<ReadValueId> readValueIds =
-                            list.stream()
-                                .map(
-                                    nodeId ->
-                                        new ReadValueId(
-                                            nodeId,
-                                            AttributeId.Value.uid(),
-                                            null,
-                                            QualifiedName.NULL_VALUE))
-                                .collect(Collectors.toList());
+      CompletableFuture<List<List<DataValue>>> sequence =
+          FutureUtils.sequence(
+              partitions.map(list -> {
+                List<ReadValueId> readValueIds =
+                    list.stream()
+                        .map(nodeId ->
+                            new ReadValueId(
+                                nodeId, AttributeId.Value.uid(), null, QualifiedName.NULL_VALUE))
+                        .collect(Collectors.toList());
 
-                        return readNodes(readValueIds);
-                      }));
+                return readNodes(readValueIds);
+              }));
 
-          return sequence.thenApply(
-              values ->
-                  values.stream()
-                      .flatMap(List::stream)
-                      .map(v -> (String) v.value().value())
-                      .collect(Collectors.toList()));
-        });
+      return sequence.thenApply(values ->
+          values.stream()
+              .flatMap(List::stream)
+              .map(v -> (String) v.value().value())
+              .collect(Collectors.toList()));
+    });
   }
 
   private static OperationLimits advertisedMaxNodesPerRead(@Nullable DataValue value) {
@@ -558,37 +535,32 @@ public class BinaryDataTypeDictionaryReader {
       List<NodeId> descriptionNodeIds) {
     Stream<CompletableFuture<NodeId>> futures =
         descriptionNodeIds.stream()
-            .map(
-                nodeId -> {
-                  CompletableFuture<List<ReferenceDescription>> browse =
-                      browseNode(
-                          new BrowseDescription(
-                              nodeId,
-                              BrowseDirection.Inverse,
-                              NodeIds.HasDescription,
-                              false,
-                              uint(NodeClass.Object.getValue()),
-                              uint(BrowseResultMask.All.getValue())));
+            .map(nodeId -> {
+              CompletableFuture<List<ReferenceDescription>> browse =
+                  browseNode(
+                      new BrowseDescription(
+                          nodeId,
+                          BrowseDirection.Inverse,
+                          NodeIds.HasDescription,
+                          false,
+                          uint(NodeClass.Object.getValue()),
+                          uint(BrowseResultMask.All.getValue())));
 
-                  return browse.thenApply(
-                      references -> {
-                        Optional<ReferenceDescription> ref =
-                            references.stream()
-                                .filter(
-                                    r ->
-                                        QN_DEFAULT_BINARY.equals(r.getBrowseName())
-                                            && NodeIds.DataTypeEncodingType.equalTo(
-                                                r.getTypeDefinition()))
-                                .findFirst();
+              return browse.thenApply(references -> {
+                Optional<ReferenceDescription> ref =
+                    references.stream()
+                        .filter(r ->
+                            QN_DEFAULT_BINARY.equals(r.getBrowseName())
+                                && NodeIds.DataTypeEncodingType.equalTo(r.getTypeDefinition()))
+                        .findFirst();
 
-                        return ref.map(
-                                r ->
-                                    r.getNodeId()
-                                        .toNodeId(client.getNamespaceTable())
-                                        .orElse(NodeId.NULL_VALUE))
-                            .orElse(NodeId.NULL_VALUE);
-                      });
-                });
+                return ref.map(r ->
+                        r.getNodeId()
+                            .toNodeId(client.getNamespaceTable())
+                            .orElse(NodeId.NULL_VALUE))
+                    .orElse(NodeId.NULL_VALUE);
+              });
+            });
 
     return FutureUtils.sequence(futures);
   }
@@ -596,30 +568,27 @@ public class BinaryDataTypeDictionaryReader {
   private CompletableFuture<List<NodeId>> browseDataTypeIds(List<NodeId> dataTypeEncodingIds) {
     Stream<CompletableFuture<NodeId>> futures =
         dataTypeEncodingIds.stream()
-            .map(
-                nodeId -> {
-                  CompletableFuture<List<ReferenceDescription>> browse =
-                      browseNode(
-                          new BrowseDescription(
-                              nodeId,
-                              BrowseDirection.Inverse,
-                              NodeIds.HasEncoding,
-                              false,
-                              uint(NodeClass.DataType.getValue()),
-                              uint(BrowseResultMask.All.getValue())));
+            .map(nodeId -> {
+              CompletableFuture<List<ReferenceDescription>> browse =
+                  browseNode(
+                      new BrowseDescription(
+                          nodeId,
+                          BrowseDirection.Inverse,
+                          NodeIds.HasEncoding,
+                          false,
+                          uint(NodeClass.DataType.getValue()),
+                          uint(BrowseResultMask.All.getValue())));
 
-                  return browse.thenApply(
-                      references -> {
-                        Optional<ReferenceDescription> ref = references.stream().findFirst();
+              return browse.thenApply(references -> {
+                Optional<ReferenceDescription> ref = references.stream().findFirst();
 
-                        return ref.map(
-                                r ->
-                                    r.getNodeId()
-                                        .toNodeId(client.getNamespaceTable())
-                                        .orElse(NodeId.NULL_VALUE))
-                            .orElse(NodeId.NULL_VALUE);
-                      });
-                });
+                return ref.map(r ->
+                        r.getNodeId()
+                            .toNodeId(client.getNamespaceTable())
+                            .orElse(NodeId.NULL_VALUE))
+                    .orElse(NodeId.NULL_VALUE);
+              });
+            });
 
     return FutureUtils.sequence(futures);
   }
@@ -629,12 +598,11 @@ public class BinaryDataTypeDictionaryReader {
 
     return client
         .browseAsync(browseDescription)
-        .thenCompose(
-            result -> {
-              var references = Collections.synchronizedList(new ArrayList<ReferenceDescription>());
+        .thenCompose(result -> {
+          var references = Collections.synchronizedList(new ArrayList<ReferenceDescription>());
 
-              return maybeBrowseNext(result, references);
-            });
+          return maybeBrowseNext(result, references);
+        });
   }
 
   private CompletionStage<List<ReferenceDescription>> maybeBrowseNext(
@@ -676,26 +644,25 @@ public class BinaryDataTypeDictionaryReader {
   private CompletableFuture<List<DataValue>> readNodes(List<ReadValueId> readValueIds) {
     return client
         .getSessionAsync()
-        .thenCompose(
-            session -> {
-              RequestHeader requestHeader =
-                  client.newRequestHeader(
-                      session.getAuthenticationToken(), client.getConfig().getRequestTimeout());
+        .thenCompose(session -> {
+          RequestHeader requestHeader =
+              client.newRequestHeader(
+                  session.getAuthenticationToken(), client.getConfig().getRequestTimeout());
 
-              ReadRequest readRequest =
-                  new ReadRequest(
-                      requestHeader,
-                      0.0,
-                      TimestampsToReturn.Neither,
-                      readValueIds.toArray(new ReadValueId[0]));
+          ReadRequest readRequest =
+              new ReadRequest(
+                  requestHeader,
+                  0.0,
+                  TimestampsToReturn.Neither,
+                  readValueIds.toArray(new ReadValueId[0]));
 
-              return client
-                  .getTransport()
-                  .sendRequestMessage(readRequest)
-                  .thenApply(ReadResponse.class::cast)
-                  .thenApply(
-                      r -> org.eclipse.milo.opcua.stack.core.util.Lists.ofNullable(r.getResults()));
-            });
+          return client
+              .getTransport()
+              .sendRequestMessage(readRequest)
+              .thenApply(ReadResponse.class::cast)
+              .thenApply(
+                  r -> org.eclipse.milo.opcua.stack.core.util.Lists.ofNullable(r.getResults()));
+        });
   }
 
   public static class TypeDictionaryInfo {

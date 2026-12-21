@@ -80,10 +80,8 @@ class SubscriptionManagerPublishLimitTest {
 
     List<CompletableFuture<PublishResponse>> queued = publish(manager, 4);
 
-    queued.forEach(
-        future ->
-            assertFalse(
-                future.isDone(), "subscription count + 1 requests must fit despite the limit"));
+    queued.forEach(future ->
+        assertFalse(future.isDone(), "subscription count + 1 requests must fit despite the limit"));
 
     CompletableFuture<PublishResponse> overLimit = manager.publish(context, newPublishRequest(5));
 

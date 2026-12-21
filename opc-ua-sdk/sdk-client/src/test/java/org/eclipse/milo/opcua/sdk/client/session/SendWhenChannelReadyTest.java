@@ -276,11 +276,10 @@ class SendWhenChannelReadyTest {
 
             // Mirror OpcTcpClientTransport: the new thumbprint is published before the channel
             // future completes, so a build that awaits the channel observes the fresh value.
-            return handshakeFuture.thenApply(
-                channel -> {
-                  thumbprint.set(FRESH_THUMBPRINT);
-                  return channel;
-                });
+            return handshakeFuture.thenApply(channel -> {
+              thumbprint.set(FRESH_THUMBPRINT);
+              return channel;
+            });
           }
 
           @Override

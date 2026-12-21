@@ -55,10 +55,9 @@ public class LegacyDataTypeManagerInitializer implements DataTypeManagerFactory.
 
       dictionary
           .getTypes()
-          .forEach(
-              type ->
-                  dataTypeManager.registerType(
-                      type.getDataTypeId(), type.getCodec(), type.getEncodingId(), null, null));
+          .forEach(type ->
+              dataTypeManager.registerType(
+                  type.getDataTypeId(), type.getCodec(), type.getEncodingId(), null, null));
     }
   }
 }

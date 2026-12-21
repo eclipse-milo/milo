@@ -106,14 +106,13 @@ public final class MethodBindings implements AutoCloseable {
     requireNonNull(objectId);
     registrations
         .values()
-        .removeIf(
-            registration -> {
-              if (registration.objectId.equals(objectId)) {
-                registration.release();
-                return true;
-              }
-              return false;
-            });
+        .removeIf(registration -> {
+          if (registration.objectId.equals(objectId)) {
+            registration.release();
+            return true;
+          }
+          return false;
+        });
   }
 
   /** Release every registration this registry still owns. */

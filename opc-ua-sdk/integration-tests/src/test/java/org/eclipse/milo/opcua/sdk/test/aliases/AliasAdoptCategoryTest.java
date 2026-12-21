@@ -73,11 +73,10 @@ public class AliasAdoptCategoryTest extends AbstractClientServerTest {
 
   @BeforeAll
   void captureTestNamespaceInternals() {
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          testNodeContext = context;
-          testNodeManager = nodeManager;
-        });
+    testNamespace.configure((context, nodeManager) -> {
+      testNodeContext = context;
+      testNodeManager = nodeManager;
+    });
   }
 
   // WHY: the core adoption contract — a NodeSet-style category becomes searchable over the wire,

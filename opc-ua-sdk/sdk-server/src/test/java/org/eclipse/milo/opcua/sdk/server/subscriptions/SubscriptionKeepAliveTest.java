@@ -166,12 +166,11 @@ class SubscriptionKeepAliveTest {
 
     // Once the item is released the same request carries the first real notification.
     when(item.getNotifications(anyList(), anyInt()))
-        .thenAnswer(
-            invocation -> {
-              List<UaStructuredType> notifications = invocation.getArgument(0);
-              notifications.add(new EventFieldList(uint(1), new Variant[0]));
-              return true;
-            });
+        .thenAnswer(invocation -> {
+          List<UaStructuredType> notifications = invocation.getArgument(0);
+          notifications.add(new EventFieldList(uint(1), new Variant[0]));
+          return true;
+        });
     subscription.onPublishingTimer();
 
     // The unused request must still precede a later one after the empty gather.

@@ -346,11 +346,10 @@ class SessionSecurityDiagnosticsAccessModeTest {
     var roleMapperCalls = new AtomicInteger(0);
     Session mappedSession = mock(Session.class);
     when(mappedSession.getRoleIds())
-        .thenAnswer(
-            invocation -> {
-              roleMapperCalls.incrementAndGet();
-              return Optional.of(List.of(NodeIds.WellKnownRole_AuthenticatedUser));
-            });
+        .thenAnswer(invocation -> {
+          roleMapperCalls.incrementAndGet();
+          return Optional.of(List.of(NodeIds.WellKnownRole_AuthenticatedUser));
+        });
 
     // Call 1: returns secretEntry (no ReadRolePermissions for AuthenticatedUser or Anonymous).
     // Must deny while invoking both the front filter and RoleMapper exactly once.

@@ -63,10 +63,8 @@ public final class TestClient {
         endpoint.getEndpointUrl(),
         endpoints ->
             endpoints.stream()
-                .filter(
-                    e ->
-                        Objects.equals(
-                            e.getSecurityPolicyUri(), endpoint.getSecurityPolicy().getUri()))
+                .filter(e ->
+                    Objects.equals(e.getSecurityPolicyUri(), endpoint.getSecurityPolicy().getUri()))
                 .findFirst(),
         transportCustomizer,
         clientConfigBuilder -> {
@@ -113,10 +111,9 @@ public final class TestClient {
 
     EndpointDescription endpoint =
         endpoints.stream()
-            .filter(
-                e ->
-                    Objects.equals(
-                        e.getSecurityPolicyUri(), endpointConfig.getSecurityPolicy().getUri()))
+            .filter(e ->
+                Objects.equals(
+                    e.getSecurityPolicyUri(), endpointConfig.getSecurityPolicy().getUri()))
             .findFirst()
             .orElseThrow(
                 () -> new UaException(StatusCodes.Bad_ConfigurationError, "no endpoint selected"));

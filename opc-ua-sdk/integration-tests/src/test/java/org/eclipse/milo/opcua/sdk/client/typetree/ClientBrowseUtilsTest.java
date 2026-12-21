@@ -93,12 +93,11 @@ class ClientBrowseUtilsTest {
     var calls = new ArrayList<List<ReadValueId>>();
 
     when(client.read(eq(0.0), eq(TimestampsToReturn.Neither), anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> partition = invocation.getArgument(2);
-              calls.add(List.copyOf(partition));
-              return readResponse(partition, requests, values);
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> partition = invocation.getArgument(2);
+          calls.add(List.copyOf(partition));
+          return readResponse(partition, requests, values);
+        });
 
     List<DataValue> result =
         ClientBrowseUtils.readWithOperationLimits(
@@ -127,12 +126,11 @@ class ClientBrowseUtilsTest {
     var calls = new ArrayList<List<BrowseDescription>>();
 
     when(client.browse(anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<BrowseDescription> partition = invocation.getArgument(0);
-              calls.add(List.copyOf(partition));
-              return browseResults(partition, requests, references);
-            });
+        .thenAnswer(invocation -> {
+          List<BrowseDescription> partition = invocation.getArgument(0);
+          calls.add(List.copyOf(partition));
+          return browseResults(partition, requests, references);
+        });
 
     List<List<ReferenceDescription>> result =
         ClientBrowseUtils.browseWithOperationLimits(
@@ -152,12 +150,11 @@ class ClientBrowseUtilsTest {
     var calls = new ArrayList<List<ReadValueId>>();
 
     when(client.read(eq(0.0), eq(TimestampsToReturn.Neither), anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> partition = invocation.getArgument(2);
-              calls.add(List.copyOf(partition));
-              return readResponse(partition, requests, values);
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> partition = invocation.getArgument(2);
+          calls.add(List.copyOf(partition));
+          return readResponse(partition, requests, values);
+        });
 
     List<DataValue> result =
         ClientBrowseUtils.readWithOperationLimits(
@@ -177,12 +174,11 @@ class ClientBrowseUtilsTest {
     var calls = new ArrayList<List<BrowseDescription>>();
 
     when(client.browse(anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<BrowseDescription> partition = invocation.getArgument(0);
-              calls.add(List.copyOf(partition));
-              return browseResults(partition, requests, references);
-            });
+        .thenAnswer(invocation -> {
+          List<BrowseDescription> partition = invocation.getArgument(0);
+          calls.add(List.copyOf(partition));
+          return browseResults(partition, requests, references);
+        });
 
     List<List<ReferenceDescription>> result =
         ClientBrowseUtils.browseWithOperationLimits(
@@ -202,15 +198,14 @@ class ClientBrowseUtilsTest {
     var calls = new ArrayList<List<ReadValueId>>();
 
     when(client.read(eq(0.0), eq(TimestampsToReturn.Neither), anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> partition = invocation.getArgument(2);
-              calls.add(List.copyOf(partition));
-              if (partition.size() > 1) {
-                throw new UaException(StatusCodes.Bad_TooManyOperations);
-              }
-              return readResponse(partition, requests, values);
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> partition = invocation.getArgument(2);
+          calls.add(List.copyOf(partition));
+          if (partition.size() > 1) {
+            throw new UaException(StatusCodes.Bad_TooManyOperations);
+          }
+          return readResponse(partition, requests, values);
+        });
 
     List<DataValue> result =
         ClientBrowseUtils.readWithOperationLimits(client, requests, operationLimits(uint(3), null));
@@ -233,15 +228,14 @@ class ClientBrowseUtilsTest {
     var calls = new ArrayList<List<BrowseDescription>>();
 
     when(client.browse(anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<BrowseDescription> partition = invocation.getArgument(0);
-              calls.add(List.copyOf(partition));
-              if (partition.size() > 1) {
-                throw new UaException(StatusCodes.Bad_TooManyOperations);
-              }
-              return browseResults(partition, requests, references);
-            });
+        .thenAnswer(invocation -> {
+          List<BrowseDescription> partition = invocation.getArgument(0);
+          calls.add(List.copyOf(partition));
+          if (partition.size() > 1) {
+            throw new UaException(StatusCodes.Bad_TooManyOperations);
+          }
+          return browseResults(partition, requests, references);
+        });
 
     List<List<ReferenceDescription>> result =
         ClientBrowseUtils.browseWithOperationLimits(
@@ -265,12 +259,11 @@ class ClientBrowseUtilsTest {
     var failure = new UaException(StatusCodes.Bad_Timeout);
 
     when(client.read(eq(0.0), eq(TimestampsToReturn.Neither), anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> partition = invocation.getArgument(2);
-              calls.add(List.copyOf(partition));
-              throw failure;
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> partition = invocation.getArgument(2);
+          calls.add(List.copyOf(partition));
+          throw failure;
+        });
 
     UaException thrown =
         assertThrows(
@@ -293,12 +286,11 @@ class ClientBrowseUtilsTest {
     var failure = new UaException(StatusCodes.Bad_Timeout);
 
     when(client.browse(anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<BrowseDescription> partition = invocation.getArgument(0);
-              calls.add(List.copyOf(partition));
-              throw failure;
-            });
+        .thenAnswer(invocation -> {
+          List<BrowseDescription> partition = invocation.getArgument(0);
+          calls.add(List.copyOf(partition));
+          throw failure;
+        });
 
     UaException thrown =
         assertThrows(
@@ -348,12 +340,11 @@ class ClientBrowseUtilsTest {
     var failure = new UaException(StatusCodes.Bad_TooManyOperations);
 
     when(client.read(eq(0.0), eq(TimestampsToReturn.Neither), anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> partition = invocation.getArgument(2);
-              calls.add(List.copyOf(partition));
-              throw failure;
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> partition = invocation.getArgument(2);
+          calls.add(List.copyOf(partition));
+          throw failure;
+        });
 
     UaException thrown =
         assertThrows(
@@ -376,12 +367,11 @@ class ClientBrowseUtilsTest {
     var failure = new UaException(StatusCodes.Bad_TooManyOperations);
 
     when(client.browse(anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<BrowseDescription> partition = invocation.getArgument(0);
-              calls.add(List.copyOf(partition));
-              throw failure;
-            });
+        .thenAnswer(invocation -> {
+          List<BrowseDescription> partition = invocation.getArgument(0);
+          calls.add(List.copyOf(partition));
+          throw failure;
+        });
 
     UaException thrown =
         assertThrows(
@@ -671,12 +661,11 @@ class ClientBrowseUtilsTest {
       List<ReferenceDescription> references) {
 
     return partition.stream()
-        .map(
-            request ->
-                new BrowseResult(
-                    StatusCode.GOOD,
-                    ByteString.NULL_VALUE,
-                    new ReferenceDescription[] {references.get(requests.indexOf(request))}))
+        .map(request ->
+            new BrowseResult(
+                StatusCode.GOOD,
+                ByteString.NULL_VALUE,
+                new ReferenceDescription[] {references.get(requests.indexOf(request))}))
         .toList();
   }
 

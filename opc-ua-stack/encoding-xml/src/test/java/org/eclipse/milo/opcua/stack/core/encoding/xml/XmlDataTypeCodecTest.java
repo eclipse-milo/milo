@@ -70,13 +70,12 @@ class XmlDataTypeCodecTest {
   @Test
   void fieldMappingsDoNotLeakIntoBuiltinContentsOrArrayItems() throws Exception {
     Fixture value =
-        new Fixture(
-            e -> {
-              e.encodeLocalizedText("Label", LocalizedText.english("hello"));
-              e.encodeNodeId("Id", new NodeId(0, 42));
-              e.encodeStringArray("Names", new String[] {"one", "two"});
-              e.encodeString("After", "done");
-            });
+        new Fixture(e -> {
+          e.encodeLocalizedText("Label", LocalizedText.english("hello"));
+          e.encodeNodeId("Id", new NodeId(0, 42));
+          e.encodeStringArray("Names", new String[] {"one", "two"});
+          e.encodeString("After", "done");
+        });
     var codec =
         new XmlDataTypeCodec(
             CODEC,
@@ -111,11 +110,10 @@ class XmlDataTypeCodecTest {
     Fixture nested = new Fixture(e -> e.encodeString("Name", "nested"));
     register(CODEC);
     Fixture outer =
-        new Fixture(
-            e -> {
-              writeNested(e, nested, CODEC, entry);
-              e.encodeString("After", "outer");
-            });
+        new Fixture(e -> {
+          writeNested(e, nested, CODEC, entry);
+          e.encodeString("After", "outer");
+        });
     var codec = new XmlDataTypeCodec(CODEC, Map.of("Value", BASE, "Name", BASE, "After", BASE));
     Element root = encode(outer, codec).getDocumentElement();
     Element contents = entry.equals("inline") ? root : child(root, "Value");
@@ -133,11 +131,10 @@ class XmlDataTypeCodecTest {
     register(new XmlDataTypeCodec(CODEC, Map.of("Name", INNER)));
     Fixture item = new Fixture(e -> e.encodeString("Name", "nested"));
     Fixture outer =
-        new Fixture(
-            e -> {
-              e.encodeStructArray("Items", empty ? new Fixture[0] : new Fixture[] {item}, TYPE);
-              e.encodeString("After", "outer");
-            });
+        new Fixture(e -> {
+          e.encodeStructArray("Items", empty ? new Fixture[0] : new Fixture[] {item}, TYPE);
+          e.encodeString("After", "outer");
+        });
     var codec =
         new XmlDataTypeCodec(
             CODEC, Map.of("Items", BASE, "Fixture", BASE, "Name", BASE, "After", BASE));
@@ -155,21 +152,19 @@ class XmlDataTypeCodecTest {
   void nestedCodecFailureRestoresNamespacesAndMetadata(String entry) throws Exception {
     var failure = new UaSerializationException(StatusCodes.Bad_EncodingError, "fixture failure");
     Fixture broken =
-        new Fixture(
-            e -> {
-              throw failure;
-            });
+        new Fixture(e -> {
+          throw failure;
+        });
     DataTypeCodec inner = new XmlDataTypeCodec(CODEC, Map.of("After", INNER));
     register(inner);
     Fixture outer =
-        new Fixture(
-            e -> {
-              assertSame(
-                  failure,
-                  assertThrows(
-                      UaSerializationException.class, () -> writeNested(e, broken, inner, entry)));
-              e.encodeString("After", "recovered");
-            });
+        new Fixture(e -> {
+          assertSame(
+              failure,
+              assertThrows(
+                  UaSerializationException.class, () -> writeNested(e, broken, inner, entry)));
+          e.encodeString("After", "recovered");
+        });
     Element root =
         encode(outer, new XmlDataTypeCodec(CODEC, Map.of("After", BASE))).getDocumentElement();
     assertEquals(BASE_XML, child(root, "After").getNamespaceURI());
@@ -181,10 +176,9 @@ class XmlDataTypeCodecTest {
   void failedAdapterDoesNotAffectSubsequentEncoding() throws Exception {
     var failure = new UaSerializationException(StatusCodes.Bad_EncodingError, "fixture failure");
     Fixture broken =
-        new Fixture(
-            e -> {
-              throw failure;
-            });
+        new Fixture(e -> {
+          throw failure;
+        });
     Fixture good = new Fixture(e -> e.encodeString("Name", "normal"));
     try (var encoder = new OpcUaXmlEncoder(context)) {
       assertThrows(
@@ -208,11 +202,10 @@ class XmlDataTypeCodecTest {
   @Test
   void standardModelUriUsesFixedUaSchemaAndUnknownUriFallsBack() throws Exception {
     Fixture value =
-        new Fixture(
-            e -> {
-              e.encodeString("Standard", "ua");
-              e.encodeString("Unmapped", "custom");
-            });
+        new Fixture(e -> {
+          e.encodeString("Standard", "ua");
+          e.encodeString("Unmapped", "custom");
+        });
     Element root =
         encode(
                 value,

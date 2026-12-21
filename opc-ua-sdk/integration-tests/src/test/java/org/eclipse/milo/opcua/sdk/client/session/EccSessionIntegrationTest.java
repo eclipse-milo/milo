@@ -138,10 +138,9 @@ class EccSessionIntegrationTest {
   static void startSharedServers() throws Exception {
     sharedStandardServer = startSharedMultiEndpointServer(b -> {});
     sharedRenewalServer =
-        startSharedMultiEndpointServer(
-            b ->
-                b.setMinimumSecureChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS))
-                    .setMaximumSecureChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS)));
+        startSharedMultiEndpointServer(b ->
+            b.setMinimumSecureChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS))
+                .setMaximumSecureChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS)));
   }
 
   @AfterAll
@@ -412,16 +411,15 @@ class EccSessionIntegrationTest {
             clientCertificateGroup,
             b -> b.setChannelLifetime(uint(RENEWAL_TEST_LIFETIME_MILLIS)),
             b ->
-                b.setSecurityKeysListener(
-                    keyset -> {
-                      synchronized (observedKeysets) {
-                        observedKeysets.add(keyset);
-                        CompletableFuture<SecurityKeyset> waiter = postActivationRenewal.get();
-                        if (waiter != null) {
-                          waiter.complete(keyset);
-                        }
-                      }
-                    }));
+                b.setSecurityKeysListener(keyset -> {
+                  synchronized (observedKeysets) {
+                    observedKeysets.add(keyset);
+                    CompletableFuture<SecurityKeyset> waiter = postActivationRenewal.get();
+                    if (waiter != null) {
+                      waiter.complete(keyset);
+                    }
+                  }
+                }));
 
     try {
       Channel initialChannel = activeTcpChannel(client);
@@ -1157,11 +1155,10 @@ class EccSessionIntegrationTest {
             endpoints.stream()
                 .filter(e -> securityPolicy.getUri().equals(e.getSecurityPolicyUri()))
                 .filter(e -> e.getSecurityMode() == securityMode)
-                .filter(
-                    e -> {
-                      String endpointUrl = e.getEndpointUrl();
-                      return endpointUrl == null || !endpointUrl.endsWith("/discovery");
-                    })
+                .filter(e -> {
+                  String endpointUrl = e.getEndpointUrl();
+                  return endpointUrl == null || !endpointUrl.endsWith("/discovery");
+                })
                 .findFirst(),
         configureTransport,
         b -> {
@@ -1325,10 +1322,8 @@ class EccSessionIntegrationTest {
             .setIdentityValidator(
                 new CompositeValidator(
                     AnonymousIdentityValidator.INSTANCE,
-                    new UsernameIdentityValidator(
-                        auth ->
-                            USERNAME.equals(auth.getUsername())
-                                && PASSWORD.equals(auth.getPassword())),
+                    new UsernameIdentityValidator(auth ->
+                        USERNAME.equals(auth.getUsername()) && PASSWORD.equals(auth.getPassword())),
                     // Trust any client identity certificate: this suite exercises the user-token
                     // signature handshake, not the trust decision (covered by
                     // X509IdentityProviderTest).
@@ -1614,10 +1609,9 @@ class EccSessionIntegrationTest {
     @Override
     public List<Entry> getCertificateEntries() {
       return certificates.values().stream()
-          .map(
-              certificate ->
-                  new CertificateGroup.Entry(
-                      certificate.certificateTypeId(), certificate.certificateChain()))
+          .map(certificate ->
+              new CertificateGroup.Entry(
+                  certificate.certificateTypeId(), certificate.certificateChain()))
           .toList();
     }
 

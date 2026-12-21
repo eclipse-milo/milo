@@ -1078,12 +1078,11 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
               message
                   .getXmlEncodingId()
                   .toNodeId(context.getNamespaceTable())
-                  .orElseThrow(
-                      () ->
-                          new UaSerializationException(
-                              StatusCodes.Bad_EncodingError,
-                              "namespace not registered: "
-                                  + message.getXmlEncodingId().toParseableString()));
+                  .orElseThrow(() ->
+                      new UaSerializationException(
+                          StatusCodes.Bad_EncodingError,
+                          "namespace not registered: "
+                              + message.getXmlEncodingId().toParseableString()));
 
           DataTypeCodec codec = context.getDataTypeManager().getCodec(encodingId);
 
@@ -1131,11 +1130,10 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     NodeId localDateTypeId =
         dataTypeId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError,
-                        "namespace not registered: " + dataTypeId.toParseableString()));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError,
+                    "namespace not registered: " + dataTypeId.toParseableString()));
 
     encodeStruct(field, value, localDateTypeId);
   }
@@ -1740,11 +1738,10 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     NodeId localDateTypeId =
         dataTypeId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError,
-                        "namespace not registered: " + dataTypeId.toParseableString()));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError,
+                    "namespace not registered: " + dataTypeId.toParseableString()));
 
     encodeStructArray(field, value, localDateTypeId);
   }
@@ -1897,11 +1894,10 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     NodeId localDateTypeId =
         dataTypeId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError,
-                        "namespace not registered: " + dataTypeId.toParseableString()));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError,
+                    "namespace not registered: " + dataTypeId.toParseableString()));
 
     encodeStructMatrix(field, value, localDateTypeId);
   }

@@ -272,25 +272,23 @@ final class ShelvingRuntime {
       Runnable transition)
       throws UaException {
 
-    alarm.runLocked(
-        () -> {
-          applyExpiryIfDue();
+    alarm.runLocked(() -> {
+      applyExpiryIfDue();
 
-          if (!alarm.isEnabled()) {
-            throw new UaException(StatusCodes.Bad_ConditionDisabled);
-          }
+      if (!alarm.isEnabled()) {
+        throw new UaException(StatusCodes.Bad_ConditionDisabled);
+      }
 
-          precondition.check();
+      precondition.check();
 
-          if (alarm.consultInterceptor(interceptorCall)
-              == ConditionMethodInterceptor.Outcome.HANDLED) {
-            return;
-          }
+      if (alarm.consultInterceptor(interceptorCall) == ConditionMethodInterceptor.Outcome.HANDLED) {
+        return;
+      }
 
-          transition.run();
+      transition.run();
 
-          // Dormant audit emission point: AuditConditionShelvingEventType.
-        });
+      // Dormant audit emission point: AuditConditionShelvingEventType.
+    });
   }
 
   @FunctionalInterface
@@ -509,19 +507,18 @@ final class ShelvingRuntime {
   }
 
   private void onExpiryTimer(long generation) {
-    alarm.runLocked(
-        () -> {
-          if (shutdown || shelveGeneration != generation) {
-            // Superseded: a later transition replaced or cleared the deadline this timer was armed
-            // for; that transition's own timer (if any) is authoritative.
-            return;
-          }
+    alarm.runLocked(() -> {
+      if (shutdown || shelveGeneration != generation) {
+        // Superseded: a later transition replaced or cleared the deadline this timer was armed
+        // for; that transition's own timer (if any) is authoritative.
+        return;
+      }
 
-          // A matching generation proves the armed deadline is still current and its delay has
-          // fully elapsed, so expiry applies even if a coarse wall clock still reads a fraction
-          // before the stored deadline.
-          shelveTransition(ShelvedState.UNSHELVED, null);
-        });
+      // A matching generation proves the armed deadline is still current and its delay has
+      // fully elapsed, so expiry applies even if a coarse wall clock still reads a fraction
+      // before the stored deadline.
+      shelveTransition(ShelvedState.UNSHELVED, null);
+    });
   }
 
   private void cancelExpiryTimer() {
@@ -537,34 +534,32 @@ final class ShelvingRuntime {
    * tests can exercise the lazy-expiry fallback deterministically.
    */
   void setExpiryTimerSuppressedForTesting(boolean suppressed) {
-    alarm.runLocked(
-        () -> {
-          expiryTimerSuppressed = suppressed;
+    alarm.runLocked(() -> {
+      expiryTimerSuppressed = suppressed;
 
-          if (suppressed) {
-            shelveGeneration++;
-            cancelExpiryTimer();
-          } else {
-            DateTime deadline = unshelveDeadline;
-            if (!shutdown && deadline != null && state != ShelvedState.UNSHELVED) {
-              scheduleExpiryTimer(deadline);
-            }
-          }
-        });
+      if (suppressed) {
+        shelveGeneration++;
+        cancelExpiryTimer();
+      } else {
+        DateTime deadline = unshelveDeadline;
+        if (!shutdown && deadline != null && state != ShelvedState.UNSHELVED) {
+          scheduleExpiryTimer(deadline);
+        }
+      }
+    });
   }
 
   /** Test seam: make the current shelving deadline due without waiting for wall-clock time. */
   void makeExpiryDueForTesting() {
-    alarm.runLocked(
-        () -> {
-          if (state != ShelvedState.UNSHELVED && unshelveDeadline != null) {
-            DateTime due = new DateTime(Instant.ofEpochMilli(System.currentTimeMillis() - 1L));
-            unshelveDeadline = due;
-            readSnapshot = new ReadSnapshot(state, due);
-            shelveGeneration++;
-            cancelExpiryTimer();
-          }
-        });
+    alarm.runLocked(() -> {
+      if (state != ShelvedState.UNSHELVED && unshelveDeadline != null) {
+        DateTime due = new DateTime(Instant.ofEpochMilli(System.currentTimeMillis() - 1L));
+        unshelveDeadline = due;
+        readSnapshot = new ReadSnapshot(state, due);
+        shelveGeneration++;
+        cancelExpiryTimer();
+      }
+    });
   }
 
   /** Test seam: report whether an expiry timer is currently armed. */
@@ -583,23 +578,21 @@ final class ShelvingRuntime {
 
   /** Cancel the armed expiry prompt and prevent any queued prompt from acting after shutdown. */
   void shutdown() {
-    alarm.runLocked(
-        () -> {
-          shutdown = true;
-          shelveGeneration++;
-          cancelExpiryTimer();
-        });
+    alarm.runLocked(() -> {
+      shutdown = true;
+      shelveGeneration++;
+      cancelExpiryTimer();
+    });
   }
 
   private double computeUnshelveTime() {
     // An ordinary read still supplies the lazy fallback. Event selection and refresh copying have
     // already resolved expiry and must not change state if the deadline passes between fields.
-    alarm.runLocked(
-        () -> {
-          if (!alarm.isReadingEventFields()) {
-            applyExpiryIfDue();
-          }
-        });
+    alarm.runLocked(() -> {
+      if (!alarm.isReadingEventFields()) {
+        applyExpiryIfDue();
+      }
+    });
 
     ReadSnapshot snapshot = readSnapshot;
     ShelvedState state = snapshot.state();

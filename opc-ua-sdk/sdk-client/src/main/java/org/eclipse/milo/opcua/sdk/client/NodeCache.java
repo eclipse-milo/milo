@@ -26,12 +26,11 @@ public class NodeCache {
   private final ConcurrentMap<NodeId, UaNode> canonicalNodes;
 
   public NodeCache() {
-    this(
-        builder -> {
-          builder.expireAfterWrite(2, TimeUnit.MINUTES);
-          builder.maximumSize(16384);
-          builder.recordStats();
-        });
+    this(builder -> {
+      builder.expireAfterWrite(2, TimeUnit.MINUTES);
+      builder.maximumSize(16384);
+      builder.recordStats();
+    });
   }
 
   public NodeCache(Consumer<CacheBuilder<Object, Object>> consumer) {

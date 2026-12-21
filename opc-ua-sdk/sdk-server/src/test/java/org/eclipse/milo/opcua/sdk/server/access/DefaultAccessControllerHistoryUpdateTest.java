@@ -445,20 +445,17 @@ class DefaultAccessControllerHistoryUpdateTest {
                 Mockito.anyDouble(),
                 Mockito.eq(TimestampsToReturn.Neither),
                 Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> readValueIds = invocation.getArgument(3);
-              return readValueIds.stream()
-                  .map(
-                      readValueId -> {
-                        AttributeId attributeId =
-                            AttributeId.from(readValueId.getAttributeId()).orElseThrow();
-                        attributesRead.add(attributeId);
-                        return new DataValue(
-                            attributeValues.getOrDefault(attributeId, Variant.NULL_VALUE));
-                      })
-                  .toList();
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> readValueIds = invocation.getArgument(3);
+          return readValueIds.stream()
+              .map(readValueId -> {
+                AttributeId attributeId =
+                    AttributeId.from(readValueId.getAttributeId()).orElseThrow();
+                attributesRead.add(attributeId);
+                return new DataValue(attributeValues.getOrDefault(attributeId, Variant.NULL_VALUE));
+              })
+              .toList();
+        });
 
     HistoryUpdateDetails details = updateEvent(PerformUpdateType.Insert);
 

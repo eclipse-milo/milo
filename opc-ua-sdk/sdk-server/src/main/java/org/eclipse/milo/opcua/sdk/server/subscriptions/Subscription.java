@@ -1149,12 +1149,11 @@ public class Subscription {
     Authorization authorization = currentAuthorization();
     var available = new ArrayList<UInteger>();
 
-    availableMessages.forEach(
-        (sequenceNumber, retained) -> {
-          if (retained.authorization().equals(authorization)) {
-            available.add(sequenceNumber);
-          }
-        });
+    availableMessages.forEach((sequenceNumber, retained) -> {
+      if (retained.authorization().equals(authorization)) {
+        available.add(sequenceNumber);
+      }
+    });
 
     return available.toArray(new UInteger[0]);
   }
@@ -1834,31 +1833,30 @@ public class Subscription {
     messages.stream()
         .flatMap(retained -> retained.origins().eventOrigins.stream())
         .distinct()
-        .forEach(
-            origin -> {
-              try {
-                AccessResult result =
-                    manager
-                        .getServer()
-                        .getAccessControlManager()
-                        .getReceiveEventsAccessCache()
-                        .getOrCheck(session, origin.eventType(), origin.sourceNode());
+        .forEach(origin -> {
+          try {
+            AccessResult result =
+                manager
+                    .getServer()
+                    .getAccessControlManager()
+                    .getReceiveEventsAccessCache()
+                    .getOrCheck(session, origin.eventType(), origin.sourceNode());
 
-                // As an event item decides when the Event arrives: an Event whose EventType
-                // or SourceNode names no Node is received.
-                if (result.isDenied()) {
-                  denied.add(origin);
-                }
-              } catch (Exception e) {
-                LOGGER.warn(
-                    "[id={}] Event access check failed for the NotificationMessages kept for"
-                        + " Republish",
-                    subscriptionId,
-                    e);
+            // As an event item decides when the Event arrives: an Event whose EventType
+            // or SourceNode names no Node is received.
+            if (result.isDenied()) {
+              denied.add(origin);
+            }
+          } catch (Exception e) {
+            LOGGER.warn(
+                "[id={}] Event access check failed for the NotificationMessages kept for"
+                    + " Republish",
+                subscriptionId,
+                e);
 
-                denied.add(origin);
-              }
-            });
+            denied.add(origin);
+          }
+        });
 
     return denied;
   }

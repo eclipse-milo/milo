@@ -87,194 +87,186 @@ class AttributeTestHelper {
           });
 
   public static void configureDataTypeNode(TestNamespace namespace) {
-    namespace.configure(
-        (nodeContext, nodeManager) -> {
-          var dataTypeNode =
-              new UaDataTypeNode(
-                  nodeContext,
-                  new NodeId(namespace.getNamespaceIndex(), "TestDataType"),
-                  new QualifiedName(namespace.getNamespaceIndex(), "TestDataType"),
-                  LocalizedText.english("TestDataType"),
-                  LocalizedText.english("TestDataType Description"),
-                  uint(3),
-                  uint(1),
-                  ROLE_PERMISSIONS,
-                  USER_ROLE_PERMISSIONS,
-                  ACCESS_RESTRICTIONS,
-                  false,
-                  DATA_TYPE_DEFINITION);
+    namespace.configure((nodeContext, nodeManager) -> {
+      var dataTypeNode =
+          new UaDataTypeNode(
+              nodeContext,
+              new NodeId(namespace.getNamespaceIndex(), "TestDataType"),
+              new QualifiedName(namespace.getNamespaceIndex(), "TestDataType"),
+              LocalizedText.english("TestDataType"),
+              LocalizedText.english("TestDataType Description"),
+              uint(3),
+              uint(1),
+              ROLE_PERMISSIONS,
+              USER_ROLE_PERMISSIONS,
+              ACCESS_RESTRICTIONS,
+              false,
+              DATA_TYPE_DEFINITION);
 
-          dataTypeNode.addReference(
-              new Reference(
-                  dataTypeNode.getNodeId(),
-                  NodeIds.HasSubtype,
-                  NodeIds.Structure.expanded(),
-                  Reference.Direction.INVERSE));
+      dataTypeNode.addReference(
+          new Reference(
+              dataTypeNode.getNodeId(),
+              NodeIds.HasSubtype,
+              NodeIds.Structure.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(dataTypeNode);
-        });
+      nodeManager.addNode(dataTypeNode);
+    });
   }
 
   public static void configureMethodNode(TestNamespace namespace) {
-    namespace.configure(
-        (nodeContext, nodeManager) -> {
-          var methodNode =
-              new UaMethodNode(
-                  nodeContext,
-                  new NodeId(namespace.getNamespaceIndex(), "TestMethod"),
-                  new QualifiedName(namespace.getNamespaceIndex(), "TestMethod"),
-                  LocalizedText.english("TestMethod"),
-                  LocalizedText.english("TestMethod Description"),
-                  uint(3),
-                  uint(1),
-                  ROLE_PERMISSIONS,
-                  USER_ROLE_PERMISSIONS,
-                  ACCESS_RESTRICTIONS,
-                  true,
-                  false);
+    namespace.configure((nodeContext, nodeManager) -> {
+      var methodNode =
+          new UaMethodNode(
+              nodeContext,
+              new NodeId(namespace.getNamespaceIndex(), "TestMethod"),
+              new QualifiedName(namespace.getNamespaceIndex(), "TestMethod"),
+              LocalizedText.english("TestMethod"),
+              LocalizedText.english("TestMethod Description"),
+              uint(3),
+              uint(1),
+              ROLE_PERMISSIONS,
+              USER_ROLE_PERMISSIONS,
+              ACCESS_RESTRICTIONS,
+              true,
+              false);
 
-          nodeManager.addNode(methodNode);
-        });
+      nodeManager.addNode(methodNode);
+    });
   }
 
   public static void configureObjectNode(TestNamespace namespace) {
-    namespace.configure(
-        (nodeContext, nodeManager) -> {
-          var objectNode =
-              new UaObjectNode(
-                  nodeContext,
-                  new NodeId(namespace.getNamespaceIndex(), "TestObject"),
-                  new QualifiedName(namespace.getNamespaceIndex(), "TestObject"),
-                  LocalizedText.english("TestObject"),
-                  LocalizedText.english("TestObject Description"),
-                  uint(3),
-                  uint(1),
-                  ROLE_PERMISSIONS,
-                  USER_ROLE_PERMISSIONS,
-                  ACCESS_RESTRICTIONS,
-                  ubyte(0));
+    namespace.configure((nodeContext, nodeManager) -> {
+      var objectNode =
+          new UaObjectNode(
+              nodeContext,
+              new NodeId(namespace.getNamespaceIndex(), "TestObject"),
+              new QualifiedName(namespace.getNamespaceIndex(), "TestObject"),
+              LocalizedText.english("TestObject"),
+              LocalizedText.english("TestObject Description"),
+              uint(3),
+              uint(1),
+              ROLE_PERMISSIONS,
+              USER_ROLE_PERMISSIONS,
+              ACCESS_RESTRICTIONS,
+              ubyte(0));
 
-          nodeManager.addNode(objectNode);
-        });
+      nodeManager.addNode(objectNode);
+    });
   }
 
   public static void configureObjectTypeNode(TestNamespace namespace) {
-    namespace.configure(
-        (nodeContext, nodeManager) -> {
-          var objectTypeNode =
-              new UaObjectTypeNode(
-                  nodeContext,
-                  new NodeId(namespace.getNamespaceIndex(), "TestObjectType"),
-                  new QualifiedName(namespace.getNamespaceIndex(), "TestObjectType"),
-                  LocalizedText.english("TestObjectType"),
-                  LocalizedText.english("TestObjectType Description"),
-                  uint(3),
-                  uint(1),
-                  ROLE_PERMISSIONS,
-                  USER_ROLE_PERMISSIONS,
-                  ACCESS_RESTRICTIONS,
-                  true);
+    namespace.configure((nodeContext, nodeManager) -> {
+      var objectTypeNode =
+          new UaObjectTypeNode(
+              nodeContext,
+              new NodeId(namespace.getNamespaceIndex(), "TestObjectType"),
+              new QualifiedName(namespace.getNamespaceIndex(), "TestObjectType"),
+              LocalizedText.english("TestObjectType"),
+              LocalizedText.english("TestObjectType Description"),
+              uint(3),
+              uint(1),
+              ROLE_PERMISSIONS,
+              USER_ROLE_PERMISSIONS,
+              ACCESS_RESTRICTIONS,
+              true);
 
-          nodeManager.addNode(objectTypeNode);
-        });
+      nodeManager.addNode(objectTypeNode);
+    });
   }
 
   public static void configureReferenceTypeNode(TestNamespace namespace) {
-    namespace.configure(
-        (nodeContext, nodeManager) -> {
-          var referenceTypeNode =
-              new UaReferenceTypeNode(
-                  nodeContext,
-                  new NodeId(namespace.getNamespaceIndex(), "TestReferenceType"),
-                  new QualifiedName(namespace.getNamespaceIndex(), "TestReferenceType"),
-                  LocalizedText.english("TestReferenceType"),
-                  LocalizedText.english("TestReferenceType Description"),
-                  uint(3),
-                  uint(1),
-                  ROLE_PERMISSIONS,
-                  USER_ROLE_PERMISSIONS,
-                  ACCESS_RESTRICTIONS,
-                  true,
-                  true,
-                  LocalizedText.english("Inverse"));
+    namespace.configure((nodeContext, nodeManager) -> {
+      var referenceTypeNode =
+          new UaReferenceTypeNode(
+              nodeContext,
+              new NodeId(namespace.getNamespaceIndex(), "TestReferenceType"),
+              new QualifiedName(namespace.getNamespaceIndex(), "TestReferenceType"),
+              LocalizedText.english("TestReferenceType"),
+              LocalizedText.english("TestReferenceType Description"),
+              uint(3),
+              uint(1),
+              ROLE_PERMISSIONS,
+              USER_ROLE_PERMISSIONS,
+              ACCESS_RESTRICTIONS,
+              true,
+              true,
+              LocalizedText.english("Inverse"));
 
-          nodeManager.addNode(referenceTypeNode);
-        });
+      nodeManager.addNode(referenceTypeNode);
+    });
   }
 
   public static void configureVariableNode(TestNamespace namespace) {
-    namespace.configure(
-        (nodeContext, nodeManager) -> {
-          var variableNode =
-              new UaVariableNode(
-                  nodeContext,
-                  new NodeId(namespace.getNamespaceIndex(), "TestVariable"),
-                  new QualifiedName(namespace.getNamespaceIndex(), "TestVariable"),
-                  LocalizedText.english("TestVariable"),
-                  LocalizedText.english("TestVariable Description"),
-                  uint(3),
-                  uint(1),
-                  ROLE_PERMISSIONS,
-                  USER_ROLE_PERMISSIONS,
-                  ACCESS_RESTRICTIONS,
-                  new DataValue(new Variant(42)),
-                  OpcUaDataType.Int32.getNodeId(),
-                  -1,
-                  null,
-                  AccessLevel.toValue(AccessLevel.READ_WRITE),
-                  AccessLevel.toValue(AccessLevel.READ_WRITE),
-                  -1.0,
-                  false,
-                  new AccessLevelExType(uint(3)));
+    namespace.configure((nodeContext, nodeManager) -> {
+      var variableNode =
+          new UaVariableNode(
+              nodeContext,
+              new NodeId(namespace.getNamespaceIndex(), "TestVariable"),
+              new QualifiedName(namespace.getNamespaceIndex(), "TestVariable"),
+              LocalizedText.english("TestVariable"),
+              LocalizedText.english("TestVariable Description"),
+              uint(3),
+              uint(1),
+              ROLE_PERMISSIONS,
+              USER_ROLE_PERMISSIONS,
+              ACCESS_RESTRICTIONS,
+              new DataValue(new Variant(42)),
+              OpcUaDataType.Int32.getNodeId(),
+              -1,
+              null,
+              AccessLevel.toValue(AccessLevel.READ_WRITE),
+              AccessLevel.toValue(AccessLevel.READ_WRITE),
+              -1.0,
+              false,
+              new AccessLevelExType(uint(3)));
 
-          nodeManager.addNode(variableNode);
-        });
+      nodeManager.addNode(variableNode);
+    });
   }
 
   public static void configureVariableTypeNode(TestNamespace namespace) {
-    namespace.configure(
-        (nodeContext, nodeManager) -> {
-          var variableTypeNode =
-              new UaVariableTypeNode(
-                  nodeContext,
-                  new NodeId(namespace.getNamespaceIndex(), "TestVariableType"),
-                  new QualifiedName(namespace.getNamespaceIndex(), "TestVariableType"),
-                  LocalizedText.english("TestVariableType"),
-                  LocalizedText.english("TestVariableType Description"),
-                  uint(3),
-                  uint(1),
-                  ROLE_PERMISSIONS,
-                  USER_ROLE_PERMISSIONS,
-                  ACCESS_RESTRICTIONS,
-                  new DataValue(new Variant(42)),
-                  OpcUaDataType.Int32.getNodeId(),
-                  -1,
-                  null,
-                  false);
+    namespace.configure((nodeContext, nodeManager) -> {
+      var variableTypeNode =
+          new UaVariableTypeNode(
+              nodeContext,
+              new NodeId(namespace.getNamespaceIndex(), "TestVariableType"),
+              new QualifiedName(namespace.getNamespaceIndex(), "TestVariableType"),
+              LocalizedText.english("TestVariableType"),
+              LocalizedText.english("TestVariableType Description"),
+              uint(3),
+              uint(1),
+              ROLE_PERMISSIONS,
+              USER_ROLE_PERMISSIONS,
+              ACCESS_RESTRICTIONS,
+              new DataValue(new Variant(42)),
+              OpcUaDataType.Int32.getNodeId(),
+              -1,
+              null,
+              false);
 
-          nodeManager.addNode(variableTypeNode);
-        });
+      nodeManager.addNode(variableTypeNode);
+    });
   }
 
   public static void configureViewNode(TestNamespace namespace) {
-    namespace.configure(
-        (nodeContext, nodeManager) -> {
-          var viewNode =
-              new UaViewNode(
-                  nodeContext,
-                  new NodeId(namespace.getNamespaceIndex(), "TestView"),
-                  new QualifiedName(namespace.getNamespaceIndex(), "TestView"),
-                  LocalizedText.english("TestView"),
-                  LocalizedText.english("TestView Description"),
-                  uint(3),
-                  uint(1),
-                  ROLE_PERMISSIONS,
-                  USER_ROLE_PERMISSIONS,
-                  ACCESS_RESTRICTIONS,
-                  true,
-                  ubyte(0));
+    namespace.configure((nodeContext, nodeManager) -> {
+      var viewNode =
+          new UaViewNode(
+              nodeContext,
+              new NodeId(namespace.getNamespaceIndex(), "TestView"),
+              new QualifiedName(namespace.getNamespaceIndex(), "TestView"),
+              LocalizedText.english("TestView"),
+              LocalizedText.english("TestView Description"),
+              uint(3),
+              uint(1),
+              ROLE_PERMISSIONS,
+              USER_ROLE_PERMISSIONS,
+              ACCESS_RESTRICTIONS,
+              true,
+              ubyte(0));
 
-          nodeManager.addNode(viewNode);
-        });
+      nodeManager.addNode(viewNode);
+    });
   }
 }

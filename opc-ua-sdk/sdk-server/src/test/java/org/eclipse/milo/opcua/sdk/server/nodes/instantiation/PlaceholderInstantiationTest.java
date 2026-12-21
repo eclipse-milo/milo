@@ -87,11 +87,10 @@ public class PlaceholderInstantiationTest {
       UaNodeManager manager, NodeId sourceNodeId, NodeId referenceTypeId, NodeId targetNodeId) {
 
     return manager.getReferences(sourceNodeId).stream()
-        .filter(
-            r ->
-                r.getReferenceTypeId().equals(referenceTypeId)
-                    && r.getTargetNodeId().equals(targetNodeId.expanded())
-                    && r.isForward())
+        .filter(r ->
+            r.getReferenceTypeId().equals(referenceTypeId)
+                && r.getTargetNodeId().equals(targetNodeId.expanded())
+                && r.isForward())
         .count();
   }
 
@@ -170,10 +169,9 @@ public class PlaceholderInstantiationTest {
       // The placeholder itself is still accounted for as skipped, not silently absent.
       assertTrue(
           result.skippedDeclarations().stream()
-              .anyMatch(
-                  s ->
-                      s.declaration().browsePath().equals(path("<Channel>"))
-                          && s.reason() == SkippedDeclaration.Reason.PLACEHOLDER));
+              .anyMatch(s ->
+                  s.declaration().browsePath().equals(path("<Channel>"))
+                      && s.reason() == SkippedDeclaration.Reason.PLACEHOLDER));
     }
 
     /** Optional members inside a realized subtree are selectable like any other path. */
@@ -444,11 +442,10 @@ public class PlaceholderInstantiationTest {
                       .nodeId(fx.newNodeId("Dev/Channel1"))
                       .browseName(qn("Channel1"))
                       .target(target)
-                      .nodeIdStrategy(
-                          ctx -> {
-                            strategyPaths.add(ctx.path());
-                            return ctx.defaultNodeId();
-                          })
+                      .nodeIdStrategy(ctx -> {
+                        strategyPaths.add(ctx.path());
+                        return ctx.defaultNodeId();
+                      })
                       .build());
 
       UaObjectNode channelRoot = channel.root();
@@ -555,16 +552,14 @@ public class PlaceholderInstantiationTest {
 
       assertTrue(
           result.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == InstantiationDiagnostic.Code.EXPOSES_ITS_ARRAY_NOT_MATERIALIZED));
+              .anyMatch(d ->
+                  d.code() == InstantiationDiagnostic.Code.EXPOSES_ITS_ARRAY_NOT_MATERIALIZED));
       assertTrue(result.node(path("Element")).isEmpty());
       assertTrue(
           result.skippedDeclarations().stream()
-              .anyMatch(
-                  s ->
-                      s.declaration().browsePath().equals(path("Element"))
-                          && s.reason() == SkippedDeclaration.Reason.EXPOSES_ITS_ARRAY));
+              .anyMatch(s ->
+                  s.declaration().browsePath().equals(path("Element"))
+                      && s.reason() == SkippedDeclaration.Reason.EXPOSES_ITS_ARRAY));
     }
   }
 }

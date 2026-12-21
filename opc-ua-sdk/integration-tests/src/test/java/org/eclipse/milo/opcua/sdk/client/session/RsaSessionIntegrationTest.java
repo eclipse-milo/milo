@@ -180,10 +180,8 @@ class RsaSessionIntegrationTest {
         endpointUrl,
         endpoints ->
             endpoints.stream()
-                .filter(
-                    e ->
-                        policy.getUri().equals(e.getSecurityPolicyUri())
-                            && e.getSecurityMode() == mode)
+                .filter(e ->
+                    policy.getUri().equals(e.getSecurityPolicyUri()) && e.getSecurityMode() == mode)
                 .findFirst(),
         transportBuilder -> {},
         builder ->

@@ -177,10 +177,9 @@ public class UaNodeTest {
             new DataValue(
                 Variant.ofMatrix(
                     Matrix.ofStruct(matrixValue)
-                        .transform(
-                            e ->
-                                ExtensionObject.encode(
-                                    server.getStaticEncodingContext(), (XVType) e)))));
+                        .transform(e ->
+                            ExtensionObject.encode(
+                                server.getStaticEncodingContext(), (XVType) e)))));
 
     // Get properties (this should decode ExtensionObjects back to XVType)
     Optional<XVType> retrievedScalar = objectNode.getProperty(scalarProperty);

@@ -101,363 +101,348 @@ public class TestNamespace extends ManagedNamespaceWithLifecycle {
             });
 
     getLifecycleManager()
-        .addStartupTask(
-            () -> {
-              UaVariableNode testInt32Node =
-                  new UaVariableNode.UaVariableNodeBuilder(getNodeContext())
-                      .setNodeId(newNodeId("TestInt32"))
-                      .setAccessLevel(AccessLevel.READ_WRITE)
-                      .setUserAccessLevel(AccessLevel.READ_WRITE)
-                      .setBrowseName(newQualifiedName("TestInt32"))
-                      .setDisplayName(LocalizedText.english("TestInt32"))
-                      .setDataType(NodeIds.Int32)
-                      .setTypeDefinition(NodeIds.BaseDataVariableType)
-                      .setRolePermissions(
-                          new RolePermissionType[] {
-                            new RolePermissionType(newNodeId("roleId"), new PermissionType(uint(0)))
-                          })
-                      .setUserRolePermissions(
-                          new RolePermissionType[] {
-                            new RolePermissionType(newNodeId("roleId"), new PermissionType(uint(0)))
-                          })
-                      .setAccessRestrictions(new AccessRestrictionType(ushort(0)))
-                      .build();
+        .addStartupTask(() -> {
+          UaVariableNode testInt32Node =
+              new UaVariableNode.UaVariableNodeBuilder(getNodeContext())
+                  .setNodeId(newNodeId("TestInt32"))
+                  .setAccessLevel(AccessLevel.READ_WRITE)
+                  .setUserAccessLevel(AccessLevel.READ_WRITE)
+                  .setBrowseName(newQualifiedName("TestInt32"))
+                  .setDisplayName(LocalizedText.english("TestInt32"))
+                  .setDataType(NodeIds.Int32)
+                  .setTypeDefinition(NodeIds.BaseDataVariableType)
+                  .setRolePermissions(
+                      new RolePermissionType[] {
+                        new RolePermissionType(newNodeId("roleId"), new PermissionType(uint(0)))
+                      })
+                  .setUserRolePermissions(
+                      new RolePermissionType[] {
+                        new RolePermissionType(newNodeId("roleId"), new PermissionType(uint(0)))
+                      })
+                  .setAccessRestrictions(new AccessRestrictionType(ushort(0)))
+                  .build();
 
-              testInt32Node.setValue(new DataValue(new Variant(0)));
+          testInt32Node.setValue(new DataValue(new Variant(0)));
 
-              testInt32Node.addReference(
-                  new Reference(
-                      testInt32Node.getNodeId(),
-                      NodeIds.HasComponent,
-                      NodeIds.ObjectsFolder.expanded(),
-                      Reference.Direction.INVERSE));
+          testInt32Node.addReference(
+              new Reference(
+                  testInt32Node.getNodeId(),
+                  NodeIds.HasComponent,
+                  NodeIds.ObjectsFolder.expanded(),
+                  Reference.Direction.INVERSE));
 
-              getNodeManager().addNode(testInt32Node);
-            });
-
-    getLifecycleManager()
-        .addStartupTask(
-            () -> {
-              try {
-                InstantiationRequest<AnalogItemTypeNode> request =
-                    InstantiationRequest.of(AnalogItemTypeNode.class, NodeIds.AnalogItemType)
-                        .nodeId(newNodeId("TestAnalogValue"))
-                        .browseName(newQualifiedName("TestAnalogValue"))
-                        .displayName(LocalizedText.english("TestAnalogValue"))
-                        .rootAttribute(AttributeId.DataType, NodeIds.Double)
-                        .value(new DataValue(new Variant(3.14d)))
-                        .includeAllOptionals()
-                        .target(getNodeManager())
-                        .onNode(
-                            (declaration, node, parent, graph) -> {
-                              if (declaration != null
-                                  && declaration
-                                      .browseName()
-                                      .equals(new QualifiedName(0, "EURange"))
-                                  && node instanceof UaVariableNode variableNode) {
-
-                                variableNode.setValue(
-                                    new DataValue(new Variant(new Range(0.0, 100.0))));
-                              }
-                            })
-                        .build();
-
-                getServer().getNodeInstantiator().instantiate(request);
-              } catch (UaException e) {
-                throw new RuntimeException(e);
-              }
-            });
+          getNodeManager().addNode(testInt32Node);
+        });
 
     getLifecycleManager()
-        .addStartupTask(
-            () -> {
-              UaMethodNode.build(
-                  getNodeContext(),
-                  b -> {
-                    b.setNodeId(newNodeId("sqrt(x)"));
-                    b.setBrowseName(newQualifiedName("sqrt(x)"));
-                    b.setDisplayName(LocalizedText.english("sqrt(x)"));
+        .addStartupTask(() -> {
+          try {
+            InstantiationRequest<AnalogItemTypeNode> request =
+                InstantiationRequest.of(AnalogItemTypeNode.class, NodeIds.AnalogItemType)
+                    .nodeId(newNodeId("TestAnalogValue"))
+                    .browseName(newQualifiedName("TestAnalogValue"))
+                    .displayName(LocalizedText.english("TestAnalogValue"))
+                    .rootAttribute(AttributeId.DataType, NodeIds.Double)
+                    .value(new DataValue(new Variant(3.14d)))
+                    .includeAllOptionals()
+                    .target(getNodeManager())
+                    .onNode((declaration, node, parent, graph) -> {
+                      if (declaration != null
+                          && declaration.browseName().equals(new QualifiedName(0, "EURange"))
+                          && node instanceof UaVariableNode variableNode) {
 
-                    b.addReference(
-                        new Reference(
-                            b.getNodeId(),
-                            NodeIds.HasComponent,
-                            NodeIds.ObjectsFolder.expanded(),
-                            Reference.Direction.INVERSE));
+                        variableNode.setValue(new DataValue(new Variant(new Range(0.0, 100.0))));
+                      }
+                    })
+                    .build();
 
-                    UaMethodNode methodNode = b.buildAndAdd();
-
-                    SqrtMethod sqrtMethod = new SqrtMethod(methodNode);
-                    methodNode.setInputArguments(sqrtMethod.getInputArguments());
-                    methodNode.setOutputArguments(sqrtMethod.getOutputArguments());
-                    methodNode.setInvocationHandler(sqrtMethod);
-
-                    return methodNode;
-                  });
-
-              UaMethodNode.build(
-                  getNodeContext(),
-                  b -> {
-                    b.setNodeId(newNodeId("sqrt2(x)"));
-                    b.setBrowseName(newQualifiedName("sqrt2(x)"));
-                    b.setDisplayName(LocalizedText.english("sqrt2(x)"));
-
-                    b.addReference(
-                        new Reference(
-                            b.getNodeId(),
-                            NodeIds.HasOrderedComponent,
-                            NodeIds.ObjectsFolder.expanded(),
-                            Reference.Direction.INVERSE));
-
-                    UaMethodNode methodNode = b.buildAndAdd();
-
-                    SqrtMethod sqrtMethod = new SqrtMethod(methodNode);
-                    methodNode.setInputArguments(sqrtMethod.getInputArguments());
-                    methodNode.setOutputArguments(sqrtMethod.getOutputArguments());
-                    methodNode.setInvocationHandler(sqrtMethod);
-
-                    return methodNode;
-                  });
-
-              UaMethodNode.build(
-                  getNodeContext(),
-                  b -> {
-                    b.setNodeId(newNodeId("hasNoInputsOrOutputs()"));
-                    b.setBrowseName(newQualifiedName("hasNoInputsOrOutputs()"));
-                    b.setDisplayName(LocalizedText.english("hasNoInputsOrOutputs()"));
-
-                    b.addReference(
-                        new Reference(
-                            b.getNodeId(),
-                            NodeIds.HasOrderedComponent,
-                            NodeIds.ObjectsFolder.expanded(),
-                            Reference.Direction.INVERSE));
-
-                    UaMethodNode methodNode = b.buildAndAdd();
-
-                    methodNode.setInvocationHandler(
-                        new AbstractMethodInvocationHandler(methodNode) {
-                          @Override
-                          public Argument[] getInputArguments() {
-                            return new Argument[0];
-                          }
-
-                          @Override
-                          public Argument[] getOutputArguments() {
-                            return new Argument[0];
-                          }
-
-                          @Override
-                          protected Variant[] invoke(
-                              InvocationContext invocationContext, Variant[] inputValues) {
-                            return new Variant[0];
-                          }
-                        });
-
-                    return methodNode;
-                  });
-
-              UaMethodNode.build(
-                  getNodeContext(),
-                  b -> {
-                    b.setNodeId(newNodeId("onlyAcceptsPositiveInputs()"));
-                    b.setBrowseName(newQualifiedName("onlyAcceptsPositiveInputs()"));
-                    b.setDisplayName(LocalizedText.english("onlyAcceptsPositiveInputs()"));
-
-                    b.addReference(
-                        new Reference(
-                            b.getNodeId(),
-                            NodeIds.HasOrderedComponent,
-                            NodeIds.ObjectsFolder.expanded(),
-                            Reference.Direction.INVERSE));
-
-                    UaMethodNode methodNode = b.buildAndAdd();
-
-                    methodNode.setInvocationHandler(
-                        new AbstractMethodInvocationHandler(methodNode) {
-                          @Override
-                          public Argument[] getInputArguments() {
-                            return new Argument[] {
-                              new Argument(
-                                  "i",
-                                  NodeIds.Int32,
-                                  ValueRanks.Scalar,
-                                  null,
-                                  LocalizedText.NULL_VALUE)
-                            };
-                          }
-
-                          @Override
-                          public Argument[] getOutputArguments() {
-                            return new Argument[0];
-                          }
-
-                          @Override
-                          protected void validateInputArgumentValues(Variant[] inputArgumentValues)
-                              throws InvalidArgumentException {
-
-                            int i = (int) requireNonNull(inputArgumentValues[0].value());
-
-                            if (i < 0) {
-                              StatusCode[] inputArgumentResults = {
-                                new StatusCode(StatusCodes.Bad_OutOfRange)
-                              };
-
-                              throw new InvalidArgumentException(inputArgumentResults);
-                            }
-                          }
-
-                          @Override
-                          protected Variant[] invoke(
-                              InvocationContext invocationContext, Variant[] inputValues) {
-                            return new Variant[0];
-                          }
-                        });
-
-                    return methodNode;
-                  });
-
-              UaMethodNode.build(
-                  getNodeContext(),
-                  b -> {
-                    b.setNodeId(newNodeId("scalarAbstractTypeEcho()"));
-                    b.setBrowseName(newQualifiedName("scalarAbstractTypeEcho()"));
-                    b.setDisplayName(LocalizedText.english("scalarAbstractTypeEcho()"));
-
-                    b.addReference(
-                        new Reference(
-                            b.getNodeId(),
-                            NodeIds.HasOrderedComponent,
-                            NodeIds.ObjectsFolder.expanded(),
-                            Reference.Direction.INVERSE));
-
-                    UaMethodNode methodNode = b.buildAndAdd();
-                    methodNode.setInvocationHandler(new ScalarAbstractTypeMethod(methodNode));
-
-                    return methodNode;
-                  });
-
-              UaMethodNode.build(
-                  getNodeContext(),
-                  b -> {
-                    b.setNodeId(newNodeId("scalarSimpleTypeEcho()"));
-                    b.setBrowseName(newQualifiedName("scalarSimpleTypeEcho()"));
-                    b.setDisplayName(LocalizedText.english("scalarSimpleTypeEcho()"));
-
-                    b.addReference(
-                        new Reference(
-                            b.getNodeId(),
-                            NodeIds.HasOrderedComponent,
-                            NodeIds.ObjectsFolder.expanded(),
-                            Reference.Direction.INVERSE));
-
-                    UaMethodNode methodNode = b.buildAndAdd();
-                    methodNode.setInvocationHandler(new ScalarSimpleTypeMethod(methodNode));
-
-                    return methodNode;
-                  });
-
-              UaMethodNode.build(
-                  getNodeContext(),
-                  b -> {
-                    b.setNodeId(newNodeId("scalarStructureEcho()"));
-                    b.setBrowseName(newQualifiedName("scalarStructureEcho()"));
-                    b.setDisplayName(LocalizedText.english("scalarStructureEcho()"));
-
-                    b.addReference(
-                        new Reference(
-                            b.getNodeId(),
-                            NodeIds.HasOrderedComponent,
-                            NodeIds.ObjectsFolder.expanded(),
-                            Reference.Direction.INVERSE));
-
-                    UaMethodNode methodNode = b.buildAndAdd();
-                    methodNode.setInvocationHandler(new ScalarStructureMethod(methodNode));
-
-                    return methodNode;
-                  });
-
-              UaMethodNode.build(
-                  getNodeContext(),
-                  b -> {
-                    b.setNodeId(newNodeId("scalarAbstractStructureEcho()"));
-                    b.setBrowseName(newQualifiedName("scalarAbstractStructureEcho()"));
-                    b.setDisplayName(LocalizedText.english("scalarAbstractStructureEcho()"));
-
-                    b.addReference(
-                        new Reference(
-                            b.getNodeId(),
-                            NodeIds.HasOrderedComponent,
-                            NodeIds.ObjectsFolder.expanded(),
-                            Reference.Direction.INVERSE));
-
-                    UaMethodNode methodNode = b.buildAndAdd();
-                    methodNode.setInvocationHandler(new ScalarAbstractStructureMethod(methodNode));
-
-                    return methodNode;
-                  });
-            });
+            getServer().getNodeInstantiator().instantiate(request);
+          } catch (UaException e) {
+            throw new RuntimeException(e);
+          }
+        });
 
     getLifecycleManager()
-        .addStartupTask(
-            () -> {
-              try {
-                registerMatrixTestType();
+        .addStartupTask(() -> {
+          UaMethodNode.build(
+              getNodeContext(),
+              b -> {
+                b.setNodeId(newNodeId("sqrt(x)"));
+                b.setBrowseName(newQualifiedName("sqrt(x)"));
+                b.setDisplayName(LocalizedText.english("sqrt(x)"));
 
-                UaVariableNode node =
-                    new UaVariableNode.UaVariableNodeBuilder(getNodeContext())
-                        .setNodeId(newNodeId("MatrixTestTypeValue"))
-                        .setAccessLevel(AccessLevel.READ_WRITE)
-                        .setUserAccessLevel(AccessLevel.READ_WRITE)
-                        .setBrowseName(newQualifiedName("MatrixTestTypeValue"))
-                        .setDisplayName(LocalizedText.english("MatrixTestTypeValue"))
-                        .setDataType(
-                            MatrixTestType.TYPE_ID.toNodeIdOrThrow(server.getNamespaceTable()))
-                        .setTypeDefinition(NodeIds.BaseDataVariableType)
-                        .setRolePermissions(
-                            new RolePermissionType[] {
-                              new RolePermissionType(
-                                  newNodeId("roleId"), new PermissionType(uint(0)))
-                            })
-                        .setUserRolePermissions(
-                            new RolePermissionType[] {
-                              new RolePermissionType(
-                                  newNodeId("roleId"), new PermissionType(uint(0)))
-                            })
-                        .setAccessRestrictions(new AccessRestrictionType(ushort(0)))
-                        .build();
-
-                MatrixTestType value =
-                    new MatrixTestType(
-                        new Integer[][] {
-                          new Integer[] {0, 1},
-                          new Integer[] {2, 3}
-                        },
-                        new ApplicationType[][] {
-                          new ApplicationType[] {ApplicationType.Server, ApplicationType.Client},
-                          new ApplicationType[] {
-                            ApplicationType.ClientAndServer, ApplicationType.DiscoveryServer
-                          }
-                        },
-                        new XVType[][] {
-                          new XVType[] {new XVType(0.0d, 1.0f), new XVType(2.0d, 3.0f)},
-                          new XVType[] {new XVType(4.0d, 5.0f), new XVType(6.0d, 7.0f)}
-                        });
-
-                node.setValue(new DataValue(new Variant(value)));
-
-                node.addReference(
+                b.addReference(
                     new Reference(
-                        node.getNodeId(),
+                        b.getNodeId(),
                         NodeIds.HasComponent,
                         NodeIds.ObjectsFolder.expanded(),
                         Reference.Direction.INVERSE));
 
-                getNodeManager().addNode(node);
-              } catch (Exception e) {
-                throw new RuntimeException(e);
-              }
-            });
+                UaMethodNode methodNode = b.buildAndAdd();
+
+                SqrtMethod sqrtMethod = new SqrtMethod(methodNode);
+                methodNode.setInputArguments(sqrtMethod.getInputArguments());
+                methodNode.setOutputArguments(sqrtMethod.getOutputArguments());
+                methodNode.setInvocationHandler(sqrtMethod);
+
+                return methodNode;
+              });
+
+          UaMethodNode.build(
+              getNodeContext(),
+              b -> {
+                b.setNodeId(newNodeId("sqrt2(x)"));
+                b.setBrowseName(newQualifiedName("sqrt2(x)"));
+                b.setDisplayName(LocalizedText.english("sqrt2(x)"));
+
+                b.addReference(
+                    new Reference(
+                        b.getNodeId(),
+                        NodeIds.HasOrderedComponent,
+                        NodeIds.ObjectsFolder.expanded(),
+                        Reference.Direction.INVERSE));
+
+                UaMethodNode methodNode = b.buildAndAdd();
+
+                SqrtMethod sqrtMethod = new SqrtMethod(methodNode);
+                methodNode.setInputArguments(sqrtMethod.getInputArguments());
+                methodNode.setOutputArguments(sqrtMethod.getOutputArguments());
+                methodNode.setInvocationHandler(sqrtMethod);
+
+                return methodNode;
+              });
+
+          UaMethodNode.build(
+              getNodeContext(),
+              b -> {
+                b.setNodeId(newNodeId("hasNoInputsOrOutputs()"));
+                b.setBrowseName(newQualifiedName("hasNoInputsOrOutputs()"));
+                b.setDisplayName(LocalizedText.english("hasNoInputsOrOutputs()"));
+
+                b.addReference(
+                    new Reference(
+                        b.getNodeId(),
+                        NodeIds.HasOrderedComponent,
+                        NodeIds.ObjectsFolder.expanded(),
+                        Reference.Direction.INVERSE));
+
+                UaMethodNode methodNode = b.buildAndAdd();
+
+                methodNode.setInvocationHandler(
+                    new AbstractMethodInvocationHandler(methodNode) {
+                      @Override
+                      public Argument[] getInputArguments() {
+                        return new Argument[0];
+                      }
+
+                      @Override
+                      public Argument[] getOutputArguments() {
+                        return new Argument[0];
+                      }
+
+                      @Override
+                      protected Variant[] invoke(
+                          InvocationContext invocationContext, Variant[] inputValues) {
+                        return new Variant[0];
+                      }
+                    });
+
+                return methodNode;
+              });
+
+          UaMethodNode.build(
+              getNodeContext(),
+              b -> {
+                b.setNodeId(newNodeId("onlyAcceptsPositiveInputs()"));
+                b.setBrowseName(newQualifiedName("onlyAcceptsPositiveInputs()"));
+                b.setDisplayName(LocalizedText.english("onlyAcceptsPositiveInputs()"));
+
+                b.addReference(
+                    new Reference(
+                        b.getNodeId(),
+                        NodeIds.HasOrderedComponent,
+                        NodeIds.ObjectsFolder.expanded(),
+                        Reference.Direction.INVERSE));
+
+                UaMethodNode methodNode = b.buildAndAdd();
+
+                methodNode.setInvocationHandler(
+                    new AbstractMethodInvocationHandler(methodNode) {
+                      @Override
+                      public Argument[] getInputArguments() {
+                        return new Argument[] {
+                          new Argument(
+                              "i", NodeIds.Int32, ValueRanks.Scalar, null, LocalizedText.NULL_VALUE)
+                        };
+                      }
+
+                      @Override
+                      public Argument[] getOutputArguments() {
+                        return new Argument[0];
+                      }
+
+                      @Override
+                      protected void validateInputArgumentValues(Variant[] inputArgumentValues)
+                          throws InvalidArgumentException {
+
+                        int i = (int) requireNonNull(inputArgumentValues[0].value());
+
+                        if (i < 0) {
+                          StatusCode[] inputArgumentResults = {
+                            new StatusCode(StatusCodes.Bad_OutOfRange)
+                          };
+
+                          throw new InvalidArgumentException(inputArgumentResults);
+                        }
+                      }
+
+                      @Override
+                      protected Variant[] invoke(
+                          InvocationContext invocationContext, Variant[] inputValues) {
+                        return new Variant[0];
+                      }
+                    });
+
+                return methodNode;
+              });
+
+          UaMethodNode.build(
+              getNodeContext(),
+              b -> {
+                b.setNodeId(newNodeId("scalarAbstractTypeEcho()"));
+                b.setBrowseName(newQualifiedName("scalarAbstractTypeEcho()"));
+                b.setDisplayName(LocalizedText.english("scalarAbstractTypeEcho()"));
+
+                b.addReference(
+                    new Reference(
+                        b.getNodeId(),
+                        NodeIds.HasOrderedComponent,
+                        NodeIds.ObjectsFolder.expanded(),
+                        Reference.Direction.INVERSE));
+
+                UaMethodNode methodNode = b.buildAndAdd();
+                methodNode.setInvocationHandler(new ScalarAbstractTypeMethod(methodNode));
+
+                return methodNode;
+              });
+
+          UaMethodNode.build(
+              getNodeContext(),
+              b -> {
+                b.setNodeId(newNodeId("scalarSimpleTypeEcho()"));
+                b.setBrowseName(newQualifiedName("scalarSimpleTypeEcho()"));
+                b.setDisplayName(LocalizedText.english("scalarSimpleTypeEcho()"));
+
+                b.addReference(
+                    new Reference(
+                        b.getNodeId(),
+                        NodeIds.HasOrderedComponent,
+                        NodeIds.ObjectsFolder.expanded(),
+                        Reference.Direction.INVERSE));
+
+                UaMethodNode methodNode = b.buildAndAdd();
+                methodNode.setInvocationHandler(new ScalarSimpleTypeMethod(methodNode));
+
+                return methodNode;
+              });
+
+          UaMethodNode.build(
+              getNodeContext(),
+              b -> {
+                b.setNodeId(newNodeId("scalarStructureEcho()"));
+                b.setBrowseName(newQualifiedName("scalarStructureEcho()"));
+                b.setDisplayName(LocalizedText.english("scalarStructureEcho()"));
+
+                b.addReference(
+                    new Reference(
+                        b.getNodeId(),
+                        NodeIds.HasOrderedComponent,
+                        NodeIds.ObjectsFolder.expanded(),
+                        Reference.Direction.INVERSE));
+
+                UaMethodNode methodNode = b.buildAndAdd();
+                methodNode.setInvocationHandler(new ScalarStructureMethod(methodNode));
+
+                return methodNode;
+              });
+
+          UaMethodNode.build(
+              getNodeContext(),
+              b -> {
+                b.setNodeId(newNodeId("scalarAbstractStructureEcho()"));
+                b.setBrowseName(newQualifiedName("scalarAbstractStructureEcho()"));
+                b.setDisplayName(LocalizedText.english("scalarAbstractStructureEcho()"));
+
+                b.addReference(
+                    new Reference(
+                        b.getNodeId(),
+                        NodeIds.HasOrderedComponent,
+                        NodeIds.ObjectsFolder.expanded(),
+                        Reference.Direction.INVERSE));
+
+                UaMethodNode methodNode = b.buildAndAdd();
+                methodNode.setInvocationHandler(new ScalarAbstractStructureMethod(methodNode));
+
+                return methodNode;
+              });
+        });
+
+    getLifecycleManager()
+        .addStartupTask(() -> {
+          try {
+            registerMatrixTestType();
+
+            UaVariableNode node =
+                new UaVariableNode.UaVariableNodeBuilder(getNodeContext())
+                    .setNodeId(newNodeId("MatrixTestTypeValue"))
+                    .setAccessLevel(AccessLevel.READ_WRITE)
+                    .setUserAccessLevel(AccessLevel.READ_WRITE)
+                    .setBrowseName(newQualifiedName("MatrixTestTypeValue"))
+                    .setDisplayName(LocalizedText.english("MatrixTestTypeValue"))
+                    .setDataType(MatrixTestType.TYPE_ID.toNodeIdOrThrow(server.getNamespaceTable()))
+                    .setTypeDefinition(NodeIds.BaseDataVariableType)
+                    .setRolePermissions(
+                        new RolePermissionType[] {
+                          new RolePermissionType(newNodeId("roleId"), new PermissionType(uint(0)))
+                        })
+                    .setUserRolePermissions(
+                        new RolePermissionType[] {
+                          new RolePermissionType(newNodeId("roleId"), new PermissionType(uint(0)))
+                        })
+                    .setAccessRestrictions(new AccessRestrictionType(ushort(0)))
+                    .build();
+
+            MatrixTestType value =
+                new MatrixTestType(
+                    new Integer[][] {
+                      new Integer[] {0, 1},
+                      new Integer[] {2, 3}
+                    },
+                    new ApplicationType[][] {
+                      new ApplicationType[] {ApplicationType.Server, ApplicationType.Client},
+                      new ApplicationType[] {
+                        ApplicationType.ClientAndServer, ApplicationType.DiscoveryServer
+                      }
+                    },
+                    new XVType[][] {
+                      new XVType[] {new XVType(0.0d, 1.0f), new XVType(2.0d, 3.0f)},
+                      new XVType[] {new XVType(4.0d, 5.0f), new XVType(6.0d, 7.0f)}
+                    });
+
+            node.setValue(new DataValue(new Variant(value)));
+
+            node.addReference(
+                new Reference(
+                    node.getNodeId(),
+                    NodeIds.HasComponent,
+                    NodeIds.ObjectsFolder.expanded(),
+                    Reference.Direction.INVERSE));
+
+            getNodeManager().addNode(node);
+          } catch (Exception e) {
+            throw new RuntimeException(e);
+          }
+        });
   }
 
   private void enableServerEventNotifier() {

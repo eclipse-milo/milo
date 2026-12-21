@@ -133,23 +133,20 @@ class NamespaceZeroRolePermissionsTest {
     unmappedServer.startup().get(10, TimeUnit.SECONDS);
 
     roleMappedTestServer =
-        TestServer.create(
-            cfg ->
-                cfg.setRoleMapper(
-                    new RoleMapper() {
-                      @Override
-                      public List<NodeId> getRoleIds(Identity identity) {
-                        return activeRoleMapper.get().getRoleIds(identity);
-                      }
+        TestServer.create(cfg ->
+            cfg.setRoleMapper(
+                new RoleMapper() {
+                  @Override
+                  public List<NodeId> getRoleIds(Identity identity) {
+                    return activeRoleMapper.get().getRoleIds(identity);
+                  }
 
-                      @Override
-                      public List<NodeId> getRoleIds(
-                          Identity identity, String applicationUri, EndpointDescription endpoint) {
-                        return activeRoleMapper
-                            .get()
-                            .getRoleIds(identity, applicationUri, endpoint);
-                      }
-                    }));
+                  @Override
+                  public List<NodeId> getRoleIds(
+                      Identity identity, String applicationUri, EndpointDescription endpoint) {
+                    return activeRoleMapper.get().getRoleIds(identity, applicationUri, endpoint);
+                  }
+                }));
     roleMappedServer = roleMappedTestServer.getServer();
     roleMappedServer.startup().get(10, TimeUnit.SECONDS);
   }
@@ -198,11 +195,10 @@ class NamespaceZeroRolePermissionsTest {
       targetServer
           .getAddressSpaceManager()
           .getManagedNode(nodeId)
-          .ifPresent(
-              node -> {
-                node.setRolePermissions(null);
-                node.setUserRolePermissions(null);
-              });
+          .ifPresent(node -> {
+            node.setRolePermissions(null);
+            node.setUserRolePermissions(null);
+          });
     }
 
     targetServer
@@ -237,11 +233,10 @@ class NamespaceZeroRolePermissionsTest {
     UInteger originalUserWriteMask = node.getUserWriteMask();
     node.setWriteMask(writeMask);
     node.setUserWriteMask(userWriteMask);
-    cleanups.add(
-        () -> {
-          node.setWriteMask(originalWriteMask);
-          node.setUserWriteMask(originalUserWriteMask);
-        });
+    cleanups.add(() -> {
+      node.setWriteMask(originalWriteMask);
+      node.setUserWriteMask(originalUserWriteMask);
+    });
   }
 
   private void setTemporaryDescription(UaNode node, LocalizedText description) {
@@ -3549,10 +3544,9 @@ class NamespaceZeroRolePermissionsTest {
             targetServer.getConfig().getEndpoints().iterator().next().getEndpointUrl(),
             endpoints ->
                 endpoints.stream()
-                    .filter(
-                        e ->
-                            SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri())
-                                && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+                    .filter(e ->
+                        SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri())
+                            && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
                     .findFirst(),
             transportBuilder -> {},
             builder ->

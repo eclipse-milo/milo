@@ -245,16 +245,14 @@ class CreateSessionServerCertificateTest {
             .build();
 
     var usernameValidator =
-        new UsernameIdentityValidator(
-            challenge -> {
-              boolean accepted =
-                  "user1".equals(challenge.getUsername())
-                      && "password".equals(challenge.getPassword());
-              if (accepted) {
-                usernamesAccepted.add(challenge.getUsername());
-              }
-              return accepted;
-            });
+        new UsernameIdentityValidator(challenge -> {
+          boolean accepted =
+              "user1".equals(challenge.getUsername()) && "password".equals(challenge.getPassword());
+          if (accepted) {
+            usernamesAccepted.add(challenge.getUsername());
+          }
+          return accepted;
+        });
 
     return OpcUaServerConfig.builder()
         .setApplicationUri(SERVER_URI)

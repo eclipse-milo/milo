@@ -414,26 +414,25 @@ class OpcTcpTransportTest extends SecurityFixture {
 
     OpcTcpClientTransportConfig config =
         OpcTcpClientTransportConfig.newBuilder()
-            .setChannelPipelineCustomizer(
-                pipeline ->
-                    pipeline.addFirst(
-                        new ChannelOutboundHandlerAdapter() {
-                          @Override
-                          public void write(
-                              ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
-                              throws Exception {
+            .setChannelPipelineCustomizer(pipeline ->
+                pipeline.addFirst(
+                    new ChannelOutboundHandlerAdapter() {
+                      @Override
+                      public void write(
+                          ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+                          throws Exception {
 
-                            if (msg instanceof ByteBuf buffer
-                                && buffer.readableBytes() >= 3
-                                && buffer.getByte(buffer.readerIndex()) == 'C'
-                                && buffer.getByte(buffer.readerIndex() + 1) == 'L'
-                                && buffer.getByte(buffer.readerIndex() + 2) == 'O') {
+                        if (msg instanceof ByteBuf buffer
+                            && buffer.readableBytes() >= 3
+                            && buffer.getByte(buffer.readerIndex()) == 'C'
+                            && buffer.getByte(buffer.readerIndex() + 1) == 'L'
+                            && buffer.getByte(buffer.readerIndex() + 2) == 'O') {
 
-                              closeSecureChannelSent.countDown();
-                            }
-                            super.write(ctx, msg, promise);
-                          }
-                        }))
+                          closeSecureChannelSent.countDown();
+                        }
+                        super.write(ctx, msg, promise);
+                      }
+                    }))
             .build();
 
     var transport = new OpcTcpClientTransport(config);
@@ -472,14 +471,13 @@ class OpcTcpTransportTest extends SecurityFixture {
       // Hold the ChannelFsm's only executor thread so Disconnect is queued before the
       // ChannelInactive event from the close below.
       var release = new CountDownLatch(1);
-      executor.execute(
-          () -> {
-            try {
-              release.await();
-            } catch (InterruptedException e) {
-              Thread.currentThread().interrupt();
-            }
-          });
+      executor.execute(() -> {
+        try {
+          release.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      });
 
       CompletableFuture<Unit> disconnected = transport.disconnect();
       channel.close().sync();
@@ -570,37 +568,34 @@ class OpcTcpTransportTest extends SecurityFixture {
 
     OpcTcpClientTransportConfig config =
         OpcTcpClientTransportConfig.newBuilder()
-            .setChannelPipelineCustomizer(
-                pipeline -> {
-                  pipeline.addFirst(
-                      new ChannelOutboundHandlerAdapter() {
-                        @Override
-                        public void write(
-                            ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
-                            throws Exception {
+            .setChannelPipelineCustomizer(pipeline -> {
+              pipeline.addFirst(
+                  new ChannelOutboundHandlerAdapter() {
+                    @Override
+                    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+                        throws Exception {
 
-                          if (msg instanceof ByteBuf buffer && isHello(buffer)) {
-                            HelloMessage hello = TcpMessageDecoder.decodeHello(buffer.duplicate());
-                            helloEndpointUrl.complete(hello.getEndpointUrl());
-                          }
-                          super.write(ctx, msg, promise);
-                        }
-                      });
+                      if (msg instanceof ByteBuf buffer && isHello(buffer)) {
+                        HelloMessage hello = TcpMessageDecoder.decodeHello(buffer.duplicate());
+                        helloEndpointUrl.complete(hello.getEndpointUrl());
+                      }
+                      super.write(ctx, msg, promise);
+                    }
+                  });
 
-                  pipeline.addLast(
-                      new ChannelOutboundHandlerAdapter() {
-                        @Override
-                        public void write(
-                            ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
-                            throws Exception {
+              pipeline.addLast(
+                  new ChannelOutboundHandlerAdapter() {
+                    @Override
+                    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+                        throws Exception {
 
-                          if (msg instanceof ByteBuf buffer && isHello(buffer)) {
-                            helloSeenAtTail.set(true);
-                          }
-                          super.write(ctx, msg, promise);
-                        }
-                      });
-                })
+                      if (msg instanceof ByteBuf buffer && isHello(buffer)) {
+                        helloSeenAtTail.set(true);
+                      }
+                      super.write(ctx, msg, promise);
+                    }
+                  });
+            })
             .build();
 
     var transport = new OpcTcpClientTransport(config);

@@ -180,13 +180,12 @@ class SessionAttemptStepTest {
       fixture.client.addSessionActivityListener(listener);
 
       var throwOnce = new AtomicBoolean(true);
-      fixture.client.addSessionInitializer(
-          (client, session) -> {
-            if (throwOnce.getAndSet(false)) {
-              throw new IllegalStateException("thrown by the test's initializer");
-            }
-            return completedFuture(Unit.VALUE);
-          });
+      fixture.client.addSessionInitializer((client, session) -> {
+        if (throwOnce.getAndSet(false)) {
+          throw new IllegalStateException("thrown by the test's initializer");
+        }
+        return completedFuture(Unit.VALUE);
+      });
 
       assertThrows(UaException.class, fixture.client::connect);
 
@@ -427,12 +426,10 @@ class SessionAttemptStepTest {
               secured.getEndpointUrl(),
               endpoints ->
                   endpoints.stream()
-                      .filter(
-                          e ->
-                              Objects.equals(
-                                      e.getSecurityPolicyUri(),
-                                      SecurityPolicy.Basic256Sha256.getUri())
-                                  && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+                      .filter(e ->
+                          Objects.equals(
+                                  e.getSecurityPolicyUri(), SecurityPolicy.Basic256Sha256.getUri())
+                              && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
                       .findFirst(),
               transportConfig -> {},
               config ->

@@ -367,18 +367,17 @@ public class ExampleNamespace extends ManagedNamespaceWithLifecycle {
 
     node.getFilterChain()
         .addLast(
-            new RestrictedAccessFilter(
-                identity -> {
-                  if (identity instanceof Identity.UsernameIdentity ui) {
-                    if (ui.getUsername().equals("admin")) {
-                      return AccessLevel.READ_WRITE;
-                    } else {
-                      return AccessLevel.NONE;
-                    }
-                  } else {
-                    return AccessLevel.NONE;
-                  }
-                }));
+            new RestrictedAccessFilter(identity -> {
+              if (identity instanceof Identity.UsernameIdentity ui) {
+                if (ui.getUsername().equals("admin")) {
+                  return AccessLevel.READ_WRITE;
+                } else {
+                  return AccessLevel.NONE;
+                }
+              } else {
+                return AccessLevel.NONE;
+              }
+            }));
 
     getNodeManager().addNode(node);
     adminFolder.addOrganizes(node);
@@ -410,18 +409,17 @@ public class ExampleNamespace extends ManagedNamespaceWithLifecycle {
 
     node.getFilterChain()
         .addLast(
-            new RestrictedAccessFilter(
-                identity -> {
-                  if (identity instanceof Identity.UsernameIdentity ui) {
-                    if (ui.getUsername().equals("admin")) {
-                      return AccessLevel.READ_WRITE;
-                    } else {
-                      return AccessLevel.NONE;
-                    }
-                  } else {
-                    return AccessLevel.NONE;
-                  }
-                }));
+            new RestrictedAccessFilter(identity -> {
+              if (identity instanceof Identity.UsernameIdentity ui) {
+                if (ui.getUsername().equals("admin")) {
+                  return AccessLevel.READ_WRITE;
+                } else {
+                  return AccessLevel.NONE;
+                }
+              } else {
+                return AccessLevel.NONE;
+              }
+            }));
 
     getNodeManager().addNode(node);
     adminFolder.addOrganizes(node);
@@ -546,15 +544,14 @@ public class ExampleNamespace extends ManagedNamespaceWithLifecycle {
               .includeAllOptionals()
               .parent(dataAccessFolder.getNodeId(), NodeIds.Organizes)
               .target(getNodeManager())
-              .onNode(
-                  (declaration, node, parent, graph) -> {
-                    if (declaration != null
-                        && declaration.browseName().equals(new QualifiedName(0, "EURange"))
-                        && node instanceof UaVariableNode variableNode) {
+              .onNode((declaration, node, parent, graph) -> {
+                if (declaration != null
+                    && declaration.browseName().equals(new QualifiedName(0, "EURange"))
+                    && node instanceof UaVariableNode variableNode) {
 
-                      variableNode.setValue(new DataValue(new Variant(new Range(0.0, 100.0))));
-                    }
-                  })
+                  variableNode.setValue(new DataValue(new Variant(new Range(0.0, 100.0))));
+                }
+              })
               .build();
 
       getServer().getNodeInstantiator().instantiate(request);

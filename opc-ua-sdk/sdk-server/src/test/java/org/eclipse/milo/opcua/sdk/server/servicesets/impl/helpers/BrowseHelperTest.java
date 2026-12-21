@@ -253,16 +253,15 @@ class BrowseHelperTest {
                       NodeIds.FolderType.expanded(),
                       true)));
       when(addressSpaceManager.read(any(), anyDouble(), any(), anyList()))
-          .thenAnswer(
-              invocation -> {
-                List<ReadValueId> readIds = invocation.getArgument(3);
-                assertEquals(3, readIds.size());
-                assertEquals(deniedLocalId, readIds.get(0).getNodeId());
-                return List.of(
-                    new DataValue(new Variant(new QualifiedName(1, "LocalByUri"))),
-                    new DataValue(new Variant(LocalizedText.english("LocalByUri"))),
-                    new DataValue(new Variant(NodeClass.Object)));
-              });
+          .thenAnswer(invocation -> {
+            List<ReadValueId> readIds = invocation.getArgument(3);
+            assertEquals(3, readIds.size());
+            assertEquals(deniedLocalId, readIds.get(0).getNodeId());
+            return List.of(
+                new DataValue(new Variant(new QualifiedName(1, "LocalByUri"))),
+                new DataValue(new Variant(LocalizedText.english("LocalByUri"))),
+                new DataValue(new Variant(NodeClass.Object)));
+          });
 
       AccessController accessController = mock(AccessController.class);
       when(accessController.checkBrowseAccess(any(), eq(List.of(sourceId))))
@@ -374,16 +373,15 @@ class BrowseHelperTest {
                       List.of(
                           new Reference(sourceId, NodeIds.Organizes, targetId.expanded(), true)))));
       when(addressSpaceManager.read(any(), anyDouble(), any(), anyList()))
-          .thenAnswer(
-              invocation -> {
-                List<ReadValueId> readIds = invocation.getArgument(3);
-                assertEquals(3, readIds.size());
-                assertEquals(targetId, readIds.get(0).getNodeId());
-                return List.of(
-                    new DataValue(new Variant(new QualifiedName(1, "PartialTarget"))),
-                    new DataValue(new StatusCode(StatusCodes.Bad_NotReadable)),
-                    new DataValue(new StatusCode(StatusCodes.Bad_NotReadable)));
-              });
+          .thenAnswer(invocation -> {
+            List<ReadValueId> readIds = invocation.getArgument(3);
+            assertEquals(3, readIds.size());
+            assertEquals(targetId, readIds.get(0).getNodeId());
+            return List.of(
+                new DataValue(new Variant(new QualifiedName(1, "PartialTarget"))),
+                new DataValue(new StatusCode(StatusCodes.Bad_NotReadable)),
+                new DataValue(new StatusCode(StatusCodes.Bad_NotReadable)));
+          });
 
       AccessController accessController = mock(AccessController.class);
       when(accessController.checkBrowseAccess(any(), anyList()))

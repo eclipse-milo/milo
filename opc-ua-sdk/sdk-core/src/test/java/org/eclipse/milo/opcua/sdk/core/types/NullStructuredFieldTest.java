@@ -242,49 +242,42 @@ class NullStructuredFieldTest {
 
   static Stream<Arguments> matrixCases() {
     return Stream.of(NodeIds.Range, NodeIds.Structure, NodeIds.BaseDataType)
-        .flatMap(
-            type ->
-                Stream.of("null", "empty", "allNull", "mixed")
-                    .flatMap(
-                        shape ->
-                            (shape.equals("mixed") ? Stream.of(false, true) : Stream.of(false))
-                                .map(dynamic -> Arguments.of(type, dynamic, shape))));
+        .flatMap(type ->
+            Stream.of("null", "empty", "allNull", "mixed")
+                .flatMap(shape ->
+                    (shape.equals("mixed") ? Stream.of(false, true) : Stream.of(false))
+                        .map(dynamic -> Arguments.of(type, dynamic, shape))));
   }
 
   static Stream<Arguments> cases() {
     return Stream.of(NodeIds.Range, NodeIds.Structure, NodeIds.BaseDataType)
-        .flatMap(
-            type ->
-                Stream.of(
-                        "null",
-                        "nullArray",
-                        "scalarNull",
-                        "scalar",
-                        "empty",
-                        "allNull",
-                        "mixed",
-                        "nullMatrix",
-                        "emptyMatrix",
-                        "allNullMatrix",
-                        "matrix")
-                    .flatMap(
-                        shape -> {
-                          boolean hasRangeValue =
-                              shape.equals("scalar")
-                                  || shape.equals("mixed")
-                                  || shape.equals("matrix");
-                          int rank =
-                              type.equals(NodeIds.BaseDataType)
-                                  ? -1
-                                  : switch (shape) {
-                                    case "nullArray", "empty", "allNull", "mixed" -> 1;
-                                    case "nullMatrix", "emptyMatrix", "allNullMatrix", "matrix" ->
-                                        2;
-                                    default -> -1;
-                                  };
-                          return (hasRangeValue ? Stream.of(false, true) : Stream.of(false))
-                              .map(dynamic -> Arguments.of(type, rank, dynamic, shape));
-                        }));
+        .flatMap(type ->
+            Stream.of(
+                    "null",
+                    "nullArray",
+                    "scalarNull",
+                    "scalar",
+                    "empty",
+                    "allNull",
+                    "mixed",
+                    "nullMatrix",
+                    "emptyMatrix",
+                    "allNullMatrix",
+                    "matrix")
+                .flatMap(shape -> {
+                  boolean hasRangeValue =
+                      shape.equals("scalar") || shape.equals("mixed") || shape.equals("matrix");
+                  int rank =
+                      type.equals(NodeIds.BaseDataType)
+                          ? -1
+                          : switch (shape) {
+                            case "nullArray", "empty", "allNull", "mixed" -> 1;
+                            case "nullMatrix", "emptyMatrix", "allNullMatrix", "matrix" -> 2;
+                            default -> -1;
+                          };
+                  return (hasRangeValue ? Stream.of(false, true) : Stream.of(false))
+                      .map(dynamic -> Arguments.of(type, rank, dynamic, shape));
+                }));
   }
 
   private static class Fixture {

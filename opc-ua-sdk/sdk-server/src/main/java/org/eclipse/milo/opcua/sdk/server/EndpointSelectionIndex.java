@@ -81,31 +81,29 @@ final class EndpointSelectionIndex {
     var collidingKeys = new HashSet<EndpointSelectionKey>();
     var collisions = new ArrayList<String>();
 
-    groups.forEach(
-        (key, group) -> {
-          EndpointDescription first = group.get(0).endpointDescription();
+    groups.forEach((key, group) -> {
+      EndpointDescription first = group.get(0).endpointDescription();
 
-          boolean equivalent =
-              group.stream()
-                  .allMatch(
-                      r ->
-                          EndpointSelectionKey.isSessionEquivalent(first, r.endpointDescription()));
+      boolean equivalent =
+          group.stream()
+              .allMatch(
+                  r -> EndpointSelectionKey.isSessionEquivalent(first, r.endpointDescription()));
 
-          if (!equivalent) {
-            collidingKeys.add(key);
+      if (!equivalent) {
+        collidingKeys.add(key);
 
-            String colliding =
-                group.stream()
-                    .map(r -> describe(r.endpointDescription()))
-                    .collect(Collectors.joining(", "));
+        String colliding =
+            group.stream()
+                .map(r -> describe(r.endpointDescription()))
+                .collect(Collectors.joining(", "));
 
-            collisions.add(
-                String.format(
-                    "endpoints indistinguishable at OpenSecureChannel differ in"
-                        + " Session-sensitive properties: selectionKey=%s, endpoints=[%s]",
-                    key, colliding));
-          }
-        });
+        collisions.add(
+            String.format(
+                "endpoints indistinguishable at OpenSecureChannel differ in"
+                    + " Session-sensitive properties: selectionKey=%s, endpoints=[%s]",
+                key, colliding));
+      }
+    });
 
     return new EndpointSelectionIndex(groups, collidingKeys, collisions);
   }

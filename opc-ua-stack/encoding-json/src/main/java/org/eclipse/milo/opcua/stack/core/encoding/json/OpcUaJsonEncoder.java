@@ -1321,10 +1321,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         message
             .getTypeId()
             .toNodeId(encodingContext.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError, "Message namespace is not registered"));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError, "Message namespace is not registered"));
     try (var bodyEncoder = new OpcUaJsonEncoder(encodingContext)) {
       bodyEncoder.setEncoding(encoding);
       bodyEncoder.encodeStruct(null, message, typeId);
@@ -1356,10 +1355,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     NodeId localDataTypeId =
         dataTypeId
             .toNodeId(encodingContext.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError, "namespace not registered: " + dataTypeId));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError, "namespace not registered: " + dataTypeId));
 
     encodeStruct(field, value, localDataTypeId);
   }
@@ -1590,11 +1588,10 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     NodeId localDataTypeId =
         dataTypeId
             .toNodeId(encodingContext.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError,
-                        "encodeStructArray: namespace not registered: " + dataTypeId));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError,
+                    "encodeStructArray: namespace not registered: " + dataTypeId));
 
     encodeStructArray(field, value, localDataTypeId);
   }
@@ -1799,11 +1796,10 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     NodeId localDataTypeId =
         dataTypeId
             .toNodeId(encodingContext.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError,
-                        "encodeStructArray: namespace not registered: " + dataTypeId));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError,
+                    "encodeStructArray: namespace not registered: " + dataTypeId));
 
     encodeStructMatrix(field, value, localDataTypeId);
   }

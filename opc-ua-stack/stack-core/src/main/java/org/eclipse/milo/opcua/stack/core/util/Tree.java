@@ -121,11 +121,10 @@ public class Tree<A> {
   }
 
   private static <A, B> void map(Tree<A> tA, Tree<B> tB, Function<A, B> f) {
-    tA.children.forEach(
-        cA -> {
-          Tree<B> cB = tB.addChild(f.apply(cA.value));
-          map(cA, cB, f);
-        });
+    tA.children.forEach(cA -> {
+      Tree<B> cB = tB.addChild(f.apply(cA.value));
+      map(cA, cB, f);
+    });
   }
 
   private static <T> void traverse(

@@ -59,14 +59,12 @@ class UsernameProviderCertificateValidationTest {
   @BeforeAll
   void startServer() throws Exception {
     TestServer testServer =
-        TestServer.create(
-            builder ->
-                builder.setIdentityValidator(
-                    new UsernameIdentityValidator(
-                        challenge -> {
-                          usernamesReceived.add(challenge.getUsername());
-                          return "password".equals(challenge.getPassword());
-                        })));
+        TestServer.create(builder ->
+            builder.setIdentityValidator(
+                new UsernameIdentityValidator(challenge -> {
+                  usernamesReceived.add(challenge.getUsername());
+                  return "password".equals(challenge.getPassword());
+                })));
 
     server = testServer.getServer();
 
@@ -96,11 +94,10 @@ class UsernameProviderCertificateValidationTest {
   void providerWithoutValidatorRefusesCertificateTheClientValidatorDoesNotTrust() throws Exception {
 
     OpcUaClient client =
-        createClient(
-            builder ->
-                builder
-                    .setCertificateValidator(validatorTrusting(List.of()))
-                    .setIdentityProvider(new UsernameProvider("user1", "password")));
+        createClient(builder ->
+            builder
+                .setCertificateValidator(validatorTrusting(List.of()))
+                .setIdentityProvider(new UsernameProvider("user1", "password")));
 
     long rejectedSessionsBefore = rejectedSessionCount();
 
@@ -129,11 +126,10 @@ class UsernameProviderCertificateValidationTest {
   @Test
   void providerWithoutValidatorAcceptsCertificateTheClientValidatorTrusts() throws Exception {
     OpcUaClient client =
-        createClient(
-            builder ->
-                builder
-                    .setCertificateValidator(validatorTrusting(List.of(serverCertificate)))
-                    .setIdentityProvider(new UsernameProvider("user1", "password")));
+        createClient(builder ->
+            builder
+                .setCertificateValidator(validatorTrusting(List.of(serverCertificate)))
+                .setIdentityProvider(new UsernameProvider("user1", "password")));
 
     try {
       client.connect();
@@ -149,13 +145,12 @@ class UsernameProviderCertificateValidationTest {
   @Test
   void providerValidatorTakesPrecedenceOverClientValidator() throws Exception {
     OpcUaClient client =
-        createClient(
-            builder ->
-                builder
-                    .setCertificateValidator(validatorTrusting(List.of()))
-                    .setIdentityProvider(
-                        new UsernameProvider(
-                            "user1", "password", validatorTrusting(List.of(serverCertificate)))));
+        createClient(builder ->
+            builder
+                .setCertificateValidator(validatorTrusting(List.of()))
+                .setIdentityProvider(
+                    new UsernameProvider(
+                        "user1", "password", validatorTrusting(List.of(serverCertificate)))));
 
     try {
       client.connect();

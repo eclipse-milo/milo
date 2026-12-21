@@ -117,14 +117,13 @@ public final class RejectedExecutionFallback {
           cause.toString());
     }
 
-    Fallback.EXECUTOR.execute(
-        () -> {
-          try {
-            task.run();
-          } catch (Throwable t) {
-            LOGGER.warn("Uncaught Throwable on {}.", Thread.currentThread().getName(), t);
-          }
-        });
+    Fallback.EXECUTOR.execute(() -> {
+      try {
+        task.run();
+      } catch (Throwable t) {
+        LOGGER.warn("Uncaught Throwable on {}.", Thread.currentThread().getName(), t);
+      }
+    });
   }
 
   /** A task that runs once, however many times it is invoked. */

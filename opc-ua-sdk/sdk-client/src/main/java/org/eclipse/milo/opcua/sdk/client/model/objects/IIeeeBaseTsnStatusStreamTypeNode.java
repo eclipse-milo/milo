@@ -115,15 +115,14 @@ public class IIeeeBaseTsnStatusStreamTypeNode extends BaseInterfaceTypeNode
   public CompletableFuture<? extends TsnTalkerStatus> readTalkerStatusAsync() {
     return getTalkerStatusNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return TsnTalkerStatus.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return TsnTalkerStatus.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override
@@ -204,15 +203,14 @@ public class IIeeeBaseTsnStatusStreamTypeNode extends BaseInterfaceTypeNode
   public CompletableFuture<? extends TsnListenerStatus> readListenerStatusAsync() {
     return getListenerStatusNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return TsnListenerStatus.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return TsnListenerStatus.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override
@@ -293,15 +291,14 @@ public class IIeeeBaseTsnStatusStreamTypeNode extends BaseInterfaceTypeNode
   public CompletableFuture<? extends TsnFailureCode> readFailureCodeAsync() {
     return getFailureCodeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return TsnFailureCode.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return TsnFailureCode.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

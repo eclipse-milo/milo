@@ -22,14 +22,13 @@ public class ServiceCounter {
   private final LongAdder errorCount = new LongAdder();
 
   public void record(CompletionStage<?> completionStage) {
-    completionStage.whenComplete(
-        (r, ex) -> {
-          totalCount.increment();
+    completionStage.whenComplete((r, ex) -> {
+      totalCount.increment();
 
-          if (ex != null) {
-            errorCount.increment();
-          }
-        });
+      if (ex != null) {
+        errorCount.increment();
+      }
+    });
   }
 
   public void incrementTotalCount() {
