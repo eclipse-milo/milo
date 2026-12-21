@@ -144,11 +144,10 @@ public final class AttributeSnapshot {
     if (value.getServerTime() == null && value.getServerPicoseconds() == null) {
       return value;
     }
-    return value.copy(
-        b -> {
-          b.setServerTime(null);
-          b.setServerPicoseconds(null);
-        });
+    return value.copy(b -> {
+      b.setServerTime(null);
+      b.setServerPicoseconds(null);
+    });
   }
 
   /**

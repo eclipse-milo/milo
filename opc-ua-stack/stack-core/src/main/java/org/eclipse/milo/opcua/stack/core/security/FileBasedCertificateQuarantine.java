@@ -312,14 +312,13 @@ public class FileBasedCertificateQuarantine implements CertificateQuarantine {
       files.stream()
           .sorted(Comparator.comparing(EntryTimestamp::lastModifiedTime))
           .limit(excessCount + 1)
-          .forEach(
-              entry -> {
-                try {
-                  deleteCertificateFile(entry.path());
-                } catch (IOException | UncheckedIOException | SecurityException e) {
-                  LOGGER.warn("Unable to delete rejected certificate: {}", entry.path(), e);
-                }
-              });
+          .forEach(entry -> {
+            try {
+              deleteCertificateFile(entry.path());
+            } catch (IOException | UncheckedIOException | SecurityException e) {
+              LOGGER.warn("Unable to delete rejected certificate: {}", entry.path(), e);
+            }
+          });
     }
   }
 

@@ -451,16 +451,15 @@ public class GapRepairSessionBindingTest {
      * sequenceNumber}, whose value identifies the NotificationMessage it came from.
      */
     void enqueueDataChange(Sub sub, long sequenceNumber) {
-      scriptable.enqueue(
-          request ->
-              CompletableFuture.completedFuture(
-                  scriptable.buildPublishResponse(
-                      request,
-                      sub.subscriptionId(),
-                      sequenceNumber,
-                      notificationData(sub, sequenceNumber),
-                      new UInteger[] {uint(sequenceNumber)},
-                      false)));
+      scriptable.enqueue(request ->
+          CompletableFuture.completedFuture(
+              scriptable.buildPublishResponse(
+                  request,
+                  sub.subscriptionId(),
+                  sequenceNumber,
+                  notificationData(sub, sequenceNumber),
+                  new UInteger[] {uint(sequenceNumber)},
+                  false)));
     }
 
     /**
@@ -469,21 +468,20 @@ public class GapRepairSessionBindingTest {
      * of them as available for retransmission, so the whole gap is recoverable.
      */
     void revealGap(Sub sub) {
-      scriptable.enqueue(
-          request ->
-              CompletableFuture.completedFuture(
-                  scriptable.buildPublishResponse(
-                      request,
-                      sub.subscriptionId(),
-                      GAP_REVEALED_BY,
-                      notificationData(sub, GAP_REVEALED_BY),
-                      new UInteger[] {
-                        uint(FIRST_MISSING),
-                        uint(SECOND_MISSING),
-                        uint(LAST_MISSING),
-                        uint(GAP_REVEALED_BY)
-                      },
-                      false)));
+      scriptable.enqueue(request ->
+          CompletableFuture.completedFuture(
+              scriptable.buildPublishResponse(
+                  request,
+                  sub.subscriptionId(),
+                  GAP_REVEALED_BY,
+                  notificationData(sub, GAP_REVEALED_BY),
+                  new UInteger[] {
+                    uint(FIRST_MISSING),
+                    uint(SECOND_MISSING),
+                    uint(LAST_MISSING),
+                    uint(GAP_REVEALED_BY)
+                  },
+                  false)));
     }
 
     /** Hold the next Republish request the Server receives until the test releases it. */

@@ -963,10 +963,9 @@ class ChangeIdentityIntegrationTest {
     OpcUaServer server = testServer.getServer();
     EndpointConfig secureEndpoint =
         server.getConfig().getEndpoints().stream()
-            .filter(
-                e ->
-                    e.getSecurityPolicy() == SecurityPolicy.Basic256Sha256
-                        && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+            .filter(e ->
+                e.getSecurityPolicy() == SecurityPolicy.Basic256Sha256
+                    && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
             .findFirst()
             .orElseThrow();
 
@@ -974,10 +973,9 @@ class ChangeIdentityIntegrationTest {
         secureEndpoint.getEndpointUrl(),
         endpoints ->
             endpoints.stream()
-                .filter(
-                    e ->
-                        SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri())
-                            && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+                .filter(e ->
+                    SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri())
+                        && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
                 .findFirst(),
         transportConfigBuilder -> {},
         cfg ->
@@ -1085,10 +1083,9 @@ class ChangeIdentityIntegrationTest {
             .build());
 
     UsernameIdentityValidator usernameValidator =
-        new UsernameIdentityValidator(
-            challenge ->
-                ("user1".equals(challenge.getUsername()) || "user2".equals(challenge.getUsername()))
-                    && "password".equals(challenge.getPassword()));
+        new UsernameIdentityValidator(challenge ->
+            ("user1".equals(challenge.getUsername()) || "user2".equals(challenge.getUsername()))
+                && "password".equals(challenge.getPassword()));
 
     OpcUaServerConfig serverConfig =
         OpcUaServerConfig.builder()
@@ -1138,10 +1135,9 @@ class ChangeIdentityIntegrationTest {
         running.endpointUrl(),
         endpoints ->
             endpoints.stream()
-                .filter(
-                    e ->
-                        securityPolicy.getUri().equals(e.getSecurityPolicyUri())
-                            && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+                .filter(e ->
+                    securityPolicy.getUri().equals(e.getSecurityPolicyUri())
+                        && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
                 .findFirst(),
         transportConfigBuilder -> {},
         cfg ->

@@ -49,9 +49,8 @@ public class ServerDiagnosticsSummaryVariable extends AbstractLifecycle {
             server
                 .getAddressSpaceManager()
                 .getManagedNode(NodeIds.Server_ServerDiagnostics)
-                .orElseThrow(
-                    () ->
-                        new NoSuchElementException("NodeId: " + NodeIds.Server_ServerDiagnostics));
+                .orElseThrow(() ->
+                    new NoSuchElementException("NodeId: " + NodeIds.Server_ServerDiagnostics));
 
     diagnosticsEnabled.set(diagnosticsNode.getEnabledFlag());
 
@@ -216,10 +215,8 @@ public class ServerDiagnosticsSummaryVariable extends AbstractLifecycle {
               server
                   .getAddressSpaceManager()
                   .getManagedNode(NodeIds.Server_ServerDiagnostics)
-                  .orElseThrow(
-                      () ->
-                          new NoSuchElementException(
-                              "NodeId: " + NodeIds.Server_ServerDiagnostics));
+                  .orElseThrow(() ->
+                      new NoSuchElementException("NodeId: " + NodeIds.Server_ServerDiagnostics));
 
       diagnosticsNode.getEnabledFlagNode().removeAttributeObserver(observer);
       attributeObserver = null;

@@ -149,11 +149,10 @@ class SessionTest {
       expire(session);
 
       AtomicInteger notifications = new AtomicInteger();
-      session.addLifecycleListener(
-          (s, subscriptionsDeleted) -> {
-            assertTrue(subscriptionsDeleted);
-            notifications.incrementAndGet();
-          });
+      session.addLifecycleListener((s, subscriptionsDeleted) -> {
+        assertTrue(subscriptionsDeleted);
+        notifications.incrementAndGet();
+      });
 
       timeoutChecks.get(0).run();
       assertEquals(1, timeoutWork.size());
@@ -186,11 +185,10 @@ class SessionTest {
 
       Future<?> checking = executor.submit(timeoutWork.get(0));
       FutureTask<Void> closing =
-          new FutureTask<>(
-              () -> {
-                session.close(true);
-                return null;
-              });
+          new FutureTask<>(() -> {
+            session.close(true);
+            return null;
+          });
       Thread closeThread = new Thread(closing, "session-close-test");
 
       try {
@@ -231,12 +229,11 @@ class SessionTest {
       expire(session);
 
       AtomicInteger notifications = new AtomicInteger();
-      session.addLifecycleListener(
-          (s, subscriptionsDeleted) -> {
-            assertTrue(s.isClosed());
-            assertFalse(subscriptionsDeleted);
-            notifications.incrementAndGet();
-          });
+      session.addLifecycleListener((s, subscriptionsDeleted) -> {
+        assertTrue(s.isClosed());
+        assertFalse(subscriptionsDeleted);
+        notifications.incrementAndGet();
+      });
 
       timeoutChecks.get(0).run();
       timeoutChecks.get(0).run();
@@ -259,9 +256,8 @@ class SessionTest {
   @Test
   void closeListenersRunOutsideTheTimeoutLock() {
     Session session = newSession(Duration.ofMinutes(1));
-    session.addLifecycleListener(
-        (s, subscriptionsDeleted) ->
-            assertDoesNotThrow(() -> executor.submit(() -> s.close(false)).get(10, SECONDS)));
+    session.addLifecycleListener((s, subscriptionsDeleted) ->
+        assertDoesNotThrow(() -> executor.submit(() -> s.close(false)).get(10, SECONDS)));
 
     session.close(true);
 
@@ -564,28 +560,26 @@ class SessionTest {
       ExecutorService pool = Executors.newFixedThreadPool(3);
       try {
         Future<?> holder =
-            pool.submit(
-                () -> {
-                  synchronized (session.getBrowseContinuationPoints()) {
-                    lockHeld.countDown();
-                    try {
-                      assertTrue(releaseLock.await(10, SECONDS));
-                    } catch (InterruptedException e) {
-                      Thread.currentThread().interrupt();
-                      throw new AssertionError(e);
-                    }
-                  }
-                });
+            pool.submit(() -> {
+              synchronized (session.getBrowseContinuationPoints()) {
+                lockHeld.countDown();
+                try {
+                  assertTrue(releaseLock.await(10, SECONDS));
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new AssertionError(e);
+                }
+              }
+            });
 
         assertTrue(lockHeld.await(10, SECONDS));
 
         FutureTask<Optional<ContinuationPoint.Page>> blockedNext =
             new FutureTask<>(() -> session.nextBrowseContinuationPoint(guarded.id()));
         FutureTask<Boolean> blockedAdd =
-            new FutureTask<>(
-                () ->
-                    session.addBrowseContinuationPoint(
-                        continuationPoint(2, 2, 1), maxContinuationPoints));
+            new FutureTask<>(() ->
+                session.addBrowseContinuationPoint(
+                    continuationPoint(2, 2, 1), maxContinuationPoints));
 
         Thread nextThread = new Thread(blockedNext, "browse-next-lock-test");
         Thread addThread = new Thread(blockedAdd, "browse-add-lock-test");
@@ -629,49 +623,47 @@ class SessionTest {
         List<ReferenceDescription> delivered = new ArrayList<>();
 
         Future<?> allocator =
-            pool.submit(
-                () -> {
-                  try {
-                    startBarrier.await(10, SECONDS);
-                    for (int i = 0; i < iterations; i++) {
-                      session.addBrowseContinuationPoint(
-                          continuationPoint(200 + i, 2, 1), maxContinuationPoints);
-                      int size = session.getBrowseContinuationPoints().size();
-                      maxObservedSize.accumulateAndGet(size, Math::max);
-                    }
-                  } catch (Exception e) {
-                    throw new RuntimeException(e);
-                  }
-                });
+            pool.submit(() -> {
+              try {
+                startBarrier.await(10, SECONDS);
+                for (int i = 0; i < iterations; i++) {
+                  session.addBrowseContinuationPoint(
+                      continuationPoint(200 + i, 2, 1), maxContinuationPoints);
+                  int size = session.getBrowseContinuationPoints().size();
+                  maxObservedSize.accumulateAndGet(size, Math::max);
+                }
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            });
 
         Future<?> continuer =
-            pool.submit(
-                () -> {
-                  try {
-                    startBarrier.await(10, SECONDS);
-                    boolean ended = false;
-                    for (int i = 0; i < iterations; i++) {
-                      Optional<ContinuationPoint.Page> page =
-                          session.nextBrowseContinuationPoint(longLived.id());
-                      if (ended) {
-                        assertTrue(
-                            page.isEmpty(),
-                            "once evicted or exhausted, BrowseNext must keep returning empty");
-                      } else if (page.isPresent()) {
-                        delivered.addAll(page.get().references());
-                        if (page.get().continuationPoint() == null) {
-                          ended = true;
-                        }
-                      } else {
-                        ended = true;
-                      }
-                      int size = session.getBrowseContinuationPoints().size();
-                      maxObservedSize.accumulateAndGet(size, Math::max);
+            pool.submit(() -> {
+              try {
+                startBarrier.await(10, SECONDS);
+                boolean ended = false;
+                for (int i = 0; i < iterations; i++) {
+                  Optional<ContinuationPoint.Page> page =
+                      session.nextBrowseContinuationPoint(longLived.id());
+                  if (ended) {
+                    assertTrue(
+                        page.isEmpty(),
+                        "once evicted or exhausted, BrowseNext must keep returning empty");
+                  } else if (page.isPresent()) {
+                    delivered.addAll(page.get().references());
+                    if (page.get().continuationPoint() == null) {
+                      ended = true;
                     }
-                  } catch (Exception e) {
-                    throw new RuntimeException(e);
+                  } else {
+                    ended = true;
                   }
-                });
+                  int size = session.getBrowseContinuationPoints().size();
+                  maxObservedSize.accumulateAndGet(size, Math::max);
+                }
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            });
 
         allocator.get(10, SECONDS);
         continuer.get(10, SECONDS);

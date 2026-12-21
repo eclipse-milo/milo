@@ -55,10 +55,9 @@ class EccCryptoTest {
             providerProfile, keyPair.getPrivate(), ByteBuffer.wrap(message));
 
     assertEquals(EccSignatureUtil.ECDSA_P256_SHA256_P1363_SIGNATURE_LENGTH, signature.length);
-    assertDoesNotThrow(
-        () ->
-            EccSignatureUtil.verifyEcdsaP256Sha256P1363(
-                providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEcdsaP256Sha256P1363(
+            providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
 
     signature[0] ^= 0x01;
 
@@ -85,10 +84,9 @@ class EccCryptoTest {
             providerProfile, keyPair.getPrivate(), ByteBuffer.wrap(message));
 
     assertEquals(EccSignatureUtil.ECDSA_P384_SHA384_P1363_SIGNATURE_LENGTH, signature.length);
-    assertDoesNotThrow(
-        () ->
-            EccSignatureUtil.verifyEcdsaP384Sha384P1363(
-                providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEcdsaP384Sha384P1363(
+            providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
 
     signature[0] ^= 0x01;
 
@@ -115,10 +113,9 @@ class EccCryptoTest {
             providerProfile, keyPair.getPrivate(), ByteBuffer.wrap(message));
 
     assertEquals(EccSignatureUtil.ECDSA_P256_SHA256_P1363_SIGNATURE_LENGTH, signature.length);
-    assertDoesNotThrow(
-        () ->
-            EccSignatureUtil.verifyEcdsaP256Sha256P1363(
-                providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEcdsaP256Sha256P1363(
+            providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
 
     signature[0] ^= 0x01;
 
@@ -145,10 +142,9 @@ class EccCryptoTest {
             providerProfile, keyPair.getPrivate(), ByteBuffer.wrap(message));
 
     assertEquals(EccSignatureUtil.ECDSA_P384_SHA384_P1363_SIGNATURE_LENGTH, signature.length);
-    assertDoesNotThrow(
-        () ->
-            EccSignatureUtil.verifyEcdsaP384Sha384P1363(
-                providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEcdsaP384Sha384P1363(
+            providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
 
     signature[0] ^= 0x01;
 
@@ -178,10 +174,9 @@ class EccCryptoTest {
             providerProfile, keyPair.getPrivate(), ByteBuffer.wrap(message));
 
     assertEquals(EccSignatureUtil.ED25519_SIGNATURE_LENGTH, signature.length);
-    assertDoesNotThrow(
-        () ->
-            EccSignatureUtil.verifyEd25519(
-                providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEd25519(
+            providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
 
     signature[signature.length - 1] ^= 0x01;
 
@@ -213,10 +208,9 @@ class EccCryptoTest {
                 + "5fb8821590a33bacc61e39701cf9b46b"
                 + "d25bf5f0595bbe24655141438e7a100b"),
         signature);
-    assertDoesNotThrow(
-        () ->
-            EccSignatureUtil.verifyEd25519(
-                ProviderProfile.JDK, publicKey, signature, ByteBuffer.wrap(new byte[0])));
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEd25519(
+            ProviderProfile.JDK, publicKey, signature, ByteBuffer.wrap(new byte[0])));
   }
 
   // Curve448 profiles authenticate OpenSecureChannel chunks with Ed448 application certificates.
@@ -233,10 +227,9 @@ class EccCryptoTest {
         EccSignatureUtil.signEd448(providerProfile, keyPair.getPrivate(), ByteBuffer.wrap(message));
 
     assertEquals(EccSignatureUtil.ED448_SIGNATURE_LENGTH, signature.length);
-    assertDoesNotThrow(
-        () ->
-            EccSignatureUtil.verifyEd448(
-                providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEd448(
+            providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
 
     signature[signature.length - 1] ^= 0x01;
 
@@ -280,10 +273,9 @@ class EccCryptoTest {
                 + "b61149f05a7363268c71d95808ff2e65"
                 + "2600"),
         signature);
-    assertDoesNotThrow(
-        () ->
-            EccSignatureUtil.verifyEd448(
-                ProviderProfile.JDK, publicKey, signature, ByteBuffer.wrap(new byte[0])));
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEd448(
+            ProviderProfile.JDK, publicKey, signature, ByteBuffer.wrap(new byte[0])));
   }
 
   // P-256 public keys are encoded as raw x||y coordinates in nonce fields, not as

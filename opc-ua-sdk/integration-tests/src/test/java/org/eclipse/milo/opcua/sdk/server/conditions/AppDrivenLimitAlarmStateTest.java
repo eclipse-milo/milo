@@ -84,36 +84,35 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          nodeContext = context;
+    namespace.configure((context, nodeManager) -> {
+      nodeContext = context;
 
-          source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("AppDrivenLimitAlarmStateTest/Source"),
-                  newQualifiedName("AppDrivenLimitAlarmStateTest/Source"),
-                  LocalizedText.english("AppDrivenLimitAlarmStateTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
+      source =
+          new UaObjectNode(
+              context,
+              newNodeId("AppDrivenLimitAlarmStateTest/Source"),
+              newQualifiedName("AppDrivenLimitAlarmStateTest/Source"),
+              LocalizedText.english("AppDrivenLimitAlarmStateTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(source);
-        });
+      nodeManager.addNode(source);
+    });
   }
 
   @Nested
@@ -264,22 +263,20 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
 
       try {
         // Hold the mutation boundary while the worker defensively normalizes the caller's set.
-        alarm.runLocked(
-            () -> {
-              setter.set(
-                  executor.submit(
-                      () -> alarm.setLimitStates(callerStates, ExclusiveLimitState.LOW)));
+        alarm.runLocked(() -> {
+          setter.set(
+              executor.submit(() -> alarm.setLimitStates(callerStates, ExclusiveLimitState.LOW)));
 
-              assertTrue(
-                  traversalComplete.await(5, TimeUnit.SECONDS),
-                  "setter did not finish traversing its input set");
-              assertFalse(
-                  requireNonNull(setter.get()).isDone(),
-                  "setter must still be waiting on the held lock");
+          assertTrue(
+              traversalComplete.await(5, TimeUnit.SECONDS),
+              "setter did not finish traversing its input set");
+          assertFalse(
+              requireNonNull(setter.get()).isDone(),
+              "setter must still be waiting on the held lock");
 
-              callerStates.clear();
-              callerStates.add(ExclusiveLimitState.HIGH_HIGH);
-            });
+          callerStates.clear();
+          callerStates.add(ExclusiveLimitState.HIGH_HIGH);
+        });
 
         requireNonNull(setter.get()).get(5, TimeUnit.SECONDS);
       } finally {

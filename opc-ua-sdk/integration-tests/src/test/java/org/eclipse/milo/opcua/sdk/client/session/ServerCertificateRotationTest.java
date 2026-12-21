@@ -350,22 +350,20 @@ class ServerCertificateRotationTest {
       f.discoveryBehavior =
           discovered ->
               discovered
-                  .<CompletableFuture<EndpointConfiguration>>handle(
-                      (value, error) -> {
-                        attempted.complete(error);
-                        if (error != null)
-                          return CompletableFuture.<EndpointConfiguration>failedFuture(error);
-                        return switch (failure) {
-                          case "unchanged" -> CompletableFuture.completedFuture(cached);
-                          case "no-match" ->
-                              CompletableFuture.failedFuture(
-                                  new UaException(
-                                      StatusCodes.Bad_ConfigurationError, "no endpoint selected"));
-                          default ->
-                              CompletableFuture.failedFuture(
-                                  new UaException(StatusCodes.Bad_Timeout));
-                        };
-                      })
+                  .<CompletableFuture<EndpointConfiguration>>handle((value, error) -> {
+                    attempted.complete(error);
+                    if (error != null)
+                      return CompletableFuture.<EndpointConfiguration>failedFuture(error);
+                    return switch (failure) {
+                      case "unchanged" -> CompletableFuture.completedFuture(cached);
+                      case "no-match" ->
+                          CompletableFuture.failedFuture(
+                              new UaException(
+                                  StatusCodes.Bad_ConfigurationError, "no endpoint selected"));
+                      default ->
+                          CompletableFuture.failedFuture(new UaException(StatusCodes.Bad_Timeout));
+                    };
+                  })
                   .thenCompose(Function.identity());
       f.activeSessions.clear();
       X509Certificate replacement = f.rotate(false, true);
@@ -782,11 +780,10 @@ class ServerCertificateRotationTest {
               if (failureFuture.complete(failure)) {
                 f.client
                     .disconnectAsync()
-                    .whenComplete(
-                        (client, ex) -> {
-                          if (ex != null) disconnectFuture.completeExceptionally(ex);
-                          else disconnectFuture.complete(client);
-                        });
+                    .whenComplete((client, ex) -> {
+                      if (ex != null) disconnectFuture.completeExceptionally(ex);
+                      else disconnectFuture.complete(client);
+                    });
               }
             }
           });
@@ -795,28 +792,27 @@ class ServerCertificateRotationTest {
       EndpointDescription initialEndpoint = f.client.getEndpoint();
       f.discoveryBehavior =
           discovered ->
-              discovered.thenApply(
-                  cfg -> {
-                    EndpointDescription ep = cfg.endpoint();
-                    EndpointDescription altered =
-                        new EndpointDescription(
-                            ep.getEndpointUrl(),
-                            ep.getServer(),
-                            ep.getServerCertificate(),
-                            ep.getSecurityMode(),
-                            ep.getSecurityPolicyUri(),
-                            new UserTokenPolicy[] {
-                              new UserTokenPolicy(
-                                  "username-none",
-                                  UserTokenType.UserName,
-                                  null,
-                                  null,
-                                  SecurityPolicy.None.getUri())
-                            },
-                            ep.getTransportProfileUri(),
-                            ep.getSecurityLevel());
-                    return new EndpointConfiguration(altered, List.of(altered));
-                  });
+              discovered.thenApply(cfg -> {
+                EndpointDescription ep = cfg.endpoint();
+                EndpointDescription altered =
+                    new EndpointDescription(
+                        ep.getEndpointUrl(),
+                        ep.getServer(),
+                        ep.getServerCertificate(),
+                        ep.getSecurityMode(),
+                        ep.getSecurityPolicyUri(),
+                        new UserTokenPolicy[] {
+                          new UserTokenPolicy(
+                              "username-none",
+                              UserTokenType.UserName,
+                              null,
+                              null,
+                              SecurityPolicy.None.getUri())
+                        },
+                        ep.getTransportProfileUri(),
+                        ep.getSecurityLevel());
+                return new EndpointConfiguration(altered, List.of(altered));
+              });
 
       f.activeSessions.clear();
       f.rotate(false, true);
@@ -969,74 +965,70 @@ class ServerCertificateRotationTest {
               .setIdentityValidator(
                   new CompositeValidator(
                       AnonymousIdentityValidator.INSTANCE,
-                      new UsernameIdentityValidator(
-                          auth ->
-                              "user".equals(auth.getUsername())
-                                  && "password".equals(auth.getPassword())),
+                      new UsernameIdentityValidator(auth ->
+                          "user".equals(auth.getUsername())
+                              && "password".equals(auth.getPassword())),
                       new X509IdentityValidator(clientCertificate::equals)))
               .build();
       tcpConfig =
           OpcTcpServerTransportConfig.newBuilder()
               .setMinimumSecureChannelLifetime(uint(1000))
-              .setChannelPipelineCustomizer(
-                  p -> {
-                    p.addFirst(
-                        new ChannelInboundHandlerAdapter() {
-                          @Override
-                          public void channelActive(ChannelHandlerContext ctx) throws Exception {
-                            if (((InetSocketAddress) ctx.channel().localAddress()).getPort()
-                                == discoveryPort) {
-                              discoveryChannels.add(ctx.channel());
-                              ctx.channel()
-                                  .closeFuture()
-                                  .addListener(future -> discoveryChannels.remove(ctx.channel()));
-                              if (discoveryUnavailable) {
-                                ctx.close();
-                                return;
-                              }
-                            }
-                            super.channelActive(ctx);
+              .setChannelPipelineCustomizer(p -> {
+                p.addFirst(
+                    new ChannelInboundHandlerAdapter() {
+                      @Override
+                      public void channelActive(ChannelHandlerContext ctx) throws Exception {
+                        if (((InetSocketAddress) ctx.channel().localAddress()).getPort()
+                            == discoveryPort) {
+                          discoveryChannels.add(ctx.channel());
+                          ctx.channel()
+                              .closeFuture()
+                              .addListener(future -> discoveryChannels.remove(ctx.channel()));
+                          if (discoveryUnavailable) {
+                            ctx.close();
+                            return;
                           }
-                        });
-                    p.addFirst(
-                        new ChannelOutboundHandlerAdapter() {
-                          @Override
-                          public void write(
-                              ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
-                              throws Exception {
-                            if (msg instanceof ByteBuf buf
-                                && buf.readableBytes() >= 12
-                                && buf.getByte(0) == 'E'
-                                && buf.getByte(1) == 'R'
-                                && buf.getByte(2) == 'R'
-                                && buf.getUnsignedIntLE(8) == StatusCodes.Bad_CertificateInvalid) {
-                              unknownThumbprints.incrementAndGet();
-                              switch (response) {
-                                case CERTIFICATE_INVALID -> {}
-                                case SECURITY_CHECKS_FAILED ->
-                                    buf.setIntLE(8, (int) StatusCodes.Bad_SecurityChecksFailed);
-                                case UNEXPECTED_ERROR ->
-                                    buf.setIntLE(8, (int) StatusCodes.Bad_UnexpectedError);
-                                case SILENT_CLOSE -> {
-                                  buf.release();
-                                  ctx.close();
-                                  promise.setSuccess();
-                                  return;
-                                }
-                                case NO_RESPONSE -> {
-                                  buf.release();
-                                  // Leave the write pending until the client times out and closes.
-                                  ctx.channel()
-                                      .closeFuture()
-                                      .addListener(f -> promise.trySuccess());
-                                  return;
-                                }
-                              }
+                        }
+                        super.channelActive(ctx);
+                      }
+                    });
+                p.addFirst(
+                    new ChannelOutboundHandlerAdapter() {
+                      @Override
+                      public void write(
+                          ChannelHandlerContext ctx, Object msg, ChannelPromise promise)
+                          throws Exception {
+                        if (msg instanceof ByteBuf buf
+                            && buf.readableBytes() >= 12
+                            && buf.getByte(0) == 'E'
+                            && buf.getByte(1) == 'R'
+                            && buf.getByte(2) == 'R'
+                            && buf.getUnsignedIntLE(8) == StatusCodes.Bad_CertificateInvalid) {
+                          unknownThumbprints.incrementAndGet();
+                          switch (response) {
+                            case CERTIFICATE_INVALID -> {}
+                            case SECURITY_CHECKS_FAILED ->
+                                buf.setIntLE(8, (int) StatusCodes.Bad_SecurityChecksFailed);
+                            case UNEXPECTED_ERROR ->
+                                buf.setIntLE(8, (int) StatusCodes.Bad_UnexpectedError);
+                            case SILENT_CLOSE -> {
+                              buf.release();
+                              ctx.close();
+                              promise.setSuccess();
+                              return;
                             }
-                            super.write(ctx, msg, promise);
+                            case NO_RESPONSE -> {
+                              buf.release();
+                              // Leave the write pending until the client times out and closes.
+                              ctx.channel().closeFuture().addListener(f -> promise.trySuccess());
+                              return;
+                            }
                           }
-                        });
-                  })
+                        }
+                        super.write(ctx, msg, promise);
+                      }
+                    });
+              })
               .build();
       server = new OpcUaServer(config, profile -> new OpcTcpServerTransport(tcpConfig));
       server.startup().get(5, TimeUnit.SECONDS);
@@ -1115,12 +1107,11 @@ class ServerCertificateRotationTest {
       assertNotNull(activeSessions.poll(5, TimeUnit.SECONDS));
       CompletableFuture<?>[] closed =
           discoveryChannels.stream()
-              .map(
-                  channel -> {
-                    var result = new CompletableFuture<Void>();
-                    channel.closeFuture().addListener(future -> result.complete(null));
-                    return result;
-                  })
+              .map(channel -> {
+                var result = new CompletableFuture<Void>();
+                channel.closeFuture().addListener(future -> result.complete(null));
+                return result;
+              })
               .toArray(CompletableFuture[]::new);
       CompletableFuture.allOf(closed).get(3, TimeUnit.SECONDS);
       read();
@@ -1272,16 +1263,15 @@ class ServerCertificateRotationTest {
               .setEndpoints(Set.of(endpoint))
               .setCertificateManager(certificateManager)
               .setIdentityValidator(
-                  new UsernameIdentityValidator(
-                      challenge -> {
-                        boolean ok =
-                            "user".equals(challenge.getUsername())
-                                && "password".equals(challenge.getPassword());
-                        if (ok) {
-                          acceptedUsers.add(challenge.getUsername());
-                        }
-                        return ok;
-                      }))
+                  new UsernameIdentityValidator(challenge -> {
+                    boolean ok =
+                        "user".equals(challenge.getUsername())
+                            && "password".equals(challenge.getPassword());
+                    if (ok) {
+                      acceptedUsers.add(challenge.getUsername());
+                    }
+                    return ok;
+                  }))
               .build();
 
       server =

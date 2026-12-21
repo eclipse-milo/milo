@@ -140,11 +140,10 @@ public class ConditionBuilder {
         context
             .getNodeManager()
             .getNode(nodeId)
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_NodeIdUnknown,
-                        "condition node does not exist in the supplied NodeManager: " + nodeId));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_NodeIdUnknown,
+                    "condition node does not exist in the supplied NodeManager: " + nodeId));
 
     if (!expectedNodeClass.isInstance(node)) {
       throw new UaException(
@@ -921,19 +920,17 @@ public class ConditionBuilder {
             .displayName(
                 displayName != null ? displayName : LocalizedText.english(browseName.name()))
             .target(context.getNodeManager())
-            .includeOptionals(
-                declaration ->
-                    assignedNodeIds.containsKey(declaration.browsePath())
-                        || optionalIncludes.contains(declaration.browseName().name())
-                        || (includeLimitMembers
-                            && ACTIVE_STATE_EFFECTIVE_DISPLAY_NAME.equals(declaration.browsePath()))
-                        || (includeLimitMembers
-                            && ACTIVE_STATE_EFFECTIVE_TRANSITION_TIME.equals(
-                                declaration.browsePath()))
-                        || (withShelving
-                            && SHELVING_STATE_LAST_TRANSITION.equals(declaration.browsePath()))
-                        || (includeLimitMembers
-                            && LIMIT_STATE_LAST_TRANSITION.equals(declaration.browsePath())));
+            .includeOptionals(declaration ->
+                assignedNodeIds.containsKey(declaration.browsePath())
+                    || optionalIncludes.contains(declaration.browseName().name())
+                    || (includeLimitMembers
+                        && ACTIVE_STATE_EFFECTIVE_DISPLAY_NAME.equals(declaration.browsePath()))
+                    || (includeLimitMembers
+                        && ACTIVE_STATE_EFFECTIVE_TRANSITION_TIME.equals(declaration.browsePath()))
+                    || (withShelving
+                        && SHELVING_STATE_LAST_TRANSITION.equals(declaration.browsePath()))
+                    || (includeLimitMembers
+                        && LIMIT_STATE_LAST_TRANSITION.equals(declaration.browsePath())));
 
     if (adopting) {
       requestBuilder.conflictPolicy(ConflictPolicy.REUSE_COMPATIBLE);
@@ -942,12 +939,11 @@ public class ConditionBuilder {
       if (enableMethod != null && !enableMethod.exclusivelyOwned()) {
         requestBuilder.methodInstantiation(MethodInstantiation.SHARE);
       }
-      assignedNodeIds.forEach(
-          (path, assignedNodeId) -> {
-            if (!path.isRoot()) {
-              requestBuilder.assignNodeId(path, assignedNodeId);
-            }
-          });
+      assignedNodeIds.forEach((path, assignedNodeId) -> {
+        if (!path.isRoot()) {
+          requestBuilder.assignNodeId(path, assignedNodeId);
+        }
+      });
     }
 
     InstantiationRequest<N> request = requestBuilder.build();

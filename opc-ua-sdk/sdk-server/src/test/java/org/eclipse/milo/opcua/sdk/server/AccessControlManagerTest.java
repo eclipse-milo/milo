@@ -123,11 +123,10 @@ class AccessControlManagerTest {
     var scopes = new CopyOnWriteArrayList<ReadAccessScope>();
     server
         .getAccessControlManager()
-        .addReadAccessListener(
-            scope -> {
-              sizesAtDelivery.add(server.getAccessControlManager().getReadAccessCache().size());
-              scopes.add(scope);
-            });
+        .addReadAccessListener(scope -> {
+          sizesAtDelivery.add(server.getAccessControlManager().getReadAccessCache().size());
+          scopes.add(scope);
+        });
 
     server.getAccessControlManager().invalidateReadAccess(serverStatus.getNodeId());
 
@@ -150,10 +149,9 @@ class AccessControlManagerTest {
     var heard = new CopyOnWriteArrayList<ReadAccessScope>();
     server
         .getAccessControlManager()
-        .addReadAccessListener(
-            scope -> {
-              throw new IllegalStateException("listener failure");
-            });
+        .addReadAccessListener(scope -> {
+          throw new IllegalStateException("listener failure");
+        });
     server.getAccessControlManager().addReadAccessListener(heard::add);
 
     server.getAccessControlManager().invalidateReadAccess(serverStatus.getNodeId());

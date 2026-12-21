@@ -74,10 +74,9 @@ class CertificateValidatorTest {
     X509Certificate certificate = createRsaCertificateWithoutKeyUsage();
     CertificateValidator validator = new InsecureCertificateValidator();
 
-    assertDoesNotThrow(
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+    assertDoesNotThrow(() ->
+        validator.validateCertificateChain(
+            List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
   }
 
   private static X509Certificate createRsaCertificate() {

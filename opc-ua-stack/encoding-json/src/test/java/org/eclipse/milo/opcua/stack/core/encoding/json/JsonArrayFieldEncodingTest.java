@@ -242,19 +242,18 @@ class JsonArrayFieldEncodingTest {
     String firstJson = "{\"UaTypeId\":\"i=884\",\"Low\":1.0,\"High\":2.0}";
     String secondJson = "{\"UaTypeId\":\"i=884\",\"Low\":3.0,\"High\":4.0}";
     return Stream.of(Encoding.values())
-        .flatMap(
-            encoding ->
-                Stream.of(
-                    Arguments.of(encoding, new ExtensionObject[] {null}, "[null]"),
-                    Arguments.of(encoding, new ExtensionObject[] {null, null}, "[null,null]"),
-                    Arguments.of(
-                        encoding,
-                        new ExtensionObject[] {null, first, null, second, null},
-                        "[null," + firstJson + ",null," + secondJson + ",null]"),
-                    Arguments.of(
-                        encoding,
-                        new ExtensionObject[] {first, second},
-                        "[" + firstJson + "," + secondJson + "]")));
+        .flatMap(encoding ->
+            Stream.of(
+                Arguments.of(encoding, new ExtensionObject[] {null}, "[null]"),
+                Arguments.of(encoding, new ExtensionObject[] {null, null}, "[null,null]"),
+                Arguments.of(
+                    encoding,
+                    new ExtensionObject[] {null, first, null, second, null},
+                    "[null," + firstJson + ",null," + secondJson + ",null]"),
+                Arguments.of(
+                    encoding,
+                    new ExtensionObject[] {first, second},
+                    "[" + firstJson + "," + secondJson + "]")));
   }
 
   // Part 6 §5.4.2.16: the VERBOSE scalar default remains {}, independently of array rules.

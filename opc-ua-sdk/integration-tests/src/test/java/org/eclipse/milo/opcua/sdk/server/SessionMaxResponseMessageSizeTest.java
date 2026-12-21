@@ -87,13 +87,12 @@ class SessionMaxResponseMessageSizeTest extends AbstractClientServerTest {
     smallId = newNodeId("SessionLimit.Small");
     largeId = newNodeId("SessionLimit.Large");
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          var large = new Variant(ByteString.of(new byte[OVER_SESSION_LIMIT]));
+    namespace.configure((context, nodeManager) -> {
+      var large = new Variant(ByteString.of(new byte[OVER_SESSION_LIMIT]));
 
-          nodeManager.addNode(variable(context, smallId, "Small", new Variant(1)));
-          nodeManager.addNode(variable(context, largeId, "Large", large));
-        });
+      nodeManager.addNode(variable(context, smallId, "Small", new Variant(1)));
+      nodeManager.addNode(variable(context, largeId, "Large", large));
+    });
   }
 
   @BeforeEach

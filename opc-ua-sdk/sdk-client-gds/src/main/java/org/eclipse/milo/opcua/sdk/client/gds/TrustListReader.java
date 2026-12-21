@@ -122,14 +122,13 @@ public final class TrustListReader {
 
     return open(client, trustListId)
         .thenCompose(fileHandle -> readThenClose(client, trustListId, fileHandle, chunkSize))
-        .thenCompose(
-            body -> {
-              try {
-                return completedFuture(decode(client.getStaticEncodingContext(), body));
-              } catch (UaException e) {
-                return failedFuture(e);
-              }
-            });
+        .thenCompose(body -> {
+          try {
+            return completedFuture(decode(client.getStaticEncodingContext(), body));
+          } catch (UaException e) {
+            return failedFuture(e);
+          }
+        });
   }
 
   /**
@@ -143,27 +142,25 @@ public final class TrustListReader {
     var result = new CompletableFuture<byte[]>();
 
     readAll(client, trustListId, fileHandle, chunkSize, new ByteArrayOutputStream())
-        .whenComplete(
-            (body, readError) ->
-                close(client, trustListId, fileHandle)
-                    .whenComplete(
-                        (ignored, closeError) -> {
-                          if (readError != null) {
-                            Throwable cause = unwrap(readError);
-                            if (closeError != null) {
-                              cause.addSuppressed(unwrap(closeError));
-                            }
-                            result.completeExceptionally(cause);
-                          } else {
-                            if (closeError != null) {
-                              LOGGER.warn(
-                                  "Close failed after reading TrustList {}: {}",
-                                  trustListId,
-                                  unwrap(closeError).toString());
-                            }
-                            result.complete(body);
-                          }
-                        }));
+        .whenComplete((body, readError) ->
+            close(client, trustListId, fileHandle)
+                .whenComplete((ignored, closeError) -> {
+                  if (readError != null) {
+                    Throwable cause = unwrap(readError);
+                    if (closeError != null) {
+                      cause.addSuppressed(unwrap(closeError));
+                    }
+                    result.completeExceptionally(cause);
+                  } else {
+                    if (closeError != null) {
+                      LOGGER.warn(
+                          "Close failed after reading TrustList {}: {}",
+                          trustListId,
+                          unwrap(closeError).toString());
+                    }
+                    result.complete(body);
+                  }
+                }));
 
     return result;
   }
@@ -248,18 +245,17 @@ public final class TrustListReader {
             outputs ->
                 requireNonNullElse(
                     outputs.nullableScalar(0, ByteString.class), ByteString.NULL_VALUE))
-        .thenCompose(
-            data -> {
-              byte[] chunk = data.bytesOrEmpty();
+        .thenCompose(data -> {
+          byte[] chunk = data.bytesOrEmpty();
 
-              body.writeBytes(chunk);
+          body.writeBytes(chunk);
 
-              if (chunk.length < chunkSize) {
-                return completedFuture(body.toByteArray());
-              } else {
-                return readAll(client, trustListId, fileHandle, chunkSize, body);
-              }
-            });
+          if (chunk.length < chunkSize) {
+            return completedFuture(body.toByteArray());
+          } else {
+            return readAll(client, trustListId, fileHandle, chunkSize, body);
+          }
+        });
   }
 
   private static CompletableFuture<Unit> close(

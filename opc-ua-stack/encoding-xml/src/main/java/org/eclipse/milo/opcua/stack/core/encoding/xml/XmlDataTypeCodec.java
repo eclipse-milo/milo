@@ -63,13 +63,12 @@ public final class XmlDataTypeCodec implements DataTypeCodec {
   public XmlDataTypeCodec(DataTypeCodec delegate, Map<String, String> fieldNamespaces) {
     this.delegate = requireNonNull(delegate);
     this.fieldNamespaces = Map.copyOf(fieldNamespaces);
-    this.fieldNamespaces.forEach(
-        (field, namespace) -> {
-          if (field.isBlank() || namespace.isBlank()) {
-            throw new IllegalArgumentException(
-                "field names and model namespace URIs must not be blank");
-          }
-        });
+    this.fieldNamespaces.forEach((field, namespace) -> {
+      if (field.isBlank() || namespace.isBlank()) {
+        throw new IllegalArgumentException(
+            "field names and model namespace URIs must not be blank");
+      }
+    });
   }
 
   @Override

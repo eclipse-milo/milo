@@ -48,40 +48,38 @@ public interface SubscribedDataSetFolderType extends FolderType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "SubscribedDataSet",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=23600")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "SubscribedDataSet",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=23600")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "SubscribedDataSetNodeId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "SubscribedDataSetNodeId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -111,21 +109,20 @@ public interface SubscribedDataSetFolderType extends FolderType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "SubscribedDataSetNodeId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "SubscribedDataSetNodeId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -158,40 +155,38 @@ public interface SubscribedDataSetFolderType extends FolderType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "Name",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "Name",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "DataSetFolderNodeId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "DataSetFolderNodeId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -220,21 +215,20 @@ public interface SubscribedDataSetFolderType extends FolderType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "DataSetFolderNodeId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "DataSetFolderNodeId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override

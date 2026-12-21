@@ -78,14 +78,12 @@ class JsonDecodingErrorMessageTest {
 
   static Stream<Arguments> matrixDecodersAndUnknownMembers() {
     return matrixDecoders()
-        .flatMap(
-            decoder ->
-                Stream.of("Extra", "%d")
-                    .map(
-                        member -> {
-                          Object[] args = decoder.get();
-                          return Arguments.of(args[0], args[1], args[2], args[3], member);
-                        }));
+        .flatMap(decoder ->
+            Stream.of("Extra", "%d")
+                .map(member -> {
+                  Object[] args = decoder.get();
+                  return Arguments.of(args[0], args[1], args[2], args[3], member);
+                }));
   }
 
   /**

@@ -99,10 +99,9 @@ public class TypeModelCompilerTest {
       InstanceDeclaration nested =
           model
               .get(path("SM", "CurrentState"))
-              .orElseThrow(
-                  () ->
-                      new AssertionError(
-                          "member typed as a subtype must include supertype-declared members"));
+              .orElseThrow(() ->
+                  new AssertionError(
+                      "member typed as a subtype must include supertype-declared members"));
       assertEquals(ModellingRule.MANDATORY, nested.rule());
       assertEquals(
           baseSmType.getNodeId(),
@@ -212,10 +211,9 @@ public class TypeModelCompilerTest {
 
       List<ReferenceRow> typeDefinitionRows =
           model.references().stream()
-              .filter(
-                  r ->
-                      path("B").equals(r.sourcePath())
-                          && NodeIds.HasTypeDefinition.equals(r.referenceTypeId()))
+              .filter(r ->
+                  path("B").equals(r.sourcePath())
+                      && NodeIds.HasTypeDefinition.equals(r.referenceTypeId()))
               .toList();
       assertEquals(
           List.of(
@@ -420,12 +418,11 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           model.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.NOT_AN_INSTANCE_DECLARATION
-                          && d.severity() == ModelDiagnostic.Severity.INFO
-                          && path("Plain").equals(d.browsePath())
-                          && plain.getNodeId().equals(d.nodeId())),
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.NOT_AN_INSTANCE_DECLARATION
+                      && d.severity() == ModelDiagnostic.Severity.INFO
+                      && path("Plain").equals(d.browsePath())
+                      && plain.getNodeId().equals(d.nodeId())),
           "exclusion is traceable to the path and node");
     }
   }
@@ -499,11 +496,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           e.getDiagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.isError()
-                          && d.code() == ModelDiagnostic.Code.TYPE_NOT_FOUND
-                          && path("R").equals(d.browsePath())));
+              .anyMatch(d ->
+                  d.isError()
+                      && d.code() == ModelDiagnostic.Code.TYPE_NOT_FOUND
+                      && path("R").equals(d.browsePath())));
     }
 
     /**
@@ -611,11 +607,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           e.getDiagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.isError()
-                          && d.code() == ModelDiagnostic.Code.MULTIPLE_TYPE_DEFINITIONS
-                          && path("D").equals(d.browsePath())));
+              .anyMatch(d ->
+                  d.isError()
+                      && d.code() == ModelDiagnostic.Code.MULTIPLE_TYPE_DEFINITIONS
+                      && path("D").equals(d.browsePath())));
     }
 
     /**
@@ -637,11 +632,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           e.getDiagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.isError()
-                          && d.code() == ModelDiagnostic.Code.NODE_CLASS_MISMATCH
-                          && path("V").equals(d.browsePath())));
+              .anyMatch(d ->
+                  d.isError()
+                      && d.code() == ModelDiagnostic.Code.NODE_CLASS_MISMATCH
+                      && path("V").equals(d.browsePath())));
     }
 
     /**
@@ -662,11 +656,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           e.getDiagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.isError()
-                          && d.code() == ModelDiagnostic.Code.TYPE_INCOMPATIBLE
-                          && path("M").equals(d.browsePath())));
+              .anyMatch(d ->
+                  d.isError()
+                      && d.code() == ModelDiagnostic.Code.TYPE_INCOMPATIBLE
+                      && path("M").equals(d.browsePath())));
     }
 
     /**
@@ -689,11 +682,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           model.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.ABSTRACT_MEMBER_TYPE
-                          && d.severity() == ModelDiagnostic.Severity.WARNING
-                          && path("A").equals(d.browsePath())));
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.ABSTRACT_MEMBER_TYPE
+                      && d.severity() == ModelDiagnostic.Severity.WARNING
+                      && path("A").equals(d.browsePath())));
 
       assertTrue(model.get(path("A")).isPresent());
       assertTrue(model.get(path("A", "Inner")).isPresent(), "expansion is not truncated");
@@ -919,11 +911,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           model.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.VARIABLE_NARROWING
-                          && d.severity() == ModelDiagnostic.Severity.WARNING
-                          && path("V").equals(d.browsePath())),
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.VARIABLE_NARROWING
+                      && d.severity() == ModelDiagnostic.Severity.WARNING
+                      && path("V").equals(d.browsePath())),
           "String does not narrow Int32 (Part 3 §6.2.8)");
 
       assertEquals(
@@ -948,10 +939,9 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           model.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.METHOD_SIGNATURE_MISMATCH
-                          && path("Op").equals(d.browsePath())),
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.METHOD_SIGNATURE_MISMATCH
+                      && path("Op").equals(d.browsePath())),
           "removing arguments violates Part 3 §6.3.3.3");
     }
 
@@ -1089,12 +1079,11 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           e.getDiagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.isError()
-                          && d.code() == ModelDiagnostic.Code.DUPLICATE_BROWSE_NAME
-                          && path("X").equals(d.browsePath())
-                          && secondId.equals(d.nodeId())),
+              .anyMatch(d ->
+                  d.isError()
+                      && d.code() == ModelDiagnostic.Code.DUPLICATE_BROWSE_NAME
+                      && path("X").equals(d.browsePath())
+                      && secondId.equals(d.nodeId())),
           "the diagnostic pinpoints the colliding path and sibling; first kept: "
               + first.getNodeId());
     }
@@ -1140,11 +1129,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           e.getDiagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.isError()
-                          && d.code() == ModelDiagnostic.Code.DUPLICATE_BROWSE_NAME
-                          && path("X").equals(d.browsePath())));
+              .anyMatch(d ->
+                  d.isError()
+                      && d.code() == ModelDiagnostic.Code.DUPLICATE_BROWSE_NAME
+                      && path("X").equals(d.browsePath())));
     }
 
     /**
@@ -1202,11 +1190,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           model.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.NODE_CLASS_MISMATCH
-                          && d.severity() == ModelDiagnostic.Severity.WARNING
-                          && path("<P>").equals(d.browsePath())),
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.NODE_CLASS_MISMATCH
+                      && d.severity() == ModelDiagnostic.Severity.WARNING
+                      && path("<P>").equals(d.browsePath())),
           "an Object placeholder typed by a VariableType is diagnosed");
       assertTrue(model.get(path("<P>")).isPresent(), "the placeholder itself stays surfaced");
     }
@@ -1250,10 +1237,9 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           model.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.VENDOR_MODELLING_RULE
-                          && d.severity() == ModelDiagnostic.Severity.WARNING));
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.VENDOR_MODELLING_RULE
+                      && d.severity() == ModelDiagnostic.Severity.WARNING));
 
       assertTrue(
           model.get(path("V", "Child")).isPresent(),
@@ -1414,10 +1400,9 @@ public class TypeModelCompilerTest {
           "Optional -> Mandatory is a valid tightening, silent");
       assertTrue(
           tightening.stream()
-              .anyMatch(
-                  d ->
-                      path("M").equals(d.browsePath())
-                          && d.severity() == ModelDiagnostic.Severity.WARNING),
+              .anyMatch(d ->
+                  path("M").equals(d.browsePath())
+                      && d.severity() == ModelDiagnostic.Severity.WARNING),
           "Mandatory -> Optional violates Table 21: warn, model stays usable");
       assertTrue(
           tightening.stream()
@@ -1500,11 +1485,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           e.getDiagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.isError()
-                          && d.code() == ModelDiagnostic.Code.MODELLING_RULE_INVALID
-                          && path("D").equals(d.browsePath())));
+              .anyMatch(d ->
+                  d.isError()
+                      && d.code() == ModelDiagnostic.Code.MODELLING_RULE_INVALID
+                      && path("D").equals(d.browsePath())));
     }
 
     /**
@@ -1520,11 +1504,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           missingModel.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.MODELLING_RULE_INVALID
-                          && d.severity() == ModelDiagnostic.Severity.WARNING
-                          && path("M").equals(d.browsePath())),
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.MODELLING_RULE_INVALID
+                      && d.severity() == ModelDiagnostic.Severity.WARNING
+                      && path("M").equals(d.browsePath())),
           "a missing rule node is diagnosed with the declaration still classified");
       assertEquals(ModellingRule.OTHER, missingModel.get(path("M")).orElseThrow().rule());
     }
@@ -1542,11 +1525,10 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           wrongClassModel.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.MODELLING_RULE_INVALID
-                          && path("W").equals(d.browsePath())
-                          && d.message().contains("not an Object")),
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.MODELLING_RULE_INVALID
+                      && path("W").equals(d.browsePath())
+                      && d.message().contains("not an Object")),
           "a wrong-class rule target is diagnosed");
     }
 
@@ -1778,11 +1760,10 @@ public class TypeModelCompilerTest {
       TypeInstantiationModel missingModel = fx.compiler().compile(missing.getNodeId());
       assertTrue(
           missingModel.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_MISSING
-                          && d.severity() == ModelDiagnostic.Severity.WARNING
-                          && path("Speed").equals(d.browsePath())));
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_MISSING
+                      && d.severity() == ModelDiagnostic.Severity.WARNING
+                      && path("Speed").equals(d.browsePath())));
       assertTrue(
           missingModel.get(path("Speed")).isEmpty(),
           "validation only: the interface contributes no planned nodes");
@@ -1800,10 +1781,9 @@ public class TypeModelCompilerTest {
       TypeInstantiationModel satisfiedModel = fx.compiler().compile(satisfied.getNodeId());
       assertTrue(
           satisfiedModel.diagnostics().stream()
-              .noneMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_MISSING
-                          || d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_INCOMPATIBLE),
+              .noneMatch(d ->
+                  d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_MISSING
+                      || d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_INCOMPATIBLE),
           "control: a satisfying implementer compiles with no interface diagnostics");
     }
 
@@ -1831,10 +1811,9 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           optionalModel.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_INCOMPATIBLE
-                          && path("Speed").equals(d.browsePath())),
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_INCOMPATIBLE
+                      && path("Speed").equals(d.browsePath())),
           "an Optional local declaration does not satisfy a Mandatory interface member");
     }
 
@@ -1864,10 +1843,9 @@ public class TypeModelCompilerTest {
 
       assertTrue(
           collidingModel.diagnostics().stream()
-              .anyMatch(
-                  d ->
-                      d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_INCOMPATIBLE
-                          && path("Mode").equals(d.browsePath())),
+              .anyMatch(d ->
+                  d.code() == ModelDiagnostic.Code.INTERFACE_MEMBER_INCOMPATIBLE
+                      && path("Mode").equals(d.browsePath())),
           "an Optional interface member colliding with a dissimilar local node is diagnosed");
     }
   }

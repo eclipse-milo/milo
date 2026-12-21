@@ -306,14 +306,13 @@ public class EventContentFilter {
       @NonNull BaseEventTypeNode eventNode) {
 
     return Arrays.stream(selectClauses)
-        .map(
-            operand -> {
-              try {
-                return new Variant(getSimpleAttribute(context, operand, eventNode));
-              } catch (UaException e) {
-                return Variant.NULL_VALUE;
-              }
-            })
+        .map(operand -> {
+          try {
+            return new Variant(getSimpleAttribute(context, operand, eventNode));
+          } catch (UaException e) {
+            return Variant.NULL_VALUE;
+          }
+        })
         .toArray(Variant[]::new);
   }
 

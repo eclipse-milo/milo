@@ -65,10 +65,10 @@ import org.junit.jupiter.api.Test;
  *
  * <p>The bounds asserted below deliberately leave the implementation room to choose its constants,
  * but they do constrain them: the first probe must come no earlier than {@link
- * #QUIET_PREFIX_DELIVERIES} + 1 successful round trips (so that the immediate one-replacement-per-
- * return behaviour pinned by {@link PublishPipelineRefillTest}, whose window is a single returning
- * request, is untouched), no later than a few tens of them, and against a Server that always
- * refuses the schedule must fit within {@link #MAX_PROBES} probes over {@link
+ * #QUIET_PREFIX_DELIVERIES} + 1 successful round trips (so that the immediate
+ * one-replacement-per-return behaviour pinned by {@link PublishPipelineRefillTest}, whose window is
+ * a single returning request, is untouched), no later than a few tens of them, and against a Server
+ * that always refuses the schedule must fit within {@link #MAX_PROBES} probes over {@link
  * #PROBE_WINDOW_DELIVERIES} delivered NotificationMessages, with the interval between probes never
  * shrinking. A base cooldown of 8 successful round trips, doubling on each refused probe and capped
  * in the hundreds, satisfies all of them with room to spare.

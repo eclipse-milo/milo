@@ -35,33 +35,30 @@ public class AsyncGroupMapCollate {
 
     Stream<CompletableFuture<Void>> futures =
         grouped.entrySet().stream()
-            .map(
-                entry -> {
-                  K key = entry.getKey();
-                  List<Pending<T, R>> pendingForKey = entry.getValue();
+            .map(entry -> {
+              K key = entry.getKey();
+              List<Pending<T, R>> pendingForKey = entry.getValue();
 
-                  Mapper<T, R> mapper = mappers.apply(key);
+              Mapper<T, R> mapper = mappers.apply(key);
 
-                  CompletableFuture<List<R>> future =
-                      mapper.map(
-                          pendingForKey.stream().map(p -> p.item).collect(Collectors.toList()));
+              CompletableFuture<List<R>> future =
+                  mapper.map(pendingForKey.stream().map(p -> p.item).collect(Collectors.toList()));
 
-                  return future.thenAccept(
-                      results -> {
-                        if (results.size() != pendingForKey.size()) {
-                          String message =
-                              String.format(
-                                  "result size (%s) does not match pending size (%s)",
-                                  results.size(), pendingForKey.size());
-                          LoggerFactory.getLogger(AsyncGroupMapCollate.class).error(message);
-                          throw new RuntimeException(message);
-                        }
+              return future.thenAccept(results -> {
+                if (results.size() != pendingForKey.size()) {
+                  String message =
+                      String.format(
+                          "result size (%s) does not match pending size (%s)",
+                          results.size(), pendingForKey.size());
+                  LoggerFactory.getLogger(AsyncGroupMapCollate.class).error(message);
+                  throw new RuntimeException(message);
+                }
 
-                        for (int i = 0; i < pendingForKey.size(); i++) {
-                          pendingForKey.get(i).result = results.get(i);
-                        }
-                      });
-                });
+                for (int i = 0; i < pendingForKey.size(); i++) {
+                  pendingForKey.get(i).result = results.get(i);
+                }
+              });
+            });
 
     return allOf(futures)
         .thenApply(v -> pending.stream().map(p -> p.result).collect(Collectors.toList()));

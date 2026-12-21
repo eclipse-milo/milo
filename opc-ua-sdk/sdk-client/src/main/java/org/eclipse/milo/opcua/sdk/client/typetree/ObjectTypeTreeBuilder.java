@@ -119,15 +119,14 @@ public class ObjectTypeTreeBuilder {
         ClientBrowseUtils.browseWithOperationLimits(
             client,
             parentTypes.stream()
-                .map(
-                    tree ->
-                        new BrowseDescription(
-                            tree.getValue().getNodeId(),
-                            BrowseDirection.Forward,
-                            NodeIds.HasSubtype,
-                            true,
-                            uint(NodeClass.ObjectType.getValue()),
-                            uint(BrowseResultMask.All.getValue())))
+                .map(tree ->
+                    new BrowseDescription(
+                        tree.getValue().getNodeId(),
+                        BrowseDirection.Forward,
+                        NodeIds.HasSubtype,
+                        true,
+                        uint(NodeClass.ObjectType.getValue()),
+                        uint(BrowseResultMask.All.getValue())))
                 .collect(Collectors.toList()),
             operationLimits);
 
@@ -139,9 +138,8 @@ public class ObjectTypeTreeBuilder {
 
       List<NodeId> objectTypeIds =
           subtypes.stream()
-              .map(
-                  reference ->
-                      reference.getNodeId().toNodeId(namespaceTable).orElse(NodeId.NULL_VALUE))
+              .map(reference ->
+                  reference.getNodeId().toNodeId(namespaceTable).orElse(NodeId.NULL_VALUE))
               .collect(Collectors.toList());
 
       List<Boolean> isAbstractValues =

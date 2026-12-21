@@ -235,14 +235,13 @@ public class PublishPermitLeakTest {
         // the serial PublishResponse queue.
         getConfig()
             .getExecutor()
-            .execute(
-                () -> {
-                  if (answer == PublishAnswer.FAILURE) {
-                    future.completeExceptionally(new UaException(StatusCodes.Bad_InternalError));
-                  } else {
-                    future.complete(notAPublishResponse(publishRequest));
-                  }
-                });
+            .execute(() -> {
+              if (answer == PublishAnswer.FAILURE) {
+                future.completeExceptionally(new UaException(StatusCodes.Bad_InternalError));
+              } else {
+                future.complete(notAPublishResponse(publishRequest));
+              }
+            });
 
         return future;
       }

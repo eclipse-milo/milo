@@ -113,15 +113,14 @@ class AddressSpaceCompositeRoutingTest {
     AddNodesItem byParentNodeId = addNodesItem(KNOWN_NODE_ID.expanded(), ExpandedNodeId.NULL_VALUE);
 
     return composites()
-        .flatMap(
-            composite -> {
-              Object name = composite.get()[0];
-              Object factory = composite.get()[1];
+        .flatMap(composite -> {
+          Object name = composite.get()[0];
+          Object factory = composite.get()[1];
 
-              return Stream.of(
-                  Arguments.of(name, factory, "requested NodeId", byRequestedNodeId),
-                  Arguments.of(name, factory, "parent NodeId", byParentNodeId));
-            });
+          return Stream.of(
+              Arguments.of(name, factory, "requested NodeId", byRequestedNodeId),
+              Arguments.of(name, factory, "parent NodeId", byParentNodeId));
+        });
   }
 
   static Stream<Arguments> composites() {

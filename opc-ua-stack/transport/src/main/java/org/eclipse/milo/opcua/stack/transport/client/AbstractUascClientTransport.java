@@ -115,15 +115,14 @@ public abstract class AbstractUascClientTransport
       }
 
       getChannel()
-          .whenComplete(
-              (channel, ex) -> {
-                if (ex != null) {
-                  failPendingRequest(request.getRequestId(), ex);
-                  return;
-                }
+          .whenComplete((channel, ex) -> {
+            if (ex != null) {
+              failPendingRequest(request.getRequestId(), ex);
+              return;
+            }
 
-                writeRequest(request, pending, channel);
-              });
+            writeRequest(request, pending, channel);
+          });
     } catch (Throwable t) {
       failPendingRequest(request.getRequestId(), t);
     }
@@ -219,10 +218,9 @@ public abstract class AbstractUascClientTransport
     var result = new CompletableFuture<UaResponseMessageType>();
 
     if (!channel.isActive()) {
-      execute(
-          () ->
-              result.completeExceptionally(
-                  new UaException(StatusCodes.Bad_ServerNotConnected, "channel is not active")));
+      execute(() ->
+          result.completeExceptionally(
+              new UaException(StatusCodes.Bad_ServerNotConnected, "channel is not active")));
 
       return result;
     }
@@ -555,12 +553,11 @@ public abstract class AbstractUascClientTransport
    * @param exception the {@link UaException} to fail the affected requests with.
    */
   private void failPendingOn(Channel channel, UaException exception) {
-    pendingRequests.forEach(
-        (requestId, pending) -> {
-          if (pending.shouldFailOn(channel)) {
-            failPendingRequest(requestId, exception);
-          }
-        });
+    pendingRequests.forEach((requestId, pending) -> {
+      if (pending.shouldFailOn(channel)) {
+        failPendingRequest(requestId, exception);
+      }
+    });
   }
 
   /**

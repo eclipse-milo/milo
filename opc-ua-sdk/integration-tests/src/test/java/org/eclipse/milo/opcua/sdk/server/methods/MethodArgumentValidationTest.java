@@ -99,49 +99,45 @@ class MethodArgumentValidationTest {
     testNamespace = new TestNamespace(server);
     testNamespace.startup();
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          var variantTypeNode =
-              new UaDataTypeNode(
-                  context,
-                  VARIANT_BACKED_TYPE_ID,
-                  newQualifiedName("VariantBackedValue"),
-                  LocalizedText.english("VariantBackedValue"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  true);
-          variantTypeNode.addReference(
-              new Reference(
-                  VARIANT_BACKED_TYPE_ID,
-                  NodeIds.HasSubtype,
-                  NodeIds.BaseDataType.expanded(),
-                  Reference.Direction.INVERSE));
-          nodeManager.addNode(variantTypeNode);
+    testNamespace.configure((context, nodeManager) -> {
+      var variantTypeNode =
+          new UaDataTypeNode(
+              context,
+              VARIANT_BACKED_TYPE_ID,
+              newQualifiedName("VariantBackedValue"),
+              LocalizedText.english("VariantBackedValue"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              true);
+      variantTypeNode.addReference(
+          new Reference(
+              VARIANT_BACKED_TYPE_ID,
+              NodeIds.HasSubtype,
+              NodeIds.BaseDataType.expanded(),
+              Reference.Direction.INVERSE));
+      nodeManager.addNode(variantTypeNode);
 
-          NodeId typeId = UnionOfScalar.TYPE_ID;
-          var typeNode =
-              new UaDataTypeNode(
-                  context,
-                  typeId,
-                  newQualifiedName("UnionOfScalar"),
-                  LocalizedText.english("UnionOfScalar"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  false);
-          typeNode.addReference(
-              new Reference(
-                  typeId,
-                  NodeIds.HasSubtype,
-                  NodeIds.Union.expanded(),
-                  Reference.Direction.INVERSE));
-          nodeManager.addNode(typeNode);
-          server
-              .getStaticDataTypeManager()
-              .registerType(
-                  typeId, new UnionOfScalar.Codec(), UnionOfScalar.BINARY_ENCODING_ID, null, null);
-        });
+      NodeId typeId = UnionOfScalar.TYPE_ID;
+      var typeNode =
+          new UaDataTypeNode(
+              context,
+              typeId,
+              newQualifiedName("UnionOfScalar"),
+              LocalizedText.english("UnionOfScalar"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              false);
+      typeNode.addReference(
+          new Reference(
+              typeId, NodeIds.HasSubtype, NodeIds.Union.expanded(), Reference.Direction.INVERSE));
+      nodeManager.addNode(typeNode);
+      server
+          .getStaticDataTypeManager()
+          .registerType(
+              typeId, new UnionOfScalar.Codec(), UnionOfScalar.BINARY_ENCODING_ID, null, null);
+    });
     server.updateDataTypeTree();
   }
 
@@ -197,9 +193,8 @@ class MethodArgumentValidationTest {
   @TestFactory
   Stream<DynamicTest> acceptsWireDecodedBaseDataTypeValues() {
     return baseDataTypeValues()
-        .map(
-            c ->
-                DynamicTest.dynamicTest(c.toString(), () -> assertBaseDataTypeValidation(c, true)));
+        .map(c ->
+            DynamicTest.dynamicTest(c.toString(), () -> assertBaseDataTypeValidation(c, true)));
   }
 
   // Local calls retain concrete Java structures and enums, which wire decoding reduces to builtins.
@@ -219,10 +214,8 @@ class MethodArgumentValidationTest {
                 baseValue(2, new Matrix(new String[0], new int[] {0, 2})),
                 baseValue(2, new Matrix(new XVType[0], new int[] {0, 2})),
                 baseValue(-1, Matrix.ofNull())))
-        .map(
-            c ->
-                DynamicTest.dynamicTest(
-                    c.toString(), () -> assertBaseDataTypeValidation(c, false)));
+        .map(c ->
+            DynamicTest.dynamicTest(c.toString(), () -> assertBaseDataTypeValidation(c, false)));
   }
 
   static Stream<Case> baseDataTypeValues() {
@@ -334,10 +327,8 @@ class MethodArgumentValidationTest {
             new Matrix(new DiagnosticInfo[] {DiagnosticInfo.NULL_VALUE}, new int[] {1, 1}),
             new Matrix(new Object[] {"hello"}, new int[] {1, 1}, OpcUaDataType.ExtensionObject))
         .map(value -> new Case(NodeIds.BaseDataType, -2, null, value, false))
-        .map(
-            c ->
-                DynamicTest.dynamicTest(
-                    c.toString(), () -> assertValidation(c, new Variant(c.value))));
+        .map(c ->
+            DynamicTest.dynamicTest(c.toString(), () -> assertValidation(c, new Variant(c.value))));
   }
 
   // Vendor abstract types with Variant backing must accept payloads while retaining shape checks.
@@ -551,26 +542,24 @@ class MethodArgumentValidationTest {
             new Case(NodeIds.XVType, 2, null, new Matrix(new XVType[0], new int[] {0, 2}), true),
             new Case(
                 NodeIds.BaseDataType, 2, null, new Matrix(new String[0], new int[] {0, 2}), true))
-        .map(
-            c ->
-                DynamicTest.dynamicTest(
-                    c.toString(),
-                    () -> {
-                      RecordingHandler handler = assertValidation(c);
+        .map(c ->
+            DynamicTest.dynamicTest(
+                c.toString(),
+                () -> {
+                  RecordingHandler handler = assertValidation(c);
 
-                      Matrix delivered =
-                          assertInstanceOf(Matrix.class, handler.received[0].value());
+                  Matrix delivered = assertInstanceOf(Matrix.class, handler.received[0].value());
 
-                      assertArrayEquals(
-                          new int[c.rank],
-                          delivered.getDimensions(),
-                          "a zero length in every declared dimension");
-                      assertEquals(
-                          ((Matrix) c.value).getElementType().orElseThrow(),
-                          delivered.getElementType().orElseThrow(),
-                          "element type");
-                      assertEquals(0, Array.getLength(delivered.getElements()));
-                    }));
+                  assertArrayEquals(
+                      new int[c.rank],
+                      delivered.getDimensions(),
+                      "a zero length in every declared dimension");
+                  assertEquals(
+                      ((Matrix) c.value).getElementType().orElseThrow(),
+                      delivered.getElementType().orElseThrow(),
+                      "element type");
+                  assertEquals(0, Array.getLength(delivered.getElements()));
+                }));
   }
 
   private RecordingHandler assertValidation(Case c) {
@@ -640,22 +629,21 @@ class MethodArgumentValidationTest {
   @TestFactory
   Stream<DynamicTest> deliversNullMatrixAsNull() {
     return Stream.of(-1, 1, 2)
-        .map(
-            rank ->
-                DynamicTest.dynamicTest(
-                    "rank=" + rank,
-                    () -> {
-                      var handler =
-                          new RecordingHandler(
-                              new Argument(
-                                  "Input", NodeIds.Int32, rank, null, LocalizedText.NULL_VALUE));
-                      CallMethodRequest request = handler.request(new Variant(Matrix.ofNull()));
+        .map(rank ->
+            DynamicTest.dynamicTest(
+                "rank=" + rank,
+                () -> {
+                  var handler =
+                      new RecordingHandler(
+                          new Argument(
+                              "Input", NodeIds.Int32, rank, null, LocalizedText.NULL_VALUE));
+                  CallMethodRequest request = handler.request(new Variant(Matrix.ofNull()));
 
-                      CallMethodResult result = handler.invoke(AccessContext.INTERNAL, request);
+                  CallMethodResult result = handler.invoke(AccessContext.INTERNAL, request);
 
-                      assertEquals(StatusCode.GOOD, result.getStatusCode());
-                      assertEquals(Variant.NULL_VALUE, handler.received[0]);
-                    }));
+                  assertEquals(StatusCode.GOOD, result.getStatusCode());
+                  assertEquals(Variant.NULL_VALUE, handler.received[0]);
+                }));
   }
 
   private Variant wireValue(Object value) {

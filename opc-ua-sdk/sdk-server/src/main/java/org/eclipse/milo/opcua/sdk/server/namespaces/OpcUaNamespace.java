@@ -76,20 +76,19 @@ public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
     this.server = server;
 
     getLifecycleManager()
-        .addStartupTask(
-            () -> {
-              loadNodes();
-              clearRolePermissions();
-              configureServerObject();
-              configureConditionRefresh();
+        .addStartupTask(() -> {
+          loadNodes();
+          clearRolePermissions();
+          configureServerObject();
+          configureConditionRefresh();
 
-              // Set a reasonable value for the MinimumSamplingInterval
-              // attribute on all VariableNodes, otherwise it defaults to 0.
-              getNodeManager().getNodes().stream()
-                  .filter(node -> node instanceof UaVariableNode)
-                  .map(UaVariableNode.class::cast)
-                  .forEach(n -> n.setMinimumSamplingInterval(MIN_SAMPLING_INTERVAL));
-            });
+          // Set a reasonable value for the MinimumSamplingInterval
+          // attribute on all VariableNodes, otherwise it defaults to 0.
+          getNodeManager().getNodes().stream()
+              .filter(node -> node instanceof UaVariableNode)
+              .map(UaVariableNode.class::cast)
+              .forEach(n -> n.setMinimumSamplingInterval(MIN_SAMPLING_INTERVAL));
+        });
   }
 
   private void loadNodes() {
@@ -158,23 +157,22 @@ public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
     serverStatus
         .getFilterChain()
         .addLast(
-            AttributeFilters.getValue(
-                ctx -> {
-                  ServerStatusTypeNode serverStatusNode = (ServerStatusTypeNode) ctx.getNode();
+            AttributeFilters.getValue(ctx -> {
+              ServerStatusTypeNode serverStatusNode = (ServerStatusTypeNode) ctx.getNode();
 
-                  ExtensionObject xo =
-                      ExtensionObject.encode(
-                          server.getStaticEncodingContext(),
-                          new ServerStatusDataType(
-                              serverStatusNode.getStartTime(),
-                              DateTime.now(),
-                              serverStatusNode.getState(),
-                              serverStatusNode.getBuildInfo(),
-                              serverStatusNode.getSecondsTillShutdown(),
-                              serverStatusNode.getShutdownReason()));
+              ExtensionObject xo =
+                  ExtensionObject.encode(
+                      server.getStaticEncodingContext(),
+                      new ServerStatusDataType(
+                          serverStatusNode.getStartTime(),
+                          DateTime.now(),
+                          serverStatusNode.getState(),
+                          serverStatusNode.getBuildInfo(),
+                          serverStatusNode.getSecondsTillShutdown(),
+                          serverStatusNode.getShutdownReason()));
 
-                  return new DataValue(new Variant(xo));
-                }));
+              return new DataValue(new Variant(xo));
+            }));
 
     final OpcUaServerConfigLimits limits = server.getConfig().getLimits();
     ServerCapabilitiesTypeNode serverCapabilities = serverTypeNode.getServerCapabilitiesNode();

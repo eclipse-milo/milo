@@ -278,21 +278,20 @@ public class MonitoredItemSetterRaceTest {
           int step = round;
 
           Future<?> setterTask =
-              workers.submit(
-                  () -> {
-                    try {
-                      start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                      switch (step % 4) {
-                        case 0 -> itemA.setSamplingInterval(100.0 + step);
-                        case 1 -> itemA.setQueueSize(uint(2 + (step % 5)));
-                        case 2 -> itemA.setDiscardOldest(((step / 4) & 1) == 0);
-                        case 3 -> itemA.setFilter(((step / 4) & 1) == 0 ? filter : null);
-                        default -> throw new AssertionError();
-                      }
-                    } catch (Throwable t) {
-                      setterFailure.compareAndSet(null, t);
-                    }
-                  });
+              workers.submit(() -> {
+                try {
+                  start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                  switch (step % 4) {
+                    case 0 -> itemA.setSamplingInterval(100.0 + step);
+                    case 1 -> itemA.setQueueSize(uint(2 + (step % 5)));
+                    case 2 -> itemA.setDiscardOldest(((step / 4) & 1) == 0);
+                    case 3 -> itemA.setFilter(((step / 4) & 1) == 0 ? filter : null);
+                    default -> throw new AssertionError();
+                  }
+                } catch (Throwable t) {
+                  setterFailure.compareAndSet(null, t);
+                }
+              });
 
           start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
           subscription.reset();
@@ -565,11 +564,10 @@ public class MonitoredItemSetterRaceTest {
         var callerResults = new AtomicReference<List<MonitoredItemServiceOperationResult>>();
         var callerInterrupted = new AtomicBoolean(false);
         Thread caller =
-            new Thread(
-                () -> {
-                  callerResults.set(subscription.createMonitoredItems());
-                  callerInterrupted.set(Thread.currentThread().isInterrupted());
-                });
+            new Thread(() -> {
+              callerResults.set(subscription.createMonitoredItems());
+              callerInterrupted.set(Thread.currentThread().isInterrupted());
+            });
         caller.start();
 
         try {
@@ -648,15 +646,14 @@ public class MonitoredItemSetterRaceTest {
           var failure = new AtomicReference<Throwable>();
 
           Future<?> addB =
-              workers.submit(
-                  () -> {
-                    try {
-                      start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                      subB.addMonitoredItem(item);
-                    } catch (Throwable t) {
-                      failure.compareAndSet(null, t);
-                    }
-                  });
+              workers.submit(() -> {
+                try {
+                  start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                  subB.addMonitoredItem(item);
+                } catch (Throwable t) {
+                  failure.compareAndSet(null, t);
+                }
+              });
 
           start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
           subA.addMonitoredItem(item);

@@ -190,12 +190,10 @@ public class SessionValidationTest extends AbstractClientServerTest {
               secured.getEndpointUrl(),
               endpoints ->
                   endpoints.stream()
-                      .filter(
-                          e ->
-                              Objects.equals(
-                                      e.getSecurityPolicyUri(),
-                                      SecurityPolicy.Basic256Sha256.getUri())
-                                  && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+                      .filter(e ->
+                          Objects.equals(
+                                  e.getSecurityPolicyUri(), SecurityPolicy.Basic256Sha256.getUri())
+                              && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
                       .findFirst(),
               transportConfig -> {},
               config ->

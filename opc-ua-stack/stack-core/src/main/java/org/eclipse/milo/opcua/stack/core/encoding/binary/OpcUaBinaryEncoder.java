@@ -1782,11 +1782,10 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     NodeId encodingId =
         xBinaryEncodingId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError,
-                        "namespace not registered: " + xBinaryEncodingId.namespace()));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError,
+                    "namespace not registered: " + xBinaryEncodingId.namespace()));
 
     DataTypeCodec codec = context.getDataTypeManager().getCodec(encodingId);
 
@@ -1812,11 +1811,9 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     NodeId localDataTypeId =
         dataTypeId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError,
-                        "namespace not not registered: " + dataTypeId));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError, "namespace not not registered: " + dataTypeId));
 
     encodeStruct(field, value, localDataTypeId);
   }
@@ -2202,10 +2199,9 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     NodeId localDataTypeId =
         dataTypeId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError, "no codec registered: " + dataTypeId));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError, "no codec registered: " + dataTypeId));
 
     encodeStructArray(field, value, localDataTypeId);
   }
@@ -2320,11 +2316,10 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     NodeId localDataTypeId =
         dataTypeId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_EncodingError,
-                        "encodeStructArray: namespace not registered: " + dataTypeId));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_EncodingError,
+                    "encodeStructArray: namespace not registered: " + dataTypeId));
 
     encodeStructMatrix(field, value, localDataTypeId);
   }

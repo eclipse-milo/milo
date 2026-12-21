@@ -131,10 +131,9 @@ class DefaultCertificateValidatorTest {
     assertThrows(
         UaException.class,
         () -> validator.validateCertificateChain(List.of(certificate), null, null));
-    assertDoesNotThrow(
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+    assertDoesNotThrow(() ->
+        validator.validateCertificateChain(
+            List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
   }
 
   // Part 4 §6.1.3 assigns distinct statuses to the Security Policy and Certificate Usage checks.
@@ -226,10 +225,9 @@ class DefaultCertificateValidatorTest {
     assertThrows(
         UaException.class,
         () -> validator.validateCertificateChain(List.of(certificate), null, null));
-    assertDoesNotThrow(
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+    assertDoesNotThrow(() ->
+        validator.validateCertificateChain(
+            List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
   }
 
   // Part 4 §6.1.3 requires the server to mask a policy failure even after the trust check passes.
@@ -267,10 +265,9 @@ class DefaultCertificateValidatorTest {
             ValidationCheck.NO_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
 
-    assertDoesNotThrow(
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+    assertDoesNotThrow(() ->
+        validator.validateCertificateChain(
+            List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
   }
 
   // A non-critical KeyUsage that omits nonRepudiation/dataEncipherment is the other common legacy
@@ -284,10 +281,9 @@ class DefaultCertificateValidatorTest {
             ValidationCheck.NO_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
 
-    assertDoesNotThrow(
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+    assertDoesNotThrow(() ->
+        validator.validateCertificateChain(
+            List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
   }
 
   // Enabling KEY_USAGE_END_ENTITY must restore strict enforcement: a legacy RSA cert without a
@@ -317,10 +313,9 @@ class DefaultCertificateValidatorTest {
             ValidationCheck.NO_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
 
-    assertDoesNotThrow(
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+    assertDoesNotThrow(() ->
+        validator.validateCertificateChain(
+            List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
   }
 
   @Test
@@ -332,10 +327,9 @@ class DefaultCertificateValidatorTest {
             ValidationCheck.NO_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
 
-    assertDoesNotThrow(
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+    assertDoesNotThrow(() ->
+        validator.validateCertificateChain(
+            List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
   }
 
   // Part 4 §6.1.3 leaves Certificate Usage errors visible to the client.

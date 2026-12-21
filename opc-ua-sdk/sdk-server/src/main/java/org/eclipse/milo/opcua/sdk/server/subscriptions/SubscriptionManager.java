@@ -307,11 +307,8 @@ public class SubscriptionManager {
     // decision of the check that began last, whichever answers first.
     long[] checks =
         dataItems.stream()
-            .mapToLong(
-                item ->
-                    item instanceof MonitoredDataItem dataItem
-                        ? dataItem.beginReadAccessCheck()
-                        : 0L)
+            .mapToLong(item ->
+                item instanceof MonitoredDataItem dataItem ? dataItem.beginReadAccessCheck() : 0L)
             .toArray();
 
     // Copied here, so that a failure of the controller, or of the Map it returns, leaves every
@@ -1254,14 +1251,13 @@ public class SubscriptionManager {
 
     List<NodeId> nodeIds =
         Stream.of(itemsToModify)
-            .map(
-                item -> {
-                  UInteger itemId = item.getMonitoredItemId();
-                  BaseMonitoredItem<?> monitoredItem = subscription.getMonitoredItems().get(itemId);
-                  return monitoredItem != null
-                      ? monitoredItem.getReadValueId().getNodeId()
-                      : NodeId.NULL_VALUE;
-                })
+            .map(item -> {
+              UInteger itemId = item.getMonitoredItemId();
+              BaseMonitoredItem<?> monitoredItem = subscription.getMonitoredItems().get(itemId);
+              return monitoredItem != null
+                  ? monitoredItem.getReadValueId().getNodeId()
+                  : NodeId.NULL_VALUE;
+            })
             .filter(NodeId::isNotNull)
             .collect(toList());
 
@@ -1549,17 +1545,16 @@ public class SubscriptionManager {
     List<ReadValueId> readValueIds =
         nodeIds.stream()
             .distinct()
-            .flatMap(
-                nodeId -> {
-                  Function<AttributeId, ReadValueId> f =
-                      id -> new ReadValueId(nodeId, id.uid(), null, QualifiedName.NULL_VALUE);
+            .flatMap(nodeId -> {
+              Function<AttributeId, ReadValueId> f =
+                  id -> new ReadValueId(nodeId, id.uid(), null, QualifiedName.NULL_VALUE);
 
-                  return Stream.of(
-                      f.apply(AttributeId.NodeClass),
-                      f.apply(AttributeId.EventNotifier),
-                      f.apply(AttributeId.DataType),
-                      f.apply(AttributeId.MinimumSamplingInterval));
-                })
+              return Stream.of(
+                  f.apply(AttributeId.NodeClass),
+                  f.apply(AttributeId.EventNotifier),
+                  f.apply(AttributeId.DataType),
+                  f.apply(AttributeId.MinimumSamplingInterval));
+            })
             .collect(toList());
 
     var context = new ReadContext(server, session);
@@ -1658,15 +1653,14 @@ public class SubscriptionManager {
   private Map<NodeId, NodeId> readTypeDefinitions(List<NodeId> nodeIds) {
     var browseDescriptions =
         nodeIds.stream()
-            .map(
-                nodeId ->
-                    new BrowseDescription(
-                        nodeId,
-                        BrowseDirection.Forward,
-                        NodeIds.HasTypeDefinition,
-                        false,
-                        uint(NodeClass.ObjectType.getValue() | NodeClass.VariableType.getValue()),
-                        uint(BrowseResultMask.None.getValue())))
+            .map(nodeId ->
+                new BrowseDescription(
+                    nodeId,
+                    BrowseDirection.Forward,
+                    NodeIds.HasTypeDefinition,
+                    false,
+                    uint(NodeClass.ObjectType.getValue() | NodeClass.VariableType.getValue()),
+                    uint(BrowseResultMask.None.getValue())))
             .toArray(BrowseDescription[]::new);
 
     var browseRequest =
@@ -2074,33 +2068,31 @@ public class SubscriptionManager {
 
       removeResults =
           Stream.of(linksToRemove)
-              .map(
-                  linkedItemId -> {
-                    BaseMonitoredItem<?> item = itemsById.get(linkedItemId);
-                    if (item != null) {
-                      if (triggerItem.getTriggeredItems().remove(linkedItemId) != null) {
-                        return StatusCode.GOOD;
-                      } else {
-                        return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
-                      }
-                    } else {
-                      return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
-                    }
-                  })
+              .map(linkedItemId -> {
+                BaseMonitoredItem<?> item = itemsById.get(linkedItemId);
+                if (item != null) {
+                  if (triggerItem.getTriggeredItems().remove(linkedItemId) != null) {
+                    return StatusCode.GOOD;
+                  } else {
+                    return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
+                  }
+                } else {
+                  return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
+                }
+              })
               .toArray(StatusCode[]::new);
 
       addResults =
           Stream.of(linksToAdd)
-              .map(
-                  linkedItemId -> {
-                    BaseMonitoredItem<?> linkedItem = itemsById.get(linkedItemId);
-                    if (linkedItem != null) {
-                      triggerItem.getTriggeredItems().put(linkedItemId, linkedItem);
-                      return StatusCode.GOOD;
-                    } else {
-                      return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
-                    }
-                  })
+              .map(linkedItemId -> {
+                BaseMonitoredItem<?> linkedItem = itemsById.get(linkedItemId);
+                if (linkedItem != null) {
+                  triggerItem.getTriggeredItems().put(linkedItemId, linkedItem);
+                  return StatusCode.GOOD;
+                } else {
+                  return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
+                }
+              })
               .toArray(StatusCode[]::new);
     }
 
@@ -2394,18 +2386,17 @@ public class SubscriptionManager {
    * the lifetime runs out, whichever Session the setter left the Subscription on.
    */
   private void watchUnclaimedSubscription(Subscription subscription) {
-    subscription.setStateListener(
-        (s, previous, current) -> {
-          if (current == State.Closing) {
-            server.getSubscriptions().remove(s.getId(), s);
-            s.getSubscriptionManager().getPublishQueue().removeSubscription(s.getId(), s);
+    subscription.setStateListener((s, previous, current) -> {
+      if (current == State.Closing) {
+        server.getSubscriptions().remove(s.getId(), s);
+        s.getSubscriptionManager().getPublishQueue().removeSubscription(s.getId(), s);
 
-            var items = List.copyOf(s.getMonitoredItems().values());
-            s.getMonitoredItems().clear();
+        var items = List.copyOf(s.getMonitoredItems().values());
+        s.getMonitoredItems().clear();
 
-            Subscription.afterPublishing(s, () -> reportDeleted(s, items));
-          }
-        });
+        Subscription.afterPublishing(s, () -> reportDeleted(s, items));
+      }
+    });
   }
 
   /**
@@ -2594,33 +2585,32 @@ public class SubscriptionManager {
   }
 
   private void setClosingStateListener(Subscription subscription) {
-    subscription.setStateListener(
-        (s, ps, cs) -> {
-          if (cs == State.Closing) {
-            Runnable sendResponses;
-            synchronized (publishQueue) {
-              subscriptions.remove(s.getId());
-              sendResponses = publishQueue.expireSubscription(s);
-            }
+    subscription.setStateListener((s, ps, cs) -> {
+      if (cs == State.Closing) {
+        Runnable sendResponses;
+        synchronized (publishQueue) {
+          subscriptions.remove(s.getId());
+          sendResponses = publishQueue.expireSubscription(s);
+        }
 
-            server.getSubscriptions().remove(s.getId());
-            Subscription.afterPublishing(s, sendResponses);
-            server.getInternalEventBus().post(new SubscriptionDeletedEvent(s));
+        server.getSubscriptions().remove(s.getId());
+        Subscription.afterPublishing(s, sendResponses);
+        server.getInternalEventBus().post(new SubscriptionDeletedEvent(s));
 
-            /*
-             * Notify AddressSpaces the items for this subscription are deleted.
-             */
+        /*
+         * Notify AddressSpaces the items for this subscription are deleted.
+         */
 
-            Map<UInteger, BaseMonitoredItem<?>> monitoredItems = s.getMonitoredItems();
+        Map<UInteger, BaseMonitoredItem<?>> monitoredItems = s.getMonitoredItems();
 
-            notifyItemsDeleted(s, monitoredItems.values());
+        notifyItemsDeleted(s, monitoredItems.values());
 
-            monitoredItemCount.getAndUpdate(count -> count - monitoredItems.size());
-            server.getMonitoredItemCount().getAndUpdate(count -> count - monitoredItems.size());
+        monitoredItemCount.getAndUpdate(count -> count - monitoredItems.size());
+        server.getMonitoredItemCount().getAndUpdate(count -> count - monitoredItems.size());
 
-            monitoredItems.clear();
-          }
-        });
+        monitoredItems.clear();
+      }
+    });
   }
 
   /**

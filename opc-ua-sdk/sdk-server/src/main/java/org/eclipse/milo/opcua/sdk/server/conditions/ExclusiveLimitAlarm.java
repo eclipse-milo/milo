@@ -144,18 +144,17 @@ public class ExclusiveLimitAlarm extends LimitAlarm {
 
   @Override
   public void evaluate(double value) {
-    runLocked(
-        () -> {
-          applyShelvingExpiryIfDue();
+    runLocked(() -> {
+      applyShelvingExpiryIfDue();
 
-          if (!Double.isFinite(value)) {
-            // A non-finite sampled value (e.g. a sensor fault) is bad data, not a return to normal:
-            // hold the limit/active state after applying any due lazy shelving expiry.
-            return;
-          }
+      if (!Double.isFinite(value)) {
+        // A non-finite sampled value (e.g. a sensor fault) is bad data, not a return to normal:
+        // hold the limit/active state after applying any due lazy shelving expiry.
+        return;
+      }
 
-          applyExclusiveState(computeTarget(getLimitState(), value));
-        });
+      applyExclusiveState(computeTarget(getLimitState(), value));
+    });
   }
 
   /**
@@ -195,11 +194,10 @@ public class ExclusiveLimitAlarm extends LimitAlarm {
           "cannot activate an unconfigured " + limitState.stateName() + " limit state");
     }
 
-    runLocked(
-        () -> {
-          applyShelvingExpiryIfDue();
-          applyExclusiveState(limitState);
-        });
+    runLocked(() -> {
+      applyShelvingExpiryIfDue();
+      applyExclusiveState(limitState);
+    });
   }
 
   /**

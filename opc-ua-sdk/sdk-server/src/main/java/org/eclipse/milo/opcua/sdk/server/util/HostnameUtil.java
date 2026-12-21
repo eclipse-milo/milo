@@ -76,19 +76,18 @@ public class HostnameUtil {
 
           for (NetworkInterface ni : Collections.list(nis)) {
             Collections.list(ni.getInetAddresses())
-                .forEach(
-                    ia -> {
-                      if (ia instanceof Inet4Address) {
-                        if (includeLoopback || !ia.isLoopbackAddress()) {
-                          hostnames.add(ia.getHostAddress());
+                .forEach(ia -> {
+                  if (ia instanceof Inet4Address) {
+                    if (includeLoopback || !ia.isLoopbackAddress()) {
+                      hostnames.add(ia.getHostAddress());
 
-                          if (resolveHostNames) {
-                            hostnames.add(ia.getHostName());
-                            hostnames.add(ia.getCanonicalHostName());
-                          }
-                        }
+                      if (resolveHostNames) {
+                        hostnames.add(ia.getHostName());
+                        hostnames.add(ia.getCanonicalHostName());
                       }
-                    });
+                    }
+                  }
+                });
           }
         } catch (SocketException e) {
           LoggerFactory.getLogger(HostnameUtil.class)

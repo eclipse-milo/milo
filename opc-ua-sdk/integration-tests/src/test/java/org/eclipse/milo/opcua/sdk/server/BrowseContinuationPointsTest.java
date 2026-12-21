@@ -177,11 +177,10 @@ class BrowseContinuationPointsTest {
       assertHasContinuationPoint(prior);
 
       var current = new ContinuationPoint(List.of(), 1);
-      afterBrowseCheck.set(
-          session -> {
-            session.setEndpoint(session.getEndpoint());
-            session.addBrowseContinuationPoint(current, MAX_CONTINUATION_POINTS);
-          });
+      afterBrowseCheck.set(session -> {
+        session.setEndpoint(session.getEndpoint());
+        session.addBrowseContinuationPoint(current, MAX_CONTINUATION_POINTS);
+      });
 
       // Two new points would use both slots and evict the one allocated after the change.
       BrowseResponse response =
@@ -450,28 +449,27 @@ class BrowseContinuationPointsTest {
     private NodeId addFolderWithChildren(String folderName, int childCount) {
       NodeId folderId = new NodeId(testNamespace.getNamespaceIndex(), "CP." + folderName);
 
-      testNamespace.configure(
-          (context, nodeManager) -> {
-            var folder =
-                new UaFolderNode(
-                    context,
-                    folderId,
-                    new QualifiedName(testNamespace.getNamespaceIndex(), folderName),
-                    LocalizedText.english(folderName));
-            nodeManager.addNode(folder);
+      testNamespace.configure((context, nodeManager) -> {
+        var folder =
+            new UaFolderNode(
+                context,
+                folderId,
+                new QualifiedName(testNamespace.getNamespaceIndex(), folderName),
+                LocalizedText.english(folderName));
+        nodeManager.addNode(folder);
 
-            for (int i = 0; i < childCount; i++) {
-              String childName = folderName + ".Child" + i;
-              var child =
-                  new UaFolderNode(
-                      context,
-                      new NodeId(testNamespace.getNamespaceIndex(), "CP." + childName),
-                      new QualifiedName(testNamespace.getNamespaceIndex(), childName),
-                      LocalizedText.english(childName));
-              nodeManager.addNode(child);
-              folder.addOrganizes(child);
-            }
-          });
+        for (int i = 0; i < childCount; i++) {
+          String childName = folderName + ".Child" + i;
+          var child =
+              new UaFolderNode(
+                  context,
+                  new NodeId(testNamespace.getNamespaceIndex(), "CP." + childName),
+                  new QualifiedName(testNamespace.getNamespaceIndex(), childName),
+                  LocalizedText.english(childName));
+          nodeManager.addNode(child);
+          folder.addOrganizes(child);
+        }
+      });
 
       return folderId;
     }
@@ -546,28 +544,27 @@ class BrowseContinuationPointsTest {
       server.startup().get(10, TimeUnit.SECONDS);
 
       folderId = new NodeId(testNamespace.getNamespaceIndex(), "CP.UnrestrictedFolder");
-      testNamespace.configure(
-          (context, nodeManager) -> {
-            var folder =
-                new UaFolderNode(
-                    context,
-                    folderId,
-                    new QualifiedName(testNamespace.getNamespaceIndex(), "UnrestrictedFolder"),
-                    LocalizedText.english("UnrestrictedFolder"));
-            nodeManager.addNode(folder);
+      testNamespace.configure((context, nodeManager) -> {
+        var folder =
+            new UaFolderNode(
+                context,
+                folderId,
+                new QualifiedName(testNamespace.getNamespaceIndex(), "UnrestrictedFolder"),
+                LocalizedText.english("UnrestrictedFolder"));
+        nodeManager.addNode(folder);
 
-            for (int i = 0; i < 4; i++) {
-              String childName = "UnrestrictedChild" + i;
-              var child =
-                  new UaFolderNode(
-                      context,
-                      new NodeId(testNamespace.getNamespaceIndex(), "CP." + childName),
-                      new QualifiedName(testNamespace.getNamespaceIndex(), childName),
-                      LocalizedText.english(childName));
-              nodeManager.addNode(child);
-              folder.addOrganizes(child);
-            }
-          });
+        for (int i = 0; i < 4; i++) {
+          String childName = "UnrestrictedChild" + i;
+          var child =
+              new UaFolderNode(
+                  context,
+                  new NodeId(testNamespace.getNamespaceIndex(), "CP." + childName),
+                  new QualifiedName(testNamespace.getNamespaceIndex(), childName),
+                  LocalizedText.english(childName));
+          nodeManager.addNode(child);
+          folder.addOrganizes(child);
+        }
+      });
 
       client = TestClient.create(server, b -> {});
       client.connectAsync().get(10, TimeUnit.SECONDS);

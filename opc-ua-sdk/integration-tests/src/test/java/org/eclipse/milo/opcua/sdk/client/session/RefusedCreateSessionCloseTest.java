@@ -172,17 +172,16 @@ class RefusedCreateSessionCloseTest {
 
     List<EndpointDescription> withoutServer =
         discovered.stream()
-            .map(
-                e ->
-                    new EndpointDescription(
-                        e.getEndpointUrl(),
-                        null,
-                        e.getServerCertificate(),
-                        e.getSecurityMode(),
-                        e.getSecurityPolicyUri(),
-                        e.getUserIdentityTokens(),
-                        e.getTransportProfileUri(),
-                        e.getSecurityLevel()))
+            .map(e ->
+                new EndpointDescription(
+                    e.getEndpointUrl(),
+                    null,
+                    e.getServerCertificate(),
+                    e.getSecurityMode(),
+                    e.getSecurityPolicyUri(),
+                    e.getUserIdentityTokens(),
+                    e.getTransportProfileUri(),
+                    e.getSecurityLevel()))
             .toList();
 
     OpcUaClient client = createClient(noneEndpoint(), withoutServer, builder -> {});
@@ -213,29 +212,27 @@ class RefusedCreateSessionCloseTest {
   // client must close the newly created Session on the Server rather than leaving it unactivated.
   @Test
   void invalidServerSignatureClosesRefusedSessionOnServer() throws Exception {
-    sessionServiceSet.setResponseTransform(
-        response -> {
-          byte[] signatureBytes = response.getServerSignature().getSignature().bytesOrEmpty();
-          byte[] corrupted = signatureBytes.clone();
-          if (corrupted.length > 0) {
-            corrupted[0] ^= 0xFF;
-          } else {
-            corrupted = new byte[] {0x01};
-          }
+    sessionServiceSet.setResponseTransform(response -> {
+      byte[] signatureBytes = response.getServerSignature().getSignature().bytesOrEmpty();
+      byte[] corrupted = signatureBytes.clone();
+      if (corrupted.length > 0) {
+        corrupted[0] ^= 0xFF;
+      } else {
+        corrupted = new byte[] {0x01};
+      }
 
-          return new CreateSessionResponse(
-              response.getResponseHeader(),
-              response.getSessionId(),
-              response.getAuthenticationToken(),
-              response.getRevisedSessionTimeout(),
-              response.getServerNonce(),
-              response.getServerCertificate(),
-              response.getServerEndpoints(),
-              response.getServerSoftwareCertificates(),
-              new SignatureData(
-                  response.getServerSignature().getAlgorithm(), ByteString.of(corrupted)),
-              response.getMaxRequestMessageSize());
-        });
+      return new CreateSessionResponse(
+          response.getResponseHeader(),
+          response.getSessionId(),
+          response.getAuthenticationToken(),
+          response.getRevisedSessionTimeout(),
+          response.getServerNonce(),
+          response.getServerCertificate(),
+          response.getServerEndpoints(),
+          response.getServerSoftwareCertificates(),
+          new SignatureData(response.getServerSignature().getAlgorithm(), ByteString.of(corrupted)),
+          response.getMaxRequestMessageSize());
+    });
 
     OpcUaClient client = createSecuredClient(securedEndpoint(), discovered, builder -> {});
 
@@ -330,11 +327,10 @@ class RefusedCreateSessionCloseTest {
     CompletableFuture<OpcUaClient> disconnectFuture =
         client
             .connectAsync()
-            .handle(
-                (c, ex) -> {
-                  refusalFailure.complete(ex);
-                  return client.disconnectAsync();
-                })
+            .handle((c, ex) -> {
+              refusalFailure.complete(ex);
+              return client.disconnectAsync();
+            })
             .thenCompose(f -> f);
 
     disconnectFuture.get(10, SECONDS);
@@ -425,10 +421,9 @@ class RefusedCreateSessionCloseTest {
 
   private EndpointDescription securedEndpoint() {
     return discovered.stream()
-        .filter(
-            e ->
-                SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri())
-                    && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+        .filter(e ->
+            SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri())
+                && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
         .findFirst()
         .orElseThrow();
   }

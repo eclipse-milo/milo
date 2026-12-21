@@ -113,15 +113,14 @@ public class IIeeeAutoNegotiationStatusTypeNode extends BaseInterfaceTypeNode
   public CompletableFuture<? extends NegotiationStatus> readNegotiationStatusAsync() {
     return getNegotiationStatusNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return NegotiationStatus.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return NegotiationStatus.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

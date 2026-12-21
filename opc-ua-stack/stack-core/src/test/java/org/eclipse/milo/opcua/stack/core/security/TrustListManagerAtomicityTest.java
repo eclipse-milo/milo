@@ -189,35 +189,33 @@ class TrustListManagerAtomicityTest {
 
     try {
       Future<?> writer =
-          executor.submit(
-              () -> {
-                await(readerReady);
-                writerStarted.countDown();
-                await(readerLooping);
+          executor.submit(() -> {
+            await(readerReady);
+            writerStarted.countDown();
+            await(readerLooping);
 
-                try {
-                  for (int i = 0; i < replacements; i++) {
-                    manager.replaceAll(
-                        (i & 1) == 0 ? GENERATION_B.snapshot() : GENERATION_A.snapshot());
-                  }
-                } finally {
-                  writerDone.set(true);
-                }
-              });
+            try {
+              for (int i = 0; i < replacements; i++) {
+                manager.replaceAll(
+                    (i & 1) == 0 ? GENERATION_B.snapshot() : GENERATION_A.snapshot());
+              }
+            } finally {
+              writerDone.set(true);
+            }
+          });
       Future<?> reader =
-          executor.submit(
-              () -> {
-                observe(manager.getSnapshot(), sawGenerationA, sawGenerationB);
-                readerReady.countDown();
-                await(writerStarted);
-                readerLooping.countDown();
+          executor.submit(() -> {
+            observe(manager.getSnapshot(), sawGenerationA, sawGenerationB);
+            readerReady.countDown();
+            await(writerStarted);
+            readerLooping.countDown();
 
-                do {
-                  observe(manager.getSnapshot(), sawGenerationA, sawGenerationB);
-                } while (!writerDone.get());
+            do {
+              observe(manager.getSnapshot(), sawGenerationA, sawGenerationB);
+            } while (!writerDone.get());
 
-                observe(manager.getSnapshot(), sawGenerationA, sawGenerationB);
-              });
+            observe(manager.getSnapshot(), sawGenerationA, sawGenerationB);
+          });
 
       writer.get(30, TimeUnit.SECONDS);
       reader.get(30, TimeUnit.SECONDS);
@@ -240,23 +238,19 @@ class TrustListManagerAtomicityTest {
       // Each operator parks until both threads have read a snapshot, so at least one of them
       // must observe the other's commit (or be retried) for its own change to survive.
       Future<?> issuerWriter =
-          executor.submit(
-              () ->
-                  manager.update(
-                      current -> {
-                        bothInside.countDown();
-                        awaitOrTimeout(bothInside);
-                        return current.withIssuerCertificates(GENERATION_B.certificates());
-                      }));
+          executor.submit(() ->
+              manager.update(current -> {
+                bothInside.countDown();
+                awaitOrTimeout(bothInside);
+                return current.withIssuerCertificates(GENERATION_B.certificates());
+              }));
       Future<?> trustedWriter =
-          executor.submit(
-              () ->
-                  manager.update(
-                      current -> {
-                        bothInside.countDown();
-                        awaitOrTimeout(bothInside);
-                        return current.withTrustedCrls(GENERATION_B.crls());
-                      }));
+          executor.submit(() ->
+              manager.update(current -> {
+                bothInside.countDown();
+                awaitOrTimeout(bothInside);
+                return current.withTrustedCrls(GENERATION_B.crls());
+              }));
 
       issuerWriter.get(30, TimeUnit.SECONDS);
       trustedWriter.get(30, TimeUnit.SECONDS);

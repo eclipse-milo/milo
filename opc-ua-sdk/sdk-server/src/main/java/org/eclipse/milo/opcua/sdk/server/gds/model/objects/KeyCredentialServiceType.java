@@ -92,64 +92,62 @@ public interface KeyCredentialServiceType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "ApplicationUri",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "PublicKey",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "SecurityPolicyUri",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "RequestedRoles",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  1,
-                  new UInteger[] {UInteger.valueOf(0)},
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "ApplicationUri",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "PublicKey",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "SecurityPolicyUri",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "RequestedRoles",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              1,
+              new UInteger[] {UInteger.valueOf(0)},
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "RequestId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "RequestId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -186,80 +184,78 @@ public interface KeyCredentialServiceType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "RequestId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "CancelRequest",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=1")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "RequestId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "CancelRequest",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=1")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "CredentialId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "CredentialSecret",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "CertificateThumbprint",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "SecurityPolicyUri",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "GrantedRoles",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  1,
-                  new UInteger[] {UInteger.valueOf(0)},
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "CredentialId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "CredentialSecret",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "CertificateThumbprint",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "SecurityPolicyUri",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "GrantedRoles",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=17")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              1,
+              new UInteger[] {UInteger.valueOf(0)},
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -312,21 +308,20 @@ public interface KeyCredentialServiceType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "CredentialId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "CredentialId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override

@@ -259,15 +259,14 @@ public class ServerConfigurationTypeNode extends BaseObjectTypeNode
   public CompletableFuture<? extends ApplicationType> readApplicationTypeAsync() {
     return getApplicationTypeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return ApplicationType.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return ApplicationType.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

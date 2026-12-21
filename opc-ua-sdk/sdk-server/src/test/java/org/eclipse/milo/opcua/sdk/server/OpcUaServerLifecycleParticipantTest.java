@@ -527,10 +527,9 @@ class OpcUaServerLifecycleParticipantTest {
         };
     namespace
         .getLifecycleManager()
-        .addStartupTask(
-            () -> {
-              throw failure;
-            });
+        .addStartupTask(() -> {
+          throw failure;
+        });
 
     assertSame(failure, assertThrows(IllegalStateException.class, namespace::startup));
     assertFalse(server.getAddressSpaceManager().isRegistered(namespace.getNodeManager()));

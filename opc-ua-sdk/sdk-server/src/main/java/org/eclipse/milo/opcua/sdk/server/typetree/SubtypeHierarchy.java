@@ -183,9 +183,8 @@ final class SubtypeHierarchy<N, T> {
       reference
           .getTargetNodeId()
           .toNodeId(namespaceTable)
-          .ifPresent(
-              supertypeId ->
-                  subtypes.computeIfAbsent(supertypeId, id -> new ArrayList<>()).add(subtypeId));
+          .ifPresent(supertypeId ->
+              subtypes.computeIfAbsent(supertypeId, id -> new ArrayList<>()).add(subtypeId));
     }
 
     return subtypes;

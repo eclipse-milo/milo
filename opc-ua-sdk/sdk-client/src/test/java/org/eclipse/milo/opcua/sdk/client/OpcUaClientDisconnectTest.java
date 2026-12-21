@@ -192,26 +192,24 @@ class OpcUaClientDisconnectTest {
         var barrier = new CyclicBarrier(2);
 
         Future<?> completeConnect =
-            racers.submit(
-                () -> {
-                  try {
-                    barrier.await(5, TimeUnit.SECONDS);
-                    transport.completePendingConnect(Unit.VALUE);
-                  } catch (Exception e) {
-                    throw new RuntimeException(e);
-                  }
-                });
+            racers.submit(() -> {
+              try {
+                barrier.await(5, TimeUnit.SECONDS);
+                transport.completePendingConnect(Unit.VALUE);
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            });
 
         Future<CompletableFuture<OpcUaClient>> startDisconnect =
-            racers.submit(
-                () -> {
-                  try {
-                    barrier.await(5, TimeUnit.SECONDS);
-                    return client.disconnectAsync();
-                  } catch (Exception e) {
-                    throw new RuntimeException(e);
-                  }
-                });
+            racers.submit(() -> {
+              try {
+                barrier.await(5, TimeUnit.SECONDS);
+                return client.disconnectAsync();
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            });
 
         completeConnect.get(5, TimeUnit.SECONDS);
         startDisconnect.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
@@ -247,25 +245,23 @@ class OpcUaClientDisconnectTest {
         var barrier = new CyclicBarrier(2);
 
         Future<?> completeUnderLock =
-            racers.submit(
-                () -> {
-                  try {
-                    transport.completePendingConnectUnderLock(barrier);
-                  } catch (Exception e) {
-                    throw new RuntimeException(e);
-                  }
-                });
+            racers.submit(() -> {
+              try {
+                transport.completePendingConnectUnderLock(barrier);
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            });
 
         Future<CompletableFuture<OpcUaClient>> startDisconnect =
-            racers.submit(
-                () -> {
-                  try {
-                    barrier.await(5, TimeUnit.SECONDS);
-                    return client.disconnectAsync();
-                  } catch (Exception e) {
-                    throw new RuntimeException(e);
-                  }
-                });
+            racers.submit(() -> {
+              try {
+                barrier.await(5, TimeUnit.SECONDS);
+                return client.disconnectAsync();
+              } catch (Exception e) {
+                throw new RuntimeException(e);
+              }
+            });
 
         completeUnderLock.get(5, TimeUnit.SECONDS);
         startDisconnect.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
@@ -564,17 +560,15 @@ class OpcUaClientDisconnectTest {
           // Iterations 1..7 race disconnectAsync() and connectAsync() across two threads.
           var barrier = new CyclicBarrier(2);
           Future<CompletableFuture<OpcUaClient>> disconnectTask =
-              racers.submit(
-                  () -> {
-                    barrier.await(5, TimeUnit.SECONDS);
-                    return client.disconnectAsync();
-                  });
+              racers.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return client.disconnectAsync();
+              });
           Future<CompletableFuture<OpcUaClient>> reconnectTask =
-              racers.submit(
-                  () -> {
-                    barrier.await(5, TimeUnit.SECONDS);
-                    return client.connectAsync();
-                  });
+              racers.submit(() -> {
+                barrier.await(5, TimeUnit.SECONDS);
+                return client.connectAsync();
+              });
 
           disconnectFuture = disconnectTask.get(5, TimeUnit.SECONDS);
           reconnectFuture = reconnectTask.get(5, TimeUnit.SECONDS);

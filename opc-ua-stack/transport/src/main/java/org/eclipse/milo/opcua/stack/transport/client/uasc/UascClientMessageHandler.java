@@ -149,22 +149,20 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     // the OpenSecureChannel and CloseSecureChannel requests.
     chunkEncoder = new ChunkEncoder(channelParameters, StatusCodes.Bad_RequestTooLarge);
 
-    handshakeFuture.thenAccept(
-        sc -> {
-          Channel channel = sc.getChannel();
+    handshakeFuture.thenAccept(sc -> {
+      Channel channel = sc.getChannel();
 
-          channel
-              .eventLoop()
-              .execute(
-                  () -> {
-                    LOGGER.debug(
-                        "{} message(s) queued before handshake completed; sending now.",
-                        awaitingHandshake.size());
+      channel
+          .eventLoop()
+          .execute(() -> {
+            LOGGER.debug(
+                "{} message(s) queued before handshake completed; sending now.",
+                awaitingHandshake.size());
 
-                    awaitingHandshake.forEach(channel::writeAndFlush);
-                    awaitingHandshake.clear();
-                  });
-        });
+            awaitingHandshake.forEach(channel::writeAndFlush);
+            awaitingHandshake.clear();
+          });
+    });
   }
 
   private void failHandshake(Throwable cause) {
@@ -821,13 +819,12 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     }
 
     ctx.executor()
-        .execute(
-            () -> {
-              // SecureChannel is ready; remove the acknowledge handler.
-              if (ctx.pipeline().get(UascClientAcknowledgeHandler.class) != null) {
-                ctx.pipeline().remove(UascClientAcknowledgeHandler.class);
-              }
-            });
+        .execute(() -> {
+          // SecureChannel is ready; remove the acknowledge handler.
+          if (ctx.pipeline().get(UascClientAcknowledgeHandler.class) != null) {
+            ctx.pipeline().remove(UascClientAcknowledgeHandler.class);
+          }
+        });
 
     ChannelSecurity channelSecurity = secureChannel.getChannelSecurity();
 
@@ -1127,12 +1124,10 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       CertificateIdentity certificateIdentity =
           application
               .getCertificateIdentity(securityPolicy.getProfile())
-              .orElseThrow(
-                  () ->
-                      new UaException(
-                          StatusCodes.Bad_ConfigurationError,
-                          "no certificate identity for security policy: "
-                              + securityPolicy.getUri()));
+              .orElseThrow(() ->
+                  new UaException(
+                      StatusCodes.Bad_ConfigurationError,
+                      "no certificate identity for security policy: " + securityPolicy.getUri()));
 
       KeyPair keyPair = certificateIdentity.keyPair();
       X509Certificate certificate = certificateIdentity.certificate();

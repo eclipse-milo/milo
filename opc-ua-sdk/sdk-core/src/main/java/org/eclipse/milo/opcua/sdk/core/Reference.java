@@ -87,13 +87,9 @@ public class Reference {
   public Optional<Reference> invert(NamespaceTable namespaceTable) {
     return getTargetNodeId()
         .toNodeId(namespaceTable)
-        .map(
-            sourceNodeId ->
-                new Reference(
-                    sourceNodeId,
-                    getReferenceTypeId(),
-                    getSourceNodeId().expanded(),
-                    !isForward()));
+        .map(sourceNodeId ->
+            new Reference(
+                sourceNodeId, getReferenceTypeId(), getSourceNodeId().expanded(), !isForward()));
   }
 
   /**
@@ -156,69 +152,69 @@ public class Reference {
   }
 
   public static final Predicate<Reference> HAS_COMPONENT_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasComponent.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_ORDERED_COMPONENT_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward()
               && NodeIds.HasOrderedComponent.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> COMPONENT_OF_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isInverse() && NodeIds.HasComponent.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> ORDERED_COMPONENT_OF_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isInverse()
               && NodeIds.HasOrderedComponent.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_PROPERTY_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasProperty.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_TYPE_DEFINITION_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasTypeDefinition.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_EVENT_SOURCE_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasEventSource.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_NOTIFIER_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasNotifier.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> ORGANIZES_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.Organizes.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> ORGANIZED_BY_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isInverse() && NodeIds.Organizes.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_ENCODING_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasEncoding.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_DESCRIPTION_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasDescription.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_MODELLING_RULE_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasModellingRule.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> ALWAYS_GENERATES_EVENT_PREDICATE =
-      (reference) ->
+      reference ->
           reference.isForward()
               && NodeIds.AlwaysGeneratesEvent.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> HAS_SUBTYPE =
-      (reference) ->
+      reference ->
           reference.isForward() && NodeIds.HasSubtype.equals(reference.getReferenceTypeId());
 
   public static final Predicate<Reference> SUBTYPE_OF =
-      (reference) ->
+      reference ->
           reference.isInverse() && NodeIds.HasSubtype.equals(reference.getReferenceTypeId());
 }

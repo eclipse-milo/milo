@@ -147,11 +147,10 @@ public class ScriptableSubscriptionServiceSet extends DelegatingSubscriptionServ
       ExtensionObject[] notificationData,
       UInteger... available) {
 
-    enqueue(
-        request ->
-            CompletableFuture.completedFuture(
-                buildPublishResponse(
-                    request, subscriptionId, sequenceNumber, notificationData, available, false)));
+    enqueue(request ->
+        CompletableFuture.completedFuture(
+            buildPublishResponse(
+                request, subscriptionId, sequenceNumber, notificationData, available, false)));
   }
 
   /** Enqueue a service-level failure (ServiceFault) for the next Publish request. */
@@ -378,13 +377,12 @@ public class ScriptableSubscriptionServiceSet extends DelegatingSubscriptionServ
       parkedRequest.future().completeExceptionally(e);
       return;
     }
-    source.whenComplete(
-        (response, ex) -> {
-          if (ex != null) {
-            parkedRequest.future().completeExceptionally(ex);
-          } else {
-            parkedRequest.future().complete(response);
-          }
-        });
+    source.whenComplete((response, ex) -> {
+      if (ex != null) {
+        parkedRequest.future().completeExceptionally(ex);
+      } else {
+        parkedRequest.future().complete(response);
+      }
+    });
   }
 }

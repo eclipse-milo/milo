@@ -346,11 +346,10 @@ public class SessionManager {
               .getConfig()
               .getCertificateManager()
               .getCertificateGroup(CertificateUtil.thumbprint(serverCertificate))
-              .orElseThrow(
-                  () ->
-                      new UaException(
-                          StatusCodes.Bad_ConfigurationError,
-                          "no certificate group for server certificate"));
+              .orElseThrow(() ->
+                  new UaException(
+                      StatusCodes.Bad_ConfigurationError,
+                      "no certificate group for server certificate"));
 
       certificateGroup
           .getCertificateValidator()
@@ -418,13 +417,12 @@ public class SessionManager {
           oldestUnactivated.close(false);
         }
 
-        session.addLifecycleListener(
-            (s, remove) -> {
-              createdSessions.remove(authenticationToken);
-              activeSessions.remove(authenticationToken);
+        session.addLifecycleListener((s, remove) -> {
+          createdSessions.remove(authenticationToken);
+          activeSessions.remove(authenticationToken);
 
-              fireSessionClosed(s);
-            });
+          fireSessionClosed(s);
+        });
 
         createdSessions.put(authenticationToken, session);
         registered = true;
@@ -612,11 +610,10 @@ public class SessionManager {
         .getConfig()
         .getCertificateManager()
         .getKeyPair(CertificateUtil.thumbprint(endpointCertificate))
-        .orElseThrow(
-            () ->
-                new UaException(
-                    StatusCodes.Bad_ConfigurationError,
-                    "no server application key pair found for advertised certificate"));
+        .orElseThrow(() ->
+            new UaException(
+                StatusCodes.Bad_ConfigurationError,
+                "no server application key pair found for advertised certificate"));
   }
 
   /**
@@ -700,104 +697,96 @@ public class SessionManager {
   /** Queue a session-created notification unless shutdown has already started. */
   private void fireSessionCreated(Session session) {
     if (!isShutdownRequested()) {
-      sessionListenerTaskQueue.execute(
-          () -> {
-            if (!isShutdownRequested()) {
-              notifySessionCreated(session);
-            }
-          });
+      sessionListenerTaskQueue.execute(() -> {
+        if (!isShutdownRequested()) {
+          notifySessionCreated(session);
+        }
+      });
     }
   }
 
   /** Queue a session-identity-changed notification unless shutdown has already started. */
   private void fireSessionIdentityChanged(Session session) {
     if (!isShutdownRequested()) {
-      sessionListenerTaskQueue.execute(
-          () -> {
-            if (!isShutdownRequested()) {
-              notifySessionIdentityChanged(session);
-            }
-          });
+      sessionListenerTaskQueue.execute(() -> {
+        if (!isShutdownRequested()) {
+          notifySessionIdentityChanged(session);
+        }
+      });
     }
   }
 
   private void fireSessionEndpointChanged(Session session) {
     if (!isShutdownRequested()) {
-      sessionListenerTaskQueue.execute(
-          () -> {
-            if (!isShutdownRequested()) {
-              notifySessionEndpointChanged(session);
-            }
-          });
+      sessionListenerTaskQueue.execute(() -> {
+        if (!isShutdownRequested()) {
+          notifySessionEndpointChanged(session);
+        }
+      });
     }
   }
 
   /** Queue a session-closed notification unless shutdown has already started. */
   private void fireSessionClosed(Session session) {
     if (!isShutdownRequested()) {
-      sessionListenerTaskQueue.execute(
-          () -> {
-            if (!isShutdownRequested()) {
-              notifySessionClosed(session);
-            }
-          });
+      sessionListenerTaskQueue.execute(() -> {
+        if (!isShutdownRequested()) {
+          notifySessionClosed(session);
+        }
+      });
     }
   }
 
   /** Notify listeners until shutdown starts or the listener snapshot is exhausted. */
   private void notifySessionCreated(Session session) {
-    withSessionListenerCallback(
-        () -> {
-          for (SessionListener listener : sessionListeners) {
-            if (isShutdownRequested()) {
-              break;
-            }
+    withSessionListenerCallback(() -> {
+      for (SessionListener listener : sessionListeners) {
+        if (isShutdownRequested()) {
+          break;
+        }
 
-            listener.onSessionCreated(session);
-          }
-        });
+        listener.onSessionCreated(session);
+      }
+    });
   }
 
   /** Notify listeners until shutdown starts or the listener snapshot is exhausted. */
   private void notifySessionIdentityChanged(Session session) {
-    withSessionListenerCallback(
-        () -> {
-          for (SessionListener listener : sessionListeners) {
-            if (isShutdownRequested()) {
-              break;
-            }
+    withSessionListenerCallback(() -> {
+      for (SessionListener listener : sessionListeners) {
+        if (isShutdownRequested()) {
+          break;
+        }
 
-            listener.onSessionIdentityChanged(session);
-          }
-        });
+        listener.onSessionIdentityChanged(session);
+      }
+    });
   }
 
   /** Notify listeners until shutdown starts or the listener snapshot is exhausted. */
   private void notifySessionEndpointChanged(Session session) {
-    withSessionListenerCallback(
-        () -> {
-          for (SessionListener listener : sessionListeners) {
-            if (isShutdownRequested()) {
-              break;
-            }
+    withSessionListenerCallback(() -> {
+      for (SessionListener listener : sessionListeners) {
+        if (isShutdownRequested()) {
+          break;
+        }
 
-            listener.onSessionEndpointChanged(session);
-          }
-        });
+        listener.onSessionEndpointChanged(session);
+      }
+    });
   }
 
   /** Notify listeners until shutdown starts or the listener snapshot is exhausted. */
   private void notifySessionClosed(Session session) {
-    withSessionListenerCallback(
-        () -> {
-          for (SessionListener listener : sessionListeners) {
-            if (isShutdownRequested()) {
-              break;
-            }
+    withSessionListenerCallback(() -> {
+      for (SessionListener listener : sessionListeners) {
+        if (isShutdownRequested()) {
+          break;
+        }
 
-            listener.onSessionClosed(session);
-          }
-        });
+        listener.onSessionClosed(session);
+      }
+    });
   }
 
   /**
@@ -1158,19 +1147,18 @@ public class SessionManager {
     return server
         .getApplicationContext()
         .selectEndpoint(selectionKey, context.getEndpointUrl())
-        .orElseThrow(
-            () -> {
-              String message =
-                  String.format(
-                      "no matching endpoint found: transportProfile=%s, "
-                          + "endpointUrl=%s, securityPolicy=%s, securityMode=%s",
-                      context.getTransportProfile(),
-                      context.getEndpointUrl(),
-                      securityPolicy,
-                      secureChannel.getMessageSecurityMode());
+        .orElseThrow(() -> {
+          String message =
+              String.format(
+                  "no matching endpoint found: transportProfile=%s, "
+                      + "endpointUrl=%s, securityPolicy=%s, securityMode=%s",
+                  context.getTransportProfile(),
+                  context.getEndpointUrl(),
+                  securityPolicy,
+                  secureChannel.getMessageSecurityMode());
 
-              return new UaException(StatusCodes.Bad_SecurityChecksFailed, message);
-            });
+          return new UaException(StatusCodes.Bad_SecurityChecksFailed, message);
+        });
   }
 
   private static void verifyClientSignature(
@@ -1350,10 +1338,8 @@ public class SessionManager {
               .filter(t -> Objects.equal(policyId, t.getPolicyId()))
               .findFirst();
 
-      return policy.orElseThrow(
-          () ->
-              new UaException(
-                  StatusCodes.Bad_IdentityTokenInvalid, "policy not found: " + policyId));
+      return policy.orElseThrow(() ->
+          new UaException(StatusCodes.Bad_IdentityTokenInvalid, "policy not found: " + policyId));
     } else {
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }

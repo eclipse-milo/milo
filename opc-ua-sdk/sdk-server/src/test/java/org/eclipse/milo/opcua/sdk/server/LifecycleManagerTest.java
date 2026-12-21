@@ -77,22 +77,18 @@ public class LifecycleManagerTest {
     var secondFailure = new IllegalStateException("second");
     var thirdFailure = new AssertionError("third");
     var cleanupCount = new AtomicInteger();
-    manager.addShutdownTask(
-        () -> {
-          throw firstFailure;
-        });
-    manager.addShutdownTask(
-        () -> {
-          throw secondFailure;
-        });
-    manager.addShutdownTask(
-        () -> {
-          throw firstFailure;
-        });
-    manager.addShutdownTask(
-        () -> {
-          throw thirdFailure;
-        });
+    manager.addShutdownTask(() -> {
+      throw firstFailure;
+    });
+    manager.addShutdownTask(() -> {
+      throw secondFailure;
+    });
+    manager.addShutdownTask(() -> {
+      throw firstFailure;
+    });
+    manager.addShutdownTask(() -> {
+      throw thirdFailure;
+    });
     manager.addShutdownTask(cleanupCount::incrementAndGet);
     manager.startup();
 

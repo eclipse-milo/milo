@@ -190,11 +190,10 @@ public class NonExclusiveLimitAlarm extends LimitAlarm {
     Set<ExclusiveLimitState> normalizedStates = Set.copyOf(activeStates);
     validateLimitStates(normalizedStates, effectiveState);
 
-    runLocked(
-        () -> {
-          applyShelvingExpiryIfDue();
-          applyLimitStates(normalizedStates, effectiveState);
-        });
+    runLocked(() -> {
+      applyShelvingExpiryIfDue();
+      applyLimitStates(normalizedStates, effectiveState);
+    });
   }
 
   /**
@@ -208,29 +207,28 @@ public class NonExclusiveLimitAlarm extends LimitAlarm {
 
   @Override
   public void evaluate(double value) {
-    runLocked(
-        () -> {
-          applyShelvingExpiryIfDue();
+    runLocked(() -> {
+      applyShelvingExpiryIfDue();
 
-          if (!Double.isFinite(value)) {
-            // A non-finite sampled value (e.g. a sensor fault) is bad data, not a return to normal:
-            // hold the limit/active states after applying any due lazy shelving expiry.
-            return;
-          }
+      if (!Double.isFinite(value)) {
+        // A non-finite sampled value (e.g. a sensor fault) is bad data, not a return to normal:
+        // hold the limit/active states after applying any due lazy shelving expiry.
+        return;
+      }
 
-          EnumSet<ExclusiveLimitState> targets = EnumSet.noneOf(ExclusiveLimitState.class);
+      EnumSet<ExclusiveLimitState> targets = EnumSet.noneOf(ExclusiveLimitState.class);
 
-          for (ExclusiveLimitState limit : limitStates.keySet()) {
-            boolean wasViolated = isLimitActive(limit);
-            boolean violated = limitViolated(limit, wasViolated, value);
+      for (ExclusiveLimitState limit : limitStates.keySet()) {
+        boolean wasViolated = isLimitActive(limit);
+        boolean violated = limitViolated(limit, wasViolated, value);
 
-            if (violated) {
-              targets.add(limit);
-            }
-          }
+        if (violated) {
+          targets.add(limit);
+        }
+      }
 
-          applyLimitStates(targets, mostSevereViolated(targets));
-        });
+      applyLimitStates(targets, mostSevereViolated(targets));
+    });
   }
 
   /**
@@ -252,11 +250,10 @@ public class NonExclusiveLimitAlarm extends LimitAlarm {
               + " use setLimitStates(activeStates, effectiveState) or evaluate(value)");
     }
 
-    runLocked(
-        () -> {
-          applyShelvingExpiryIfDue();
-          applyLimitStates(Set.of(), null);
-        });
+    runLocked(() -> {
+      applyShelvingExpiryIfDue();
+      applyLimitStates(Set.of(), null);
+    });
   }
 
   @Override

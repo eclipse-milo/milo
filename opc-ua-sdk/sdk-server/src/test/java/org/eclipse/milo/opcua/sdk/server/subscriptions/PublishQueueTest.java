@@ -246,11 +246,10 @@ class PublishQueueTest {
       when(item.getId()).thenReturn(uint(1));
       when(item.hasNotifications()).thenReturn(true);
       when(item.getNotifications(anyList(), anyInt()))
-          .thenAnswer(
-              call -> {
-                second.onPublishingTimer();
-                return true;
-              });
+          .thenAnswer(call -> {
+            second.onPublishingTimer();
+            return true;
+          });
       first.addMonitoredItems(List.of(item));
 
       PendingPublish unused = pendingPublish(2, 1);

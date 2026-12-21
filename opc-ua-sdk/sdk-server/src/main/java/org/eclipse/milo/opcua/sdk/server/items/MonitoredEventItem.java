@@ -366,11 +366,9 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     long userGeneration = authorization.userGeneration();
     var decisions = new HashMap<EventOrigin, Boolean>();
     try {
-      snapshot.removeIf(
-          event ->
-              event.userGeneration == userGeneration
-                  && decisions.computeIfAbsent(
-                      event.origin, origin -> recheckOrigin(session, origin)));
+      snapshot.removeIf(event ->
+          event.userGeneration == userGeneration
+              && decisions.computeIfAbsent(event.origin, origin -> recheckOrigin(session, origin)));
     } catch (RuntimeException e) {
       // Only verified entries have left the snapshot. Discard the rest.
       LOGGER.warn(
@@ -905,13 +903,12 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
       whereClauseGood =
           Stream.of(elementResults)
-              .allMatch(
-                  elementResult ->
-                      elementResult.getStatusCode().isGood()
-                          && Stream.of(
-                                  requireNonNullElse(
-                                      elementResult.getOperandStatusCodes(), new StatusCode[0]))
-                              .allMatch(StatusCode::isGood));
+              .allMatch(elementResult ->
+                  elementResult.getStatusCode().isGood()
+                      && Stream.of(
+                              requireNonNullElse(
+                                  elementResult.getOperandStatusCodes(), new StatusCode[0]))
+                          .allMatch(StatusCode::isGood));
     } else {
       whereClauseGood = false;
 

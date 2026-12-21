@@ -311,16 +311,15 @@ class DisconnectWhileAwaitingChannelTest {
                   .build());
 
       channelFsm = ((OpcTcpClientTransport) client.getTransport()).getChannelFsm();
-      channelFsm.addTransitionListener(
-          (from, to, via) -> {
-            if (to == com.digitalpetri.netty.fsm.State.Connecting
-                || (to == com.digitalpetri.netty.fsm.State.Reconnecting && from != to)) {
-              connectAttempts.incrementAndGet();
-            }
-            if (to == com.digitalpetri.netty.fsm.State.ReconnectWait && from != to) {
-              refusedConnects.incrementAndGet();
-            }
-          });
+      channelFsm.addTransitionListener((from, to, via) -> {
+        if (to == com.digitalpetri.netty.fsm.State.Connecting
+            || (to == com.digitalpetri.netty.fsm.State.Reconnecting && from != to)) {
+          connectAttempts.incrementAndGet();
+        }
+        if (to == com.digitalpetri.netty.fsm.State.ReconnectWait && from != to) {
+          refusedConnects.incrementAndGet();
+        }
+      });
 
       client.addSessionActivityListener(
           new SessionActivityListener() {
@@ -350,16 +349,15 @@ class DisconnectWhileAwaitingChannelTest {
     /** An application listener that takes 500 ms when the channel is lost. */
     void addSlowListener() {
       ((OpcTcpClientTransport) client.getTransport())
-          .addTransitionListener(
-              connected -> {
-                if (!connected) {
-                  try {
-                    Thread.sleep(500);
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                  }
-                }
-              });
+          .addTransitionListener(connected -> {
+            if (!connected) {
+              try {
+                Thread.sleep(500);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+          });
     }
 
     /**

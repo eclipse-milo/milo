@@ -377,17 +377,16 @@ class MonitoredDataItemTest {
 
     when(session.getUserEpoch()).thenAnswer(invocation -> userEpoch.get());
     when(session.getAccessEpoch())
-        .thenAnswer(
-            invocation -> {
-              long epoch = accessEpoch.get();
+        .thenAnswer(invocation -> {
+          long epoch = accessEpoch.get();
 
-              if (userChangesAfterTheNextRead.compareAndSet(true, false)) {
-                userEpoch.incrementAndGet();
-                accessEpoch.incrementAndGet();
-              }
+          if (userChangesAfterTheNextRead.compareAndSet(true, false)) {
+            userEpoch.incrementAndGet();
+            accessEpoch.incrementAndGet();
+          }
 
-              return epoch;
-            });
+          return epoch;
+        });
 
     // The previous user's denial passes the access epoch comparison, then the user changes.
     userChangesAfterTheNextRead.set(true);
@@ -979,17 +978,16 @@ class MonitoredDataItemTest {
     try {
       pauseDuringResize.set(true);
       Future<?> modifier =
-          executor.submit(
-              () -> {
-                monitored.modify(
-                    TimestampsToReturn.Both,
-                    uint(10),
-                    100.0,
-                    MonitoredDataItem.DEFAULT_FILTER,
-                    uint(2),
-                    true);
-                return null;
-              });
+          executor.submit(() -> {
+            monitored.modify(
+                TimestampsToReturn.Both,
+                uint(10),
+                100.0,
+                MonitoredDataItem.DEFAULT_FILTER,
+                uint(2),
+                true);
+            return null;
+          });
 
       // Wait until modify() has installed the empty replacement RingBuffer and paused before
       // re-enqueuing the preserved values.

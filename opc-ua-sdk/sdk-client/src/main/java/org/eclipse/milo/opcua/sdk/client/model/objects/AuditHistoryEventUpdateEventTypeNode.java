@@ -189,15 +189,14 @@ public class AuditHistoryEventUpdateEventTypeNode extends AuditHistoryUpdateEven
   public CompletableFuture<? extends PerformUpdateType> readPerformInsertReplaceAsync() {
     return getPerformInsertReplaceNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return PerformUpdateType.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return PerformUpdateType.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

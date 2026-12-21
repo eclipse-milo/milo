@@ -247,14 +247,13 @@ class MonitoredEventItemTest {
       var selecting = new CountDownLatch(1);
       var proceed = new CountDownLatch(1);
       when(eventNode.getNodeContext())
-          .thenAnswer(
-              invocation -> {
-                if (paused.compareAndSet(false, true)) {
-                  selecting.countDown();
-                  assertTrue(proceed.await(10, SECONDS));
-                }
-                return nodeContext;
-              });
+          .thenAnswer(invocation -> {
+            if (paused.compareAndSet(false, true)) {
+              selecting.countDown();
+              assertTrue(proceed.await(10, SECONDS));
+            }
+            return nodeContext;
+          });
 
       CompletableFuture<Void> delivery = CompletableFuture.runAsync(() -> item.onEvent(eventNode));
       assertTrue(selecting.await(10, SECONDS), "the delivery passed its check");
@@ -302,15 +301,14 @@ class MonitoredEventItemTest {
       var checking = new CountDownLatch(1);
       var finish = new CountDownLatch(1);
       when(accessController.checkReceiveEventsAccess(any(), any(), any()))
-          .thenAnswer(
-              invocation -> {
-                checking.countDown();
-                assertTrue(finish.await(10, SECONDS), "the test let the check finish");
+          .thenAnswer(invocation -> {
+            checking.countDown();
+            assertTrue(finish.await(10, SECONDS), "the test let the check finish");
 
-                return RECEIVABLE.equals(invocation.getArgument(2, NodeId.class))
-                    ? AccessResult.ALLOWED
-                    : AccessResult.DENIED_USER_ACCESS;
-              });
+            return RECEIVABLE.equals(invocation.getArgument(2, NodeId.class))
+                ? AccessResult.ALLOWED
+                : AccessResult.DENIED_USER_ACCESS;
+          });
 
       // ActivateSession moves the Session's access epoch, then drops the Session's decisions
       // and rechecks its items.
@@ -452,17 +450,16 @@ class MonitoredEventItemTest {
       var checking = new CountDownLatch(1);
       var finish = new CountDownLatch(1);
       when(accessController.checkReceiveEventsAccess(any(), any(), any()))
-          .thenAnswer(
-              invocation -> {
-                if (firstCheck.compareAndSet(true, false)) {
-                  checking.countDown();
-                  assertTrue(finish.await(10, SECONDS), "the test let the check finish");
+          .thenAnswer(invocation -> {
+            if (firstCheck.compareAndSet(true, false)) {
+              checking.countDown();
+              assertTrue(finish.await(10, SECONDS), "the test let the check finish");
 
-                  return new AccessResult.Denied(StatusCodes.Bad_Timeout);
-                }
+              return new AccessResult.Denied(StatusCodes.Bad_Timeout);
+            }
 
-                return AccessResult.ALLOWED;
-              });
+            return AccessResult.ALLOWED;
+          });
 
       when(session.getAccessEpoch()).thenReturn(1L);
 

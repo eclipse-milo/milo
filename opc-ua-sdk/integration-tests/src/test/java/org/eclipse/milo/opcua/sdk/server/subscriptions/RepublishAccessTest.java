@@ -115,57 +115,56 @@ public class RepublishAccessTest extends AbstractClientServerTest {
     guardedVariable = newNodeId("Republish.GuardedVariable");
     guardedSource = newNodeId("Republish.GuardedSource");
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          UaVariableNode variable =
-              UaVariableNode.build(
-                  context,
-                  b -> {
-                    b.setNodeId(guardedVariable);
-                    b.setBrowseName(newQualifiedName("GuardedVariable"));
-                    b.setDisplayName(LocalizedText.english("GuardedVariable"));
-                    b.setDataType(NodeIds.Int32);
-                    b.setValue(new DataValue(new Variant(VALUE)));
-                    b.setAccessLevel(AccessLevel.READ_WRITE);
-                    b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                    return b.buildAndAdd();
-                  });
+    namespace.configure((context, nodeManager) -> {
+      UaVariableNode variable =
+          UaVariableNode.build(
+              context,
+              b -> {
+                b.setNodeId(guardedVariable);
+                b.setBrowseName(newQualifiedName("GuardedVariable"));
+                b.setDisplayName(LocalizedText.english("GuardedVariable"));
+                b.setDataType(NodeIds.Int32);
+                b.setValue(new DataValue(new Variant(VALUE)));
+                b.setAccessLevel(AccessLevel.READ_WRITE);
+                b.setUserAccessLevel(AccessLevel.READ_WRITE);
+                return b.buildAndAdd();
+              });
 
-          variable
-              .getFilterChain()
-              .addLast(
-                  new AttributeFilter() {
-                    @Override
-                    public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                        throws UaException {
+      variable
+          .getFilterChain()
+          .addLast(
+              new AttributeFilter() {
+                @Override
+                public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+                    throws UaException {
 
-                      boolean denied =
-                          ctx.getSession()
-                              .filter(session -> deniedSessionId.equals(session.getSessionId()))
-                              .isPresent();
+                  boolean denied =
+                      ctx.getSession()
+                          .filter(session -> deniedSessionId.equals(session.getSessionId()))
+                          .isPresent();
 
-                      if (attributeId == AttributeId.UserAccessLevel && denied) {
-                        return AccessLevel.toValue(AccessLevel.NONE);
-                      }
+                  if (attributeId == AttributeId.UserAccessLevel && denied) {
+                    return AccessLevel.toValue(AccessLevel.NONE);
+                  }
 
-                      return ctx.readAttribute(attributeId);
-                    }
-                  });
+                  return ctx.readAttribute(attributeId);
+                }
+              });
 
-          UaObjectNode.builder(context)
-              .setNodeId(guardedSource)
-              .setBrowseName(newQualifiedName("GuardedSource"))
-              .setDisplayName(LocalizedText.english("GuardedSource"))
-              .setTypeDefinition(NodeIds.BaseObjectType)
-              .buildAndAdd()
-              .setRolePermissions(
-                  new RolePermissionType[] {
-                    new RolePermissionType(
-                        NodeIds.WellKnownRole_Observer,
-                        PermissionType.of(
-                            PermissionType.Field.Browse, PermissionType.Field.ReceiveEvents))
-                  });
-        });
+      UaObjectNode.builder(context)
+          .setNodeId(guardedSource)
+          .setBrowseName(newQualifiedName("GuardedSource"))
+          .setDisplayName(LocalizedText.english("GuardedSource"))
+          .setTypeDefinition(NodeIds.BaseObjectType)
+          .buildAndAdd()
+          .setRolePermissions(
+              new RolePermissionType[] {
+                new RolePermissionType(
+                    NodeIds.WellKnownRole_Observer,
+                    PermissionType.of(
+                        PermissionType.Field.Browse, PermissionType.Field.ReceiveEvents))
+              });
+    });
   }
 
   // Issue #2428: Republish returned a kept message unchanged after ActivateSession changed the

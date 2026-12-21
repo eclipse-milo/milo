@@ -80,12 +80,11 @@ public final class EventNotifierScope {
         reference
             .getTargetNodeId()
             .toNodeId(server.getNamespaceTable())
-            .ifPresent(
-                targetNodeId -> {
-                  if (scope.add(targetNodeId)) {
-                    queue.add(targetNodeId);
-                  }
-                });
+            .ifPresent(targetNodeId -> {
+              if (scope.add(targetNodeId)) {
+                queue.add(targetNodeId);
+              }
+            });
       }
     }
 

@@ -92,16 +92,15 @@ class StructuredVariantSerializationTest {
     return structureArrays()
         // Part 6, 5.2.2.16: wire Matrix dimensions must be positive; empty values use arrays.
         .filter(arguments -> ((UaStructuredType[]) arguments.get()[1]).length > 0)
-        .flatMap(
-            arguments -> {
-              Object[] values = arguments.get();
-              String name = (String) values[0];
-              UaStructuredType[] elements = (UaStructuredType[]) values[1];
-              int rows = elements.length / 2;
-              return Stream.of(
-                  Arguments.of(name + " 2D", new Matrix(elements, new int[] {rows, 2})),
-                  Arguments.of(name + " 3D", new Matrix(elements, new int[] {1, rows, 2})));
-            });
+        .flatMap(arguments -> {
+          Object[] values = arguments.get();
+          String name = (String) values[0];
+          UaStructuredType[] elements = (UaStructuredType[]) values[1];
+          int rows = elements.length / 2;
+          return Stream.of(
+              Arguments.of(name + " 2D", new Matrix(elements, new int[] {rows, 2})),
+              Arguments.of(name + " 3D", new Matrix(elements, new int[] {1, rows, 2})));
+        });
   }
 
   private static void assertStructureElements(

@@ -111,14 +111,13 @@ class RequestWithdrawalTest {
                 Channel channel,
                 CompletableFuture<UaResponseMessageType> result) {
 
-              hop.execute(
-                  () -> {
-                    deferred.countDown();
-                    await(proceed);
+              hop.execute(() -> {
+                deferred.countDown();
+                await(proceed);
 
-                    super.sendRequestMessage(requestMessage, channel, result);
-                    sentToSuper.countDown();
-                  });
+                super.sendRequestMessage(requestMessage, channel, result);
+                sentToSuper.countDown();
+              });
             }
           };
 

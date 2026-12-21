@@ -84,15 +84,14 @@ public class OpcUaMonitoredItemStateConcurrencyTest {
         int step = round;
 
         Future<?> setterTask =
-            workers.submit(
-                () -> {
-                  try {
-                    start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                    applySetter(item, step, filter);
-                  } catch (Throwable t) {
-                    setterFailure.compareAndSet(null, t);
-                  }
-                });
+            workers.submit(() -> {
+              try {
+                start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                applySetter(item, step, filter);
+              } catch (Throwable t) {
+                setterFailure.compareAndSet(null, t);
+              }
+            });
 
         start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         item.reset();
@@ -135,15 +134,14 @@ public class OpcUaMonitoredItemStateConcurrencyTest {
         int step = round;
 
         Future<?> setterTask =
-            workers.submit(
-                () -> {
-                  try {
-                    start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                    applySetter(item, step, filter);
-                  } catch (Throwable t) {
-                    setterFailure.compareAndSet(null, t);
-                  }
-                });
+            workers.submit(() -> {
+              try {
+                start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                applySetter(item, step, filter);
+              } catch (Throwable t) {
+                setterFailure.compareAndSet(null, t);
+              }
+            });
 
         start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         item.applyModifyResult(
@@ -192,15 +190,14 @@ public class OpcUaMonitoredItemStateConcurrencyTest {
         int step = round;
 
         Future<?> setterTask =
-            workers.submit(
-                () -> {
-                  try {
-                    start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                    applySetter(item, step, filter);
-                  } catch (Throwable t) {
-                    setterFailure.compareAndSet(null, t);
-                  }
-                });
+            workers.submit(() -> {
+              try {
+                start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                applySetter(item, step, filter);
+              } catch (Throwable t) {
+                setterFailure.compareAndSet(null, t);
+              }
+            });
 
         start.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         item.applyDeleteResult(StatusCode.GOOD);

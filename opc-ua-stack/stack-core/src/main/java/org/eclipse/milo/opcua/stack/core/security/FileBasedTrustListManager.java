@@ -385,18 +385,16 @@ public class FileBasedTrustListManager implements TrustListManager, Closeable {
 
   @Override
   public void addIssuerCertificate(X509Certificate certificate) {
-    update(
-        current ->
-            current.withIssuerCertificates(
-                TrustListEdits.append(current.issuerCertificates(), certificate)));
+    update(current ->
+        current.withIssuerCertificates(
+            TrustListEdits.append(current.issuerCertificates(), certificate)));
   }
 
   @Override
   public void addTrustedCertificate(X509Certificate certificate) {
-    update(
-        current ->
-            current.withTrustedCertificates(
-                TrustListEdits.append(current.trustedCertificates(), certificate)));
+    update(current ->
+        current.withTrustedCertificates(
+            TrustListEdits.append(current.trustedCertificates(), certificate)));
   }
 
   @Override
@@ -427,11 +425,10 @@ public class FileBasedTrustListManager implements TrustListManager, Closeable {
   }
 
   private void clearAndMarkClosed() {
-    state.updateAndGet(
-        current ->
-            new State(
-                TrustListSnapshot.empty().withLastUpdateTime(current.snapshot().lastUpdateTime()),
-                true));
+    state.updateAndGet(current ->
+        new State(
+            TrustListSnapshot.empty().withLastUpdateTime(current.snapshot().lastUpdateTime()),
+            true));
   }
 
   private TrustListSnapshot publishSnapshot(TrustListSnapshot next) {

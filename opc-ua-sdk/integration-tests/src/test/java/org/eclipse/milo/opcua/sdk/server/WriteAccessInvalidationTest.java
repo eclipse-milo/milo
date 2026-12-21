@@ -107,18 +107,17 @@ class WriteAccessInvalidationTest extends AbstractClientServerTest {
 
   private ReadValueId variable(String name, WriteMask writable) {
     UInteger mask = uint(writable.getValue());
-    testNamespace.configure(
-        (context, manager) ->
-            new UaVariableNode.UaVariableNodeBuilder(context)
-                .setNodeId(newNodeId(name))
-                .setBrowseName(newQualifiedName(name))
-                .setDisplayName(LocalizedText.english(name))
-                .setDataType(NodeIds.Int32)
-                .setAccessLevel(AccessLevel.READ_WRITE)
-                .setUserAccessLevel(AccessLevel.READ_WRITE)
-                .setWriteMask(mask)
-                .setUserWriteMask(mask)
-                .buildAndAdd());
+    testNamespace.configure((context, manager) ->
+        new UaVariableNode.UaVariableNodeBuilder(context)
+            .setNodeId(newNodeId(name))
+            .setBrowseName(newQualifiedName(name))
+            .setDisplayName(LocalizedText.english(name))
+            .setDataType(NodeIds.Int32)
+            .setAccessLevel(AccessLevel.READ_WRITE)
+            .setUserAccessLevel(AccessLevel.READ_WRITE)
+            .setWriteMask(mask)
+            .setUserWriteMask(mask)
+            .buildAndAdd());
 
     return new ReadValueId(
         newNodeId(name), AttributeId.Value.uid(), null, QualifiedName.NULL_VALUE);

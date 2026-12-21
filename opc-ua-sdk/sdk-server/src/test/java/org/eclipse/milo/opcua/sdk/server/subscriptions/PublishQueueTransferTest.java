@@ -246,12 +246,11 @@ class PublishQueueTransferTest {
         previous.getSubscriptionManager().publish(context, new PublishRequest(expiredHeader, null));
     CompletableFuture<PublishResponse> next = publish(previous, 2);
     CompletableFuture<Boolean> callback =
-        expired.handle(
-            (r, e) -> {
-              boolean answered = next.isDone();
-              transfer();
-              return answered;
-            });
+        expired.handle((r, e) -> {
+          boolean answered = next.isDone();
+          transfer();
+          return answered;
+        });
 
     subscription.onPublishingTimer();
 
@@ -417,10 +416,9 @@ class PublishQueueTransferTest {
     CompletableFuture<PublishResponse> first = publish(previous, 1);
     CompletableFuture<PublishResponse> next = publish(previous, 2);
     CompletableFuture<Boolean> unlocked =
-        next.handle(
-            (r, e) ->
-                !Thread.holdsLock(subscription)
-                    && !Thread.holdsLock(previous.getSubscriptionManager().getPublishQueue()));
+        next.handle((r, e) ->
+            !Thread.holdsLock(subscription)
+                && !Thread.holdsLock(previous.getSubscriptionManager().getPublishQueue()));
     CompletableFuture<StatusCode> repeated = first.handle((r, e) -> transferResult());
     if (failEncoding) {
       failNextEncoding(new UaSerializationException(StatusCodes.Bad_EncodingError, "bad encoding"));
@@ -457,11 +455,10 @@ class PublishQueueTransferTest {
     CompletableFuture<PublishResponse> third = match(a, 3);
     subscription.onPublishingTimer();
     CompletableFuture<Void> transferred =
-        first.thenRun(
-            () -> {
-              failNextEncoding(new IllegalStateException("codec failure"));
-              transfer();
-            });
+        first.thenRun(() -> {
+          failNextEncoding(new IllegalStateException("codec failure"));
+          transfer();
+        });
 
     expire(a);
     transferred.get(0, TimeUnit.SECONDS);
@@ -500,11 +497,10 @@ class PublishQueueTransferTest {
     // Waiting on first itself can run its callback on the thread that must start the transfer.
     var callbackStarted = new CompletableFuture<Void>();
     CompletableFuture<Void> callback =
-        first.thenRun(
-            () -> {
-              callbackStarted.complete(null);
-              detached.orTimeout(5, TimeUnit.SECONDS).join();
-            });
+        first.thenRun(() -> {
+          callbackStarted.complete(null);
+          detached.orTimeout(5, TimeUnit.SECONDS).join();
+        });
 
     CompletableFuture<Void> expiry =
         CompletableFuture.runAsync(() -> expire(a))
@@ -534,11 +530,10 @@ class PublishQueueTransferTest {
     c.onPublishingTimer();
     failNextEncoding(new IllegalStateException("codec failure"));
     CompletableFuture<Boolean> cancelled =
-        first.handle(
-            (r, e) -> {
-              transfer();
-              return second.cancel(false);
-            });
+        first.handle((r, e) -> {
+          transfer();
+          return second.cancel(false);
+        });
 
     expire(a);
     runDeliveries();
@@ -599,12 +594,11 @@ class PublishQueueTransferTest {
     failNextEncoding(new IllegalStateException("first failure"));
     CompletableFuture<PublishResponse> fourth =
         first
-            .handle(
-                (r, e) -> {
-                  failNextEncoding(new IllegalStateException("second failure"));
-                  transfer();
-                  return publish(previous, 4);
-                })
+            .handle((r, e) -> {
+              failNextEncoding(new IllegalStateException("second failure"));
+              transfer();
+              return publish(previous, 4);
+            })
             .thenCompose(f -> f);
 
     expire(a);

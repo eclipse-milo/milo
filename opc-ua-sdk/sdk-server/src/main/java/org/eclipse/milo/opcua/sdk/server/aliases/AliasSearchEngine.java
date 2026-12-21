@@ -253,11 +253,10 @@ public final class AliasSearchEngine {
         server
             .getAddressSpaceManager()
             .getManagedNode(categoryId)
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_NodeIdUnknown,
-                        "category not found: " + categoryId.toParseableString()));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_NodeIdUnknown,
+                    "category not found: " + categoryId.toParseableString()));
 
     if (!aliasTypes.isAliasNameCategoryInstance(categoryId)) {
       throw new UaException(
@@ -315,13 +314,10 @@ public final class AliasSearchEngine {
             server
                 .getAddressSpaceManager()
                 .getManagedNode(organizedId)
-                .ifPresent(
-                    subcategoryNode ->
-                        queue.addLast(
-                            new CategoryRef(
-                                organizedId,
-                                subcategoryNode.getBrowseName(),
-                                category.depth() + 1)));
+                .ifPresent(subcategoryNode ->
+                    queue.addLast(
+                        new CategoryRef(
+                            organizedId, subcategoryNode.getBrowseName(), category.depth() + 1)));
           }
         } else if (aliasTypes.isAliasNameType(typeDefinitionId)) {
           processAlias(organizedId, category, pattern, filter, matched, rejected);

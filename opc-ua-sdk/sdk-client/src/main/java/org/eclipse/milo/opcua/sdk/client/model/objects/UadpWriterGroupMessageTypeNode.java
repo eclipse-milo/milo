@@ -187,15 +187,14 @@ public class UadpWriterGroupMessageTypeNode extends WriterGroupMessageTypeNode
   public CompletableFuture<? extends DataSetOrderingType> readDataSetOrderingAsync() {
     return getDataSetOrderingNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return DataSetOrderingType.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return DataSetOrderingType.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

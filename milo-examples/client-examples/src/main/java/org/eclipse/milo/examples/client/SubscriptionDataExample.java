@@ -61,12 +61,11 @@ public class SubscriptionDataExample implements ClientExample {
     var monitoredItem = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
 
     // Set a listener for data changes at the monitored item level.
-    monitoredItem.setDataValueListener(
-        (item, value) ->
-            logger.info(
-                "monitoredItem onDataReceived: nodeId={}, value={}",
-                item.getReadValueId().getNodeId(),
-                value.value()));
+    monitoredItem.setDataValueListener((item, value) ->
+        logger.info(
+            "monitoredItem onDataReceived: nodeId={}, value={}",
+            item.getReadValueId().getNodeId(),
+            value.value()));
 
     // Add the MonitoredItem to the Subscription
     subscription.addMonitoredItem(monitoredItem);
@@ -77,13 +76,12 @@ public class SubscriptionDataExample implements ClientExample {
       subscription.synchronizeMonitoredItems();
     } catch (MonitoredItemSynchronizationException e) {
       e.getCreateResults()
-          .forEach(
-              result ->
-                  logger.warn(
-                      "failed to create item: nodeId={}, serviceResult={}, operationResult={}",
-                      result.monitoredItem().getReadValueId().getNodeId(),
-                      result.serviceResult(),
-                      result.operationResult()));
+          .forEach(result ->
+              logger.warn(
+                  "failed to create item: nodeId={}, serviceResult={}, operationResult={}",
+                  result.monitoredItem().getReadValueId().getNodeId(),
+                  result.serviceResult(),
+                  result.operationResult()));
     }
 
     Thread.sleep(5000);

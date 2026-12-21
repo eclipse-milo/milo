@@ -333,16 +333,15 @@ public final class ClientSnippets {
 
     OpcUaMonitoredItem item = OpcUaMonitoredItem.newDataItem(setpointId);
     item.setSamplingInterval(100.0);
-    item.setDataValueListener(
-        (monitoredItem, value) -> {
-          StatusCode status = value.statusCode();
-          if (status.isGood()) {
-            Object setpoint = value.value().value();
-            System.out.println("Setpoint: " + setpoint);
-          } else {
-            System.out.println("Setpoint unavailable: " + status);
-          }
-        });
+    item.setDataValueListener((monitoredItem, value) -> {
+      StatusCode status = value.statusCode();
+      if (status.isGood()) {
+        Object setpoint = value.value().value();
+        System.out.println("Setpoint: " + setpoint);
+      } else {
+        System.out.println("Setpoint unavailable: " + status);
+      }
+    });
     subscription.addMonitoredItem(item);
 
     subscription.create();
@@ -367,14 +366,13 @@ public final class ClientSnippets {
             .build();
 
     OpcUaMonitoredItem item = OpcUaMonitoredItem.newEventItem(NodeIds.Server, filter);
-    item.setEventValueListener(
-        (monitoredItem, fields) -> {
-          // Fields arrive in select-clause order: EventId, then Message.
-          Object message = fields[1].value();
-          if (message instanceof LocalizedText text) {
-            System.out.println("Event: " + text.text());
-          }
-        });
+    item.setEventValueListener((monitoredItem, fields) -> {
+      // Fields arrive in select-clause order: EventId, then Message.
+      Object message = fields[1].value();
+      if (message instanceof LocalizedText text) {
+        System.out.println("Event: " + text.text());
+      }
+    });
 
     subscription.addMonitoredItem(item);
     subscription.synchronizeMonitoredItems();

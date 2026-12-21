@@ -200,20 +200,18 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     KeyPair receiverEphemeralKeyPair =
         session
             .getUserTokenEphemeralKeyPair()
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_IdentityTokenInvalid,
-                        "missing enhanced user-token key material"));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_IdentityTokenInvalid,
+                    "missing enhanced user-token key material"));
 
     ByteString receiverPublicKey =
         session
             .getUserTokenEphemeralPublicKey()
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_IdentityTokenInvalid,
-                        "missing enhanced user-token public key"));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_IdentityTokenInvalid,
+                    "missing enhanced user-token public key"));
 
     X509Certificate clientCertificate = channel.getClientCertificate();
 

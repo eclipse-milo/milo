@@ -118,12 +118,11 @@ public class PublishSequenceRegressionTest {
 
     // Records the requested sequence number and reports that the Server no longer holds it: no test
     // here expects a Republish, so any request one of them provokes is recorded and asserted about.
-    scriptable.setRepublishResponder(
-        request -> {
-          republishRequests.add(request.getRetransmitSequenceNumber().longValue());
+    scriptable.setRepublishResponder(request -> {
+      republishRequests.add(request.getRetransmitSequenceNumber().longValue());
 
-          throw new UaException(StatusCodes.Bad_MessageNotAvailable);
-        });
+      throw new UaException(StatusCodes.Bad_MessageNotAvailable);
+    });
 
     server.startup().get();
 

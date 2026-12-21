@@ -421,22 +421,21 @@ public class NamespaceMetadataTypeNode extends BaseObjectTypeNode implements Nam
   public CompletableFuture<? extends IdType[]> readStaticNodeIdTypesAsync() {
     return getStaticNodeIdTypesNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer[]) {
-                Integer[] values = (Integer[]) value;
-                IdType[] staticNodeIdTypes = new IdType[values.length];
-                for (int i = 0; i < values.length; i++) {
-                  staticNodeIdTypes[i] = IdType.from(values[i]);
-                }
-                return staticNodeIdTypes;
-              } else if (value instanceof IdType[]) {
-                return (IdType[]) value;
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer[]) {
+            Integer[] values = (Integer[]) value;
+            IdType[] staticNodeIdTypes = new IdType[values.length];
+            for (int i = 0; i < values.length; i++) {
+              staticNodeIdTypes[i] = IdType.from(values[i]);
+            }
+            return staticNodeIdTypes;
+          } else if (value instanceof IdType[]) {
+            return (IdType[]) value;
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

@@ -70,61 +70,59 @@ public class ConditionShelvingTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          var source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("ConditionShelvingTest/Source"),
-                  newQualifiedName("ConditionShelvingTest/Source"),
-                  LocalizedText.english("ConditionShelvingTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
+    namespace.configure((context, nodeManager) -> {
+      var source =
+          new UaObjectNode(
+              context,
+              newNodeId("ConditionShelvingTest/Source"),
+              newQualifiedName("ConditionShelvingTest/Source"),
+              LocalizedText.english("ConditionShelvingTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(source);
+      nodeManager.addNode(source);
 
-          try {
-            alarm =
-                AlarmCondition.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionShelvingTest/Alarm"))
-                            .browseName(newQualifiedName("TestShelvedAlarm"))
-                            .conditionSource(source)
-                            .severity(ushort(TEST_SEVERITY))
-                            .withShelving(Duration.ofMillis((long) MAX_TIME_SHELVED_MILLIS)));
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+      try {
+        alarm =
+            AlarmCondition.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionShelvingTest/Alarm"))
+                        .browseName(newQualifiedName("TestShelvedAlarm"))
+                        .conditionSource(source)
+                        .severity(ushort(TEST_SEVERITY))
+                        .withShelving(Duration.ofMillis((long) MAX_TIME_SHELVED_MILLIS)));
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          server.getConditionManager().register(alarm);
-          conditionId = alarm.getConditionId();
+      server.getConditionManager().register(alarm);
+      conditionId = alarm.getConditionId();
 
-          ShelvedStateMachineTypeNode shelvingState = requireNonNull(alarm.getShelvingState());
-          shelvingStateId = shelvingState.getNodeId();
-          timedShelveMethodId =
-              requireNonNull(shelvingState.getTimedShelveMethodNode()).getNodeId();
-          oneShotShelveMethodId =
-              requireNonNull(shelvingState.getOneShotShelveMethodNode()).getNodeId();
-          unshelveMethodId = requireNonNull(shelvingState.getUnshelveMethodNode()).getNodeId();
-          unshelveTimeId = requireNonNull(shelvingState.getUnshelveTimeNode()).getNodeId();
-        });
+      ShelvedStateMachineTypeNode shelvingState = requireNonNull(alarm.getShelvingState());
+      shelvingStateId = shelvingState.getNodeId();
+      timedShelveMethodId = requireNonNull(shelvingState.getTimedShelveMethodNode()).getNodeId();
+      oneShotShelveMethodId =
+          requireNonNull(shelvingState.getOneShotShelveMethodNode()).getNodeId();
+      unshelveMethodId = requireNonNull(shelvingState.getUnshelveMethodNode()).getNodeId();
+      unshelveTimeId = requireNonNull(shelvingState.getUnshelveTimeNode()).getNodeId();
+    });
   }
 
   @BeforeEach

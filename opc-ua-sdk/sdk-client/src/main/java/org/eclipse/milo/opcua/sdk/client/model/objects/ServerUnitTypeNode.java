@@ -112,15 +112,14 @@ public class ServerUnitTypeNode extends UnitTypeNode implements ServerUnitType {
   public CompletableFuture<? extends ConversionLimitEnum> readConversionLimitAsync() {
     return getConversionLimitNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return ConversionLimitEnum.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return ConversionLimitEnum.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

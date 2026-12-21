@@ -93,19 +93,14 @@ class AddressSpaceSamplingGroupTest {
     var sourceTime = new DateTime();
     var serverTime = new DateTime();
     when(addressSpace.read(any(), eq(0d), eq(TimestampsToReturn.Both), anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<?> ids = invocation.getArgument(3);
-              return ids.stream()
-                  .map(
-                      id ->
-                          new DataValue(
-                              new Variant(ids.indexOf(id)),
-                              StatusCode.GOOD,
-                              sourceTime,
-                              serverTime))
-                  .toList();
-            });
+        .thenAnswer(invocation -> {
+          List<?> ids = invocation.getArgument(3);
+          return ids.stream()
+              .map(id ->
+                  new DataValue(
+                      new Variant(ids.indexOf(id)), StatusCode.GOOD, sourceTime, serverTime))
+              .toList();
+        });
 
     CompletionStage<@Nullable Void> stage = group.sample(List.of(a, b, c));
     stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -139,22 +134,20 @@ class AddressSpaceSamplingGroupTest {
     var fresh = new DataValue(new Variant(22));
 
     when(addressSpace.read(any(), eq(0d), eq(TimestampsToReturn.Both), anyList()))
-        .thenAnswer(
-            invocation -> {
-              doReturn(1L).when(session).getAccessEpoch();
-              doReturn(1L).when(session).getUserEpoch();
-              item.setReadAccessResultAfterSessionChange(
-                  AccessResult.ALLOWED, session, item.getMoves(), 1L);
-              return List.of(old);
-            })
-        .thenAnswer(
-            invocation -> {
-              // The same user reactivating the Session during the next Read keeps that sample.
-              doReturn(2L).when(session).getAccessEpoch();
-              item.setReadAccessResultAfterSessionChange(
-                  AccessResult.ALLOWED, session, item.getMoves(), 2L);
-              return List.of(fresh);
-            });
+        .thenAnswer(invocation -> {
+          doReturn(1L).when(session).getAccessEpoch();
+          doReturn(1L).when(session).getUserEpoch();
+          item.setReadAccessResultAfterSessionChange(
+              AccessResult.ALLOWED, session, item.getMoves(), 1L);
+          return List.of(old);
+        })
+        .thenAnswer(invocation -> {
+          // The same user reactivating the Session during the next Read keeps that sample.
+          doReturn(2L).when(session).getAccessEpoch();
+          item.setReadAccessResultAfterSessionChange(
+              AccessResult.ALLOWED, session, item.getMoves(), 2L);
+          return List.of(fresh);
+        });
 
     group.sample(List.of(item)).toCompletableFuture().get(5, TimeUnit.SECONDS);
     assertTrue(SamplingTestItems.drain(item).isEmpty(), "the previous user's sample arrived late");
@@ -171,14 +164,13 @@ class AddressSpaceSamplingGroupTest {
     MonitoredDataItem stayed = SamplingTestItems.item(server, session, "pressure");
 
     when(addressSpace.read(any(), eq(0d), eq(TimestampsToReturn.Both), anyList()))
-        .thenAnswer(
-            invocation -> {
-              moved.setSession(otherSession);
-              moved.setSession(session);
-              moved.setReadAccessResultAfterSessionChange(
-                  AccessResult.ALLOWED, session, moved.getMoves(), session.getAccessEpoch());
-              return List.of(new DataValue(new Variant(21)), new DataValue(new Variant(42)));
-            });
+        .thenAnswer(invocation -> {
+          moved.setSession(otherSession);
+          moved.setSession(session);
+          moved.setReadAccessResultAfterSessionChange(
+              AccessResult.ALLOWED, session, moved.getMoves(), session.getAccessEpoch());
+          return List.of(new DataValue(new Variant(21)), new DataValue(new Variant(42)));
+        });
 
     group.sample(List.of(moved, stayed)).toCompletableFuture().get(5, TimeUnit.SECONDS);
 
@@ -195,10 +187,9 @@ class AddressSpaceSamplingGroupTest {
     MonitoredDataItem b = SamplingTestItems.item(server, session, "b");
     MonitoredDataItem c = SamplingTestItems.item(server, session, "c");
     when(addressSpace.read(any(), eq(0d), eq(TimestampsToReturn.Both), anyList()))
-        .thenAnswer(
-            invocation ->
-                ((List<?>) invocation.getArgument(3))
-                    .stream().map(id -> new DataValue(new Variant(1))).toList());
+        .thenAnswer(invocation ->
+            ((List<?>) invocation.getArgument(3))
+                .stream().map(id -> new DataValue(new Variant(1))).toList());
 
     group.sample(List.of(a, b, c)).toCompletableFuture().get(5, TimeUnit.SECONDS);
 

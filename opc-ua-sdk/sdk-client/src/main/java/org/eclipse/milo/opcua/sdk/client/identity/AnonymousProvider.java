@@ -66,12 +66,11 @@ public class AnonymousProvider implements IdentityProvider {
     return Stream.of(userIdentityTokens)
         .filter(t -> t.getTokenType() == UserTokenType.Anonymous)
         .findFirst()
-        .map(
-            policy -> {
-              UserIdentityToken token = new AnonymousIdentityToken(policy.getPolicyId());
+        .map(policy -> {
+          UserIdentityToken token = new AnonymousIdentityToken(policy.getPolicyId());
 
-              return new SignedIdentityToken(token, new SignatureData(null, null));
-            })
+          return new SignedIdentityToken(token, new SignatureData(null, null));
+        })
         .orElseThrow(AnonymousProvider::noAnonymousTokenPolicy);
   }
 

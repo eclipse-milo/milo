@@ -198,10 +198,9 @@ class OpcUaClientDiscoveryFallbackTest {
     EndpointConfig base =
         endpointConfig(port, "/app", OpcUaServerConfig.USER_TOKEN_POLICY_ANONYMOUS);
     ServiceSets rejecting =
-        serviceSetsWithGetEndpoints(
-            (delegate, ctx, req) -> {
-              throw new UaException(StatusCodes.Bad_ServiceUnsupported, "GetEndpoints disabled");
-            });
+        serviceSetsWithGetEndpoints((delegate, ctx, req) -> {
+          throw new UaException(StatusCodes.Bad_ServiceUnsupported, "GetEndpoints disabled");
+        });
 
     OpcUaServer server = startServer(Set.of(base), helloUrls, url -> false, rejecting);
     try {
@@ -480,10 +479,9 @@ class OpcUaClientDiscoveryFallbackTest {
 
     OpcTcpServerTransportConfig transportConfig =
         OpcTcpServerTransportConfig.newBuilder()
-            .setChannelPipelineCustomizer(
-                pipeline ->
-                    pipeline.addFirst(
-                        new HelloObserverAndOpnRejector(helloUrls, rejectOpenSecureChannelForUrl)))
+            .setChannelPipelineCustomizer(pipeline ->
+                pipeline.addFirst(
+                    new HelloObserverAndOpnRejector(helloUrls, rejectOpenSecureChannelForUrl)))
             .build();
 
     OpcUaServer server =

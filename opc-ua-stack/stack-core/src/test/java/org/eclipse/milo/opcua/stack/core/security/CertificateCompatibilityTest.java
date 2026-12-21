@@ -104,46 +104,42 @@ class CertificateCompatibilityTest {
 
   @Test
   void acceptsNistP256ApplicationCertificate() {
-    assertDoesNotThrow(
-        () ->
-            CertificateCompatibility.checkCompatible(
-                SecurityPolicy.ECC_nistP256_AesGcm.getProfile(),
-                NodeIds.EccNistP256ApplicationCertificateType,
-                Certificates.NIST_P256));
+    assertDoesNotThrow(() ->
+        CertificateCompatibility.checkCompatible(
+            SecurityPolicy.ECC_nistP256_AesGcm.getProfile(),
+            NodeIds.EccNistP256ApplicationCertificateType,
+            Certificates.NIST_P256));
   }
 
   @Test
   void acceptsNistP384ApplicationCertificate() {
-    assertDoesNotThrow(
-        () ->
-            CertificateCompatibility.checkCompatible(
-                SecurityPolicy.ECC_nistP384_AesGcm.getProfile(),
-                NodeIds.EccNistP384ApplicationCertificateType,
-                Certificates.NIST_P384));
+    assertDoesNotThrow(() ->
+        CertificateCompatibility.checkCompatible(
+            SecurityPolicy.ECC_nistP384_AesGcm.getProfile(),
+            NodeIds.EccNistP384ApplicationCertificateType,
+            Certificates.NIST_P384));
   }
 
   // Brainpool P-256 has the same coordinate size and signature size as NIST P-256, so accepting the
   // profile means checking the certificate curve rather than only its EC key shape.
   @Test
   void acceptsBrainpoolP256ApplicationCertificate() {
-    assertDoesNotThrow(
-        () ->
-            CertificateCompatibility.checkCompatible(
-                SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getProfile(),
-                NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
-                Certificates.BRAINPOOL_P256));
+    assertDoesNotThrow(() ->
+        CertificateCompatibility.checkCompatible(
+            SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getProfile(),
+            NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
+            Certificates.BRAINPOOL_P256));
   }
 
   // Brainpool policies must advertise and select certificates with the matching Brainpool
   // application certificate type and curve.
   @Test
   void acceptsBrainpoolP384ApplicationCertificate() {
-    assertDoesNotThrow(
-        () ->
-            CertificateCompatibility.checkCompatible(
-                SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getProfile(),
-                NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
-                Certificates.BRAINPOOL_P384));
+    assertDoesNotThrow(() ->
+        CertificateCompatibility.checkCompatible(
+            SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getProfile(),
+            NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
+            Certificates.BRAINPOOL_P384));
   }
 
   // Curve25519 profiles use Ed25519 application certificates. X25519 belongs only in the ephemeral
@@ -151,12 +147,11 @@ class CertificateCompatibilityTest {
   // split.
   @Test
   void acceptsEd25519ApplicationCertificateForCurve25519Policy() {
-    assertDoesNotThrow(
-        () ->
-            CertificateCompatibility.checkCompatible(
-                SecurityPolicy.ECC_curve25519_ChaChaPoly.getProfile(),
-                NodeIds.EccCurve25519ApplicationCertificateType,
-                Certificates.ED25519));
+    assertDoesNotThrow(() ->
+        CertificateCompatibility.checkCompatible(
+            SecurityPolicy.ECC_curve25519_ChaChaPoly.getProfile(),
+            NodeIds.EccCurve25519ApplicationCertificateType,
+            Certificates.ED25519));
   }
 
   // Curve448 follows the same split as Curve25519: Ed448 signs application-certificate material
@@ -164,12 +159,11 @@ class CertificateCompatibilityTest {
   // X448 is reserved for nonce-field key agreement.
   @Test
   void acceptsEd448ApplicationCertificateForCurve448Policy() {
-    assertDoesNotThrow(
-        () ->
-            CertificateCompatibility.checkCompatible(
-                SecurityPolicy.ECC_curve448_ChaChaPoly.getProfile(),
-                NodeIds.EccCurve448ApplicationCertificateType,
-                Certificates.ED448));
+    assertDoesNotThrow(() ->
+        CertificateCompatibility.checkCompatible(
+            SecurityPolicy.ECC_curve448_ChaChaPoly.getProfile(),
+            NodeIds.EccCurve448ApplicationCertificateType,
+            Certificates.ED448));
   }
 
   // An X25519 public key can be tempting because the policy name says Curve25519, but it cannot
@@ -340,12 +334,11 @@ class CertificateCompatibilityTest {
 
   @Test
   void acceptsExtraEccKeyUsageBits() {
-    assertDoesNotThrow(
-        () ->
-            CertificateCompatibility.checkCompatible(
-                SecurityPolicy.ECC_nistP256_AesGcm.getProfile(),
-                NodeIds.EccNistP256ApplicationCertificateType,
-                Certificates.NIST_P256_EXTRA_KEY_USAGE));
+    assertDoesNotThrow(() ->
+        CertificateCompatibility.checkCompatible(
+            SecurityPolicy.ECC_nistP256_AesGcm.getProfile(),
+            NodeIds.EccNistP256ApplicationCertificateType,
+            Certificates.NIST_P256_EXTRA_KEY_USAGE));
   }
 
   // Clients and DefaultCertificateGroup.forIdentity derive the certificate type from externally

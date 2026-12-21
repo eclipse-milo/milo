@@ -81,56 +81,54 @@ class ReceiveEventsPermissionTest extends AbstractClientServerTest {
     unreceivableEventType = newNodeId("ReceiveEvents.UnreceivableEventType");
     writableSource = newNodeId("ReceiveEvents.WritableSource");
 
-    namespace.configure(
-        (context, nodeManager) -> {
+    namespace.configure((context, nodeManager) -> {
+      UaObjectNode.builder(context)
+          .setNodeId(receivableSource)
+          .setBrowseName(newQualifiedName("ReceivableSource"))
+          .setDisplayName(LocalizedText.english("ReceivableSource"))
+          .setTypeDefinition(NodeIds.BaseObjectType)
+          .buildAndAdd()
+          .setRolePermissions(
+              observerPermissions(PermissionType.Field.Browse, PermissionType.Field.ReceiveEvents));
+
+      UaObjectNode.builder(context)
+          .setNodeId(unreceivableSource)
+          .setBrowseName(newQualifiedName("UnreceivableSource"))
+          .setDisplayName(LocalizedText.english("UnreceivableSource"))
+          .setTypeDefinition(NodeIds.BaseObjectType)
+          .buildAndAdd()
+          .setRolePermissions(observerPermissions(PermissionType.Field.Browse));
+
+      UaObjectTypeNode eventType =
+          UaObjectTypeNode.builder(context)
+              .setNodeId(unreceivableEventType)
+              .setBrowseName(newQualifiedName("UnreceivableEventType"))
+              .setDisplayName(LocalizedText.english("UnreceivableEventType"))
+              .buildAndAdd();
+      eventType.addReference(
+          new Reference(
+              eventType.getNodeId(),
+              NodeIds.HasSubtype,
+              NodeIds.BaseEventType.expanded(),
+              Reference.Direction.INVERSE));
+      eventType.setRolePermissions(observerPermissions(PermissionType.Field.Browse));
+
+      UInteger rolePermissionsWritable = uint(WriteMask.RolePermissions.getValue());
+      UaObjectNode writable =
           UaObjectNode.builder(context)
-              .setNodeId(receivableSource)
-              .setBrowseName(newQualifiedName("ReceivableSource"))
-              .setDisplayName(LocalizedText.english("ReceivableSource"))
+              .setNodeId(writableSource)
+              .setBrowseName(newQualifiedName("WritableSource"))
+              .setDisplayName(LocalizedText.english("WritableSource"))
               .setTypeDefinition(NodeIds.BaseObjectType)
-              .buildAndAdd()
-              .setRolePermissions(
-                  observerPermissions(
-                      PermissionType.Field.Browse, PermissionType.Field.ReceiveEvents));
-
-          UaObjectNode.builder(context)
-              .setNodeId(unreceivableSource)
-              .setBrowseName(newQualifiedName("UnreceivableSource"))
-              .setDisplayName(LocalizedText.english("UnreceivableSource"))
-              .setTypeDefinition(NodeIds.BaseObjectType)
-              .buildAndAdd()
-              .setRolePermissions(observerPermissions(PermissionType.Field.Browse));
-
-          UaObjectTypeNode eventType =
-              UaObjectTypeNode.builder(context)
-                  .setNodeId(unreceivableEventType)
-                  .setBrowseName(newQualifiedName("UnreceivableEventType"))
-                  .setDisplayName(LocalizedText.english("UnreceivableEventType"))
-                  .buildAndAdd();
-          eventType.addReference(
-              new Reference(
-                  eventType.getNodeId(),
-                  NodeIds.HasSubtype,
-                  NodeIds.BaseEventType.expanded(),
-                  Reference.Direction.INVERSE));
-          eventType.setRolePermissions(observerPermissions(PermissionType.Field.Browse));
-
-          UInteger rolePermissionsWritable = uint(WriteMask.RolePermissions.getValue());
-          UaObjectNode writable =
-              UaObjectNode.builder(context)
-                  .setNodeId(writableSource)
-                  .setBrowseName(newQualifiedName("WritableSource"))
-                  .setDisplayName(LocalizedText.english("WritableSource"))
-                  .setTypeDefinition(NodeIds.BaseObjectType)
-                  .buildAndAdd();
-          writable.setWriteMask(rolePermissionsWritable);
-          writable.setUserWriteMask(rolePermissionsWritable);
-          writable.setRolePermissions(
-              observerPermissions(
-                  PermissionType.Field.Browse,
-                  PermissionType.Field.ReceiveEvents,
-                  PermissionType.Field.WriteRolePermissions));
-        });
+              .buildAndAdd();
+      writable.setWriteMask(rolePermissionsWritable);
+      writable.setUserWriteMask(rolePermissionsWritable);
+      writable.setRolePermissions(
+          observerPermissions(
+              PermissionType.Field.Browse,
+              PermissionType.Field.ReceiveEvents,
+              PermissionType.Field.WriteRolePermissions));
+    });
   }
 
   // The bug: the server delivered every Event to every subscribed item, whatever the Session's
@@ -148,15 +146,14 @@ class ReceiveEventsPermissionTest extends AbstractClientServerTest {
 
       OpcUaMonitoredItem item = OpcUaMonitoredItem.newEventItem(NodeIds.Server, messageFilter());
       item.setQueueSize(uint(10));
-      item.setEventValueListener(
-          (monitoredItem, eventFields) -> {
-            String message = ((LocalizedText) eventFields[0].value()).text();
-            messages.add(message);
+      item.setEventValueListener((monitoredItem, eventFields) -> {
+        String message = ((LocalizedText) eventFields[0].value()).text();
+        messages.add(message);
 
-            if ("receivable".equals(message)) {
-              receivableDelivered.countDown();
-            }
-          });
+        if ("receivable".equals(message)) {
+          receivableDelivered.countDown();
+        }
+      });
 
       subscription.addMonitoredItem(item);
       subscription.synchronizeMonitoredItems();
@@ -189,17 +186,16 @@ class ReceiveEventsPermissionTest extends AbstractClientServerTest {
 
       OpcUaMonitoredItem item = OpcUaMonitoredItem.newEventItem(NodeIds.Server, messageFilter());
       item.setQueueSize(uint(10));
-      item.setEventValueListener(
-          (monitoredItem, eventFields) -> {
-            String message = ((LocalizedText) eventFields[0].value()).text();
-            messages.add(message);
+      item.setEventValueListener((monitoredItem, eventFields) -> {
+        String message = ((LocalizedText) eventFields[0].value()).text();
+        messages.add(message);
 
-            if ("before".equals(message)) {
-              beforeDelivered.countDown();
-            } else if ("marker".equals(message)) {
-              markerDelivered.countDown();
-            }
-          });
+        if ("before".equals(message)) {
+          beforeDelivered.countDown();
+        } else if ("marker".equals(message)) {
+          markerDelivered.countDown();
+        }
+      });
 
       subscription.addMonitoredItem(item);
       subscription.synchronizeMonitoredItems();

@@ -1111,11 +1111,10 @@ public class LazyClientDataTypeManager extends DefaultDataTypeManager {
     if (direct.deferred() != null || direct.encodingId() != null) {
       return direct;
     }
-    return readEncodingId(
-        () ->
-            dataType.getDataTypeDefinition() instanceof StructureDefinition definition
-                ? definition.getDefaultEncodingId()
-                : null);
+    return readEncodingId(() ->
+        dataType.getDataTypeDefinition() instanceof StructureDefinition definition
+            ? definition.getDefaultEncodingId()
+            : null);
   }
 
   private EncodingIdLookup readEncodingId(Supplier<@Nullable NodeId> getter) {

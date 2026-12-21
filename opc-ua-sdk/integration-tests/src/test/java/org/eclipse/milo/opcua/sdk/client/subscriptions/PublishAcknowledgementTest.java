@@ -368,10 +368,9 @@ public class PublishAcknowledgementTest {
       return awaitTrue(
           () ->
               scriptable.getReceivedAcknowledgements().stream()
-                  .anyMatch(
-                      ack ->
-                          subscriptionId.equals(ack.getSubscriptionId())
-                              && ack.getSequenceNumber().longValue() == sequenceNumber),
+                  .anyMatch(ack ->
+                      subscriptionId.equals(ack.getSubscriptionId())
+                          && ack.getSequenceNumber().longValue() == sequenceNumber),
           timeoutMillis);
     }
 
@@ -448,10 +447,9 @@ public class PublishAcknowledgementTest {
       }
 
       return Arrays.stream(acks)
-          .anyMatch(
-              ack ->
-                  armed.getSubscriptionId().equals(ack.getSubscriptionId())
-                      && armed.getSequenceNumber().equals(ack.getSequenceNumber()));
+          .anyMatch(ack ->
+              armed.getSubscriptionId().equals(ack.getSubscriptionId())
+                  && armed.getSequenceNumber().equals(ack.getSequenceNumber()));
     }
   }
 

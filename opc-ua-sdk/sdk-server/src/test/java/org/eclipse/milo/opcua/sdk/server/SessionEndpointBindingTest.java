@@ -968,10 +968,9 @@ public class SessionEndpointBindingTest {
     @Override
     public List<Entry> getCertificateEntries() {
       return certificates.values().stream()
-          .map(
-              certificate ->
-                  new CertificateGroup.Entry(
-                      certificate.certificateTypeId(), certificate.certificateChain()))
+          .map(certificate ->
+              new CertificateGroup.Entry(
+                  certificate.certificateTypeId(), certificate.certificateChain()))
           .toList();
     }
 

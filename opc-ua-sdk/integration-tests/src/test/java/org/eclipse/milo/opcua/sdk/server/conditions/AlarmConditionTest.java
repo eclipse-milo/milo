@@ -58,54 +58,53 @@ public class AlarmConditionTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          var source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("AlarmConditionTest/Source"),
-                  newQualifiedName("AlarmConditionTest/Source"),
-                  LocalizedText.english("AlarmConditionTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
+    namespace.configure((context, nodeManager) -> {
+      var source =
+          new UaObjectNode(
+              context,
+              newNodeId("AlarmConditionTest/Source"),
+              newQualifiedName("AlarmConditionTest/Source"),
+              LocalizedText.english("AlarmConditionTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(source);
+      nodeManager.addNode(source);
 
-          inputNodeId = newNodeId("AlarmConditionTest/Input");
+      inputNodeId = newNodeId("AlarmConditionTest/Input");
 
-          try {
-            alarm =
-                AlarmCondition.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("AlarmConditionTest/Alarm"))
-                            .browseName(newQualifiedName("TestAlarm"))
-                            .conditionSource(source)
-                            .inputNode(inputNodeId)
-                            .severity(ushort(TEST_SEVERITY)));
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+      try {
+        alarm =
+            AlarmCondition.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("AlarmConditionTest/Alarm"))
+                        .browseName(newQualifiedName("TestAlarm"))
+                        .conditionSource(source)
+                        .inputNode(inputNodeId)
+                        .severity(ushort(TEST_SEVERITY)));
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          server.getConditionManager().register(alarm);
-          conditionId = alarm.getConditionId();
-        });
+      server.getConditionManager().register(alarm);
+      conditionId = alarm.getConditionId();
+    });
   }
 
   @BeforeEach

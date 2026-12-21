@@ -178,21 +178,15 @@ class StructureHeaderRoundTripTest {
 
   static Stream<Arguments> values() {
     return Stream.of(Representation.values())
-        .flatMap(
-            r ->
-                Stream.of(Format.values())
-                    .flatMap(
-                        f ->
-                            Stream.of(
-                                Arguments.of(r, f, false, "{\"Required\":7}", 0),
-                                Arguments.of(
-                                    r,
-                                    f,
-                                    false,
-                                    "{\"Text\":null,\"Required\":7,\"Numbers\":[0]}",
-                                    3),
-                                Arguments.of(r, f, true, "{}", 0),
-                                Arguments.of(r, f, true, "{\"Count\":0}", 2))));
+        .flatMap(r ->
+            Stream.of(Format.values())
+                .flatMap(f ->
+                    Stream.of(
+                        Arguments.of(r, f, false, "{\"Required\":7}", 0),
+                        Arguments.of(
+                            r, f, false, "{\"Text\":null,\"Required\":7,\"Numbers\":[0]}", 3),
+                        Arguments.of(r, f, true, "{}", 0),
+                        Arguments.of(r, f, true, "{\"Count\":0}", 2))));
   }
 
   // UInt32 selectors above Integer.MAX_VALUE must produce a decoding error, not an array-index

@@ -171,12 +171,10 @@ public class TypeFixtures {
             (Answer<Optional<UaNode>>)
                 invocation ->
                     registeredManagers.stream()
-                        .flatMap(
-                            m ->
-                                m
-                                    .getNode(
-                                        invocation.<ExpandedNodeId>getArgument(0), namespaceTable)
-                                    .stream())
+                        .flatMap(m ->
+                            m
+                                .getNode(invocation.<ExpandedNodeId>getArgument(0), namespaceTable)
+                                .stream())
                         .findFirst());
 
     Mockito.when(addressSpaceManager.getManagedReferences(Mockito.any(NodeId.class)))
@@ -192,13 +190,11 @@ public class TypeFixtures {
             (Answer<List<Reference>>)
                 invocation ->
                     registeredManagers.stream()
-                        .flatMap(
-                            m ->
-                                m
-                                    .getReferences(
-                                        invocation.<NodeId>getArgument(0),
-                                        invocation.getArgument(1))
-                                    .stream())
+                        .flatMap(m ->
+                            m
+                                .getReferences(
+                                    invocation.<NodeId>getArgument(0), invocation.getArgument(1))
+                                .stream())
                         .toList());
 
     Mockito.when(server.getAddressSpaceManager()).thenReturn(addressSpaceManager);

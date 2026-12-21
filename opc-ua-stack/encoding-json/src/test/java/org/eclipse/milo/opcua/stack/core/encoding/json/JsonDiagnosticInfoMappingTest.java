@@ -158,23 +158,22 @@ class JsonDiagnosticInfoMappingTest {
 
   private static Stream<Arguments> diagnosticFields() {
     return Stream.of(Encoding.values())
-        .flatMap(
-            encoding ->
-                Stream.of(
-                    Arguments.of(encoding, DiagnosticInfo.NULL_VALUE, "{}"),
-                    Arguments.of(encoding, INFO, "{\"AdditionalInfo\":\"info\"}"),
-                    Arguments.of(
-                        encoding,
-                        new DiagnosticInfo(3, -1, -1, -1, null, StatusCode.GOOD, null),
-                        "{\"NamespaceUri\":3}"),
-                    Arguments.of(
-                        encoding,
-                        new DiagnosticInfo(0, 0, 0, 0, "", null, null),
-                        "{\"SymbolicId\":0,\"NamespaceUri\":0,\"Locale\":0,\"LocalizedText\":0,\"AdditionalInfo\":\"\"}"),
-                    Arguments.of(
-                        encoding,
-                        new DiagnosticInfo(-1, -1, -1, -1, null, null, INFO),
-                        "{\"InnerDiagnosticInfo\":{\"AdditionalInfo\":\"info\"}}")));
+        .flatMap(encoding ->
+            Stream.of(
+                Arguments.of(encoding, DiagnosticInfo.NULL_VALUE, "{}"),
+                Arguments.of(encoding, INFO, "{\"AdditionalInfo\":\"info\"}"),
+                Arguments.of(
+                    encoding,
+                    new DiagnosticInfo(3, -1, -1, -1, null, StatusCode.GOOD, null),
+                    "{\"NamespaceUri\":3}"),
+                Arguments.of(
+                    encoding,
+                    new DiagnosticInfo(0, 0, 0, 0, "", null, null),
+                    "{\"SymbolicId\":0,\"NamespaceUri\":0,\"Locale\":0,\"LocalizedText\":0,\"AdditionalInfo\":\"\"}"),
+                Arguments.of(
+                    encoding,
+                    new DiagnosticInfo(-1, -1, -1, -1, null, null, INFO),
+                    "{\"InnerDiagnosticInfo\":{\"AdditionalInfo\":\"info\"}}")));
   }
 
   // Good severity with a nonzero code is not the default Good (0) and must not be lost.

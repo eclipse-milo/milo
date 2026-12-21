@@ -282,16 +282,15 @@ class SamplingGroupTest {
       Executor trackingExecutor =
           command -> {
             int dispatch = dispatches.incrementAndGet();
-            pool.execute(
-                () -> {
-                  try {
-                    command.run();
-                  } finally {
-                    if (dispatch == 2) {
-                      initialSampleDeferred.countDown();
-                    }
-                  }
-                });
+            pool.execute(() -> {
+              try {
+                command.run();
+              } finally {
+                if (dispatch == 2) {
+                  initialSampleDeferred.countDown();
+                }
+              }
+            });
           };
 
       group = new RecordingGroup(server, INTERVAL, events);
@@ -610,20 +609,18 @@ class SamplingGroupTest {
     var changed = new AtomicBoolean();
     group.configure(
         SamplingManagerConfig.defaults()
-            .withReadAccessPolicy(
-                (s, items) ->
-                    new HashMap<DataItem, AccessResult>(
-                        Map.of(item, AccessResult.ALLOWED, b, AccessResult.ALLOWED)) {
-                      @Override
-                      public AccessResult get(Object key) {
-                        if (key == item && changed.compareAndSet(false, true)) {
-                          accessEpoch.incrementAndGet();
-                          item.setReadAccessResultAfterSessionChange(
-                              AccessResult.DENIED_USER_ACCESS);
-                        }
-                        return super.get(key);
-                      }
-                    }));
+            .withReadAccessPolicy((s, items) ->
+                new HashMap<DataItem, AccessResult>(
+                    Map.of(item, AccessResult.ALLOWED, b, AccessResult.ALLOWED)) {
+                  @Override
+                  public AccessResult get(Object key) {
+                    if (key == item && changed.compareAndSet(false, true)) {
+                      accessEpoch.incrementAndGet();
+                      item.setReadAccessResultAfterSessionChange(AccessResult.DENIED_USER_ACCESS);
+                    }
+                    return super.get(key);
+                  }
+                }));
     group.addItems(List.of(item, b));
     group.startup();
 
@@ -646,20 +643,18 @@ class SamplingGroupTest {
     var transferred = new AtomicBoolean();
     group.configure(
         SamplingManagerConfig.defaults()
-            .withReadAccessPolicy(
-                (s, items) ->
-                    new HashMap<DataItem, AccessResult>(
-                        Map.of(a, AccessResult.ALLOWED, b, AccessResult.ALLOWED)) {
-                      @Override
-                      public AccessResult get(Object key) {
-                        if (key == a && transferred.compareAndSet(false, true)) {
-                          a.setSession(newSession);
-                          a.setReadAccessResultAfterSessionChange(
-                              AccessResult.DENIED_SECURITY_MODE);
-                        }
-                        return super.get(key);
-                      }
-                    }));
+            .withReadAccessPolicy((s, items) ->
+                new HashMap<DataItem, AccessResult>(
+                    Map.of(a, AccessResult.ALLOWED, b, AccessResult.ALLOWED)) {
+                  @Override
+                  public AccessResult get(Object key) {
+                    if (key == a && transferred.compareAndSet(false, true)) {
+                      a.setSession(newSession);
+                      a.setReadAccessResultAfterSessionChange(AccessResult.DENIED_SECURITY_MODE);
+                    }
+                    return super.get(key);
+                  }
+                }));
     group.addItems(List.of(a, b));
     group.startup();
 

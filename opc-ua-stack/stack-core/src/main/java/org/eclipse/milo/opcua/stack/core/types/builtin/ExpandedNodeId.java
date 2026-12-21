@@ -277,11 +277,10 @@ public record ExpandedNodeId(
     } else {
       Optional<NodeId> nodeId = toNodeId(namespaceTable);
 
-      return nodeId.orElseThrow(
-          () ->
-              new UaException(
-                  StatusCodes.Bad_NodeIdInvalid,
-                  "namespace not registered: " + this.toParseableString()));
+      return nodeId.orElseThrow(() ->
+          new UaException(
+              StatusCodes.Bad_NodeIdInvalid,
+              "namespace not registered: " + this.toParseableString()));
     }
   }
 

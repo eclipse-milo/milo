@@ -184,15 +184,14 @@ public class AlarmCondition extends AcknowledgeableCondition {
    * @param active the new active state.
    */
   public void setActive(boolean active) {
-    runLocked(
-        () -> {
-          applyShelvingExpiryIfDue();
+    runLocked(() -> {
+      applyShelvingExpiryIfDue();
 
-          withStateChange(
-              ACTIVE_TEXTS.forState(active),
-              () -> isActive() != active,
-              now -> applyActive(active, now));
-        });
+      withStateChange(
+          ACTIVE_TEXTS.forState(active),
+          () -> isActive() != active,
+          now -> applyActive(active, now));
+    });
   }
 
   /**

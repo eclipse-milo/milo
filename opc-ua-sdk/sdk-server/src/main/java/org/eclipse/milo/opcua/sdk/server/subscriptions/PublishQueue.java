@@ -279,14 +279,13 @@ public class PublishQueue {
     }
 
     // A caller's cancellation callback can submit a replacement before forget() runs.
-    pendingQueue.removeIf(
-        pending -> {
-          if (pending.responseFuture.isDone()) {
-            pending.queued = false;
-            return true;
-          }
-          return false;
-        });
+    pendingQueue.removeIf(pending -> {
+      if (pending.responseFuture.isDone()) {
+        pending.queued = false;
+        return true;
+      }
+      return false;
+    });
 
     while (pendingQueue.size() > maxSize) {
       PendingPublish oldest = pendingQueue.removeFirst();
@@ -691,12 +690,11 @@ public class PublishQueue {
       pending.recipient = recipient;
       recipients.addLast(recipient);
       // A fault for an earlier request can re-enter the queue before this action.
-      actions.add(
-          () -> {
-            synchronized (PublishQueue.this) {
-              recipient.ready = true;
-            }
-          });
+      actions.add(() -> {
+        synchronized (PublishQueue.this) {
+          recipient.ready = true;
+        }
+      });
     }
 
     // Keep surplus in the bounded queue while a status can still need a retry.
@@ -729,10 +727,8 @@ public class PublishQueue {
           Subscription subscription = waiting.subscription;
           waiting.delivery = pending.responseFuture;
           pending.matched = subscription;
-          actions.add(
-              () ->
-                  RejectedExecutionFallback.execute(
-                      executor, () -> deliver(subscription, pending)));
+          actions.add(() ->
+              RejectedExecutionFallback.execute(executor, () -> deliver(subscription, pending)));
         }
       }
     }

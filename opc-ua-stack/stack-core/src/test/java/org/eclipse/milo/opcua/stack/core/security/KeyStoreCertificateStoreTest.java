@@ -98,13 +98,12 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
     var failWrite = new AtomicBoolean(false);
 
     KeyStoreCertificateStore store =
-        newKeyStoreCertificateStore(
-            () -> {
-              if (failWrite.get()) {
-                throw new IllegalStateException("KeyStore password unavailable");
-              }
-              return "password".toCharArray();
-            });
+        newKeyStoreCertificateStore(() -> {
+          if (failWrite.get()) {
+            throw new IllegalStateException("KeyStore password unavailable");
+          }
+          return "password".toCharArray();
+        });
 
     store.initialize();
     store.set(new NodeId(2, "survivor"), newEntry());
@@ -741,12 +740,11 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
         assertTrue(nestedTriggered.get(), "nested loadEntries() should have been triggered");
         long rsaWarnLines =
             logs.lines()
-                .filter(
-                    line ->
-                        line.contains("WARN")
-                            && line.contains("server-rsa-sha256")
-                            && line.contains(RSA.toString())
-                            && line.contains(UnrecoverableKeyException.class.getName()))
+                .filter(line ->
+                    line.contains("WARN")
+                        && line.contains("server-rsa-sha256")
+                        && line.contains(RSA.toString())
+                        && line.contains(UnrecoverableKeyException.class.getName()))
                 .count();
         assertEquals(
             2,
@@ -840,11 +838,10 @@ class KeyStoreCertificateStoreTest extends CertificateStoreTest {
 
       boolean matched =
           logs.lines()
-              .anyMatch(
-                  line ->
-                      line.contains("WARN")
-                          && line.contains(aliasOrToken)
-                          && line.contains(certificateTypeId.toString()));
+              .anyMatch(line ->
+                  line.contains("WARN")
+                      && line.contains(aliasOrToken)
+                      && line.contains(certificateTypeId.toString()));
 
       assertTrue(
           matched,

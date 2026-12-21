@@ -117,20 +117,18 @@ class Util {
 
     Optional<Reference> referenceToParent =
         node.getReferences().stream()
-            .filter(
-                r ->
-                    r.isInverse()
-                        && referenceTypeTree.isSubtypeOf(
-                            r.getReferenceTypeId(), NodeIds.HierarchicalReferences))
+            .filter(r ->
+                r.isInverse()
+                    && referenceTypeTree.isSubtypeOf(
+                        r.getReferenceTypeId(), NodeIds.HierarchicalReferences))
             .findFirst();
 
     Optional<UaNode> parentNode =
-        referenceToParent.flatMap(
-            r ->
-                node.getNodeContext()
-                    .getServer()
-                    .getAddressSpaceManager()
-                    .getManagedNode(r.getTargetNodeId()));
+        referenceToParent.flatMap(r ->
+            node.getNodeContext()
+                .getServer()
+                .getAddressSpaceManager()
+                .getManagedNode(r.getTargetNodeId()));
 
     return buildBrowseNamePath(parentNode.orElse(null), browseNames);
   }
@@ -149,15 +147,14 @@ class Util {
   static AttributeFilter diagnosticValueFilter(
       AtomicBoolean diagnosticsEnabled, Function<AttributeFilterContext, DataValue> get) {
 
-    return AttributeFilters.getValue(
-        ctx -> {
-          if (diagnosticsEnabled.get()) {
-            return get.apply(ctx);
-          } else {
-            return new DataValue(
-                Variant.NULL_VALUE, new StatusCode(StatusCodes.Bad_OutOfService), DateTime.now());
-          }
-        });
+    return AttributeFilters.getValue(ctx -> {
+      if (diagnosticsEnabled.get()) {
+        return get.apply(ctx);
+      } else {
+        return new DataValue(
+            Variant.NULL_VALUE, new StatusCode(StatusCodes.Bad_OutOfService), DateTime.now());
+      }
+    });
   }
 
   /**
@@ -545,17 +542,15 @@ class Util {
 
   private static boolean hasReadPermission(RolePermissionType[] rolePermissions) {
     return Stream.of(rolePermissions)
-        .anyMatch(
-            rolePermission ->
-                RolePermissionsSupport.isValidRolePermission(rolePermission)
-                    && rolePermission.getPermissions().getRead());
+        .anyMatch(rolePermission ->
+            RolePermissionsSupport.isValidRolePermission(rolePermission)
+                && rolePermission.getPermissions().getRead());
   }
 
   private static boolean hasWritePermission(RolePermissionType[] rolePermissions) {
     return Stream.of(rolePermissions)
-        .anyMatch(
-            rolePermission ->
-                RolePermissionsSupport.isValidRolePermission(rolePermission)
-                    && rolePermission.getPermissions().getWrite());
+        .anyMatch(rolePermission ->
+            RolePermissionsSupport.isValidRolePermission(rolePermission)
+                && rolePermission.getPermissions().getWrite());
   }
 }

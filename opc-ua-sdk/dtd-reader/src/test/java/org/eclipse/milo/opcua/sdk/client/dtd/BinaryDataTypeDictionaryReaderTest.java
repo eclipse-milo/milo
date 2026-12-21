@@ -93,10 +93,9 @@ class BinaryDataTypeDictionaryReaderTest {
             new Boundary("two byte final short fragment", 2, 7),
             new Boundary("short first fragment", 1024, 1023),
             new Boundary("one exact fragment", 1024, 1024))
-        .map(
-            c ->
-                DynamicTest.dynamicTest(
-                    c.name(), () -> assemblesFragments(c.fragmentSize(), c.dictionarySize())));
+        .map(c ->
+            DynamicTest.dynamicTest(
+                c.name(), () -> assemblesFragments(c.fragmentSize(), c.dictionarySize())));
   }
 
   // Servers may terminate with empty data or a status, or ignore IndexRange altogether.
@@ -152,10 +151,9 @@ class BinaryDataTypeDictionaryReaderTest {
                 "initial bad status returns empty bytes",
                 List.of(new DataValue(new StatusCode(StatusCodes.Bad_NodeIdUnknown))),
                 ""))
-        .map(
-            c ->
-                DynamicTest.dynamicTest(
-                    c.name(), () -> handlesServerResponses(c.responses(), c.expected())));
+        .map(c ->
+            DynamicTest.dynamicTest(
+                c.name(), () -> handlesServerResponses(c.responses(), c.expected())));
   }
 
   private record Boundary(String name, int fragmentSize, int dictionarySize) {}

@@ -135,11 +135,10 @@ public class NodeFactory {
     NodeId localTypeDefinitionId =
         typeDefinitionId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_NodeIdUnknown,
-                        "typeDefinitionId not local: " + typeDefinitionId));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_NodeIdUnknown,
+                    "typeDefinitionId not local: " + typeDefinitionId));
 
     return createNode(rootNodeId, localTypeDefinitionId, instantiationCallback);
   }
@@ -295,39 +294,33 @@ public class NodeFactory {
       }
     }
 
-    nodes.forEach(
-        (browsePath, node) -> {
-          List<ReferenceTable.RefRow> references = referenceTable.getReferences(browsePath);
+    nodes.forEach((browsePath, node) -> {
+      List<ReferenceTable.RefRow> references = referenceTable.getReferences(browsePath);
 
-          references.forEach(
-              t -> {
-                NodeId referenceTypeId = t.nodeId;
-                ReferenceTable.RefTarget target = t.target;
+      references.forEach(t -> {
+        NodeId referenceTypeId = t.nodeId;
+        ReferenceTable.RefTarget target = t.target;
 
-                if (!NodeIds.HasModellingRule.equals(referenceTypeId)) {
-                  if (target.targetNodeId != null) {
-                    node.addReference(
-                        new Reference(
-                            node.getNodeId(), referenceTypeId, target.targetNodeId, true));
-                  } else {
-                    BrowsePath targetPath = target.targetPath;
+        if (!NodeIds.HasModellingRule.equals(referenceTypeId)) {
+          if (target.targetNodeId != null) {
+            node.addReference(
+                new Reference(node.getNodeId(), referenceTypeId, target.targetNodeId, true));
+          } else {
+            BrowsePath targetPath = target.targetPath;
 
-                    UaNode targetNode = nodes.get(targetPath);
+            UaNode targetNode = nodes.get(targetPath);
 
-                    if (targetNode != null) {
-                      node.addReference(
-                          new Reference(
-                              node.getNodeId(),
-                              referenceTypeId,
-                              targetNode.getNodeId().expanded(),
-                              true));
-                    }
-                  }
-                }
-              });
+            if (targetNode != null) {
+              node.addReference(
+                  new Reference(
+                      node.getNodeId(), referenceTypeId, targetNode.getNodeId().expanded(), true));
+            }
+          }
+        }
+      });
 
-          context.getNodeManager().addNode(node);
-        });
+      context.getNodeManager().addNode(node);
+    });
 
     Tree<UaNode> nodeTree = nodeTable.getBrowsePathTree().map(nodes::get);
 
@@ -338,21 +331,20 @@ public class NodeFactory {
 
   protected void notifyInstantiationCallback(
       Tree<UaNode> nodeTree, InstantiationCallback instantiationCallback) {
-    nodeTree.traverseWithParent(
-        (node, parentNode) -> {
-          if (parentNode instanceof UaObjectNode && node instanceof UaMethodNode methodNode) {
-            instantiationCallback.onMethodAdded((UaObjectNode) parentNode, methodNode);
-          } else if (node instanceof UaObjectNode objectNode) {
-            ObjectTypeNode objectTypeNode = objectNode.getTypeDefinitionNode();
+    nodeTree.traverseWithParent((node, parentNode) -> {
+      if (parentNode instanceof UaObjectNode && node instanceof UaMethodNode methodNode) {
+        instantiationCallback.onMethodAdded((UaObjectNode) parentNode, methodNode);
+      } else if (node instanceof UaObjectNode objectNode) {
+        ObjectTypeNode objectTypeNode = objectNode.getTypeDefinitionNode();
 
-            instantiationCallback.onObjectAdded(parentNode, objectNode, objectTypeNode.getNodeId());
-          } else if (node instanceof UaVariableNode variableNode) {
-            VariableTypeNode variableTypeNode = variableNode.getTypeDefinitionNode();
+        instantiationCallback.onObjectAdded(parentNode, objectNode, objectTypeNode.getNodeId());
+      } else if (node instanceof UaVariableNode variableNode) {
+        VariableTypeNode variableTypeNode = variableNode.getTypeDefinitionNode();
 
-            instantiationCallback.onVariableAdded(
-                parentNode, variableNode, variableTypeNode.getNodeId());
-          }
-        });
+        instantiationCallback.onVariableAdded(
+            parentNode, variableNode, variableTypeNode.getNodeId());
+      }
+    });
   }
 
   /**

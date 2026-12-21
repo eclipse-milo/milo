@@ -109,22 +109,20 @@ class SubscriptionTransferValidationTest {
   void transferChecksAnItemAddedDuringTheReadAccessCheck() throws Exception {
     MonitoredDataItem added = SamplingTestItems.item(server, source, "added");
     when(server.getAccessController().checkReadAccess(eq(destination), anyList()))
-        .thenAnswer(
-            invocation -> {
-              assertFalse(Thread.holdsLock(subscription));
-              subscription.addMonitoredItems(List.of(added));
-              added.setValue(new DataValue(new Variant(42)));
-              return Map.of(first.getReadValueId(), AccessResult.ALLOWED);
-            })
-        .thenAnswer(
-            invocation -> {
-              assertFalse(Thread.holdsLock(subscription));
-              return Map.of(
-                  first.getReadValueId(),
-                  AccessResult.ALLOWED,
-                  added.getReadValueId(),
-                  AccessResult.DENIED_USER_ACCESS);
-            });
+        .thenAnswer(invocation -> {
+          assertFalse(Thread.holdsLock(subscription));
+          subscription.addMonitoredItems(List.of(added));
+          added.setValue(new DataValue(new Variant(42)));
+          return Map.of(first.getReadValueId(), AccessResult.ALLOWED);
+        })
+        .thenAnswer(invocation -> {
+          assertFalse(Thread.holdsLock(subscription));
+          return Map.of(
+              first.getReadValueId(),
+              AccessResult.ALLOWED,
+              added.getReadValueId(),
+              AccessResult.DENIED_USER_ACCESS);
+        });
 
     assertEquals(StatusCode.GOOD, transfer());
     assertSame(destination, added.getSession());
@@ -162,13 +160,12 @@ class SubscriptionTransferValidationTest {
   @Test
   void expiryDuringTheReadAccessCheckLeavesTheTimeoutForTheSource() throws Exception {
     when(server.getAccessController().checkReadAccess(eq(destination), anyList()))
-        .thenAnswer(
-            invocation -> {
-              for (long i = 0; i < subscription.getLifetimeCount(); i++) {
-                subscription.onPublishingTimer();
-              }
-              return Map.of(first.getReadValueId(), AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          for (long i = 0; i < subscription.getLifetimeCount(); i++) {
+            subscription.onPublishingTimer();
+          }
+          return Map.of(first.getReadValueId(), AccessResult.ALLOWED);
+        });
 
     assertEquals(new StatusCode(StatusCodes.Bad_SubscriptionIdInvalid), transfer());
     assertNull(server.getSubscriptions().get(ID));

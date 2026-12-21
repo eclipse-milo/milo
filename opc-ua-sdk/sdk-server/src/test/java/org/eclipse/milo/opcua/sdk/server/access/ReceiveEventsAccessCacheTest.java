@@ -109,16 +109,15 @@ class ReceiveEventsAccessCacheTest {
     var checks = new AtomicInteger();
 
     when(accessController.checkReceiveEventsAccess(eq(session), any(), any()))
-        .thenAnswer(
-            invocation -> {
-              if (checks.getAndIncrement() == 0) {
-                // The first check is overtaken: ReceiveEvents is revoked while it is in flight.
-                checkStarted.countDown();
-                assertTrue(releaseCheck.await(5, TimeUnit.SECONDS));
-                return AccessResult.ALLOWED;
-              }
-              return AccessResult.DENIED_USER_ACCESS;
-            });
+        .thenAnswer(invocation -> {
+          if (checks.getAndIncrement() == 0) {
+            // The first check is overtaken: ReceiveEvents is revoked while it is in flight.
+            checkStarted.countDown();
+            assertTrue(releaseCheck.await(5, TimeUnit.SECONDS));
+            return AccessResult.ALLOWED;
+          }
+          return AccessResult.DENIED_USER_ACCESS;
+        });
 
     ExecutorService pool = Executors.newSingleThreadExecutor();
     try {

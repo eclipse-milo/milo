@@ -111,79 +111,73 @@ class DynamicStructureValueTest extends AbstractClientServerTest {
     envelopeBinaryEncodingId = newNodeId("DataType.Envelope.BinaryEncoding");
     envelopeXmlEncodingId = newNodeId("DataType.Envelope.XmlEncoding");
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          DataTypeManager staticManager = context.getServer().getStaticDataTypeManager();
-          DataTypeManager dynamicManager = context.getServer().getDynamicDataTypeManager();
+    namespace.configure((context, nodeManager) -> {
+      DataTypeManager staticManager = context.getServer().getStaticDataTypeManager();
+      DataTypeManager dynamicManager = context.getServer().getDynamicDataTypeManager();
 
-          probeType = addDynamicStructureType(context, nodeManager, probeTypeId, "Probe");
+      probeType = addDynamicStructureType(context, nodeManager, probeTypeId, "Probe");
 
-          UaVariableNode variable =
-              new UaVariableNode.UaVariableNodeBuilder(context)
-                  .setNodeId(heldVariableId)
-                  .setBrowseName(newQualifiedName("HeldProbe"))
-                  .setDisplayName(LocalizedText.english("HeldProbe"))
-                  .setDataType(probeTypeId)
-                  .setValueRank(ValueRanks.Scalar)
-                  .setAccessLevel(AccessLevel.READ_ONLY)
-                  .setUserAccessLevel(AccessLevel.READ_ONLY)
-                  .build();
-          variable.setValue(new DataValue(new Variant(dynamicStruct(probeType, "held", 1))));
-          nodeManager.addNode(variable);
+      UaVariableNode variable =
+          new UaVariableNode.UaVariableNodeBuilder(context)
+              .setNodeId(heldVariableId)
+              .setBrowseName(newQualifiedName("HeldProbe"))
+              .setDisplayName(LocalizedText.english("HeldProbe"))
+              .setDataType(probeTypeId)
+              .setValueRank(ValueRanks.Scalar)
+              .setAccessLevel(AccessLevel.READ_ONLY)
+              .setUserAccessLevel(AccessLevel.READ_ONLY)
+              .build();
+      variable.setValue(new DataValue(new Variant(dynamicStruct(probeType, "held", 1))));
+      nodeManager.addNode(variable);
 
-          addMethod(
-              context,
-              returnsProbeId,
-              new Argument[0],
-              argument(probeTypeId, ValueRanks.Scalar),
-              in -> new Variant[] {new Variant(dynamicStruct(probeType, "returned", 3))});
+      addMethod(
+          context,
+          returnsProbeId,
+          new Argument[0],
+          argument(probeTypeId, ValueRanks.Scalar),
+          in -> new Variant[] {new Variant(dynamicStruct(probeType, "returned", 3))});
 
-          // SplitProbe's binary encoding has a dynamic codec; its DataType has a generated one.
-          NodeId splitProbeTypeId = newNodeId("DataType.SplitProbe");
-          splitProbeType =
-              addDynamicStructureType(context, nodeManager, splitProbeTypeId, "SplitProbe");
-          staticManager.registerType(splitProbeTypeId, new GeneratedProbeCodec(), null, null, null);
+      // SplitProbe's binary encoding has a dynamic codec; its DataType has a generated one.
+      NodeId splitProbeTypeId = newNodeId("DataType.SplitProbe");
+      splitProbeType =
+          addDynamicStructureType(context, nodeManager, splitProbeTypeId, "SplitProbe");
+      staticManager.registerType(splitProbeTypeId, new GeneratedProbeCodec(), null, null, null);
 
-          addMethod(
-              context,
-              takesSplitProbesId,
-              argument(splitProbeTypeId, ValueRanks.OneDimension),
-              new Argument[0],
-              in -> new Variant[0]);
+      addMethod(
+          context,
+          takesSplitProbesId,
+          argument(splitProbeTypeId, ValueRanks.OneDimension),
+          new Argument[0],
+          in -> new Variant[0]);
 
-          // Shared has a binary encoding id in each manager. Retired's first binary encoding id,
-          // replaced in the dynamic manager, is its XML encoding id in the static one.
-          var sharedCodec = new GeneratedProbeCodec();
-          staticManager.registerType(sharedTypeId, sharedCodec, sharedStaticEncodingId, null, null);
-          dynamicManager.registerType(
-              sharedTypeId, sharedCodec, sharedDynamicEncodingId, null, null);
+      // Shared has a binary encoding id in each manager. Retired's first binary encoding id,
+      // replaced in the dynamic manager, is its XML encoding id in the static one.
+      var sharedCodec = new GeneratedProbeCodec();
+      staticManager.registerType(sharedTypeId, sharedCodec, sharedStaticEncodingId, null, null);
+      dynamicManager.registerType(sharedTypeId, sharedCodec, sharedDynamicEncodingId, null, null);
 
-          NodeId retiredTypeId = newNodeId("DataType.Retired");
-          dynamicManager.registerType(retiredTypeId, sharedCodec, retiredEncodingId, null, null);
-          dynamicManager.registerType(
-              retiredTypeId,
-              sharedCodec,
-              newNodeId("DataType.Retired.NewBinaryEncoding"),
-              null,
-              null);
-          staticManager.registerType(retiredTypeId, sharedCodec, null, retiredEncodingId, null);
+      NodeId retiredTypeId = newNodeId("DataType.Retired");
+      dynamicManager.registerType(retiredTypeId, sharedCodec, retiredEncodingId, null, null);
+      dynamicManager.registerType(
+          retiredTypeId, sharedCodec, newNodeId("DataType.Retired.NewBinaryEncoding"), null, null);
+      staticManager.registerType(retiredTypeId, sharedCodec, null, retiredEncodingId, null);
 
-          // Moved's first binary encoding id, replaced in the dynamic manager, is the id of
-          // another DataType in the static one.
-          NodeId movedTypeId = newNodeId("DataType.Moved");
-          dynamicManager.registerType(movedTypeId, sharedCodec, movedEncodingId, null, null);
-          dynamicManager.registerType(
-              movedTypeId, sharedCodec, newNodeId("DataType.Moved.NewBinaryEncoding"), null, null);
-          staticManager.registerType(
-              movedEncodingId, sharedCodec, newNodeId("DataType.Other.BinaryEncoding"), null, null);
+      // Moved's first binary encoding id, replaced in the dynamic manager, is the id of
+      // another DataType in the static one.
+      NodeId movedTypeId = newNodeId("DataType.Moved");
+      dynamicManager.registerType(movedTypeId, sharedCodec, movedEncodingId, null, null);
+      dynamicManager.registerType(
+          movedTypeId, sharedCodec, newNodeId("DataType.Moved.NewBinaryEncoding"), null, null);
+      staticManager.registerType(
+          movedEncodingId, sharedCodec, newNodeId("DataType.Other.BinaryEncoding"), null, null);
 
-          staticManager.registerType(
-              envelopeTypeId,
-              new EnvelopeCodec(),
-              envelopeBinaryEncodingId,
-              envelopeXmlEncodingId,
-              null);
-        });
+      staticManager.registerType(
+          envelopeTypeId,
+          new EnvelopeCodec(),
+          envelopeBinaryEncodingId,
+          envelopeXmlEncodingId,
+          null);
+    });
   }
 
   // The server encoded every response with its static DataTypeManager alone, so a Read of a

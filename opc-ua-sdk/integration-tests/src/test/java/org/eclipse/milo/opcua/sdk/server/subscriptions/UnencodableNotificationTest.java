@@ -102,35 +102,33 @@ class UnencodableNotificationTest extends AbstractClientServerTest {
             null,
             null);
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          Map<String, Variant> values =
-              Map.of(
-                  "Int32", new Variant(1),
-                  "LongString", new Variant("a".repeat(OVER_MAX_MESSAGE_SIZE)),
-                  "DeepVariant", nested(20_000),
-                  "FaultyCodec", new Variant(new FaultyStructure()));
+    namespace.configure((context, nodeManager) -> {
+      Map<String, Variant> values =
+          Map.of(
+              "Int32", new Variant(1),
+              "LongString", new Variant("a".repeat(OVER_MAX_MESSAGE_SIZE)),
+              "DeepVariant", nested(20_000),
+              "FaultyCodec", new Variant(new FaultyStructure()));
 
-          values.forEach(
-              (name, value) -> {
-                NodeId nodeId = newNodeId("UnencodableNotification." + name);
+      values.forEach((name, value) -> {
+        NodeId nodeId = newNodeId("UnencodableNotification." + name);
 
-                UaVariableNode variable =
-                    new UaVariableNode.UaVariableNodeBuilder(context)
-                        .setNodeId(nodeId)
-                        .setBrowseName(newQualifiedName(name))
-                        .setDisplayName(LocalizedText.english(name))
-                        .setDataType(NodeIds.BaseDataType)
-                        .setValueRank(ValueRanks.Any)
-                        .setAccessLevel(AccessLevel.READ_ONLY)
-                        .setUserAccessLevel(AccessLevel.READ_ONLY)
-                        .build();
-                variable.setValue(new DataValue(value));
+        UaVariableNode variable =
+            new UaVariableNode.UaVariableNodeBuilder(context)
+                .setNodeId(nodeId)
+                .setBrowseName(newQualifiedName(name))
+                .setDisplayName(LocalizedText.english(name))
+                .setDataType(NodeIds.BaseDataType)
+                .setValueRank(ValueRanks.Any)
+                .setAccessLevel(AccessLevel.READ_ONLY)
+                .setUserAccessLevel(AccessLevel.READ_ONLY)
+                .build();
+        variable.setValue(new DataValue(value));
 
-                nodeManager.addNode(variable);
-                variables.put(name, nodeId);
-              });
-        });
+        nodeManager.addNode(variable);
+        variables.put(name, nodeId);
+      });
+    });
   }
 
   static Stream<Arguments> unencodableValueIsSentAsTheStatusOfItsItem() {

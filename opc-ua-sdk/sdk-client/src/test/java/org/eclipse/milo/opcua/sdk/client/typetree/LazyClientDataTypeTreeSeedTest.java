@@ -38,12 +38,11 @@ class LazyClientDataTypeTreeSeedTest {
 
     List<DataType> seededStructures = new ArrayList<>();
     LazyClientDataTypeTreeSeed.createSeedTree()
-        .traverse(
-            dataType -> {
-              if (dataType.getDataTypeDefinition() instanceof StructureDefinition) {
-                seededStructures.add(dataType);
-              }
-            });
+        .traverse(dataType -> {
+          if (dataType.getDataTypeDefinition() instanceof StructureDefinition) {
+            seededStructures.add(dataType);
+          }
+        });
 
     assertFalse(seededStructures.isEmpty());
 

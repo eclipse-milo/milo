@@ -116,19 +116,17 @@ public class AttributeFilterChainTest {
             .setTypeDefinition(NodeIds.BaseDataVariableType)
             .build();
 
-    node.addAttributeObserver(
-        (node1, attributeId, value) -> {
-          observed.set(true);
-        });
+    node.addAttributeObserver((node1, attributeId, value) -> {
+      observed.set(true);
+    });
 
     node.getFilterChain()
         .addLast(
-            AttributeFilters.getValue(
-                ctx -> {
-                  ctx.setObservable(true);
+            AttributeFilters.getValue(ctx -> {
+              ctx.setObservable(true);
 
-                  return new DataValue(new Variant("foo"));
-                }));
+              return new DataValue(new Variant("foo"));
+            }));
 
     assertEquals("foo", node.getValue().value().value());
 

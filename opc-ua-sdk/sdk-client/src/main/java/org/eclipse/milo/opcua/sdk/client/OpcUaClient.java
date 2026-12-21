@@ -500,17 +500,16 @@ public class OpcUaClient {
 
     sessionFsm.addInitializer(this::initializeNamespaceAndServerTables);
 
-    addSessionInitializer(
-        (client, session) -> {
-          // Reset before the Session is available so that the DataTypeTree and associated codecs
-          // are refreshed (eagerly or lazily, depending on configuration). Resetting the tree
-          // also resets the dynamic DataTypeManager and EncodingContext derived from it.
+    addSessionInitializer((client, session) -> {
+      // Reset before the Session is available so that the DataTypeTree and associated codecs
+      // are refreshed (eagerly or lazily, depending on configuration). Resetting the tree
+      // also resets the dynamic DataTypeManager and EncodingContext derived from it.
 
-          resetOperationLimits();
-          resetDataTypeTree();
+      resetOperationLimits();
+      resetDataTypeTree();
 
-          return CompletableFuture.completedFuture(Unit.VALUE);
-        });
+      return CompletableFuture.completedFuture(Unit.VALUE);
+    });
 
     faultNotificationQueue = new ExecutionQueue(transport.getConfig().getExecutor());
 
@@ -527,25 +526,24 @@ public class OpcUaClient {
     logger.debug("SessionInitializer: NamespaceTable and ServerTable");
 
     return readNamespaceAndServerArrays(client, session.getAuthenticationToken())
-        .handle(
-            (unit, ex) -> {
-              if (ex == null) {
-                return CompletableFuture.completedFuture(unit);
-              }
+        .handle((unit, ex) -> {
+          if (ex == null) {
+            return CompletableFuture.completedFuture(unit);
+          }
 
-              boolean tooManyOperations =
-                  UaException.extractStatusCode(ex)
-                      .map(statusCode -> statusCode.value() == StatusCodes.Bad_TooManyOperations)
-                      .orElse(false);
+          boolean tooManyOperations =
+              UaException.extractStatusCode(ex)
+                  .map(statusCode -> statusCode.value() == StatusCodes.Bad_TooManyOperations)
+                  .orElse(false);
 
-              if (tooManyOperations) {
-                return readNamespaceAndServerArraysIndividually(
-                    client, session.getAuthenticationToken());
-              }
+          if (tooManyOperations) {
+            return readNamespaceAndServerArraysIndividually(
+                client, session.getAuthenticationToken());
+          }
 
-              logger.warn("SessionInitializer: NamespaceTable and ServerTable", ex);
-              return CompletableFuture.completedFuture(Unit.VALUE);
-            })
+          logger.warn("SessionInitializer: NamespaceTable and ServerTable", ex);
+          return CompletableFuture.completedFuture(Unit.VALUE);
+        })
         .thenCompose(Function.identity());
   }
 
@@ -554,17 +552,16 @@ public class OpcUaClient {
 
     return readValuesDuringSessionInitialization(
             client, authenticationToken, NodeIds.Server_NamespaceArray, NodeIds.Server_ServerArray)
-        .thenApply(
-            results -> {
-              if (results[0] != null) {
-                updateNamespaceTable(results[0]);
-              }
-              if (results[1] != null) {
-                updateServerTable(results[1]);
-              }
+        .thenApply(results -> {
+          if (results[0] != null) {
+            updateNamespaceTable(results[0]);
+          }
+          if (results[1] != null) {
+            updateServerTable(results[1]);
+          }
 
-              return Unit.VALUE;
-            });
+          return Unit.VALUE;
+        });
   }
 
   private CompletableFuture<Unit> readNamespaceAndServerArraysIndividually(
@@ -573,34 +570,30 @@ public class OpcUaClient {
     CompletableFuture<Unit> namespaceArray =
         readValuesDuringSessionInitialization(
                 client, authenticationToken, NodeIds.Server_NamespaceArray)
-            .thenApply(
-                results -> {
-                  if (results[0] != null) {
-                    updateNamespaceTable(results[0]);
-                  }
-                  return Unit.VALUE;
-                })
-            .exceptionally(
-                ex -> {
-                  logger.warn("SessionInitializer: NamespaceTable singleton Read", ex);
-                  return Unit.VALUE;
-                });
+            .thenApply(results -> {
+              if (results[0] != null) {
+                updateNamespaceTable(results[0]);
+              }
+              return Unit.VALUE;
+            })
+            .exceptionally(ex -> {
+              logger.warn("SessionInitializer: NamespaceTable singleton Read", ex);
+              return Unit.VALUE;
+            });
 
     CompletableFuture<Unit> serverArray =
         readValuesDuringSessionInitialization(
                 client, authenticationToken, NodeIds.Server_ServerArray)
-            .thenApply(
-                results -> {
-                  if (results[0] != null) {
-                    updateServerTable(results[0]);
-                  }
-                  return Unit.VALUE;
-                })
-            .exceptionally(
-                ex -> {
-                  logger.warn("SessionInitializer: ServerTable singleton Read", ex);
-                  return Unit.VALUE;
-                });
+            .thenApply(results -> {
+              if (results[0] != null) {
+                updateServerTable(results[0]);
+              }
+              return Unit.VALUE;
+            })
+            .exceptionally(ex -> {
+              logger.warn("SessionInitializer: ServerTable singleton Read", ex);
+              return Unit.VALUE;
+            });
 
     return CompletableFuture.allOf(namespaceArray, serverArray).thenApply(v -> Unit.VALUE);
   }
@@ -610,10 +603,8 @@ public class OpcUaClient {
 
     ReadValueId[] nodesToRead =
         Stream.of(nodeIds)
-            .map(
-                nodeId ->
-                    new ReadValueId(
-                        nodeId, AttributeId.Value.uid(), null, QualifiedName.NULL_VALUE))
+            .map(nodeId ->
+                new ReadValueId(nodeId, AttributeId.Value.uid(), null, QualifiedName.NULL_VALUE))
             .toArray(ReadValueId[]::new);
 
     ReadRequest readRequest =
@@ -623,25 +614,24 @@ public class OpcUaClient {
     return client
         .sendRequestAsync(readRequest)
         .thenApply(ReadResponse.class::cast)
-        .thenCompose(
-            response -> {
-              DataValue[] results = response.getResults();
+        .thenCompose(response -> {
+          DataValue[] results = response.getResults();
 
-              if (results == null || results.length != nodeIds.length) {
-                return CompletableFuture.failedFuture(
-                    new UaException(
-                        StatusCodes.Bad_UnexpectedError,
-                        "Read returned %s results, expected %s"
-                            .formatted(results == null ? "null" : results.length, nodeIds.length)));
-              }
+          if (results == null || results.length != nodeIds.length) {
+            return CompletableFuture.failedFuture(
+                new UaException(
+                    StatusCodes.Bad_UnexpectedError,
+                    "Read returned %s results, expected %s"
+                        .formatted(results == null ? "null" : results.length, nodeIds.length)));
+          }
 
-              String[][] values = new String[results.length][];
-              for (int i = 0; i < results.length; i++) {
-                values[i] = (String[]) results[i].value().value();
-              }
+          String[][] values = new String[results.length][];
+          for (int i = 0; i < results.length; i++) {
+            values[i] = (String[]) results[i].value().value();
+          }
 
-              return CompletableFuture.completedFuture(values);
-            });
+          return CompletableFuture.completedFuture(values);
+        });
   }
 
   /**
@@ -728,73 +718,71 @@ public class OpcUaClient {
     }
 
     return priorReady
-        .thenCompose(
-            ignored -> {
-              final CompletableFuture<Void> connectBarrier;
+        .thenCompose(ignored -> {
+          final CompletableFuture<Void> connectBarrier;
 
+          synchronized (lifecycleLock) {
+            if (disconnectCount != observedDisconnect) {
+              return CompletableFuture.<OpcUaSession>failedFuture(
+                  new UaException(StatusCodes.Bad_ConnectionClosed));
+            }
+            connectBarrier = new CompletableFuture<>();
+            pendingTransportConnect =
+                pendingTransportConnect.isDone()
+                    ? connectBarrier
+                    : CompletableFuture.allOf(pendingTransportConnect, connectBarrier);
+          }
+
+          CompletableFuture<Unit> connectFuture;
+          try {
+            boolean shouldConnect;
+            synchronized (endpointRefresh) {
               synchronized (lifecycleLock) {
-                if (disconnectCount != observedDisconnect) {
-                  return CompletableFuture.<OpcUaSession>failedFuture(
-                      new UaException(StatusCodes.Bad_ConnectionClosed));
-                }
-                connectBarrier = new CompletableFuture<>();
-                pendingTransportConnect =
-                    pendingTransportConnect.isDone()
-                        ? connectBarrier
-                        : CompletableFuture.allOf(pendingTransportConnect, connectBarrier);
+                shouldConnect = (disconnectCount == observedDisconnect);
               }
-
-              CompletableFuture<Unit> connectFuture;
-              try {
-                boolean shouldConnect;
-                synchronized (endpointRefresh) {
-                  synchronized (lifecycleLock) {
-                    shouldConnect = (disconnectCount == observedDisconnect);
-                  }
-                  if (shouldConnect) {
-                    endpointRefresh.start();
-                  }
-                }
-
-                if (!shouldConnect) {
-                  return CompletableFuture.failedFuture(
-                      new UaException(StatusCodes.Bad_ConnectionClosed));
-                }
-
-                // Discard any identities cached during a prior connection so a rotated
-                // CertificateManager entry is presented on this attempt.
-                clearCertificateIdentities();
-
-                connectFuture = transport.connect(applicationContext);
-              } finally {
-                connectBarrier.complete(null);
+              if (shouldConnect) {
+                endpointRefresh.start();
               }
+            }
 
-              return connectFuture
-                  .handle(
-                      (u, ex) -> {
-                        final CompletableFuture<Void> openBarrier;
+            if (!shouldConnect) {
+              return CompletableFuture.failedFuture(
+                  new UaException(StatusCodes.Bad_ConnectionClosed));
+            }
 
-                        synchronized (lifecycleLock) {
-                          if (disconnectCount != observedDisconnect) {
-                            return CompletableFuture.<OpcUaSession>failedFuture(
-                                new UaException(StatusCodes.Bad_ConnectionClosed));
-                          }
-                          openBarrier = new CompletableFuture<>();
-                          pendingSessionOpen =
-                              pendingSessionOpen.isDone()
-                                  ? openBarrier
-                                  : CompletableFuture.allOf(pendingSessionOpen, openBarrier);
-                        }
+            // Discard any identities cached during a prior connection so a rotated
+            // CertificateManager entry is presented on this attempt.
+            clearCertificateIdentities();
 
-                        try {
-                          return sessionFsm.openSession();
-                        } finally {
-                          openBarrier.complete(null);
-                        }
-                      })
-                  .thenCompose(Function.identity());
-            })
+            connectFuture = transport.connect(applicationContext);
+          } finally {
+            connectBarrier.complete(null);
+          }
+
+          return connectFuture
+              .handle((u, ex) -> {
+                final CompletableFuture<Void> openBarrier;
+
+                synchronized (lifecycleLock) {
+                  if (disconnectCount != observedDisconnect) {
+                    return CompletableFuture.<OpcUaSession>failedFuture(
+                        new UaException(StatusCodes.Bad_ConnectionClosed));
+                  }
+                  openBarrier = new CompletableFuture<>();
+                  pendingSessionOpen =
+                      pendingSessionOpen.isDone()
+                          ? openBarrier
+                          : CompletableFuture.allOf(pendingSessionOpen, openBarrier);
+                }
+
+                try {
+                  return sessionFsm.openSession();
+                } finally {
+                  openBarrier.complete(null);
+                }
+              })
+              .thenCompose(Function.identity());
+        })
         .thenApply(s -> OpcUaClient.this);
   }
 
@@ -882,11 +870,10 @@ public class OpcUaClient {
                     () -> trigger.complete(Unit.VALUE),
                     disconnectCloseSessionTimeoutMillis,
                     TimeUnit.MILLISECONDS);
-        closeSession.whenComplete(
-            (u, ex) -> {
-              trigger.complete(Unit.VALUE);
-              timeoutTask.cancel(false);
-            });
+        closeSession.whenComplete((u, ex) -> {
+          trigger.complete(Unit.VALUE);
+          timeoutTask.cancel(false);
+        });
       } catch (RuntimeException e) {
         logger.debug(
             "Failed to schedule disconnect closeSession timeout; disconnecting transport"
@@ -911,18 +898,17 @@ public class OpcUaClient {
         };
 
     return readyToDisconnect
-        .thenCompose(
-            ignored -> {
-              try {
-                return transport
-                    .disconnect()
-                    .whenComplete((u, ex) -> finishTeardown.run())
-                    .thenApply(u -> OpcUaClient.this);
-              } catch (Throwable t) {
-                finishTeardown.run();
-                throw t;
-              }
-            })
+        .thenCompose(ignored -> {
+          try {
+            return transport
+                .disconnect()
+                .whenComplete((u, ex) -> finishTeardown.run())
+                .thenApply(u -> OpcUaClient.this);
+          } catch (Throwable t) {
+            finishTeardown.run();
+            throw t;
+          }
+        })
         .whenComplete((client, ex) -> finishTeardown.run())
         .exceptionally(ex -> OpcUaClient.this);
   }
@@ -1253,37 +1239,36 @@ public class OpcUaClient {
    * @see #getDynamicDataTypeManager()
    */
   public EncodingContext getDynamicEncodingContext() throws UaException {
-    return dynamicEncodingContext.getOrThrow(
-        () -> {
-          final DataTypeManager dataTypeManager = getDynamicDataTypeManager();
+    return dynamicEncodingContext.getOrThrow(() -> {
+      final DataTypeManager dataTypeManager = getDynamicDataTypeManager();
 
-          return new EncodingContext() {
-            @Override
-            public DataTypeManager getDataTypeManager() {
-              return dataTypeManager;
-            }
+      return new EncodingContext() {
+        @Override
+        public DataTypeManager getDataTypeManager() {
+          return dataTypeManager;
+        }
 
-            @Override
-            public EncodingManager getEncodingManager() {
-              return encodingManager;
-            }
+        @Override
+        public EncodingManager getEncodingManager() {
+          return encodingManager;
+        }
 
-            @Override
-            public EncodingLimits getEncodingLimits() {
-              return config.getEncodingLimits();
-            }
+        @Override
+        public EncodingLimits getEncodingLimits() {
+          return config.getEncodingLimits();
+        }
 
-            @Override
-            public NamespaceTable getNamespaceTable() {
-              return namespaceTable;
-            }
+        @Override
+        public NamespaceTable getNamespaceTable() {
+          return namespaceTable;
+        }
 
-            @Override
-            public ServerTable getServerTable() {
-              return serverTable;
-            }
-          };
-        });
+        @Override
+        public ServerTable getServerTable() {
+          return serverTable;
+        }
+      };
+    });
   }
 
   /** Reset the cached dynamic {@link EncodingContext}. */
@@ -1327,36 +1312,34 @@ public class OpcUaClient {
    */
   public CompletableFuture<NamespaceTable> readNamespaceTableAsync() {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              RequestHeader requestHeader = newRequestHeader(session.getAuthenticationToken());
+        .thenCompose(session -> {
+          RequestHeader requestHeader = newRequestHeader(session.getAuthenticationToken());
 
-              ReadRequest readRequest =
-                  new ReadRequest(
-                      requestHeader,
-                      0.0,
-                      TimestampsToReturn.Neither,
-                      new ReadValueId[] {
-                        new ReadValueId(
-                            NodeIds.Server_NamespaceArray,
-                            AttributeId.Value.uid(),
-                            null,
-                            QualifiedName.NULL_VALUE)
-                      });
+          ReadRequest readRequest =
+              new ReadRequest(
+                  requestHeader,
+                  0.0,
+                  TimestampsToReturn.Neither,
+                  new ReadValueId[] {
+                    new ReadValueId(
+                        NodeIds.Server_NamespaceArray,
+                        AttributeId.Value.uid(),
+                        null,
+                        QualifiedName.NULL_VALUE)
+                  });
 
-              CompletableFuture<String[]> namespaceArray =
-                  sendRequestAsync(readRequest)
-                      .thenApply(ReadResponse.class::cast)
-                      .thenApply(
-                          response -> {
-                            DataValue[] results = Objects.requireNonNull(response.getResults());
-                            return (String[]) Objects.requireNonNull(results[0]).value().value();
-                          });
+          CompletableFuture<String[]> namespaceArray =
+              sendRequestAsync(readRequest)
+                  .thenApply(ReadResponse.class::cast)
+                  .thenApply(response -> {
+                    DataValue[] results = Objects.requireNonNull(response.getResults());
+                    return (String[]) Objects.requireNonNull(results[0]).value().value();
+                  });
 
-              return namespaceArray
-                  .thenAccept(this::updateNamespaceTable)
-                  .thenApply(v -> getNamespaceTable());
-            });
+          return namespaceArray
+              .thenAccept(this::updateNamespaceTable)
+              .thenApply(v -> getNamespaceTable());
+        });
   }
 
   /**
@@ -1395,36 +1378,32 @@ public class OpcUaClient {
    */
   public CompletableFuture<ServerTable> readServerTableAsync() {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              RequestHeader requestHeader = newRequestHeader(session.getAuthenticationToken());
+        .thenCompose(session -> {
+          RequestHeader requestHeader = newRequestHeader(session.getAuthenticationToken());
 
-              ReadRequest readRequest =
-                  new ReadRequest(
-                      requestHeader,
-                      0.0,
-                      TimestampsToReturn.Neither,
-                      new ReadValueId[] {
-                        new ReadValueId(
-                            NodeIds.Server_ServerArray,
-                            AttributeId.Value.uid(),
-                            null,
-                            QualifiedName.NULL_VALUE)
-                      });
+          ReadRequest readRequest =
+              new ReadRequest(
+                  requestHeader,
+                  0.0,
+                  TimestampsToReturn.Neither,
+                  new ReadValueId[] {
+                    new ReadValueId(
+                        NodeIds.Server_ServerArray,
+                        AttributeId.Value.uid(),
+                        null,
+                        QualifiedName.NULL_VALUE)
+                  });
 
-              CompletableFuture<String[]> serverArray =
-                  sendRequestAsync(readRequest)
-                      .thenApply(ReadResponse.class::cast)
-                      .thenApply(
-                          response -> {
-                            DataValue[] results = Objects.requireNonNull(response.getResults());
-                            return (String[]) Objects.requireNonNull(results[0]).value().value();
-                          });
+          CompletableFuture<String[]> serverArray =
+              sendRequestAsync(readRequest)
+                  .thenApply(ReadResponse.class::cast)
+                  .thenApply(response -> {
+                    DataValue[] results = Objects.requireNonNull(response.getResults());
+                    return (String[]) Objects.requireNonNull(results[0]).value().value();
+                  });
 
-              return serverArray
-                  .thenAccept(this::updateServerTable)
-                  .thenApply(v -> getServerTable());
-            });
+          return serverArray.thenAccept(this::updateServerTable).thenApply(v -> getServerTable());
+        });
   }
 
   private void updateNamespaceTable(String[] namespaceArray) {
@@ -1434,15 +1413,14 @@ public class OpcUaClient {
 
     NamespaceTable namespaceTable = getNamespaceTable();
 
-    namespaceTable.update(
-        uriTable -> {
-          uriTable.clear();
+    namespaceTable.update(uriTable -> {
+      uriTable.clear();
 
-          namespaceTable.add(Namespaces.OPC_UA);
-          for (String uri : namespaceArray) {
-            namespaceTable.add(uri);
-          }
-        });
+      namespaceTable.add(Namespaces.OPC_UA);
+      for (String uri : namespaceArray) {
+        namespaceTable.add(uri);
+      }
+    });
   }
 
   private void updateServerTable(String[] serverArray) {
@@ -1452,14 +1430,13 @@ public class OpcUaClient {
 
     ServerTable serverTable = getServerTable();
 
-    serverTable.update(
-        map -> {
-          map.clear();
+    serverTable.update(map -> {
+      map.clear();
 
-          for (String uri : serverArray) {
-            serverTable.add(uri);
-          }
-        });
+      for (String uri : serverArray) {
+        serverTable.add(uri);
+      }
+    });
   }
 
   /**
@@ -1636,15 +1613,11 @@ public class OpcUaClient {
    * @throws UaException if an error occurs reading the operation limits.
    */
   public OperationLimits getOperationLimits() throws UaException {
-    return operationLimits.getOrThrow(
-        () -> {
-          OperationLimits advertised = OperationLimits.read(this);
+    return operationLimits.getOrThrow(() -> {
+      OperationLimits advertised = OperationLimits.read(this);
 
-          return config
-              .getOperationLimitOverrides()
-              .map(advertised::withOverrides)
-              .orElse(advertised);
-        });
+      return config.getOperationLimitOverrides().map(advertised::withOverrides).orElse(advertised);
+    });
   }
 
   /** Reset the cached {@link OperationLimits}. */
@@ -1857,17 +1830,16 @@ public class OpcUaClient {
       double maxAge, TimestampsToReturn timestampsToReturn, List<ReadValueId> readValueIds) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              var request =
-                  new ReadRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      maxAge,
-                      timestampsToReturn,
-                      readValueIds.toArray(new ReadValueId[0]));
+        .thenCompose(session -> {
+          var request =
+              new ReadRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  maxAge,
+                  timestampsToReturn,
+                  readValueIds.toArray(new ReadValueId[0]));
 
-              return sendRequestAsync(request).thenApply(ReadResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(ReadResponse.class::cast);
+        });
   }
 
   /**
@@ -1889,10 +1861,8 @@ public class OpcUaClient {
 
     List<ReadValueId> readValueIds =
         nodeIds.stream()
-            .map(
-                nodeId ->
-                    new ReadValueId(
-                        nodeId, AttributeId.Value.uid(), null, QualifiedName.NULL_VALUE))
+            .map(nodeId ->
+                new ReadValueId(nodeId, AttributeId.Value.uid(), null, QualifiedName.NULL_VALUE))
             .collect(Collectors.toList());
 
     return readAsync(maxAge, timestampsToReturn, readValueIds)
@@ -1954,15 +1924,14 @@ public class OpcUaClient {
    */
   public CompletableFuture<WriteResponse> writeAsync(List<WriteValue> writeValues) {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              WriteRequest request =
-                  new WriteRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      writeValues.toArray(new WriteValue[0]));
+        .thenCompose(session -> {
+          WriteRequest request =
+              new WriteRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  writeValues.toArray(new WriteValue[0]));
 
-              return sendRequestAsync(request).thenApply(WriteResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(WriteResponse.class::cast);
+        });
   }
 
   /**
@@ -2047,18 +2016,17 @@ public class OpcUaClient {
       List<HistoryReadValueId> nodesToRead) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              HistoryReadRequest request =
-                  new HistoryReadRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      ExtensionObject.encode(getStaticEncodingContext(), historyReadDetails),
-                      timestampsToReturn,
-                      releaseContinuationPoints,
-                      nodesToRead.toArray(new HistoryReadValueId[0]));
+        .thenCompose(session -> {
+          HistoryReadRequest request =
+              new HistoryReadRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  ExtensionObject.encode(getStaticEncodingContext(), historyReadDetails),
+                  timestampsToReturn,
+                  releaseContinuationPoints,
+                  nodesToRead.toArray(new HistoryReadValueId[0]));
 
-              return sendRequestAsync(request).thenApply(HistoryReadResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(HistoryReadResponse.class::cast);
+        });
   }
 
   /**
@@ -2094,19 +2062,17 @@ public class OpcUaClient {
       List<HistoryUpdateDetails> historyUpdateDetails) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              ExtensionObject[] details =
-                  historyUpdateDetails.stream()
-                      .map(hud -> ExtensionObject.encode(getStaticEncodingContext(), hud))
-                      .toArray(ExtensionObject[]::new);
+        .thenCompose(session -> {
+          ExtensionObject[] details =
+              historyUpdateDetails.stream()
+                  .map(hud -> ExtensionObject.encode(getStaticEncodingContext(), hud))
+                  .toArray(ExtensionObject[]::new);
 
-              HistoryUpdateRequest request =
-                  new HistoryUpdateRequest(
-                      newRequestHeader(session.getAuthenticationToken()), details);
+          HistoryUpdateRequest request =
+              new HistoryUpdateRequest(newRequestHeader(session.getAuthenticationToken()), details);
 
-              return sendRequestAsync(request).thenApply(HistoryUpdateResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(HistoryUpdateResponse.class::cast);
+        });
   }
 
   // endregion
@@ -2146,15 +2112,14 @@ public class OpcUaClient {
    */
   public CompletableFuture<CallResponse> callAsync(List<CallMethodRequest> requests) {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              CallRequest request =
-                  new CallRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      requests.toArray(new CallMethodRequest[0]));
+        .thenCompose(session -> {
+          CallRequest request =
+              new CallRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  requests.toArray(new CallMethodRequest[0]));
 
-              return sendRequestAsync(request).thenApply(CallResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(CallResponse.class::cast);
+        });
   }
 
   // endregion
@@ -2210,17 +2175,16 @@ public class OpcUaClient {
       List<MonitoredItemCreateRequest> itemsToCreate) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              CreateMonitoredItemsRequest request =
-                  new CreateMonitoredItemsRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionId,
-                      timestampsToReturn,
-                      itemsToCreate.toArray(new MonitoredItemCreateRequest[0]));
+        .thenCompose(session -> {
+          CreateMonitoredItemsRequest request =
+              new CreateMonitoredItemsRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionId,
+                  timestampsToReturn,
+                  itemsToCreate.toArray(new MonitoredItemCreateRequest[0]));
 
-              return sendRequestAsync(request).thenApply(CreateMonitoredItemsResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(CreateMonitoredItemsResponse.class::cast);
+        });
   }
 
   /**
@@ -2272,17 +2236,16 @@ public class OpcUaClient {
       List<MonitoredItemModifyRequest> itemsToModify) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              ModifyMonitoredItemsRequest request =
-                  new ModifyMonitoredItemsRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionId,
-                      timestampsToReturn,
-                      itemsToModify.toArray(new MonitoredItemModifyRequest[0]));
+        .thenCompose(session -> {
+          ModifyMonitoredItemsRequest request =
+              new ModifyMonitoredItemsRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionId,
+                  timestampsToReturn,
+                  itemsToModify.toArray(new MonitoredItemModifyRequest[0]));
 
-              return sendRequestAsync(request).thenApply(ModifyMonitoredItemsResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(ModifyMonitoredItemsResponse.class::cast);
+        });
   }
 
   /**
@@ -2327,16 +2290,15 @@ public class OpcUaClient {
       UInteger subscriptionId, List<UInteger> monitoredItemIds) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              DeleteMonitoredItemsRequest request =
-                  new DeleteMonitoredItemsRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionId,
-                      monitoredItemIds.toArray(new UInteger[0]));
+        .thenCompose(session -> {
+          DeleteMonitoredItemsRequest request =
+              new DeleteMonitoredItemsRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionId,
+                  monitoredItemIds.toArray(new UInteger[0]));
 
-              return sendRequestAsync(request).thenApply(DeleteMonitoredItemsResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(DeleteMonitoredItemsResponse.class::cast);
+        });
   }
 
   /**
@@ -2384,17 +2346,16 @@ public class OpcUaClient {
       UInteger subscriptionId, MonitoringMode monitoringMode, List<UInteger> monitoredItemIds) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              SetMonitoringModeRequest request =
-                  new SetMonitoringModeRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionId,
-                      monitoringMode,
-                      monitoredItemIds.toArray(new UInteger[0]));
+        .thenCompose(session -> {
+          SetMonitoringModeRequest request =
+              new SetMonitoringModeRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionId,
+                  monitoringMode,
+                  monitoredItemIds.toArray(new UInteger[0]));
 
-              return sendRequestAsync(request).thenApply(SetMonitoringModeResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(SetMonitoringModeResponse.class::cast);
+        });
   }
 
   /**
@@ -2454,18 +2415,17 @@ public class OpcUaClient {
       List<UInteger> linksToRemove) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              SetTriggeringRequest request =
-                  new SetTriggeringRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionId,
-                      triggeringItemId,
-                      linksToAdd.toArray(new UInteger[0]),
-                      linksToRemove.toArray(new UInteger[0]));
+        .thenCompose(session -> {
+          SetTriggeringRequest request =
+              new SetTriggeringRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionId,
+                  triggeringItemId,
+                  linksToAdd.toArray(new UInteger[0]),
+                  linksToRemove.toArray(new UInteger[0]));
 
-              return sendRequestAsync(request).thenApply(SetTriggeringResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(SetTriggeringResponse.class::cast);
+        });
   }
 
   // endregion
@@ -2503,15 +2463,14 @@ public class OpcUaClient {
    */
   public CompletableFuture<AddNodesResponse> addNodesAsync(List<AddNodesItem> nodesToAdd) {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              AddNodesRequest request =
-                  new AddNodesRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      nodesToAdd.toArray(new AddNodesItem[0]));
+        .thenCompose(session -> {
+          AddNodesRequest request =
+              new AddNodesRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  nodesToAdd.toArray(new AddNodesItem[0]));
 
-              return sendRequestAsync(request).thenApply(AddNodesResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(AddNodesResponse.class::cast);
+        });
   }
 
   /**
@@ -2548,15 +2507,14 @@ public class OpcUaClient {
   public CompletableFuture<AddReferencesResponse> addReferencesAsync(
       List<AddReferencesItem> referencesToAdd) {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              AddReferencesRequest request =
-                  new AddReferencesRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      referencesToAdd.toArray(new AddReferencesItem[0]));
+        .thenCompose(session -> {
+          AddReferencesRequest request =
+              new AddReferencesRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  referencesToAdd.toArray(new AddReferencesItem[0]));
 
-              return sendRequestAsync(request).thenApply(AddReferencesResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(AddReferencesResponse.class::cast);
+        });
   }
 
   /**
@@ -2591,15 +2549,14 @@ public class OpcUaClient {
   public CompletableFuture<DeleteNodesResponse> deleteNodesAsync(
       List<DeleteNodesItem> nodesToDelete) {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              DeleteNodesRequest request =
-                  new DeleteNodesRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      nodesToDelete.toArray(new DeleteNodesItem[0]));
+        .thenCompose(session -> {
+          DeleteNodesRequest request =
+              new DeleteNodesRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  nodesToDelete.toArray(new DeleteNodesItem[0]));
 
-              return sendRequestAsync(request).thenApply(DeleteNodesResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(DeleteNodesResponse.class::cast);
+        });
   }
 
   /**
@@ -2640,15 +2597,14 @@ public class OpcUaClient {
       List<DeleteReferencesItem> referencesToDelete) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              DeleteReferencesRequest request =
-                  new DeleteReferencesRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      referencesToDelete.toArray(new DeleteReferencesItem[0]));
+        .thenCompose(session -> {
+          DeleteReferencesRequest request =
+              new DeleteReferencesRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  referencesToDelete.toArray(new DeleteReferencesItem[0]));
 
-              return sendRequestAsync(request).thenApply(DeleteReferencesResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(DeleteReferencesResponse.class::cast);
+        });
   }
 
   // endregion
@@ -2714,19 +2670,18 @@ public class OpcUaClient {
       UInteger maxReferencesToReturn) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              QueryFirstRequest request =
-                  new QueryFirstRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      view,
-                      nodeTypes.toArray(new NodeTypeDescription[0]),
-                      filter,
-                      maxDataSetsToReturn,
-                      maxReferencesToReturn);
+        .thenCompose(session -> {
+          QueryFirstRequest request =
+              new QueryFirstRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  view,
+                  nodeTypes.toArray(new NodeTypeDescription[0]),
+                  filter,
+                  maxDataSetsToReturn,
+                  maxReferencesToReturn);
 
-              return sendRequestAsync(request).thenApply(QueryFirstResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(QueryFirstResponse.class::cast);
+        });
   }
 
   /**
@@ -2774,16 +2729,15 @@ public class OpcUaClient {
       boolean releaseContinuationPoint, ByteString continuationPoint) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              QueryNextRequest request =
-                  new QueryNextRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      releaseContinuationPoint,
-                      continuationPoint);
+        .thenCompose(session -> {
+          QueryNextRequest request =
+              new QueryNextRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  releaseContinuationPoint,
+                  continuationPoint);
 
-              return sendRequestAsync(request).thenApply(QueryNextResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(QueryNextResponse.class::cast);
+        });
   }
 
   // endregion
@@ -2868,20 +2822,19 @@ public class OpcUaClient {
       UByte priority) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              CreateSubscriptionRequest request =
-                  new CreateSubscriptionRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      requestedPublishingInterval,
-                      requestedLifetimeCount,
-                      requestedMaxKeepAliveCount,
-                      maxNotificationsPerPublish,
-                      publishingEnabled,
-                      priority);
+        .thenCompose(session -> {
+          CreateSubscriptionRequest request =
+              new CreateSubscriptionRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  requestedPublishingInterval,
+                  requestedLifetimeCount,
+                  requestedMaxKeepAliveCount,
+                  maxNotificationsPerPublish,
+                  publishingEnabled,
+                  priority);
 
-              return sendRequestAsync(request).thenApply(CreateSubscriptionResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(CreateSubscriptionResponse.class::cast);
+        });
   }
 
   /**
@@ -2960,20 +2913,19 @@ public class OpcUaClient {
       UByte priority) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              ModifySubscriptionRequest request =
-                  new ModifySubscriptionRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionId,
-                      requestedPublishingInterval,
-                      requestedLifetimeCount,
-                      requestedMaxKeepAliveCount,
-                      maxNotificationsPerPublish,
-                      priority);
+        .thenCompose(session -> {
+          ModifySubscriptionRequest request =
+              new ModifySubscriptionRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionId,
+                  requestedPublishingInterval,
+                  requestedLifetimeCount,
+                  requestedMaxKeepAliveCount,
+                  maxNotificationsPerPublish,
+                  priority);
 
-              return sendRequestAsync(request).thenApply(ModifySubscriptionResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(ModifySubscriptionResponse.class::cast);
+        });
   }
 
   /**
@@ -3013,15 +2965,14 @@ public class OpcUaClient {
   public CompletableFuture<DeleteSubscriptionsResponse> deleteSubscriptionsAsync(
       List<UInteger> subscriptionIds) {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              DeleteSubscriptionsRequest request =
-                  new DeleteSubscriptionsRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionIds.toArray(new UInteger[0]));
+        .thenCompose(session -> {
+          DeleteSubscriptionsRequest request =
+              new DeleteSubscriptionsRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionIds.toArray(new UInteger[0]));
 
-              return sendRequestAsync(request).thenApply(DeleteSubscriptionsResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(DeleteSubscriptionsResponse.class::cast);
+        });
   }
 
   /**
@@ -3069,16 +3020,15 @@ public class OpcUaClient {
       List<UInteger> subscriptionIds, boolean sendInitialValues) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              TransferSubscriptionsRequest request =
-                  new TransferSubscriptionsRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionIds.toArray(new UInteger[0]),
-                      sendInitialValues);
+        .thenCompose(session -> {
+          TransferSubscriptionsRequest request =
+              new TransferSubscriptionsRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionIds.toArray(new UInteger[0]),
+                  sendInitialValues);
 
-              return sendRequestAsync(request).thenApply(TransferSubscriptionsResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(TransferSubscriptionsResponse.class::cast);
+        });
   }
 
   /**
@@ -3122,16 +3072,15 @@ public class OpcUaClient {
       boolean publishingEnabled, List<UInteger> subscriptionIds) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              SetPublishingModeRequest request =
-                  new SetPublishingModeRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      publishingEnabled,
-                      subscriptionIds.toArray(new UInteger[0]));
+        .thenCompose(session -> {
+          SetPublishingModeRequest request =
+              new SetPublishingModeRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  publishingEnabled,
+                  subscriptionIds.toArray(new UInteger[0]));
 
-              return sendRequestAsync(request).thenApply(SetPublishingModeResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(SetPublishingModeResponse.class::cast);
+        });
   }
 
   /**
@@ -3175,15 +3124,14 @@ public class OpcUaClient {
       List<SubscriptionAcknowledgement> subscriptionAcknowledgements) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              PublishRequest request =
-                  new PublishRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionAcknowledgements.toArray(new SubscriptionAcknowledgement[0]));
+        .thenCompose(session -> {
+          PublishRequest request =
+              new PublishRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionAcknowledgements.toArray(new SubscriptionAcknowledgement[0]));
 
-              return sendRequestAsync(request).thenApply(PublishResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(PublishResponse.class::cast);
+        });
   }
 
   /**
@@ -3230,16 +3178,15 @@ public class OpcUaClient {
       UInteger subscriptionId, UInteger retransmitSequenceNumber) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              RepublishRequest request =
-                  new RepublishRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      subscriptionId,
-                      retransmitSequenceNumber);
+        .thenCompose(session -> {
+          RepublishRequest request =
+              new RepublishRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  subscriptionId,
+                  retransmitSequenceNumber);
 
-              return sendRequestAsync(request).thenApply(RepublishResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(RepublishResponse.class::cast);
+        });
   }
 
   // endregion
@@ -3334,17 +3281,16 @@ public class OpcUaClient {
       List<BrowseDescription> nodesToBrowse) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              BrowseRequest request =
-                  new BrowseRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      viewDescription,
-                      maxReferencesPerNode,
-                      nodesToBrowse.toArray(new BrowseDescription[0]));
+        .thenCompose(session -> {
+          BrowseRequest request =
+              new BrowseRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  viewDescription,
+                  maxReferencesPerNode,
+                  nodesToBrowse.toArray(new BrowseDescription[0]));
 
-              return sendRequestAsync(request).thenApply(BrowseResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(BrowseResponse.class::cast);
+        });
   }
 
   /**
@@ -3419,16 +3365,15 @@ public class OpcUaClient {
       boolean releaseContinuationPoints, List<ByteString> continuationPoints) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              BrowseNextRequest request =
-                  new BrowseNextRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      releaseContinuationPoints,
-                      continuationPoints.toArray(new ByteString[0]));
+        .thenCompose(session -> {
+          BrowseNextRequest request =
+              new BrowseNextRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  releaseContinuationPoints,
+                  continuationPoints.toArray(new ByteString[0]));
 
-              return sendRequestAsync(request).thenApply(BrowseNextResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(BrowseNextResponse.class::cast);
+        });
   }
 
   /**
@@ -3466,16 +3411,15 @@ public class OpcUaClient {
       List<BrowsePath> browsePaths) {
 
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              TranslateBrowsePathsToNodeIdsRequest request =
-                  new TranslateBrowsePathsToNodeIdsRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      browsePaths.toArray(new BrowsePath[0]));
+        .thenCompose(session -> {
+          TranslateBrowsePathsToNodeIdsRequest request =
+              new TranslateBrowsePathsToNodeIdsRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  browsePaths.toArray(new BrowsePath[0]));
 
-              return sendRequestAsync(request)
-                  .thenApply(TranslateBrowsePathsToNodeIdsResponse.class::cast);
-            });
+          return sendRequestAsync(request)
+              .thenApply(TranslateBrowsePathsToNodeIdsResponse.class::cast);
+        });
   }
 
   /**
@@ -3512,15 +3456,14 @@ public class OpcUaClient {
    */
   public CompletableFuture<RegisterNodesResponse> registerNodesAsync(List<NodeId> nodesToRegister) {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              RegisterNodesRequest request =
-                  new RegisterNodesRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      nodesToRegister.toArray(new NodeId[0]));
+        .thenCompose(session -> {
+          RegisterNodesRequest request =
+              new RegisterNodesRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  nodesToRegister.toArray(new NodeId[0]));
 
-              return sendRequestAsync(request).thenApply(RegisterNodesResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(RegisterNodesResponse.class::cast);
+        });
   }
 
   /**
@@ -3559,15 +3502,14 @@ public class OpcUaClient {
   public CompletableFuture<UnregisterNodesResponse> unregisterNodesAsync(
       List<NodeId> nodesToUnregister) {
     return getSessionAsync()
-        .thenCompose(
-            session -> {
-              UnregisterNodesRequest request =
-                  new UnregisterNodesRequest(
-                      newRequestHeader(session.getAuthenticationToken()),
-                      nodesToUnregister.toArray(new NodeId[0]));
+        .thenCompose(session -> {
+          UnregisterNodesRequest request =
+              new UnregisterNodesRequest(
+                  newRequestHeader(session.getAuthenticationToken()),
+                  nodesToUnregister.toArray(new NodeId[0]));
 
-              return sendRequestAsync(request).thenApply(UnregisterNodesResponse.class::cast);
-            });
+          return sendRequestAsync(request).thenApply(UnregisterNodesResponse.class::cast);
+        });
   }
 
   // endregion

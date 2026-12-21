@@ -102,60 +102,55 @@ class SubjectAltNameParsingTest {
     return Stream.of(
         arguments(
             "valid URN",
-            certificateFactory(
-                () ->
-                    SelfSignedCertificateBuilder.forRsaApplicationCertificate(keyPair)
-                        .setCommonName("Test")
-                        .setApplicationUri("urn:eclipse:milo:test:server")
-                        .addDnsName(DNS_NAME)
-                        .addIpAddress(IPV4_ADDRESS)
-                        .addIpAddress(IPV6_ADDRESS)
-                        .build()),
+            certificateFactory(() ->
+                SelfSignedCertificateBuilder.forRsaApplicationCertificate(keyPair)
+                    .setCommonName("Test")
+                    .setApplicationUri("urn:eclipse:milo:test:server")
+                    .addDnsName(DNS_NAME)
+                    .addIpAddress(IPV4_ADDRESS)
+                    .addIpAddress(IPV6_ADDRESS)
+                    .build()),
             "urn:eclipse:milo:test:server"),
         arguments(
             "URI with spaces",
-            certificateFactory(
-                () ->
-                    SelfSignedCertificateBuilder.forRsaApplicationCertificate(keyPair)
-                        .setCommonName("Test")
-                        .setApplicationUri("this URI has spaces")
-                        .addDnsName(DNS_NAME)
-                        .addIpAddress(IPV4_ADDRESS)
-                        .addIpAddress(IPV6_ADDRESS)
-                        .build()),
+            certificateFactory(() ->
+                SelfSignedCertificateBuilder.forRsaApplicationCertificate(keyPair)
+                    .setCommonName("Test")
+                    .setApplicationUri("this URI has spaces")
+                    .addDnsName(DNS_NAME)
+                    .addIpAddress(IPV4_ADDRESS)
+                    .addIpAddress(IPV6_ADDRESS)
+                    .build()),
             "this URI has spaces"),
         arguments(
             "legacy empty URI",
-            certificateFactory(
-                () ->
-                    new SelfSignedCertificateBuilder(keyPair, new RawUriCertificateGenerator(""))
-                        .setCommonName("Test")
-                        .addDnsName(DNS_NAME)
-                        .addIpAddress(IPV4_ADDRESS)
-                        .addIpAddress(IPV6_ADDRESS)
-                        .build()),
+            certificateFactory(() ->
+                new SelfSignedCertificateBuilder(keyPair, new RawUriCertificateGenerator(""))
+                    .setCommonName("Test")
+                    .addDnsName(DNS_NAME)
+                    .addIpAddress(IPV4_ADDRESS)
+                    .addIpAddress(IPV6_ADDRESS)
+                    .build()),
             null),
         arguments(
             "legacy blank URI",
-            certificateFactory(
-                () ->
-                    new SelfSignedCertificateBuilder(keyPair, new RawUriCertificateGenerator("   "))
-                        .setCommonName("Test")
-                        .addDnsName(DNS_NAME)
-                        .addIpAddress(IPV4_ADDRESS)
-                        .addIpAddress(IPV6_ADDRESS)
-                        .build()),
+            certificateFactory(() ->
+                new SelfSignedCertificateBuilder(keyPair, new RawUriCertificateGenerator("   "))
+                    .setCommonName("Test")
+                    .addDnsName(DNS_NAME)
+                    .addIpAddress(IPV4_ADDRESS)
+                    .addIpAddress(IPV6_ADDRESS)
+                    .build()),
             null),
         arguments(
             "unset URI",
-            certificateFactory(
-                () ->
-                    SelfSignedCertificateBuilder.forRsaApplicationCertificate(keyPair)
-                        .setCommonName("Test")
-                        .addDnsName(DNS_NAME)
-                        .addIpAddress(IPV4_ADDRESS)
-                        .addIpAddress(IPV6_ADDRESS)
-                        .build()),
+            certificateFactory(() ->
+                SelfSignedCertificateBuilder.forRsaApplicationCertificate(keyPair)
+                    .setCommonName("Test")
+                    .addDnsName(DNS_NAME)
+                    .addIpAddress(IPV4_ADDRESS)
+                    .addIpAddress(IPV6_ADDRESS)
+                    .build()),
             null));
   }
 
@@ -184,23 +179,19 @@ class SubjectAltNameParsingTest {
             assertDoesNotThrow(
                 () -> CertificateValidationUtil.checkHostnameOrIpAddress(certificate, DNS_NAME)),
         () ->
-            assertDoesNotThrow(
-                () ->
-                    CertificateValidationUtil.checkHostnameOrIpAddress(
-                        certificate, DNS_NAME.toUpperCase())),
+            assertDoesNotThrow(() ->
+                CertificateValidationUtil.checkHostnameOrIpAddress(
+                    certificate, DNS_NAME.toUpperCase())),
         () ->
-            assertDoesNotThrow(
-                () ->
-                    CertificateValidationUtil.checkHostnameOrIpAddress(certificate, IPV4_ADDRESS)),
+            assertDoesNotThrow(() ->
+                CertificateValidationUtil.checkHostnameOrIpAddress(certificate, IPV4_ADDRESS)),
         () ->
-            assertDoesNotThrow(
-                () ->
-                    CertificateValidationUtil.checkHostnameOrIpAddress(certificate, IPV6_ADDRESS)),
+            assertDoesNotThrow(() ->
+                CertificateValidationUtil.checkHostnameOrIpAddress(certificate, IPV6_ADDRESS)),
         () ->
-            assertDoesNotThrow(
-                () ->
-                    CertificateValidationUtil.checkHostnameOrIpAddress(
-                        certificate, "[" + IPV6_ADDRESS + "]")),
+            assertDoesNotThrow(() ->
+                CertificateValidationUtil.checkHostnameOrIpAddress(
+                    certificate, "[" + IPV6_ADDRESS + "]")),
         () -> {
           UaException e =
               assertThrows(
@@ -385,14 +376,12 @@ class SubjectAltNameParsingTest {
             assertDoesNotThrow(
                 () -> CertificateValidationUtil.checkHostnameOrIpAddress(certificate, DNS_NAME)),
         () ->
-            assertDoesNotThrow(
-                () ->
-                    CertificateValidationUtil.checkHostnameOrIpAddress(certificate, IPV4_ADDRESS)),
+            assertDoesNotThrow(() ->
+                CertificateValidationUtil.checkHostnameOrIpAddress(certificate, IPV4_ADDRESS)),
         () ->
-            assertDoesNotThrow(
-                () ->
-                    CertificateValidationUtil.checkApplicationUri(
-                        certificate, "urn:eclipse:milo:test:mixed-tags")),
+            assertDoesNotThrow(() ->
+                CertificateValidationUtil.checkApplicationUri(
+                    certificate, "urn:eclipse:milo:test:mixed-tags")),
         () -> {
           assertNotNull(csrSans, "CSR should contain valid subjectAltName entries");
           assertEquals(
@@ -439,10 +428,9 @@ class SubjectAltNameParsingTest {
                 CertificateUtil.getSubjectAltNameField(certificate, GeneralName.rfc822Name)),
         () -> assertEquals(List.of(IPV4_ADDRESS), CertificateUtil.getSanIpAddresses(certificate)),
         () ->
-            assertDoesNotThrow(
-                () ->
-                    CertificateValidationUtil.checkApplicationUri(
-                        certificate, "urn:example:my plc server")),
+            assertDoesNotThrow(() ->
+                CertificateValidationUtil.checkApplicationUri(
+                    certificate, "urn:example:my plc server")),
         () ->
             assertDoesNotThrow(
                 () -> CertificateValidationUtil.checkHostnameOrIpAddress(certificate, DNS_NAME)),
@@ -579,9 +567,8 @@ class SubjectAltNameParsingTest {
             assertDoesNotThrow(
                 () -> CertificateValidationUtil.checkHostnameOrIpAddress(certificate, DNS_NAME)),
         () ->
-            assertDoesNotThrow(
-                () ->
-                    CertificateValidationUtil.checkHostnameOrIpAddress(certificate, IPV4_ADDRESS)));
+            assertDoesNotThrow(() ->
+                CertificateValidationUtil.checkHostnameOrIpAddress(certificate, IPV4_ADDRESS)));
   }
 
   // Corrupt ASN.1 bytes inside subjectAltName must degrade to empty results rather than propagating
@@ -675,10 +662,9 @@ class SubjectAltNameParsingTest {
             trustListManager,
             ValidationCheck.ALL_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
-    assertDoesNotThrow(
-        () ->
-            strictClientValidator.validateCertificateChain(
-                List.of(certificate), "urn:example:my plc server", new String[] {DNS_NAME}));
+    assertDoesNotThrow(() ->
+        strictClientValidator.validateCertificateChain(
+            List.of(certificate), "urn:example:my plc server", new String[] {DNS_NAME}));
 
     var suppressedClientValidator =
         new DefaultClientCertificateValidator(
@@ -687,14 +673,12 @@ class SubjectAltNameParsingTest {
         new DefaultServerCertificateValidator(
             trustListManager, Set.of(), new MemoryCertificateQuarantine());
 
-    assertDoesNotThrow(
-        () ->
-            suppressedClientValidator.validateCertificateChain(
-                List.of(certificate), "urn:example:different", new String[] {DNS_NAME}));
-    assertDoesNotThrow(
-        () ->
-            suppressedServerValidator.validateCertificateChain(
-                List.of(certificate), "urn:example:different", null));
+    assertDoesNotThrow(() ->
+        suppressedClientValidator.validateCertificateChain(
+            List.of(certificate), "urn:example:different", new String[] {DNS_NAME}));
+    assertDoesNotThrow(() ->
+        suppressedServerValidator.validateCertificateChain(
+            List.of(certificate), "urn:example:different", null));
   }
 
   @FunctionalInterface

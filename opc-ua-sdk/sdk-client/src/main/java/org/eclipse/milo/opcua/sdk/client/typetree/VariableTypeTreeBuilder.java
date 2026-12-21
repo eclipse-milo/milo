@@ -129,15 +129,14 @@ public class VariableTypeTreeBuilder {
         ClientBrowseUtils.browseWithOperationLimits(
             client,
             parentTypes.stream()
-                .map(
-                    tree ->
-                        new BrowseDescription(
-                            tree.getValue().getNodeId(),
-                            BrowseDirection.Forward,
-                            NodeIds.HasSubtype,
-                            true,
-                            uint(NodeClass.VariableType.getValue()),
-                            uint(BrowseResultMask.All.getValue())))
+                .map(tree ->
+                    new BrowseDescription(
+                        tree.getValue().getNodeId(),
+                        BrowseDirection.Forward,
+                        NodeIds.HasSubtype,
+                        true,
+                        uint(NodeClass.VariableType.getValue()),
+                        uint(BrowseResultMask.All.getValue())))
                 .collect(Collectors.toList()),
             operationLimits);
 
@@ -149,9 +148,8 @@ public class VariableTypeTreeBuilder {
 
       List<NodeId> variableTypeIds =
           subtypes.stream()
-              .map(
-                  reference ->
-                      reference.getNodeId().toNodeId(namespaceTable).orElse(NodeId.NULL_VALUE))
+              .map(reference ->
+                  reference.getNodeId().toNodeId(namespaceTable).orElse(NodeId.NULL_VALUE))
               .collect(Collectors.toList());
 
       List<Attributes> variableTypeAttributes =

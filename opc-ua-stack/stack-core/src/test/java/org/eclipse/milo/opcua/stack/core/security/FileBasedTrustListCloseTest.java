@@ -65,12 +65,11 @@ class FileBasedTrustListCloseTest {
     var holder =
         new Thread(
             () ->
-                manager.update(
-                    current -> {
-                      holding.countDown();
-                      awaitUninterruptibly(release);
-                      return current;
-                    }),
+                manager.update(current -> {
+                  holding.countDown();
+                  awaitUninterruptibly(release);
+                  return current;
+                }),
             "trust-list-lock-holder");
 
     // Run interrupted close() on its own thread so a regression that blocks on mutationLock fails
@@ -136,12 +135,11 @@ class FileBasedTrustListCloseTest {
     var holder =
         new Thread(
             () ->
-                manager.update(
-                    current -> {
-                      holding.countDown();
-                      awaitUninterruptibly(release);
-                      return current;
-                    }),
+                manager.update(current -> {
+                  holding.countDown();
+                  awaitUninterruptibly(release);
+                  return current;
+                }),
             "no-watcher-lock-holder");
 
     var closeThrown = new AtomicReference<Throwable>();
@@ -206,13 +204,12 @@ class FileBasedTrustListCloseTest {
     var holder =
         new Thread(
             () ->
-                manager.update(
-                    current -> {
-                      holding.countDown();
-                      awaitUninterruptibly(release);
-                      holderFinished.set(true);
-                      return current;
-                    }),
+                manager.update(current -> {
+                  holding.countDown();
+                  awaitUninterruptibly(release);
+                  holderFinished.set(true);
+                  return current;
+                }),
             "normal-close-lock-holder");
 
     var closeThread =
@@ -348,12 +345,11 @@ class FileBasedTrustListCloseTest {
         new Thread(
             () -> {
               try {
-                manager.update(
-                    current -> {
-                      holding.countDown();
-                      awaitUninterruptibly(release);
-                      return current;
-                    });
+                manager.update(current -> {
+                  holding.countDown();
+                  awaitUninterruptibly(release);
+                  return current;
+                });
               } catch (Throwable t) {
                 holderFailure.set(t);
               }
@@ -491,10 +487,9 @@ class FileBasedTrustListCloseTest {
     while (System.nanoTime() < deadline) {
       if (thread.getState() == Thread.State.WAITING
           && Arrays.stream(thread.getStackTrace())
-              .anyMatch(
-                  frame ->
-                      frame.getClassName().equals(FileBasedTrustListManager.class.getName())
-                          && frame.getMethodName().equals(methodName))) {
+              .anyMatch(frame ->
+                  frame.getClassName().equals(FileBasedTrustListManager.class.getName())
+                      && frame.getMethodName().equals(methodName))) {
         return;
       }
       LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));

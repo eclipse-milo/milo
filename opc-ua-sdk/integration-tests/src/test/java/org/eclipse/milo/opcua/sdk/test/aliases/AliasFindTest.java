@@ -106,37 +106,36 @@ public class AliasFindTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, uaNodeManager) -> {
-          nodeContext = context;
-          nodeManager = uaNodeManager;
+    namespace.configure((context, uaNodeManager) -> {
+      nodeContext = context;
+      nodeManager = uaNodeManager;
 
-          // The standard model ships no concrete subtype of AliasFor, so the subtype-filter
-          // behavior can only be exercised against a custom ReferenceType.
-          customRefTypeId = newNodeId("HasTestAliasTarget");
+      // The standard model ships no concrete subtype of AliasFor, so the subtype-filter
+      // behavior can only be exercised against a custom ReferenceType.
+      customRefTypeId = newNodeId("HasTestAliasTarget");
 
-          var refTypeNode =
-              new UaReferenceTypeNode(
-                  context,
-                  customRefTypeId,
-                  newQualifiedName("HasTestAliasTarget"),
-                  LocalizedText.english("HasTestAliasTarget"),
-                  LocalizedText.NULL_VALUE,
-                  UInteger.valueOf(0),
-                  UInteger.valueOf(0),
-                  false,
-                  false,
-                  LocalizedText.english("TestAliasTargetOf"));
+      var refTypeNode =
+          new UaReferenceTypeNode(
+              context,
+              customRefTypeId,
+              newQualifiedName("HasTestAliasTarget"),
+              LocalizedText.english("HasTestAliasTarget"),
+              LocalizedText.NULL_VALUE,
+              UInteger.valueOf(0),
+              UInteger.valueOf(0),
+              false,
+              false,
+              LocalizedText.english("TestAliasTargetOf"));
 
-          uaNodeManager.addNode(refTypeNode);
+      uaNodeManager.addNode(refTypeNode);
 
-          refTypeNode.addReference(
-              new Reference(
-                  customRefTypeId,
-                  NodeIds.HasSubtype,
-                  NodeIds.AliasFor.expanded(),
-                  Reference.Direction.INVERSE));
-        });
+      refTypeNode.addReference(
+          new Reference(
+              customRefTypeId,
+              NodeIds.HasSubtype,
+              NodeIds.AliasFor.expanded(),
+              Reference.Direction.INVERSE));
+    });
 
     // The ReferenceTypeTree is built lazily and cached; rebuild it so the custom subtype is
     // visible to the search engine's filter validation and subtype checks.

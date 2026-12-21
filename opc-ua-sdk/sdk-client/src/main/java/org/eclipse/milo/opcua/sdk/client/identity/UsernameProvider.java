@@ -305,11 +305,10 @@ public class UsernameProvider implements IdentityProvider {
     if (requestedPolicy.isPresent()) {
       tokenPolicy =
           selectTokenPolicy(endpoint, requestedPolicy.get())
-              .orElseThrow(
-                  () ->
-                      new UaException(
-                          StatusCodes.Bad_SecurityPolicyRejected,
-                          "no username token policy matches requested security policy"));
+              .orElseThrow(() ->
+                  new UaException(
+                      StatusCodes.Bad_SecurityPolicyRejected,
+                      "no username token policy matches requested security policy"));
     } else {
       tokenPolicy = selectTokenPolicy(endpoint);
     }
@@ -575,11 +574,10 @@ public class UsernameProvider implements IdentityProvider {
     List<UserTokenPolicy> tokenPolicies =
         Stream.of(userIdentityTokens)
             .filter(t -> t.getTokenType() == UserTokenType.UserName)
-            .filter(
-                t ->
-                    EnhancedUserTokenAdditionalHeader.resolveUserTokenSecurityPolicy(endpoint, t)
-                        .map(securityPolicy::equals)
-                        .orElse(false))
+            .filter(t ->
+                EnhancedUserTokenAdditionalHeader.resolveUserTokenSecurityPolicy(endpoint, t)
+                    .map(securityPolicy::equals)
+                    .orElse(false))
             .collect(Collectors.toList());
 
     return tokenPolicies.isEmpty()
@@ -650,29 +648,26 @@ public class UsernameProvider implements IdentityProvider {
     ByteString receiverPublicKey =
         context
             .getReceiverEphemeralPublicKey()
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_SecurityChecksFailed,
-                        "server did not provide enhanced user-token key material"));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_SecurityChecksFailed,
+                    "server did not provide enhanced user-token key material"));
 
     KeyPair clientApplicationKeyPair =
         context
             .getClientApplicationKeyPair()
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_ConfigurationError,
-                        "enhanced username token requires a client application key pair"));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_ConfigurationError,
+                    "enhanced username token requires a client application key pair"));
 
     X509Certificate[] clientCertificateChain =
         context
             .getClientCertificateChain()
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_ConfigurationError,
-                        "enhanced username token requires a client certificate chain"));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_ConfigurationError,
+                    "enhanced username token requires a client certificate chain"));
 
     return EccEncryptedSecret.encrypt(
         securityPolicy.getProfile(),

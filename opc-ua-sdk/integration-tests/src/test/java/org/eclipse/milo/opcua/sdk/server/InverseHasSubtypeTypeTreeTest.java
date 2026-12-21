@@ -80,54 +80,52 @@ class InverseHasSubtypeTypeTreeTest extends AbstractClientServerTest {
     // the rebuild-on-miss path.
     server.getDataTypeTree();
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          addInverseOnly(nodeManager, dataType(context, customInt32), NodeIds.Int32);
-          addInverseOnly(nodeManager, dataType(context, subCustomInt32), customInt32);
-          addInverseOnly(
-              nodeManager, objectType(context, inverseOnlyObjectType), NodeIds.BaseObjectType);
-          addInverseOnly(
-              nodeManager,
-              variableType(context, inverseOnlyVariableType),
-              NodeIds.BaseDataVariableType);
-          addInverseOnly(
-              nodeManager,
-              referenceType(context, inverseOnlyReferenceType),
-              NodeIds.NonHierarchicalReferences);
+    namespace.configure((context, nodeManager) -> {
+      addInverseOnly(nodeManager, dataType(context, customInt32), NodeIds.Int32);
+      addInverseOnly(nodeManager, dataType(context, subCustomInt32), customInt32);
+      addInverseOnly(
+          nodeManager, objectType(context, inverseOnlyObjectType), NodeIds.BaseObjectType);
+      addInverseOnly(
+          nodeManager,
+          variableType(context, inverseOnlyVariableType),
+          NodeIds.BaseDataVariableType);
+      addInverseOnly(
+          nodeManager,
+          referenceType(context, inverseOnlyReferenceType),
+          NodeIds.NonHierarchicalReferences);
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(subCustomInt32Value);
-                b.setBrowseName(newQualifiedName("SubCustomInt32Value"));
-                b.setDisplayName(LocalizedText.english("SubCustomInt32Value"));
-                b.setDataType(subCustomInt32);
-                b.setValueRank(ValueRanks.Scalar);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                b.setValue(new DataValue(new Variant(0)));
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(subCustomInt32Value);
+            b.setBrowseName(newQualifiedName("SubCustomInt32Value"));
+            b.setDisplayName(LocalizedText.english("SubCustomInt32Value"));
+            b.setDataType(subCustomInt32);
+            b.setValueRank(ValueRanks.Scalar);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            b.setValue(new DataValue(new Variant(0)));
+            return b.buildAndAdd();
+          });
 
-          addBothWays(nodeManager, objectType(context, forwardSupertype), NodeIds.BaseObjectType);
-          addBothWays(nodeManager, objectType(context, forwardSupertypeChild), forwardSupertype);
-          addBothWays(
-              nodeManager, objectType(context, inverseOnlySupertype), NodeIds.BaseObjectType);
+      addBothWays(nodeManager, objectType(context, forwardSupertype), NodeIds.BaseObjectType);
+      addBothWays(nodeManager, objectType(context, forwardSupertypeChild), forwardSupertype);
+      addBothWays(nodeManager, objectType(context, inverseOnlySupertype), NodeIds.BaseObjectType);
 
-          nodeManager.addNode(objectType(context, twoSupertypes));
-          nodeManager.addReference(
-              new Reference(
-                  forwardSupertypeChild,
-                  NodeIds.HasSubtype,
-                  twoSupertypes.expanded(),
-                  Reference.Direction.FORWARD));
-          nodeManager.addReference(
-              new Reference(
-                  twoSupertypes,
-                  NodeIds.HasSubtype,
-                  inverseOnlySupertype.expanded(),
-                  Reference.Direction.INVERSE));
-        });
+      nodeManager.addNode(objectType(context, twoSupertypes));
+      nodeManager.addReference(
+          new Reference(
+              forwardSupertypeChild,
+              NodeIds.HasSubtype,
+              twoSupertypes.expanded(),
+              Reference.Direction.FORWARD));
+      nodeManager.addReference(
+          new Reference(
+              twoSupertypes,
+              NodeIds.HasSubtype,
+              inverseOnlySupertype.expanded(),
+              Reference.Direction.INVERSE));
+    });
   }
 
   // OPC 10000-3 §5.3.3.3, §5.5.2, §5.6.5 and §5.8.3: a server need not store the supertype's

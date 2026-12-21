@@ -115,42 +115,34 @@ public interface EndpointResolver {
                 DiscoveryClient.newDiscoveryEndpoint(discoveryUrl, profileUri), transport);
         var result = new CompletableFuture<EndpointConfiguration>();
         // Timeout/cancellation also closes a transport still connecting or awaiting GetEndpoints.
-        result.whenComplete(
-            (value, error) -> {
-              if (error != null) discovery.disconnectAsync();
-            });
+        result.whenComplete((value, error) -> {
+          if (error != null) discovery.disconnectAsync();
+        });
         CompletableFuture<DiscoveryClient> connection = discovery.connectAsync();
         result.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
         connection
             .thenCompose(
                 c -> c.getEndpoints(discoveryUrl, new String[0], new String[] {profileUri}))
-            .thenApply(
-                response -> {
-                  List<EndpointDescription> endpoints =
-                      response.getEndpoints() == null
-                          ? List.of()
-                          : List.of(response.getEndpoints());
-                  EndpointDescription selected =
-                      selectEndpoint
-                          .apply(endpoints)
-                          .orElseThrow(
-                              () ->
-                                  new CompletionException(
-                                      new UaException(
-                                          StatusCodes.Bad_ConfigurationError,
-                                          "no endpoint selected")));
-                  return new EndpointConfiguration(selected, endpoints);
-                })
-            .whenComplete(
-                (value, error) ->
-                    discovery
-                        .disconnectAsync()
-                        .whenComplete(
-                            (ignored, closeError) -> {
-                              if (error != null) result.completeExceptionally(error);
-                              else if (closeError != null) result.completeExceptionally(closeError);
-                              else result.complete(value);
-                            }));
+            .thenApply(response -> {
+              List<EndpointDescription> endpoints =
+                  response.getEndpoints() == null ? List.of() : List.of(response.getEndpoints());
+              EndpointDescription selected =
+                  selectEndpoint
+                      .apply(endpoints)
+                      .orElseThrow(() ->
+                          new CompletionException(
+                              new UaException(
+                                  StatusCodes.Bad_ConfigurationError, "no endpoint selected")));
+              return new EndpointConfiguration(selected, endpoints);
+            })
+            .whenComplete((value, error) ->
+                discovery
+                    .disconnectAsync()
+                    .whenComplete((ignored, closeError) -> {
+                      if (error != null) result.completeExceptionally(error);
+                      else if (closeError != null) result.completeExceptionally(closeError);
+                      else result.complete(value);
+                    }));
         return result;
       }
     };

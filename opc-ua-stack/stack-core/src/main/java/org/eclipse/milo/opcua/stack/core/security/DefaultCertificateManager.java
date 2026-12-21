@@ -204,18 +204,15 @@ public class DefaultCertificateManager implements CertificateManager {
   private Optional<MatchedEntry> firstMatchingEntry(ByteString thumbprint) {
     return registrations.stream()
         .map(Registration::certificateGroup)
-        .flatMap(
-            group ->
-                group.getCertificateEntries().stream().map(entry -> new MatchedEntry(group, entry)))
-        .filter(
-            match -> {
-              try {
-                return CertificateUtil.thumbprint(match.entry.certificateChain()[0])
-                    .equals(thumbprint);
-              } catch (UaException e) {
-                return false;
-              }
-            })
+        .flatMap(group ->
+            group.getCertificateEntries().stream().map(entry -> new MatchedEntry(group, entry)))
+        .filter(match -> {
+          try {
+            return CertificateUtil.thumbprint(match.entry.certificateChain()[0]).equals(thumbprint);
+          } catch (UaException e) {
+            return false;
+          }
+        })
         .findFirst();
   }
 

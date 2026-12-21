@@ -93,17 +93,15 @@ class DefaultNodeManagementServiceSetTest {
     when(server.getAddressSpaceManager()).thenReturn(addressSpaceManager);
 
     when(addressSpaceManager.addNodes(any(AddNodesContext.class), any()))
-        .thenAnswer(
-            invocation -> {
-              List<AddNodesItem> dispatched = invocation.getArgument(1);
+        .thenAnswer(invocation -> {
+          List<AddNodesItem> dispatched = invocation.getArgument(1);
 
-              return dispatched.stream()
-                  .map(
-                      item ->
-                          new AddNodesResult(
-                              StatusCode.GOOD, new NodeId(1, item.getBrowseName().getName())))
-                  .toList();
-            });
+          return dispatched.stream()
+              .map(item ->
+                  new AddNodesResult(
+                      StatusCode.GOOD, new NodeId(1, item.getBrowseName().getName())))
+              .toList();
+        });
 
     AddNodesResponse response =
         new DefaultNodeManagementServiceSet(server).onAddNodes(context, request);

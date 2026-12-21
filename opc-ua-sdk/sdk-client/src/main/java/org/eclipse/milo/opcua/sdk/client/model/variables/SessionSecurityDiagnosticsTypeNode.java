@@ -583,15 +583,14 @@ public class SessionSecurityDiagnosticsTypeNode extends BaseDataVariableTypeNode
   public CompletableFuture<? extends MessageSecurityMode> readSecurityModeAsync() {
     return getSecurityModeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return MessageSecurityMode.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return MessageSecurityMode.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

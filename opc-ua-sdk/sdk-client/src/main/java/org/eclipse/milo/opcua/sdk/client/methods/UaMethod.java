@@ -131,17 +131,16 @@ public class UaMethod {
 
     return client
         .callAsync(List.of(request))
-        .thenCompose(
-            response -> {
-              CallMethodResult result = requireNonNull(response.getResults())[0];
-              StatusCode statusCode = result.getStatusCode();
+        .thenCompose(response -> {
+          CallMethodResult result = requireNonNull(response.getResults())[0];
+          StatusCode statusCode = result.getStatusCode();
 
-              if (statusCode.isGood()) {
-                return CompletableFuture.completedFuture(result.getOutputArguments());
-              } else {
-                return CompletableFuture.failedFuture(methodException(response, result));
-              }
-            });
+          if (statusCode.isGood()) {
+            return CompletableFuture.completedFuture(result.getOutputArguments());
+          } else {
+            return CompletableFuture.failedFuture(methodException(response, result));
+          }
+        });
   }
 
   /**

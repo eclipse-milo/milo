@@ -258,29 +258,28 @@ public interface ConditionType extends BaseEventType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "EventId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "The identifier for the event to comment.")),
-              new Argument(
-                  "Comment",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=21")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "The comment to add to the condition."))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "EventId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "The identifier for the event to comment.")),
+          new Argument(
+              "Comment",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=21")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "The comment to add to the condition."))
+        };
+      });
     }
 
     @Override
@@ -314,21 +313,20 @@ public interface ConditionType extends BaseEventType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "SubscriptionId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=288")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "The identifier for the subscription to refresh."))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "SubscriptionId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=288")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "The identifier for the subscription to refresh."))
+        };
+      });
     }
 
     @Override
@@ -359,29 +357,28 @@ public interface ConditionType extends BaseEventType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "SubscriptionId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=288")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "The identifier for the subscription to refresh.")),
-              new Argument(
-                  "MonitoredItemId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=288")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "The identifier for the monitored item to refresh."))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "SubscriptionId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=288")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "The identifier for the subscription to refresh.")),
+          new Argument(
+              "MonitoredItemId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=288")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "The identifier for the monitored item to refresh."))
+        };
+      });
     }
 
     @Override

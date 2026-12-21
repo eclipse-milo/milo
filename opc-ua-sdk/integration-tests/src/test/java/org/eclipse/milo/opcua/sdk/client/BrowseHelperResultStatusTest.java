@@ -110,28 +110,26 @@ class BrowseHelperResultStatusTest extends AbstractClientServerTest {
     NodeId nodeId = newNodeId("BrowseHelperResultStatusTest.Deleted");
     NodeId childId = newNodeId("BrowseHelperResultStatusTest.Deleted.Child");
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          var folder =
-              new UaFolderNode(
-                  context, nodeId, newQualifiedName("Deleted"), LocalizedText.english("Deleted"));
-          var child =
-              new UaFolderNode(
-                  context, childId, newQualifiedName("Child"), LocalizedText.english("Child"));
-          nodeManager.addNode(folder);
-          nodeManager.addNode(child);
-          folder.addOrganizes(child);
-        });
+    testNamespace.configure((context, nodeManager) -> {
+      var folder =
+          new UaFolderNode(
+              context, nodeId, newQualifiedName("Deleted"), LocalizedText.english("Deleted"));
+      var child =
+          new UaFolderNode(
+              context, childId, newQualifiedName("Child"), LocalizedText.english("Child"));
+      nodeManager.addNode(folder);
+      nodeManager.addNode(child);
+      folder.addOrganizes(child);
+    });
 
     UaNode node = client.getAddressSpace().getNode(nodeId);
 
     assertFalse(node.browse().isEmpty(), "control: the Node's references before it is deleted");
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          nodeManager.removeNode(childId);
-          nodeManager.removeNode(nodeId);
-        });
+    testNamespace.configure((context, nodeManager) -> {
+      nodeManager.removeNode(childId);
+      nodeManager.removeNode(nodeId);
+    });
 
     UaException e = assertThrows(UaException.class, node::browse);
 
@@ -175,12 +173,11 @@ class BrowseHelperResultStatusTest extends AbstractClientServerTest {
     int total = addressSpace.browse(NodeIds.Server).size();
     assertTrue(total > 2 * PAGE_SIZE, "precondition: the Server Node needs three or more pages");
 
-    viewServiceSet.replaceNextBrowseNextResult(
-        r ->
-            new BrowseResult(
-                new StatusCode(StatusCodes.Uncertain_NotAllNodesAvailable),
-                r.getContinuationPoint(),
-                r.getReferences()));
+    viewServiceSet.replaceNextBrowseNextResult(r ->
+        new BrowseResult(
+            new StatusCode(StatusCodes.Uncertain_NotAllNodesAvailable),
+            r.getContinuationPoint(),
+            r.getReferences()));
 
     List<ReferenceDescription> references =
         addressSpace.browse(NodeIds.Server, pagedBrowseOptions());
@@ -196,12 +193,11 @@ class BrowseHelperResultStatusTest extends AbstractClientServerTest {
 
     int total = addressSpace.browse(NodeIds.Server).size();
 
-    viewServiceSet.replaceNextBrowseResult(
-        r ->
-            new BrowseResult(
-                new StatusCode(StatusCodes.Uncertain_NotAllNodesAvailable),
-                r.getContinuationPoint(),
-                r.getReferences()));
+    viewServiceSet.replaceNextBrowseResult(r ->
+        new BrowseResult(
+            new StatusCode(StatusCodes.Uncertain_NotAllNodesAvailable),
+            r.getContinuationPoint(),
+            r.getReferences()));
 
     assertEquals(total, addressSpace.browse(NodeIds.Server).size());
   }
@@ -217,12 +213,11 @@ class BrowseHelperResultStatusTest extends AbstractClientServerTest {
         total > 2 * PAGE_SIZE,
         "precondition: the first BrowseNext page carries a live ContinuationPoint");
 
-    viewServiceSet.replaceNextBrowseNextResult(
-        r ->
-            new BrowseResult(
-                new StatusCode(StatusCodes.Bad_NodeNotInView),
-                r.getContinuationPoint(),
-                r.getReferences()));
+    viewServiceSet.replaceNextBrowseNextResult(r ->
+        new BrowseResult(
+            new StatusCode(StatusCodes.Bad_NodeNotInView),
+            r.getContinuationPoint(),
+            r.getReferences()));
 
     UaException e =
         assertThrows(
@@ -236,10 +231,8 @@ class BrowseHelperResultStatusTest extends AbstractClientServerTest {
   // A malformed response fails with a UaException, not an unchecked exception from indexing it.
   @Test
   void browseNextResponseWithoutResultsFailsWithBadUnexpectedError() {
-    viewServiceSet.replaceNextBrowseNextResponse(
-        r ->
-            new BrowseNextResponse(
-                r.getResponseHeader(), new BrowseResult[0], r.getDiagnosticInfos()));
+    viewServiceSet.replaceNextBrowseNextResponse(r ->
+        new BrowseNextResponse(r.getResponseHeader(), new BrowseResult[0], r.getDiagnosticInfos()));
 
     UaException e =
         assertThrows(
@@ -359,12 +352,11 @@ class BrowseHelperResultStatusTest extends AbstractClientServerTest {
     }
 
     void replaceNextBrowseNextResult(UnaryOperator<BrowseResult> replace) {
-      replaceNextBrowseNextResponse(
-          response ->
-              new BrowseNextResponse(
-                  response.getResponseHeader(),
-                  new BrowseResult[] {replace.apply(requireNonNull(response.getResults())[0])},
-                  response.getDiagnosticInfos()));
+      replaceNextBrowseNextResponse(response ->
+          new BrowseNextResponse(
+              response.getResponseHeader(),
+              new BrowseResult[] {replace.apply(requireNonNull(response.getResults())[0])},
+              response.getDiagnosticInfos()));
     }
 
     void reset() {

@@ -72,13 +72,12 @@ final class ConditionWiring {
             .getAddressSpaceManager()
             .getManagedReferences(source.getNodeId())
             .stream()
-            .anyMatch(
-                reference ->
-                    reference.isInverse()
-                        && (NodeIds.HasEventSource.equals(reference.getReferenceTypeId())
-                            || (referenceTypeTree != null
-                                && referenceTypeTree.isSubtypeOf(
-                                    reference.getReferenceTypeId(), NodeIds.HasEventSource))));
+            .anyMatch(reference ->
+                reference.isInverse()
+                    && (NodeIds.HasEventSource.equals(reference.getReferenceTypeId())
+                        || (referenceTypeTree != null
+                            && referenceTypeTree.isSubtypeOf(
+                                reference.getReferenceTypeId(), NodeIds.HasEventSource))));
 
     if (hasEventSourceParent) {
       return;
@@ -91,10 +90,9 @@ final class ConditionWiring {
         .getServer()
         .getAddressSpaceManager()
         .getManagedNode(NodeIds.Server)
-        .ifPresent(
-            serverNode -> {
-              addReferenceIfAbsent(serverNode, hasEventSource, journal);
-            });
+        .ifPresent(serverNode -> {
+          addReferenceIfAbsent(serverNode, hasEventSource, journal);
+        });
   }
 
   /**

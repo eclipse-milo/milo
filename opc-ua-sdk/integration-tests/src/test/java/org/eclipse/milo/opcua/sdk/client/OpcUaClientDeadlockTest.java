@@ -33,17 +33,15 @@ public class OpcUaClientDeadlockTest extends AbstractClientServerTest {
 
     var blockingReadComplete = new CountDownLatch(1);
 
-    future.whenComplete(
-        (values, ex) -> {
-          try {
-            client.readValue(
-                0.0, TimestampsToReturn.Neither, NodeIds.Server_ServerStatus_CurrentTime);
+    future.whenComplete((values, ex) -> {
+      try {
+        client.readValue(0.0, TimestampsToReturn.Neither, NodeIds.Server_ServerStatus_CurrentTime);
 
-            blockingReadComplete.countDown();
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
-        });
+        blockingReadComplete.countDown();
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
+    });
 
     assertTrue(
         blockingReadComplete.await(1, TimeUnit.SECONDS),

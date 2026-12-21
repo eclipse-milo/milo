@@ -48,7 +48,7 @@ You can find all the details in the [Contributing via Git](http://wiki.eclipse.o
 * Make sure you include test cases for non-trivial features
 * Make sure the test suite passes after your changes with `mise exec -- mvn clean verify`
 * Make sure checkstyle passes after your changes
-* Apply formatting with `mise exec -- mvn spotless:apply`
+* Apply formatting with `mise exec -- mvn spotless:apply`. Without `mise`, run `mvn spotless:apply` on JDK 21 or newer; the formatter does not run on older JDKs.
 * Commit your changes into that branch
 * Use descriptive and meaningful commit messages
 * If you have a lot of commits squash them into a single commit

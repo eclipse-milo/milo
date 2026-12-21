@@ -234,13 +234,12 @@ class SubscriptionRepublishAccessTest {
     var checkedUnderLock = new AtomicReference<Boolean>();
 
     when(server.getAccessController().checkReadAccess(eq(destination), anyList()))
-        .thenAnswer(
-            invocation -> {
-              checkedUnderLock.set(Thread.holdsLock(subscription));
-              move(third);
-              move(destination);
-              return Map.of(item.getReadValueId(), AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          checkedUnderLock.set(Thread.holdsLock(subscription));
+          move(third);
+          move(destination);
+          return Map.of(item.getReadValueId(), AccessResult.ALLOWED);
+        });
 
     assertEquals(0, recheck(destination).length);
     assertEquals(false, checkedUnderLock.get(), "the check ran, outside the Subscription's lock");
@@ -301,11 +300,10 @@ class SubscriptionRepublishAccessTest {
 
     when(server.getAccessController().checkReadAccess(eq(destination), anyList()))
         .thenReturn(Map.of(item.getReadValueId(), AccessResult.ALLOWED))
-        .thenAnswer(
-            invocation -> {
-              overtaking[0] = transfer(toThird);
-              return Map.of(item.getReadValueId(), AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          overtaking[0] = transfer(toThird);
+          return Map.of(item.getReadValueId(), AccessResult.ALLOWED);
+        });
 
     TransferResult overtaken = transfer(toDestination);
 
@@ -335,11 +333,10 @@ class SubscriptionRepublishAccessTest {
     when(destination.getAccessEpoch()).thenAnswer(invocation -> epoch.get());
     when(destination.getUserEpoch()).thenAnswer(invocation -> epoch.get());
     when(server.getAccessController().checkReadAccess(eq(destination), anyList()))
-        .thenAnswer(
-            invocation -> {
-              epoch.set(2L);
-              return Map.of(item.getReadValueId(), AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          epoch.set(2L);
+          return Map.of(item.getReadValueId(), AccessResult.ALLOWED);
+        });
 
     TransferResult result = transfer(toDestination);
 

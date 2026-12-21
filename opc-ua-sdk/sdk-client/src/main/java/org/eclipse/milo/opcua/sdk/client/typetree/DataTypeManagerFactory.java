@@ -189,31 +189,29 @@ public interface DataTypeManagerFactory {
       Tree<DataType> structureNode = dataTypeTree.getTreeNode(NodeIds.Structure);
 
       if (structureNode != null) {
-        structureNode.traverse(
-            dataType -> {
-              if (dataType.getDataTypeDefinition() != null) {
-                LOGGER.debug(
-                    "Registering type: name={}, dataTypeId={}",
-                    dataType.getBrowseName(),
-                    dataType.getNodeId());
+        structureNode.traverse(dataType -> {
+          if (dataType.getDataTypeDefinition() != null) {
+            LOGGER.debug(
+                "Registering type: name={}, dataTypeId={}",
+                dataType.getBrowseName(),
+                dataType.getNodeId());
 
-                String namespaceUri = namespaceTable.get(dataType.getNodeId().getNamespaceIndex());
+            String namespaceUri = namespaceTable.get(dataType.getNodeId().getNamespaceIndex());
 
-                if (namespaceUri == null) {
-                  throw new UaRuntimeException(
-                      StatusCodes.Bad_UnexpectedError,
-                      "DataType namespace not registered: "
-                          + dataType.getNodeId().toParseableString());
-                }
+            if (namespaceUri == null) {
+              throw new UaRuntimeException(
+                  StatusCodes.Bad_UnexpectedError,
+                  "DataType namespace not registered: " + dataType.getNodeId().toParseableString());
+            }
 
-                dataTypeManager.registerType(
-                    dataType.getNodeId(),
-                    codecFactory.create(dataType, dataTypeTree),
-                    ClientBrowseUtils.getBinaryEncodingId(dataType),
-                    dataType.getXmlEncodingId(),
-                    dataType.getJsonEncodingId());
-              }
-            });
+            dataTypeManager.registerType(
+                dataType.getNodeId(),
+                codecFactory.create(dataType, dataTypeTree),
+                ClientBrowseUtils.getBinaryEncodingId(dataType),
+                dataType.getXmlEncodingId(),
+                dataType.getJsonEncodingId());
+          }
+        });
       } else {
         LOGGER.warn(
             "Structure (i=22) not found in the DataType tree; is the Server's DataType"

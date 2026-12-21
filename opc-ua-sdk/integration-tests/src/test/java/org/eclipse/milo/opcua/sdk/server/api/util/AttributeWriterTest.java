@@ -266,40 +266,39 @@ public class AttributeWriterTest extends AbstractClientServerTest {
 
     NodeId dataTypeId = new NodeId(2, "LateUInt32Subtype");
 
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          var dataTypeNode =
-              new UaDataTypeNode(
-                  context,
-                  dataTypeId,
-                  new QualifiedName(2, "LateUInt32Subtype"),
-                  LocalizedText.english("LateUInt32Subtype"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  false);
-
-          dataTypeNode.addReference(
-              new Reference(
-                  dataTypeId,
-                  NodeIds.HasSubtype,
-                  NodeIds.UInt32.expanded(),
-                  Reference.Direction.INVERSE));
-
-          nodeManager.addNode(dataTypeNode);
-
-          UaVariableNode.build(
+    testNamespace.configure((context, nodeManager) -> {
+      var dataTypeNode =
+          new UaDataTypeNode(
               context,
-              b -> {
-                b.setNodeId(new NodeId(2, "LateUInt32SubtypeValue"));
-                b.setBrowseName(new QualifiedName(2, "LateUInt32SubtypeValue"));
-                b.setDisplayName(LocalizedText.english("LateUInt32SubtypeValue"));
-                b.setDataType(dataTypeId);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
-        });
+              dataTypeId,
+              new QualifiedName(2, "LateUInt32Subtype"),
+              LocalizedText.english("LateUInt32Subtype"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              false);
+
+      dataTypeNode.addReference(
+          new Reference(
+              dataTypeId,
+              NodeIds.HasSubtype,
+              NodeIds.UInt32.expanded(),
+              Reference.Direction.INVERSE));
+
+      nodeManager.addNode(dataTypeNode);
+
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "LateUInt32SubtypeValue"));
+            b.setBrowseName(new QualifiedName(2, "LateUInt32SubtypeValue"));
+            b.setDisplayName(LocalizedText.english("LateUInt32SubtypeValue"));
+            b.setDataType(dataTypeId);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
+    });
 
     StatusCode statusCode =
         AttributeWriter.writeAttribute(
@@ -716,70 +715,83 @@ public class AttributeWriterTest extends AbstractClientServerTest {
 
   @BeforeAll
   void configure() {
-    testNamespace.configure(
-        (context, nodeManager) -> {
-          UaVariableNode allowNulls =
-              UaVariableNode.build(
-                  context,
-                  b -> {
-                    b.setNodeId(new NodeId(2, "AllowNulls"));
-                    b.setBrowseName(new QualifiedName(2, "AllowNulls"));
-                    b.setDisplayName(LocalizedText.english("AllowNulls"));
-                    b.setDataType(NodeIds.String);
-                    b.setAccessLevel(AccessLevel.READ_WRITE);
-                    b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                    return b.buildAndAdd();
-                  });
-
-          allowNulls.setAllowNulls(true);
-
-          UaVariableNode disallowNulls =
-              UaVariableNode.build(
-                  context,
-                  b -> {
-                    b.setNodeId(new NodeId(2, "DisallowNulls"));
-                    b.setBrowseName(new QualifiedName(2, "DisallowNulls"));
-                    b.setDisplayName(LocalizedText.english("DisallowNulls"));
-                    b.setDataType(NodeIds.String);
-                    b.setAccessLevel(AccessLevel.READ_WRITE);
-                    b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                    return b.buildAndAdd();
-                  });
-
-          disallowNulls.setAllowNulls(false);
-
+    testNamespace.configure((context, nodeManager) -> {
+      UaVariableNode allowNulls =
           UaVariableNode.build(
               context,
               b -> {
-                b.setNodeId(new NodeId(2, "AllowNullsNotConfigured"));
-                b.setBrowseName(new QualifiedName(2, "AllowNullsNotConfigured"));
-                b.setDisplayName(LocalizedText.english("AllowNullsNotConfigured"));
+                b.setNodeId(new NodeId(2, "AllowNulls"));
+                b.setBrowseName(new QualifiedName(2, "AllowNulls"));
+                b.setDisplayName(LocalizedText.english("AllowNulls"));
                 b.setDataType(NodeIds.String);
                 b.setAccessLevel(AccessLevel.READ_WRITE);
                 b.setUserAccessLevel(AccessLevel.READ_WRITE);
                 return b.buildAndAdd();
               });
 
+      allowNulls.setAllowNulls(true);
+
+      UaVariableNode disallowNulls =
           UaVariableNode.build(
               context,
               b -> {
-                b.setNodeId(new NodeId(2, "UByteArray"));
-                b.setBrowseName(new QualifiedName(2, "UByteArray"));
-                b.setDisplayName(LocalizedText.english("UByteArray"));
-                b.setDataType(NodeIds.Byte);
-                b.setValueRank(ValueRanks.OneDimension);
-                b.setArrayDimensions(new UInteger[] {UInteger.valueOf(0)});
+                b.setNodeId(new NodeId(2, "DisallowNulls"));
+                b.setBrowseName(new QualifiedName(2, "DisallowNulls"));
+                b.setDisplayName(LocalizedText.english("DisallowNulls"));
+                b.setDataType(NodeIds.String);
                 b.setAccessLevel(AccessLevel.READ_WRITE);
                 b.setUserAccessLevel(AccessLevel.READ_WRITE);
                 return b.buildAndAdd();
               });
 
+      disallowNulls.setAllowNulls(false);
+
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "AllowNullsNotConfigured"));
+            b.setBrowseName(new QualifiedName(2, "AllowNullsNotConfigured"));
+            b.setDisplayName(LocalizedText.english("AllowNullsNotConfigured"));
+            b.setDataType(NodeIds.String);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
+
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "UByteArray"));
+            b.setBrowseName(new QualifiedName(2, "UByteArray"));
+            b.setDisplayName(LocalizedText.english("UByteArray"));
+            b.setDataType(NodeIds.Byte);
+            b.setValueRank(ValueRanks.OneDimension);
+            b.setArrayDimensions(new UInteger[] {UInteger.valueOf(0)});
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
+
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "Int32Matrix"));
+            b.setBrowseName(new QualifiedName(2, "Int32Matrix"));
+            b.setDisplayName(LocalizedText.english("Int32Matrix"));
+            b.setDataType(NodeIds.Int32);
+            b.setValueRank(2);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
+
+      UaVariableNode nullableInt32Matrix =
           UaVariableNode.build(
               context,
               b -> {
-                b.setNodeId(new NodeId(2, "Int32Matrix"));
-                b.setBrowseName(new QualifiedName(2, "Int32Matrix"));
-                b.setDisplayName(LocalizedText.english("Int32Matrix"));
+                b.setNodeId(new NodeId(2, "NullableInt32Matrix"));
+                b.setBrowseName(new QualifiedName(2, "NullableInt32Matrix"));
+                b.setDisplayName(LocalizedText.english("NullableInt32Matrix"));
                 b.setDataType(NodeIds.Int32);
                 b.setValueRank(2);
                 b.setAccessLevel(AccessLevel.READ_WRITE);
@@ -787,218 +799,204 @@ public class AttributeWriterTest extends AbstractClientServerTest {
                 return b.buildAndAdd();
               });
 
-          UaVariableNode nullableInt32Matrix =
-              UaVariableNode.build(
-                  context,
-                  b -> {
-                    b.setNodeId(new NodeId(2, "NullableInt32Matrix"));
-                    b.setBrowseName(new QualifiedName(2, "NullableInt32Matrix"));
-                    b.setDisplayName(LocalizedText.english("NullableInt32Matrix"));
-                    b.setDataType(NodeIds.Int32);
-                    b.setValueRank(2);
-                    b.setAccessLevel(AccessLevel.READ_WRITE);
-                    b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                    return b.buildAndAdd();
-                  });
+      nullableInt32Matrix.setAllowNulls(true);
 
-          nullableInt32Matrix.setAllowNulls(true);
+      for (int valueRank :
+          List.of(
+              ValueRanks.ScalarOrOneDimension,
+              ValueRanks.Any,
+              ValueRanks.Scalar,
+              ValueRanks.OneOrMoreDimensions,
+              UNDEFINED_VALUE_RANK)) {
 
-          for (int valueRank :
-              List.of(
-                  ValueRanks.ScalarOrOneDimension,
-                  ValueRanks.Any,
-                  ValueRanks.Scalar,
-                  ValueRanks.OneOrMoreDimensions,
-                  UNDEFINED_VALUE_RANK)) {
+        UaVariableNode.build(
+            context,
+            b -> {
+              b.setNodeId(new NodeId(2, doubleVariableName(valueRank)));
+              b.setBrowseName(new QualifiedName(2, doubleVariableName(valueRank)));
+              b.setDisplayName(LocalizedText.english(doubleVariableName(valueRank)));
+              b.setDataType(NodeIds.Double);
+              b.setValueRank(valueRank);
+              b.setAccessLevel(AccessLevel.READ_WRITE);
+              b.setUserAccessLevel(AccessLevel.READ_WRITE);
+              return b.buildAndAdd();
+            });
+      }
 
-            UaVariableNode.build(
-                context,
-                b -> {
-                  b.setNodeId(new NodeId(2, doubleVariableName(valueRank)));
-                  b.setBrowseName(new QualifiedName(2, doubleVariableName(valueRank)));
-                  b.setDisplayName(LocalizedText.english(doubleVariableName(valueRank)));
-                  b.setDataType(NodeIds.Double);
-                  b.setValueRank(valueRank);
-                  b.setAccessLevel(AccessLevel.READ_WRITE);
-                  b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                  return b.buildAndAdd();
-                });
-          }
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "ReadWriteVariable"));
+            b.setBrowseName(new QualifiedName(2, "ReadWriteVariable"));
+            b.setDisplayName(LocalizedText.english("ReadWriteVariable"));
+            b.setDataType(NodeIds.Int32);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "ReadWriteVariable"));
-                b.setBrowseName(new QualifiedName(2, "ReadWriteVariable"));
-                b.setDisplayName(LocalizedText.english("ReadWriteVariable"));
-                b.setDataType(NodeIds.Int32);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "WritableDisplayName"));
+            b.setBrowseName(new QualifiedName(2, "WritableDisplayName"));
+            b.setDisplayName(LocalizedText.english("WritableDisplayName"));
+            b.setDataType(NodeIds.Int32);
+            b.setWriteMask(UInteger.valueOf(WriteMask.DisplayName.getValue()));
+            b.setUserWriteMask(UInteger.valueOf(WriteMask.DisplayName.getValue()));
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "WritableDisplayName"));
-                b.setBrowseName(new QualifiedName(2, "WritableDisplayName"));
-                b.setDisplayName(LocalizedText.english("WritableDisplayName"));
-                b.setDataType(NodeIds.Int32);
-                b.setWriteMask(UInteger.valueOf(WriteMask.DisplayName.getValue()));
-                b.setUserWriteMask(UInteger.valueOf(WriteMask.DisplayName.getValue()));
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "WritableArrayDimensions"));
+            b.setBrowseName(new QualifiedName(2, "WritableArrayDimensions"));
+            b.setDisplayName(LocalizedText.english("WritableArrayDimensions"));
+            b.setDataType(NodeIds.Int32);
+            b.setValueRank(ValueRanks.OneDimension);
+            b.setArrayDimensions(new UInteger[] {UInteger.valueOf(0)});
+            b.setWriteMask(UInteger.valueOf(WriteMask.ArrayDimensions.getValue()));
+            b.setUserWriteMask(UInteger.valueOf(WriteMask.ArrayDimensions.getValue()));
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "WritableArrayDimensions"));
-                b.setBrowseName(new QualifiedName(2, "WritableArrayDimensions"));
-                b.setDisplayName(LocalizedText.english("WritableArrayDimensions"));
-                b.setDataType(NodeIds.Int32);
-                b.setValueRank(ValueRanks.OneDimension);
-                b.setArrayDimensions(new UInteger[] {UInteger.valueOf(0)});
-                b.setWriteMask(UInteger.valueOf(WriteMask.ArrayDimensions.getValue()));
-                b.setUserWriteMask(UInteger.valueOf(WriteMask.ArrayDimensions.getValue()));
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "WritableAccessLevelEx"));
+            b.setBrowseName(new QualifiedName(2, "WritableAccessLevelEx"));
+            b.setDisplayName(LocalizedText.english("WritableAccessLevelEx"));
+            b.setDataType(NodeIds.Int32);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            b.setAccessLevelEx(new AccessLevelExType(uint(0)));
+            b.setWriteMask(UInteger.valueOf(WriteMask.AccessLevelEx.getValue()));
+            b.setUserWriteMask(UInteger.valueOf(WriteMask.AccessLevelEx.getValue()));
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "WritableAccessLevelEx"));
-                b.setBrowseName(new QualifiedName(2, "WritableAccessLevelEx"));
-                b.setDisplayName(LocalizedText.english("WritableAccessLevelEx"));
-                b.setDataType(NodeIds.Int32);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                b.setAccessLevelEx(new AccessLevelExType(uint(0)));
-                b.setWriteMask(UInteger.valueOf(WriteMask.AccessLevelEx.getValue()));
-                b.setUserWriteMask(UInteger.valueOf(WriteMask.AccessLevelEx.getValue()));
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "AbstractNumber"));
+            b.setBrowseName(new QualifiedName(2, "AbstractNumber"));
+            b.setDisplayName(LocalizedText.english("AbstractNumber"));
+            b.setDataType(NodeIds.Number);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "AbstractNumber"));
-                b.setBrowseName(new QualifiedName(2, "AbstractNumber"));
-                b.setDisplayName(LocalizedText.english("AbstractNumber"));
-                b.setDataType(NodeIds.Number);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "AbstractUInteger"));
+            b.setBrowseName(new QualifiedName(2, "AbstractUInteger"));
+            b.setDisplayName(LocalizedText.english("AbstractUInteger"));
+            b.setDataType(NodeIds.UInteger);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "AbstractUInteger"));
-                b.setBrowseName(new QualifiedName(2, "AbstractUInteger"));
-                b.setDisplayName(LocalizedText.english("AbstractUInteger"));
-                b.setDataType(NodeIds.UInteger);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "AbstractInteger"));
+            b.setBrowseName(new QualifiedName(2, "AbstractInteger"));
+            b.setDisplayName(LocalizedText.english("AbstractInteger"));
+            b.setDataType(NodeIds.Integer);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "AbstractInteger"));
-                b.setBrowseName(new QualifiedName(2, "AbstractInteger"));
-                b.setDisplayName(LocalizedText.english("AbstractInteger"));
-                b.setDataType(NodeIds.Integer);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "ReadOnlyVariable"));
+            b.setBrowseName(new QualifiedName(2, "ReadOnlyVariable"));
+            b.setDisplayName(LocalizedText.english("ReadOnlyVariable"));
+            b.setDataType(NodeIds.Int32);
+            b.setAccessLevel(AccessLevel.READ_ONLY);
+            // allow the service call to reach AttributeWriter
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "ReadOnlyVariable"));
-                b.setBrowseName(new QualifiedName(2, "ReadOnlyVariable"));
-                b.setDisplayName(LocalizedText.english("ReadOnlyVariable"));
-                b.setDataType(NodeIds.Int32);
-                b.setAccessLevel(AccessLevel.READ_ONLY);
-                // allow the service call to reach AttributeWriter
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "ApplicationTypeEnum"));
+            b.setBrowseName(new QualifiedName(2, "ApplicationTypeEnum"));
+            b.setDisplayName(LocalizedText.english("ApplicationTypeEnum"));
+            b.setDataType(NodeIds.ApplicationType);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "ApplicationTypeEnum"));
-                b.setBrowseName(new QualifiedName(2, "ApplicationTypeEnum"));
-                b.setDisplayName(LocalizedText.english("ApplicationTypeEnum"));
-                b.setDataType(NodeIds.ApplicationType);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "BaseDataType"));
+            b.setBrowseName(new QualifiedName(2, "BaseDataType"));
+            b.setDisplayName(LocalizedText.english("BaseDataType"));
+            b.setDataType(NodeIds.BaseDataType);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "BaseDataType"));
-                b.setBrowseName(new QualifiedName(2, "BaseDataType"));
-                b.setDisplayName(LocalizedText.english("BaseDataType"));
-                b.setDataType(NodeIds.BaseDataType);
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "VariantDataType"));
+            b.setBrowseName(new QualifiedName(2, "VariantDataType"));
+            b.setDisplayName(LocalizedText.english("VariantDataType"));
+            b.setDataType(OpcUaDataType.Variant.getNodeId());
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
 
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "VariantDataType"));
-                b.setBrowseName(new QualifiedName(2, "VariantDataType"));
-                b.setDisplayName(LocalizedText.english("VariantDataType"));
-                b.setDataType(OpcUaDataType.Variant.getNodeId());
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                return b.buildAndAdd();
-              });
+      UaVariableTypeNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "ReadWriteVariableType"));
+            b.setBrowseName(new QualifiedName(2, "ReadWriteVariableType"));
+            b.setDisplayName(LocalizedText.english("ReadWriteVariableType"));
+            b.setDataType(NodeIds.Int32);
+            b.setWriteMask(UInteger.valueOf(WriteMask.ValueForVariableType.getValue()));
+            b.setUserWriteMask(UInteger.valueOf(WriteMask.ValueForVariableType.getValue()));
+            return b.buildAndAdd();
+          });
 
-          UaVariableTypeNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "ReadWriteVariableType"));
-                b.setBrowseName(new QualifiedName(2, "ReadWriteVariableType"));
-                b.setDisplayName(LocalizedText.english("ReadWriteVariableType"));
-                b.setDataType(NodeIds.Int32);
-                b.setWriteMask(UInteger.valueOf(WriteMask.ValueForVariableType.getValue()));
-                b.setUserWriteMask(UInteger.valueOf(WriteMask.ValueForVariableType.getValue()));
-                return b.buildAndAdd();
-              });
+      UaVariableTypeNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "ReadOnlyVariableType"));
+            b.setBrowseName(new QualifiedName(2, "ReadOnlyVariableType"));
+            b.setDisplayName(LocalizedText.english("ReadOnlyVariableType"));
+            b.setDataType(NodeIds.Int32);
+            b.setWriteMask(UInteger.valueOf(0));
+            b.setUserWriteMask(UInteger.valueOf(0));
+            return b.buildAndAdd();
+          });
 
-          UaVariableTypeNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "ReadOnlyVariableType"));
-                b.setBrowseName(new QualifiedName(2, "ReadOnlyVariableType"));
-                b.setDisplayName(LocalizedText.english("ReadOnlyVariableType"));
-                b.setDataType(NodeIds.Int32);
-                b.setWriteMask(UInteger.valueOf(0));
-                b.setUserWriteMask(UInteger.valueOf(0));
-                return b.buildAndAdd();
-              });
-
-          UaVariableNode.build(
-              context,
-              b -> {
-                b.setNodeId(new NodeId(2, "WritableRolePermissions"));
-                b.setBrowseName(new QualifiedName(2, "WritableRolePermissions"));
-                b.setDisplayName(LocalizedText.english("WritableRolePermissions"));
-                b.setDataType(NodeIds.Int32);
-                b.setWriteMask(UInteger.valueOf(WriteMask.RolePermissions.getValue()));
-                b.setUserWriteMask(UInteger.valueOf(WriteMask.RolePermissions.getValue()));
-                return b.buildAndAdd();
-              });
-        });
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "WritableRolePermissions"));
+            b.setBrowseName(new QualifiedName(2, "WritableRolePermissions"));
+            b.setDisplayName(LocalizedText.english("WritableRolePermissions"));
+            b.setDataType(NodeIds.Int32);
+            b.setWriteMask(UInteger.valueOf(WriteMask.RolePermissions.getValue()));
+            b.setUserWriteMask(UInteger.valueOf(WriteMask.RolePermissions.getValue()));
+            return b.buildAndAdd();
+          });
+    });
   }
 
   // OPC 10000-3 §5.2.9: writing an empty RolePermissions array removes the Node's override (stored

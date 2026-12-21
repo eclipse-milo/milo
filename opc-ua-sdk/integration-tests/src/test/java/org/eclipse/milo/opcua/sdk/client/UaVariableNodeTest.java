@@ -31,51 +31,49 @@ public class UaVariableNodeTest extends AbstractClientServerTest {
 
   @Test
   public void readAttributeWithIncorrectDataType() throws UaException {
-    testNamespace.configure(
-        (nodeContext, nodeManager) -> {
-          org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode serverNode =
-              new org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode.UaVariableNodeBuilder(
-                      nodeContext)
-                  .setNodeId(
-                      new NodeId(
-                          testNamespace.getNamespaceIndex(),
-                          "IncorrectMinimumSamplingIntervalDataType"))
-                  .setAccessLevel(AccessLevel.READ_WRITE)
-                  .setUserAccessLevel(AccessLevel.READ_WRITE)
-                  .setBrowseName(
-                      new QualifiedName(
-                          testNamespace.getNamespaceIndex(),
-                          "IncorrectMinimumSamplingIntervalDataType"))
-                  .setDisplayName(LocalizedText.english("IncorrectMinimumSamplingIntervalDataType"))
-                  .setDataType(NodeIds.Double)
-                  .setTypeDefinition(NodeIds.BaseDataVariableType)
-                  .build();
+    testNamespace.configure((nodeContext, nodeManager) -> {
+      org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode serverNode =
+          new org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode.UaVariableNodeBuilder(
+                  nodeContext)
+              .setNodeId(
+                  new NodeId(
+                      testNamespace.getNamespaceIndex(),
+                      "IncorrectMinimumSamplingIntervalDataType"))
+              .setAccessLevel(AccessLevel.READ_WRITE)
+              .setUserAccessLevel(AccessLevel.READ_WRITE)
+              .setBrowseName(
+                  new QualifiedName(
+                      testNamespace.getNamespaceIndex(),
+                      "IncorrectMinimumSamplingIntervalDataType"))
+              .setDisplayName(LocalizedText.english("IncorrectMinimumSamplingIntervalDataType"))
+              .setDataType(NodeIds.Double)
+              .setTypeDefinition(NodeIds.BaseDataVariableType)
+              .build();
 
-          serverNode
-              .getFilterChain()
-              .addLast(
-                  new AttributeFilter() {
-                    @Override
-                    public Object getAttribute(
-                        AttributeFilterContext ctx, AttributeId attributeId) {
-                      if (attributeId == AttributeId.MinimumSamplingInterval) {
-                        // intentionally return the wrong datatype
-                        return uint(100);
-                      } else {
-                        return ctx.getAttribute(attributeId);
-                      }
-                    }
-                  });
+      serverNode
+          .getFilterChain()
+          .addLast(
+              new AttributeFilter() {
+                @Override
+                public Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
+                  if (attributeId == AttributeId.MinimumSamplingInterval) {
+                    // intentionally return the wrong datatype
+                    return uint(100);
+                  } else {
+                    return ctx.getAttribute(attributeId);
+                  }
+                }
+              });
 
-          serverNode.addReference(
-              new Reference(
-                  serverNode.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
+      serverNode.addReference(
+          new Reference(
+              serverNode.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(serverNode);
-        });
+      nodeManager.addNode(serverNode);
+    });
 
     UaVariableNode variableNode =
         client

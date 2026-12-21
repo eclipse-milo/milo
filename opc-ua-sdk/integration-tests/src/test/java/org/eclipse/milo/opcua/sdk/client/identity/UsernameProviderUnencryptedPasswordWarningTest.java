@@ -105,11 +105,10 @@ class UsernameProviderUnencryptedPasswordWarningTest {
     var provider = new UsernameProvider("user1", PASSWORD);
 
     String log =
-        stderrOf(
-            () -> {
-              activate(provider, endpoint);
-              activate(provider, endpoint);
-            });
+        stderrOf(() -> {
+          activate(provider, endpoint);
+          activate(provider, endpoint);
+        });
 
     assertEquals(1, warningCount(log, endpoint));
   }
