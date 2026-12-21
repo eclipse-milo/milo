@@ -17,18 +17,13 @@
   <parent>
     <groupId>org.eclipse.milo</groupId>
     <artifactId>milo</artifactId>
-    <version>1.2.0-SNAPSHOT</version>
+    <version>1.2.1-SNAPSHOT</version>
   </parent>
 
   <name>Milo :: Examples</name>
 
   <artifactId>milo-examples</artifactId>
   <packaging>pom</packaging>
-
-  <properties>
-    <maven.javadoc.skip>true</maven.javadoc.skip>
-    <gpg.skip>true</gpg.skip>
-  </properties>
 
   <modules>
     <module>client-examples</module>
