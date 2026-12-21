@@ -58,7 +58,7 @@ Releases are published to Maven Central and snapshots to Sonatype.
 <dependency>
     <groupId>org.eclipse.milo</groupId>
     <artifactId>milo-sdk-client</artifactId>
-    <version>1.1.6</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 
@@ -68,7 +68,7 @@ Releases are published to Maven Central and snapshots to Sonatype.
 <dependency>
     <groupId>org.eclipse.milo</groupId>
     <artifactId>milo-sdk-server</artifactId>
-    <version>1.1.6</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 
@@ -85,7 +85,7 @@ Model, and reads GDS trust lists. See the [GDS client guide](https://github.com/
 <dependency>
     <groupId>org.eclipse.milo</groupId>
     <artifactId>milo-sdk-client-gds</artifactId>
-    <version>1.2.0-SNAPSHOT</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 
