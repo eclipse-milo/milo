@@ -99,12 +99,32 @@
     <versions-maven-plugin.version>2.26.0</versions-maven-plugin.version>
     <flatten-maven-plugin.version>1.10.1</flatten-maven-plugin.version>
 
+    <!--
+      Keep in sync with release-name in .github/workflows/google-java-format.yml, so Spotless and
+      the CI check agree. Version 2.0.0 and later run only on JDK 21 or newer.
+    -->
+    <google-java-format.version>2.0.0</google-java-format.version>
+
     <!-- Test Dependency Versions -->
     <junit.version>6.1.3</junit.version>
     <mockito.version>5.25.0</mockito.version>
   </properties>
 
   <profiles>
+    <!--
+      google-java-format runs inside Maven's JVM and needs JDK 21. Older JDKs can still build,
+      test, and release Milo without the formatting check, as the CI workflows on JDK 17 do.
+    -->
+    <profile>
+      <id>skip-spotless-check-before-jdk-21</id>
+      <activation>
+        <jdk>(,21)</jdk>
+      </activation>
+      <properties>
+        <spotless.check.skip>true</spotless.check.skip>
+      </properties>
+    </profile>
+
     <profile>
       <id>release</id>
       <build>
@@ -408,8 +428,7 @@
           <artifactId>maven-compiler-plugin</artifactId>
           <version>${maven-compiler-plugin.version}</version>
           <configuration>
-            <source>17</source>
-            <target>17</target>
+            <release>17</release>
           </configuration>
         </plugin>
 
@@ -624,6 +643,7 @@
           <configuration>
             <java>
               <googleJavaFormat>
+                <version>${google-java-format.version}</version>
                 <reflowLongStrings>true</reflowLongStrings>
               </googleJavaFormat>
 

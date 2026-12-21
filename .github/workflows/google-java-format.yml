@@ -28,9 +28,9 @@ jobs:
       - uses: axel-op/googlejavaformat-action@v4
         with:
           args: "--set-exit-if-changed"
-          # Match the google-java-format version Spotless uses, so CI and local checks agree.
+          # Match google-java-format.version in pom.xml, so CI and local checks agree.
           # Without a pin the action downloads the latest release.
-          release-name: "v1.28.0"
+          release-name: "v2.0.0"
           # Without a token the action looks up releases through unauthenticated API calls,
           # which fail intermittently when the shared runner IP is rate limited.
           github-token: ${{ secrets.GITHUB_TOKEN }}
