@@ -69,7 +69,7 @@
     <netty-channel-fsm.version>1.0.4</netty-channel-fsm.version>
     <slf4j.version>2.0.20</slf4j.version>
     <jspecify.version>1.0.1</jspecify.version>
-    <xmlunit.version>2.14.0</xmlunit.version>
+    <xmlunit.version>2.14.1</xmlunit.version>
 
     <!-- Plugin Dependency Versions -->
     <central-publishing-maven-plugin.version>0.12.0</central-publishing-maven-plugin.version>
