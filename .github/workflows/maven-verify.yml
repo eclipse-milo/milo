@@ -21,7 +21,7 @@ jobs:
           - os: ubuntu-latest
             maven_args: ""
           - os: windows-latest
-            # Formatting is OS-independent and verified by ubuntu-latest and google-java-format.
+            # The google-java-format workflow verifies formatting. Spotless skips it on JDK 17.
             maven_args: "-Dspotless.check.skip=true"
     runs-on: ${{ matrix.os }}
     steps:
