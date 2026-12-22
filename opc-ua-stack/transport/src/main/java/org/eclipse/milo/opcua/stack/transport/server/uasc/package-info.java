@@ -52,7 +52,8 @@
  *
  * <p>All of this depends on Netty reporting the channel writable again, which it never does if the
  * low watermark is 0. Such a channel gets no backpressure and no timeout: every response is encoded
- * and queued at once, however many are waiting.
+ * and queued at once, however many are waiting. Whether the low watermark is 0 is decided once,
+ * when the first SecurityToken is issued, so it must not change to or from 0 on an open connection.
  *
  * <p>Buffer ownership stays on the channel's event loop. Accumulation transfers retained buffers to
  * the decoder for message completion, and disconnect, handler removal, and exception cleanup

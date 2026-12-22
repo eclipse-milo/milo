@@ -13,7 +13,6 @@ package org.eclipse.milo.opcua.stack.transport.server.uasc;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelConfig;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.ByteToMessageCodec;
@@ -81,16 +80,13 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   // Responses waiting, not yet encoded, for the channel to become writable.
   private final Queue<PendingResponse> pendingResponses = new ArrayDeque<>();
   private final WriteStallTimeout writeStallTimeout = new WriteStallTimeout();
+  private final PausableReadHandler reads = new PausableReadHandler();
   private boolean sendingResponses;
 
   // False if the channel's low watermark is 0. Netty makes a channel writable again when fewer
   // bytes than the low watermark are pending, so with 0 it never does, and responses held until
   // then would never be sent.
   private boolean backpressureEnabled = true;
-
-  private boolean readsPaused;
-  private boolean autoReadDisabled;
-  private boolean readWithheld;
 
   // Set once the connection fails. Its error is reported once and the channel closes; any input
   // still unread, the failed frame included, is discarded rather than decoded again, and responses
@@ -134,6 +130,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
     backpressureEnabled = ctx.channel().config().getWriteBufferLowWaterMark() > 0;
 
+    ctx.pipeline().addBefore(ctx.name(), null, reads);
     ctx.pipeline().addLast(new UascServiceRequestHandler(applicationContext));
 
     super.handlerAdded(ctx);
@@ -165,65 +162,14 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
       // Read the state again: sending or flushing can change it, and events can arrive nested.
       if (ctx.channel().isWritable()) {
         writeStallTimeout.stop();
-        resumeReads(ctx);
+        reads.resume(ctx);
       } else {
         writeStallTimeout.start(ctx);
-        pauseReads(ctx);
+        reads.pause(ctx);
       }
     }
 
     super.channelWritabilityChanged(ctx);
-  }
-
-  private void pauseReads(ChannelHandlerContext ctx) {
-    readsPaused = true;
-
-    // A customizer may have turned autoRead off already. Then it isn't this handler's to restore.
-    ChannelConfig config = ctx.channel().config();
-    if (config.isAutoRead()) {
-      autoReadDisabled = true;
-      config.setAutoRead(false);
-    }
-  }
-
-  private void resumeReads(ChannelHandlerContext ctx) {
-    if (readsPaused) {
-      readsPaused = false;
-
-      if (autoReadDisabled) {
-        autoReadDisabled = false;
-        ctx.channel().config().setAutoRead(true);
-      } else if (readWithheld) {
-        ctx.read();
-      }
-      readWithheld = false;
-    }
-  }
-
-  // Turning off autoRead is not enough to pause reads. Netty's decoders ask for another read when
-  // the last one produced no message for the next handler, which is what an undecodable request or
-  // an OpenSecureChannel request looks like to them. A client could keep sending those, and have
-  // their answers queued, without ever reading. The next two methods stop those extra reads: the
-  // first comes from this handler's decoder, the second from the asymmetric handler's.
-
-  @Override
-  public void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
-    if (readsPaused) {
-      // The decoder can't be asked whether it wanted another read, so assume that it did.
-      readWithheld = true;
-      ctx.fireChannelReadComplete();
-    } else {
-      super.channelReadComplete(ctx);
-    }
-  }
-
-  @Override
-  public void read(ChannelHandlerContext ctx) throws Exception {
-    if (readsPaused) {
-      readWithheld = true;
-    } else {
-      super.read(ctx);
-    }
   }
 
   @Override
@@ -571,7 +517,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     var pendingResponse = new PendingResponse(response, promise);
 
     if (failed) {
-      pendingResponse.drop();
+      pendingResponse.fail(new ClosedChannelException());
     } else {
       pendingResponses.add(pendingResponse);
       sendPendingResponses(ctx);
@@ -604,7 +550,15 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
         // Netty discards a write whose promise was cancelled. Encoding the response would use up
         // sequence numbers for chunks that are never sent, so rule out cancellation first.
         if (next.promise().setUncancellable()) {
-          encodeAndWriteResponse(ctx, next.response(), next.promise());
+          try {
+            encodeAndWriteResponse(ctx, next.response(), next.promise());
+          } catch (Throwable t) {
+            // Netty would fail the promise of the write in progress, which may be for a different
+            // response or, when the channel became writable, for none.
+            LOGGER.error("Uncaught error sending held response; closing channel", t);
+            next.fail(t);
+            closeChannelWithError(ctx, t);
+          }
           sent = true;
         }
       }
@@ -621,7 +575,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
     PendingResponse next;
     while ((next = pendingResponses.poll()) != null) {
-      next.drop();
+      next.fail(new ClosedChannelException());
     }
   }
 
@@ -824,10 +778,10 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
   private record PendingResponse(UascServiceResponse response, ChannelPromise promise) {
 
-    void drop() {
+    void fail(Throwable cause) {
       // Failing a void promise would report an exception on a channel that is already closing.
       if (!promise.isVoid()) {
-        promise.tryFailure(new ClosedChannelException());
+        promise.tryFailure(cause);
       }
     }
   }

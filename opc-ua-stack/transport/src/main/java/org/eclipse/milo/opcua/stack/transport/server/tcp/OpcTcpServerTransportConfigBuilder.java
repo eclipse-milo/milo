@@ -45,7 +45,9 @@ public class OpcTcpServerTransportConfigBuilder {
    *
    * <p><b>Warning:</b> a low watermark of 0 turns this protection off. The server then queues every
    * response in direct memory, without limit, so a single client that stops reading can exhaust it
-   * and stop the server from accepting connections. Use this only if every client is trusted.
+   * and stop the server from accepting connections. Use this only if every client is trusted. Do
+   * not change the low watermark to or from 0 on an open connection: its responses could be held
+   * forever.
    *
    * @param bootstrapCustomizer a {@link Consumer} that will be given a chance to customize the
    *     {@link ServerBootstrap} used by this transport.

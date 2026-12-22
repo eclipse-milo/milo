@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.transport.server.uasc;
 
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundBuffer;
+import io.netty.util.ReferenceCountUtil;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import org.jspecify.annotations.NullMarked;
@@ -37,7 +38,7 @@ final class WriteStallTimeout {
 
   private @Nullable ScheduledFuture<?> check;
 
-  private int currentChunk;
+  private @Nullable Object currentChunk;
   private long pendingBytes;
   private long currentProgress;
 
@@ -45,7 +46,6 @@ final class WriteStallTimeout {
   void start(ChannelHandlerContext ctx) {
     ChannelOutboundBuffer buffer = ctx.channel().unsafe().outboundBuffer();
 
-    // The buffer is null once the channel has closed.
     if (check == null && buffer != null) {
       schedule(ctx, buffer);
     }
@@ -53,6 +53,9 @@ final class WriteStallTimeout {
 
   /** Stop watching for a stall. */
   void stop() {
+    ReferenceCountUtil.release(currentChunk);
+    currentChunk = null;
+
     if (check != null) {
       check.cancel(false);
       check = null;
@@ -64,7 +67,10 @@ final class WriteStallTimeout {
     // chunk has been written, and it can return to the same value if as much is queued meanwhile,
     // because this can start partway through writing a response. By then a different chunk is being
     // written. Within one chunk, only the progress changes.
-    currentChunk = System.identityHashCode(buffer.current());
+    //
+    // Retaining the chunk keeps Netty from recycling it. A later chunk could otherwise be the same
+    // object.
+    currentChunk = ReferenceCountUtil.retain(buffer.current());
     pendingBytes = buffer.totalPendingWriteBytes();
     currentProgress = buffer.currentProgress();
 
@@ -72,16 +78,20 @@ final class WriteStallTimeout {
   }
 
   private void check(ChannelHandlerContext ctx) {
-    check = null;
-
+    // The buffer is null once the channel has closed. An empty buffer isn't stalled: another
+    // handler, such as Netty's traffic shaping, can make the channel unwritable while it holds data
+    // back itself.
     ChannelOutboundBuffer buffer = ctx.channel().unsafe().outboundBuffer();
-    if (buffer == null) {
-      return;
-    }
+    boolean stalled =
+        buffer != null
+            && !buffer.isEmpty()
+            && buffer.current() == currentChunk
+            && buffer.totalPendingWriteBytes() == pendingBytes
+            && buffer.currentProgress() == currentProgress;
 
-    if (System.identityHashCode(buffer.current()) == currentChunk
-        && buffer.totalPendingWriteBytes() == pendingBytes
-        && buffer.currentProgress() == currentProgress) {
+    stop();
+
+    if (stalled) {
       LOGGER.warn(
           "[remote={}] closing connection: client accepted no data for {} seconds",
           ctx.channel().remoteAddress(),
@@ -89,7 +99,7 @@ final class WriteStallTimeout {
 
       // An Error message could not be delivered: it would wait behind the stalled data.
       ctx.close();
-    } else {
+    } else if (buffer != null) {
       schedule(ctx, buffer);
     }
   }
