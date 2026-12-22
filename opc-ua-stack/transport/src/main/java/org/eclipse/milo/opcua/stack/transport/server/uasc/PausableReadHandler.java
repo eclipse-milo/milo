@@ -16,14 +16,18 @@ import io.netty.channel.ChannelOutboundHandlerAdapter;
 import org.jspecify.annotations.NullMarked;
 
 /**
- * Withholds every read from the socket while paused, whichever handler after this one asks for it.
+ * Withholds every read from the socket while paused, whichever handler asks for it.
  *
  * <p>Turning off autoRead is not enough to pause a connection. Netty's decoders ask for another
  * read when the last one produced no message for the next handler, which is what an undecodable
  * request or an OpenSecureChannel request looks like to them. A client could keep sending those,
  * and have their answers queued, without ever reading.
  *
- * <p>Must be placed before the decoders in the pipeline, and only used on the event loop.
+ * <p>Must be the first handler in the pipeline, because a read passes only the handlers before the
+ * one that asked for it, and only used on the event loop.
+ *
+ * <p>Something else that turns autoRead off during a pause can't be told apart from the pause
+ * itself, so {@link #resume} turns it back on.
  */
 @NullMarked
 final class PausableReadHandler extends ChannelOutboundHandlerAdapter {

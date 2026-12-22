@@ -130,16 +130,27 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
     backpressureEnabled = ctx.channel().config().getWriteBufferLowWaterMark() > 0;
 
-    ctx.pipeline().addBefore(ctx.name(), null, reads);
+    ctx.pipeline().addFirst(reads);
     ctx.pipeline().addLast(new UascServiceRequestHandler(applicationContext));
 
     super.handlerAdded(ctx);
+
+    // Netty only reports changes, and the channel may already be unwritable.
+    if (backpressureEnabled) {
+      updateBackpressure(ctx);
+    }
   }
 
   @Override
   public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
     chunkBuffers.releaseAll();
     fail();
+    writeStallTimeout.stop();
+
+    // If only this handler was removed, nothing else would resume reads.
+    if (ctx.channel().isOpen()) {
+      reads.resume(ctx);
+    }
 
     super.handlerRemoved(ctx);
   }
@@ -148,6 +159,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
     chunkBuffers.releaseAll();
     fail();
+    writeStallTimeout.stop();
 
     super.channelInactive(ctx);
   }
@@ -159,17 +171,22 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
         ctx.flush();
       }
 
-      // Read the state again: sending or flushing can change it, and events can arrive nested.
-      if (ctx.channel().isWritable()) {
-        writeStallTimeout.stop();
-        reads.resume(ctx);
-      } else {
-        writeStallTimeout.start(ctx);
-        reads.pause(ctx);
-      }
+      // This reads the state again: sending or flushing can change it, and events can arrive
+      // nested.
+      updateBackpressure(ctx);
     }
 
     super.channelWritabilityChanged(ctx);
+  }
+
+  private void updateBackpressure(ChannelHandlerContext ctx) {
+    if (ctx.channel().isWritable()) {
+      writeStallTimeout.stop();
+      reads.resume(ctx);
+    } else {
+      writeStallTimeout.start(ctx);
+      reads.pause(ctx);
+    }
   }
 
   @Override
@@ -533,9 +550,8 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   private boolean sendPendingResponses(ChannelHandlerContext ctx) {
     // Writing a chunk can flush, and flushing can make the channel writable again, which calls this
     // method while a response is only partly written. Sending another one then would put its
-    // chunks,
-    // with later sequence numbers, ahead of the rest of the first one's. The outer call's loop
-    // sends it instead.
+    // chunks, with later sequence numbers, ahead of the rest of the first one's. The outer call's
+    // loop sends it instead.
     if (sendingResponses) {
       return false;
     }
@@ -568,10 +584,14 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     return sent;
   }
 
-  /** Stop handling input and drop the responses not yet sent; the channel is closing. */
+  /**
+   * Stop handling input and drop the responses not yet sent; the channel is closing.
+   *
+   * <p>The write timeout keeps running, because the channel may close only once an Error message
+   * has been written, and a stalled client never lets that happen.
+   */
   private void fail() {
     failed = true;
-    writeStallTimeout.stop();
 
     PendingResponse next;
     while ((next = pendingResponses.poll()) != null) {
