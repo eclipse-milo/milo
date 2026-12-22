@@ -90,6 +90,10 @@ public final class TaskQueue {
   private final int maxQueueSize;
   private final BiConsumer<Runnable, Throwable> fallback;
 
+  // Whether a worker takes its next task from the queue when it is dispatched, or only when it
+  // starts. ExecutionQueue does the latter, so pause() and submitToHead() still count until then.
+  private final boolean choosesOnDispatch;
+
   /**
    * Create a {@link TaskQueue} that executes {@link Task}s on the provided {@link Executor}.
    *
@@ -122,12 +126,15 @@ public final class TaskQueue {
         maxConcurrentTasks,
         maxQueueSize,
         priorityRatio,
+        true,
         RejectedExecutionFallback::handOff);
   }
 
   /**
-   * Create a queue with its own fallback, so that a test can make the fallback fail.
+   * Create a queue for {@link ExecutionQueue}, or one whose fallback a test can make fail.
    *
+   * @param choosesOnDispatch whether a worker takes its next task from the queue when it is
+   *     dispatched, or only when it starts.
    * @param fallback takes each batch and each completion {@code executor} failed to accept, and
    *     what it threw.
    */
@@ -136,11 +143,13 @@ public final class TaskQueue {
       int maxConcurrentTasks,
       int maxQueueSize,
       int priorityRatio,
+      boolean choosesOnDispatch,
       BiConsumer<Runnable, Throwable> fallback) {
 
     this.executor = executor;
     this.maxConcurrentTasks = maxConcurrentTasks;
     this.maxQueueSize = maxQueueSize;
+    this.choosesOnDispatch = choosesOnDispatch;
     this.fallback = fallback;
 
     taskQueue = new PrioritizedTaskQueue(priorityRatio);
@@ -158,7 +167,17 @@ public final class TaskQueue {
    *     being applied because the configured max queue size would be exceeded.
    */
   public boolean execute(Task task) {
-    return offer(new QueuedTask(task, null));
+    return offer(new QueuedTask(task, null), false);
+  }
+
+  /**
+   * Queue a {@link Task} ahead of all others of its priority, so the one queued last runs first.
+   *
+   * @param task the {@link Task} to be executed.
+   * @return {@code true} if {@code task} was queued, as for {@link #execute(Task)}.
+   */
+  boolean executeFirst(Task task) {
+    return offer(new QueuedTask(task, null), true);
   }
 
   /**
@@ -180,7 +199,7 @@ public final class TaskQueue {
   public @Nullable CompletionStage<Unit> submit(Task task) {
     var callback = new CompletableFuture<Unit>();
 
-    return offer(new QueuedTask(task, new Completion(callback))) ? callback : null;
+    return offer(new QueuedTask(task, new Completion(callback)), false) ? callback : null;
   }
 
   /** Pause execution of queued {@link Task}s. */
@@ -200,7 +219,7 @@ public final class TaskQueue {
     synchronized (queueLock) {
       paused = false;
     }
-    offer(null);
+    offer(null, false);
   }
 
   /**
@@ -279,16 +298,17 @@ public final class TaskQueue {
    * Queue {@code task} if there is room for it, and dispatch a worker if one is free.
    *
    * @param task the task to queue, or null to only dispatch a worker for the tasks already queued.
+   * @param first whether {@code task} goes ahead of the others of its priority.
    * @return {@code true} if {@code task} was queued.
    */
-  private boolean offer(@Nullable QueuedTask task) {
+  private boolean offer(@Nullable QueuedTask task, boolean first) {
     boolean queued;
     Worker worker;
 
     synchronized (queueLock) {
       queued = task != null && !shutdown && taskQueue.size() < maxQueueSize;
       if (queued) {
-        taskQueue.add(task);
+        taskQueue.add(task, first);
       }
 
       // Go on even if the queue refused the task. A failed dispatch can leave a full queue without
@@ -298,7 +318,7 @@ public final class TaskQueue {
       }
 
       worker = new Worker();
-      worker.next = taskQueue.poll();
+      worker.next = choosesOnDispatch ? taskQueue.poll() : null;
       // Reserve the worker before dispatch, including when the executor runs it inline.
       pending++;
     }
@@ -406,7 +426,8 @@ public final class TaskQueue {
     private boolean dispatching;
     private boolean dispatchAgain;
 
-    // Guarded by queueLock. The task the next batch starts with, which has already left the queue.
+    // Guarded by queueLock. The task the next batch starts with, which has already left the queue,
+    // or null if that batch chooses its first task when it starts.
     private @Nullable QueuedTask next;
 
     /**
@@ -563,7 +584,7 @@ public final class TaskQueue {
           if (releaseIfIdle()) {
             return false;
           }
-          next = taskQueue.poll();
+          next = choosesOnDispatch ? taskQueue.poll() : null;
         }
         return true;
       }
@@ -726,17 +747,18 @@ public final class TaskQueue {
       this.priorityRatio = priorityRatio;
     }
 
-    void add(QueuedTask task) {
-      switch (task.priority) {
-        case REGULAR:
-          regular.add(task);
-          break;
-        case ELEVATED:
-          elevated.add(task);
-          break;
-        case CRITICAL:
-          critical.add(task);
-          break;
+    void add(QueuedTask task, boolean first) {
+      ArrayDeque<QueuedTask> queue =
+          switch (task.priority) {
+            case REGULAR -> regular;
+            case ELEVATED -> elevated;
+            case CRITICAL -> critical;
+          };
+
+      if (first) {
+        queue.addFirst(task);
+      } else {
+        queue.addLast(task);
       }
     }
 

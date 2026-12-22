@@ -380,6 +380,29 @@ public class ExecutionQueueTest {
     assertEquals(List.of(0, 1, 2, 3, 4, 5, 6), completed);
   }
 
+  // This queue runs on TaskQueue's workers, but TaskQueue takes a task off the queue when it
+  // dispatches the task's worker. Here a task has to stay queued until its worker starts, so that
+  // submitToHead() still gets ahead of it, last one first, and pause() still holds it back.
+  @Test
+  void taskStaysQueuedUntilItsWorkerStarts() {
+    Queue<Runnable> executorTasks = new ArrayDeque<>();
+    ExecutionQueue queue = new ExecutionQueue(executorTasks::add);
+    List<String> completed = new ArrayList<>();
+
+    queue.submit(() -> completed.add("tail"));
+    queue.submitToHead(() -> completed.add("head"));
+    queue.submitToHead(() -> completed.add("new head"));
+    queue.pause();
+    executorTasks.remove().run();
+    assertEquals(List.of(), completed);
+
+    queue.resume();
+    while (!executorTasks.isEmpty()) {
+      executorTasks.remove().run();
+    }
+    assertEquals(List.of("new head", "head", "tail"), completed);
+  }
+
   // Direct executors and nested submissions must not recurse once per queued task.
   @Test
   void reentrantSubmissionWithDirectExecutorDrainsWithoutRecursion() {

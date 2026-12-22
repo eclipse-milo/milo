@@ -522,6 +522,7 @@ class TaskQueueTest {
             1,
             Integer.MAX_VALUE,
             5,
+            true,
             TaskQueueTest::failToHandOff);
 
     var task = new TestTask();
@@ -589,6 +590,7 @@ class TaskQueueTest {
             1,
             Integer.MAX_VALUE,
             5,
+            true,
             TaskQueueTest::failToHandOff);
 
     taskQueue.pause();
@@ -636,6 +638,7 @@ class TaskQueueTest {
             1,
             Integer.MAX_VALUE,
             5,
+            true,
             TaskQueueTest::failToHandOff));
 
     taskQueue.get().pause();
@@ -741,6 +744,7 @@ class TaskQueueTest {
         1,
         maxQueueSize,
         5,
+        true,
         TaskQueueTest::failToHandOff);
   }
 
