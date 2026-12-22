@@ -649,6 +649,47 @@ class TaskQueueTest {
     assertTrue(first.isDone());
   }
 
+  // A callback that waits for an earlier stage can block the executor's only thread. Retry
+  // in execution order and offer both completions before running a refused retry inline.
+  @ParameterizedTest
+  @ValueSource(ints = {2, 3})
+  void retryOffersAllResultsBeforeRunningAnyInline(int refusals) {
+    var work = new ArrayDeque<Runnable>();
+    var calls = new AtomicInteger();
+    var taskQueue =
+        new TaskQueue(
+            command -> {
+              int call = calls.getAndIncrement();
+              if (call > 0 && call <= refusals) {
+                throw new RejectedExecutionException();
+              }
+              work.add(command);
+            },
+            1,
+            10,
+            5,
+            true,
+            TaskQueueTest::failToHandOff);
+
+    var completed = new ArrayList<Integer>();
+    var first = taskQueue.submit(new TestTask()).toCompletableFuture();
+    var second = taskQueue.submit(new TestTask()).toCompletableFuture();
+    var checked =
+        first.thenRun(() -> {
+          assertEquals(5, calls.get(), "worker, two refusals and both retries");
+          completed.add(1);
+        });
+    second.thenRun(() -> completed.add(2));
+
+    while (!work.isEmpty()) {
+      work.remove().run();
+    }
+
+    assertTrue(checked.isDone());
+    checked.join();
+    assertEquals(List.of(1, 2), completed);
+  }
+
   // A dispatch that fails after an inline batch must release the worker and deliver its results
   // even if no one ever calls the queue again. A later submission can run first by priority.
   @ParameterizedTest

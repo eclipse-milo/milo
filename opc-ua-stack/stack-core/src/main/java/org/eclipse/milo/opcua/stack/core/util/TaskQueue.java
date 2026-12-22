@@ -182,9 +182,10 @@ public final class TaskQueue {
    * <p>The worker dispatches completion separately to the configured executor. If both the executor
    * and the fallback refuse it, the worker keeps the result across batches and retries dispatch
    * after giving up its place in the queue. A continuously busy worker can delay this retry
-   * indefinitely. If dispatch fails again, the releasing thread completes the stage outside the
-   * queue lock. A synchronous dependent action can then block that thread and delay other
-   * completions.
+   * indefinitely. A later stage can complete before a retained one. The worker offers all its
+   * retained results in execution order before completing any refused retries outside the queue
+   * lock on the releasing thread. A synchronous dependent action can then block that thread and
+   * delay other completions.
    *
    * <p>Avoid blocking dependencies within this queue. In particular, an executor that runs or waits
    * for a callback before returning from {@link Executor#execute} can hold up the worker itself. A
@@ -417,7 +418,8 @@ public final class TaskQueue {
 
     // Owned by the reservation across every handoff. Only the thread that sees this worker
     // release its reservation may retry these completions.
-    private @Nullable Completion undelivered;
+    private @Nullable Completion firstUndelivered;
+    private @Nullable Completion lastUndelivered;
 
     /**
      * Hand the next turn to the executor, and again for each turn that finishes meanwhile.
@@ -464,15 +466,40 @@ public final class TaskQueue {
 
     /** Retry after release. Only the completion of a task that already ran can run inline here. */
     void deliverRemaining() {
-      while (undelivered != null) {
-        Completion completion = undelivered;
-        undelivered = completion.following;
+      Completion inline = null;
+
+      // A single-thread executor can recover and accept every retry. Give it the same order
+      // it would have seen if dispatch had succeeded the first time.
+      while (firstUndelivered != null) {
+        Completion completion = firstUndelivered;
+        firstUndelivered = completion.following;
         completion.following = null;
         try {
           handOver(completion::complete);
         } catch (Throwable t) {
-          completion.complete();
+          // Inline callbacks can block this thread. Offer the rest before running any of them.
+          // A callback may need a later submission that ran first by priority.
+          Completion previous = null;
+          Completion current = inline;
+          while (current != null && current.order > completion.order) {
+            previous = current;
+            current = current.following;
+          }
+          completion.following = current;
+          if (previous == null) {
+            inline = completion;
+          } else {
+            previous.following = completion;
+          }
         }
+      }
+      lastUndelivered = null;
+
+      while (inline != null) {
+        Completion completion = inline;
+        inline = completion.following;
+        completion.following = null;
+        completion.complete();
       }
     }
 
@@ -583,20 +610,12 @@ public final class TaskQueue {
               // next task runs. Even a method call here can fail after a stack overflow.
               completion.deferred = true;
 
-              // A callback can depend on a later submission, even one that ran first by
-              // priority. Retry newest submissions first, without allocating on this path.
-              Completion previous = null;
-              Completion current = undelivered;
-              while (current != null && current.order > completion.order) {
-                previous = current;
-                current = current.following;
-              }
-              completion.following = current;
-              if (previous == null) {
-                undelivered = completion;
+              if (lastUndelivered == null) {
+                firstUndelivered = completion;
               } else {
-                previous.following = completion;
+                lastUndelivered.following = completion;
               }
+              lastUndelivered = completion;
             }
           }
 
@@ -657,7 +676,8 @@ public final class TaskQueue {
     // A failed dispatch invalidates copies the executor might still run.
     private volatile boolean deferred;
 
-    // Links the completions in Worker.undelivered by submission order.
+    // The worker links retained results in execution order. Only refused retries need
+    // submission order, since the releasing thread runs those callbacks itself.
     private long order;
     private @Nullable Completion following;
 
