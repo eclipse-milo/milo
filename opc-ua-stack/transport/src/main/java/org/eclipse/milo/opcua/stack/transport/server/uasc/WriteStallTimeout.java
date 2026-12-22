@@ -39,7 +39,6 @@ final class WriteStallTimeout {
   private @Nullable ScheduledFuture<?> check;
 
   private @Nullable Object currentChunk;
-  private long pendingBytes;
   private long currentProgress;
 
   /** Start watching for a stall. Does nothing if already started. */
@@ -63,15 +62,14 @@ final class WriteStallTimeout {
   }
 
   private void schedule(ChannelHandlerContext ctx, ChannelOutboundBuffer buffer) {
-    // No single value shows every kind of progress. The pending byte count only drops when a whole
-    // chunk has been written, and it can return to the same value if as much is queued meanwhile,
-    // because this can start partway through writing a response. By then a different chunk is being
-    // written. Within one chunk, only the progress changes.
+    // While the socket accepts nothing, the same chunk stays first in line with the same progress.
+    // The number of pending bytes doesn't show that: it changes when more is queued, and it can
+    // stay
+    // the same when as much is queued as is sent.
     //
     // Retaining the chunk keeps Netty from recycling it. A later chunk could otherwise be the same
     // object.
     currentChunk = ReferenceCountUtil.retain(buffer.current());
-    pendingBytes = buffer.totalPendingWriteBytes();
     currentProgress = buffer.currentProgress();
 
     check = ctx.executor().schedule(() -> check(ctx), TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -86,7 +84,6 @@ final class WriteStallTimeout {
         buffer != null
             && !buffer.isEmpty()
             && buffer.current() == currentChunk
-            && buffer.totalPendingWriteBytes() == pendingBytes
             && buffer.currentProgress() == currentProgress;
 
     stop();

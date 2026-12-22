@@ -145,6 +145,8 @@ class UascChunkRecoveryTest {
         assertTrue(channel.isOpen(), "a slow client stays connected");
       }
 
+      // Queuing more, such as an Error message, is not progress.
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[100]));
       channel.advanceTimeBy(WriteStallTimeout.TIMEOUT_SECONDS, TimeUnit.SECONDS);
       channel.runScheduledPendingTasks();
       assertFalse(channel.isOpen(), "a stalled client is disconnected");
