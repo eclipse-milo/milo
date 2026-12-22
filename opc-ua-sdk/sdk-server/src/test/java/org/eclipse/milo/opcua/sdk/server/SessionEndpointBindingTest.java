@@ -18,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.google.common.primitives.Bytes;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -518,7 +519,7 @@ public class SessionEndpointBindingTest {
 
       assertActivation(
           SecurityPolicy.Basic256Sha256,
-          (serverNonce, clientNonce) -> Bytes.concat(serverCertificate, serverNonce));
+          (serverNonce, clientNonce) -> concat(serverCertificate, serverNonce));
     }
 
     // A legacy signature over bytes the server never sent must still be rejected.
@@ -531,7 +532,7 @@ public class SessionEndpointBindingTest {
                   assertActivation(
                       SecurityPolicy.Basic256Sha256,
                       (serverNonce, clientNonce) ->
-                          Bytes.concat(certificateB.certificate().getEncoded(), serverNonce)));
+                          concat(certificateB.certificate().getEncoded(), serverNonce)));
 
       assertEquals(StatusCodes.Bad_ApplicationSignatureInvalid, failure.getStatusCode().value());
     }
@@ -617,7 +618,7 @@ public class SessionEndpointBindingTest {
     private byte[] enhancedClientSignatureData(
         byte[] serverNonce, byte[] clientNonce, byte[] serverCertificate) throws Exception {
 
-      return Bytes.concat(
+      return concat(
           CHANNEL_THUMBPRINT.bytesOrEmpty(),
           serverNonce,
           sha256(serverCertificate),
@@ -871,7 +872,7 @@ public class SessionEndpointBindingTest {
       for (int i = 0; i < certificateChain.length; i++) {
         encodings[i] = certificateChain[i].getEncoded();
       }
-      return Bytes.concat(encodings);
+      return concat(encodings);
     }
   }
 
@@ -1002,5 +1003,9 @@ public class SessionEndpointBindingTest {
     public CertificateValidator getCertificateValidator() {
       return new CertificateValidator.InsecureCertificateValidator();
     }
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    return ByteBufUtil.getBytes(Unpooled.wrappedBuffer(parts));
   }
 }

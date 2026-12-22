@@ -10,17 +10,16 @@
 
 package org.eclipse.milo.opcua.sdk.server;
 
-import com.google.common.primitives.Bytes;
 import java.security.KeyPair;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
-import java.util.ArrayList;
 import java.util.List;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
+import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -184,19 +183,7 @@ public final class SecurityConfiguration {
     if (certificateChain == null) {
       return ByteString.NULL_VALUE;
     } else {
-      List<byte[]> certificates = new ArrayList<>(certificateChain.size());
-
-      for (X509Certificate certificate : certificateChain) {
-        try {
-          certificates.add(certificate.getEncoded());
-        } catch (CertificateEncodingException e) {
-          throw new UaException(StatusCodes.Bad_CertificateInvalid, e);
-        }
-      }
-
-      byte[] encoded = certificates.stream().reduce(new byte[0], Bytes::concat);
-
-      return ByteString.of(encoded);
+      return CertificateUtil.getCertificateChainBytes(certificateChain);
     }
   }
 }

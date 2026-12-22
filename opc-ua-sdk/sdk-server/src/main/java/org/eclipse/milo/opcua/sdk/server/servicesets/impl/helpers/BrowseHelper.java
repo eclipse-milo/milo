@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.server.servicesets.impl.helpers;
 
 import static org.eclipse.milo.opcua.sdk.server.util.UaEnumUtil.browseResultMasks;
 
-import com.google.common.primitives.Ints;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -154,11 +153,11 @@ public class BrowseHelper {
 
     long clientLimit = browseRequest.getRequestedMaxReferencesPerNode().longValue();
     long serverLimit = server.getConfig().getLimits().getMaxReferencesPerNode().longValue();
-    int max =
-        Ints.saturatedCast(
-            Math.min(
-                clientLimit == 0 ? UInteger.MAX_VALUE : clientLimit,
-                serverLimit == 0 ? UInteger.MAX_VALUE : serverLimit));
+    long limit =
+        Math.min(
+            clientLimit == 0 ? UInteger.MAX_VALUE : clientLimit,
+            serverLimit == 0 ? UInteger.MAX_VALUE : serverLimit);
+    int max = (int) Math.min(limit, Integer.MAX_VALUE);
 
     return createBrowseResults(server, session, accessEpoch, max, allReferenceDescriptionResults);
   }

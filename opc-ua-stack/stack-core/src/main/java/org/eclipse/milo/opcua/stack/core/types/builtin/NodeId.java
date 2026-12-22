@@ -10,13 +10,13 @@
 
 package org.eclipse.milo.opcua.stack.core.types.builtin;
 
-import static com.google.common.base.Preconditions.checkNotNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 
-import com.google.common.base.MoreObjects;
 import java.util.Base64;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.UUID;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -91,8 +91,8 @@ public final class NodeId {
    * @param identifier the identifier for a node in the address space of an OPC UA Server.
    */
   public NodeId(UShort namespaceIndex, UInteger identifier) {
-    checkNotNull(namespaceIndex);
-    checkNotNull(identifier);
+    Objects.requireNonNull(namespaceIndex);
+    Objects.requireNonNull(identifier);
 
     this.namespaceIndex = namespaceIndex;
     this.identifier = identifier;
@@ -104,7 +104,7 @@ public final class NodeId {
    * @param identifier the identifier for a node in the address space of an OPC UA Server.
    */
   public NodeId(UShort namespaceIndex, int identifier) {
-    checkNotNull(namespaceIndex);
+    Objects.requireNonNull(namespaceIndex);
 
     this.namespaceIndex = namespaceIndex;
     this.identifier = uint(identifier);
@@ -116,7 +116,7 @@ public final class NodeId {
    * @param identifier the identifier for a node in the address space of an OPC UA Server.
    */
   public NodeId(UShort namespaceIndex, String identifier) {
-    checkNotNull(namespaceIndex);
+    Objects.requireNonNull(namespaceIndex);
 
     if (identifier == null) identifier = "";
 
@@ -130,8 +130,8 @@ public final class NodeId {
    * @param identifier the identifier for a node in the address space of an OPC UA Server.
    */
   public NodeId(UShort namespaceIndex, UUID identifier) {
-    checkNotNull(namespaceIndex);
-    checkNotNull(identifier);
+    Objects.requireNonNull(namespaceIndex);
+    Objects.requireNonNull(identifier);
 
     this.namespaceIndex = namespaceIndex;
     this.identifier = identifier;
@@ -143,16 +143,16 @@ public final class NodeId {
    * @param identifier the identifier for a node in the address space of an OPC UA Server.
    */
   public NodeId(UShort namespaceIndex, ByteString identifier) {
-    checkNotNull(namespaceIndex);
-    checkNotNull(identifier);
+    Objects.requireNonNull(namespaceIndex);
+    Objects.requireNonNull(identifier);
 
     this.namespaceIndex = namespaceIndex;
     this.identifier = identifier;
   }
 
   NodeId(@NonNull UShort namespaceIndex, @NonNull Object identifier) {
-    checkNotNull(namespaceIndex);
-    checkNotNull(identifier);
+    Objects.requireNonNull(namespaceIndex);
+    Objects.requireNonNull(identifier);
 
     this.namespaceIndex = namespaceIndex;
     this.identifier = identifier;
@@ -403,9 +403,9 @@ public final class NodeId {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("ns", namespaceIndex)
-        .add("id", identifier)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("ns=" + namespaceIndex)
+        .add("id=" + identifier)
         .toString();
   }
 

@@ -10,13 +10,13 @@
 
 package org.eclipse.milo.opcua.stack.core.util;
 
-import com.google.common.collect.Maps;
 import java.io.InputStream;
 import java.net.URL;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.jar.Attributes;
 import java.util.jar.Manifest;
 import org.slf4j.Logger;
@@ -36,7 +36,7 @@ public class ManifestUtil {
   }
 
   private static Map<String, String> readAttributes() {
-    Map<String, String> attributes = Maps.newConcurrentMap();
+    Map<String, String> attributes = new ConcurrentHashMap<>();
 
     try {
       Enumeration<URL> resources =

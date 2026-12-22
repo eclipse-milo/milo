@@ -10,9 +10,9 @@
 
 package org.eclipse.milo.opcua.stack.core.channel.messages;
 
-import com.google.common.base.MoreObjects;
 import io.netty.buffer.ByteBuf;
 import java.nio.charset.StandardCharsets;
+import java.util.StringJoiner;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
@@ -39,7 +39,10 @@ public class ErrorMessage {
   @Override
   public String toString() {
 
-    return MoreObjects.toStringHelper(this).add("error", error).add("reason", reason).toString();
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("error=" + error)
+        .add("reason=" + reason)
+        .toString();
   }
 
   public static void encode(ErrorMessage message, ByteBuf buffer) {

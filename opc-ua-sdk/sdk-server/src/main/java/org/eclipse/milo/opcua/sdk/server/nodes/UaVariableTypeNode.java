@@ -10,9 +10,9 @@
 
 package org.eclipse.milo.opcua.sdk.server.nodes;
 
-import com.google.common.base.Preconditions;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.eclipse.milo.opcua.sdk.core.Reference;
@@ -295,9 +295,9 @@ public class UaVariableTypeNode extends UaNode implements VariableTypeNode {
      * @return a {@link UaVariableTypeNode} built from the configuration of this builder.
      */
     public UaVariableTypeNode build() {
-      Preconditions.checkNotNull(nodeId, "NodeId cannot be null");
-      Preconditions.checkNotNull(browseName, "BrowseName cannot be null");
-      Preconditions.checkNotNull(displayName, "DisplayName cannot be null");
+      Objects.requireNonNull(nodeId, "NodeId cannot be null");
+      Objects.requireNonNull(browseName, "BrowseName cannot be null");
+      Objects.requireNonNull(displayName, "DisplayName cannot be null");
 
       UaVariableTypeNode node =
           new UaVariableTypeNode(

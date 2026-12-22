@@ -13,7 +13,8 @@ package org.eclipse.milo.opcua.sdk.client.session;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.google.common.primitives.Bytes;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
@@ -79,7 +80,7 @@ class CreateSessionServerSignatureTest {
 
   @Test
   void legacySignatureOverClientLeafIsAccepted() throws Exception {
-    SignatureData signature = signLegacy(Bytes.concat(clientLeaf, clientNonce.bytesOrEmpty()));
+    SignatureData signature = signLegacy(concat(clientLeaf, clientNonce.bytesOrEmpty()));
 
     assertDoesNotThrow(() -> verifyLegacy(signature, clientChain()));
   }
@@ -87,7 +88,7 @@ class CreateSessionServerSignatureTest {
   @Test
   void legacySignatureOverTransmittedClientChainIsAccepted() throws Exception {
     SignatureData signature =
-        signLegacy(Bytes.concat(clientLeaf, clientIssuer, clientNonce.bytesOrEmpty()));
+        signLegacy(concat(clientLeaf, clientIssuer, clientNonce.bytesOrEmpty()));
 
     assertDoesNotThrow(() -> verifyLegacy(signature, clientChain()));
   }
@@ -96,8 +97,7 @@ class CreateSessionServerSignatureTest {
   void legacySignatureOverOtherDataIsRejected() throws Exception {
     // Signed over a different nonce, so neither the leaf nor the chain input matches.
     SignatureData signature =
-        signLegacy(
-            Bytes.concat(clientLeaf, clientIssuer, NonceUtil.generateNonce(32).bytesOrEmpty()));
+        signLegacy(concat(clientLeaf, clientIssuer, NonceUtil.generateNonce(32).bytesOrEmpty()));
 
     assertThrows(UaException.class, () -> verifyLegacy(signature, clientChain()));
   }
@@ -106,9 +106,9 @@ class CreateSessionServerSignatureTest {
   // certificate configured, a signature that includes issuer bytes cannot match either input.
   @Test
   void legacySignatureOverUnsentChainIsRejectedForSingleCertificate() throws Exception {
-    SignatureData leafSignature = signLegacy(Bytes.concat(clientLeaf, clientNonce.bytesOrEmpty()));
+    SignatureData leafSignature = signLegacy(concat(clientLeaf, clientNonce.bytesOrEmpty()));
     SignatureData chainSignature =
-        signLegacy(Bytes.concat(clientLeaf, clientIssuer, clientNonce.bytesOrEmpty()));
+        signLegacy(concat(clientLeaf, clientIssuer, clientNonce.bytesOrEmpty()));
 
     assertDoesNotThrow(() -> verifyLegacy(leafSignature, ByteString.of(clientLeaf)));
     assertThrows(UaException.class, () -> verifyLegacy(chainSignature, ByteString.of(clientLeaf)));
@@ -125,13 +125,13 @@ class CreateSessionServerSignatureTest {
   // fallback must not accept a hash over the transmitted chain.
   @Test
   void enhancedSignatureOverClientChainHashIsRejected() throws Exception {
-    SignatureData signature = signEnhanced(Bytes.concat(clientLeaf, clientIssuer));
+    SignatureData signature = signEnhanced(concat(clientLeaf, clientIssuer));
 
     assertThrows(UaException.class, () -> verifyEnhanced(signature));
   }
 
   private ByteString clientChain() {
-    return ByteString.of(Bytes.concat(clientLeaf, clientIssuer));
+    return ByteString.of(concat(clientLeaf, clientIssuer));
   }
 
   private SignatureData signLegacy(byte[] data) throws UaException {
@@ -163,7 +163,7 @@ class CreateSessionServerSignatureTest {
     String digest = policy.getProfile().certificateThumbprintAlgorithm().getTransformation();
 
     byte[] data =
-        Bytes.concat(
+        concat(
             channelThumbprint.bytesOrEmpty(),
             clientNonce.bytesOrEmpty(),
             MessageDigest.getInstance(digest).digest(eccServerCertificate.getEncoded()),
@@ -184,5 +184,9 @@ class CreateSessionServerSignatureTest {
         clientChain(),
         serverNonce,
         signature);
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    return ByteBufUtil.getBytes(Unpooled.wrappedBuffer(parts));
   }
 }

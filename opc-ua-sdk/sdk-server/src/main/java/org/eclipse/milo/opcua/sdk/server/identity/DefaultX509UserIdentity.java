@@ -10,8 +10,8 @@
 
 package org.eclipse.milo.opcua.sdk.server.identity;
 
-import com.google.common.base.Objects;
 import java.security.cert.X509Certificate;
+import java.util.Objects;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 
 public class DefaultX509UserIdentity extends AbstractIdentity implements Identity.X509UserIdentity {
@@ -35,7 +35,7 @@ public class DefaultX509UserIdentity extends AbstractIdentity implements Identit
   @Override
   public boolean equalTo(Identity identity) {
     if (identity instanceof X509UserIdentity other) {
-      return Objects.equal(getCertificate(), other.getCertificate());
+      return Objects.equals(getCertificate(), other.getCertificate());
     }
 
     return false;

@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.server;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 
-import com.google.common.collect.Sets;
 import com.google.common.eventbus.EventBus;
 import java.net.InetSocketAddress;
 import java.security.KeyPair;
@@ -187,7 +186,7 @@ public class OpcUaServer extends AbstractServiceHandler {
   private final DataTypeManager dynamicDataTypeManager =
       DefaultDataTypeManager.createAndInitialize(namespaceTable);
 
-  private final Set<NodeId> registeredViews = Sets.newConcurrentHashSet();
+  private final Set<NodeId> registeredViews = ConcurrentHashMap.newKeySet();
 
   private final ServerDiagnosticsSummary diagnosticsSummary = new ServerDiagnosticsSummary(this);
 

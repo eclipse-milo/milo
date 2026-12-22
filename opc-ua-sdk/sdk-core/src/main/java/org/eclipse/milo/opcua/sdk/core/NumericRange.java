@@ -10,10 +10,9 @@
 
 package org.eclipse.milo.opcua.sdk.core;
 
-import com.google.common.base.MoreObjects;
-import com.google.common.base.Preconditions;
 import java.lang.reflect.Array;
 import java.util.Arrays;
+import java.util.StringJoiner;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
@@ -40,7 +39,9 @@ public final class NumericRange {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this).add("range", range).toString();
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("range=" + range)
+        .toString();
   }
 
   private int getDimensionCount() {
@@ -73,13 +74,17 @@ public final class NumericRange {
 
     @Override
     public String toString() {
-      return MoreObjects.toStringHelper(this).add("low", low).add("high", high).toString();
+      return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+          .add("low=" + low)
+          .add("high=" + high)
+          .toString();
     }
   }
 
   public static NumericRange parse(String range) throws UaException {
-    Preconditions.checkArgument(
-        range != null && !range.isEmpty(), "range must not be null or empty");
+    if (range == null || range.isEmpty()) {
+      throw new IllegalArgumentException("range must not be null or empty");
+    }
 
     try {
       String[] ss = range.split(",");

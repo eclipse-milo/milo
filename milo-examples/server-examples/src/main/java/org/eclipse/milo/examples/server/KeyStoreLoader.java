@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.examples.server;
 
-import com.google.common.collect.Sets;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -22,6 +21,7 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -70,9 +70,9 @@ class KeyStoreLoader {
               .setApplicationUri(applicationUri);
 
       // Get as many hostnames and IP addresses as we can listed in the certificate.
-      Set<String> hostnames =
-          Sets.union(
-              Set.of(HostnameUtil.getHostname()), HostnameUtil.getHostnames("0.0.0.0", false));
+      Set<String> hostnames = new LinkedHashSet<>();
+      hostnames.add(HostnameUtil.getHostname());
+      hostnames.addAll(HostnameUtil.getHostnames("0.0.0.0", false));
 
       for (String hostname : hostnames) {
         if (IP_ADDR_PATTERN.matcher(hostname).matches()) {

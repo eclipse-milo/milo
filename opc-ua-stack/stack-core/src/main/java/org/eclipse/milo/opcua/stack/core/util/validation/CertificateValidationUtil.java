@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.core.util.validation;
 
-import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
@@ -228,7 +227,9 @@ public class CertificateValidationUtil {
       Set<X509Certificate> approvedUriIssuers)
       throws UaException {
 
-    Preconditions.checkArgument(!certificateChain.isEmpty(), "certificateChain must not be empty");
+    if (certificateChain.isEmpty()) {
+      throw new IllegalArgumentException("certificateChain must not be empty");
+    }
 
     // A caller's set may compare only subjects. Match by certificate equality on every build.
     Set<X509Certificate> approvals = Set.copyOf(approvedUriIssuers);

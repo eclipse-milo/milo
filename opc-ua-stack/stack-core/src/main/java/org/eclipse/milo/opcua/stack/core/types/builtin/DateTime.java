@@ -10,11 +10,11 @@
 
 package org.eclipse.milo.opcua.stack.core.types.builtin;
 
-import com.google.common.base.MoreObjects;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Date;
 import java.util.Objects;
+import java.util.StringJoiner;
 
 public record DateTime(long utcTime) {
 
@@ -145,9 +145,9 @@ public record DateTime(long utcTime) {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("date", getJavaDate())
-        .add("instant", getJavaInstant())
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("date=" + getJavaDate())
+        .add("instant=" + getJavaInstant())
         .toString();
   }
 

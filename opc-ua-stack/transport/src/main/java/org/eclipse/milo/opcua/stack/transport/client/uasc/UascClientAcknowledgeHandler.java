@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.transport.client.uasc;
 
-import com.google.common.primitives.Ints;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageCodec;
@@ -311,14 +310,14 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
 
     var channelParameters =
         new ChannelParameters(
-            Ints.saturatedCast(localMaxMessageSize),
-            Ints.saturatedCast(localReceiveBufferSize),
-            Ints.saturatedCast(localSendBufferSize),
-            Ints.saturatedCast(localMaxChunkCount),
-            Ints.saturatedCast(remoteMaxMessageSize),
-            Ints.saturatedCast(remoteReceiveBufferSize),
-            Ints.saturatedCast(remoteSendBufferSize),
-            Ints.saturatedCast(remoteMaxChunkCount));
+            (int) Math.min(localMaxMessageSize, Integer.MAX_VALUE),
+            (int) Math.min(localReceiveBufferSize, Integer.MAX_VALUE),
+            (int) Math.min(localSendBufferSize, Integer.MAX_VALUE),
+            (int) Math.min(localMaxChunkCount, Integer.MAX_VALUE),
+            (int) Math.min(remoteMaxMessageSize, Integer.MAX_VALUE),
+            (int) Math.min(remoteReceiveBufferSize, Integer.MAX_VALUE),
+            (int) Math.min(remoteSendBufferSize, Integer.MAX_VALUE),
+            (int) Math.min(remoteMaxChunkCount, Integer.MAX_VALUE));
 
     ctx.executor()
         .execute(() -> {

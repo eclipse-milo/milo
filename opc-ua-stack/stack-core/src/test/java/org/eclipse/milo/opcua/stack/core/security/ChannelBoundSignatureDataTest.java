@@ -16,7 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.google.common.primitives.Bytes;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.cert.CertificateFactory;
@@ -79,7 +80,7 @@ class ChannelBoundSignatureDataTest {
             chain(clientLeaf));
 
     assertArrayEquals(
-        Bytes.concat(
+        concat(
             channelThumbprint.bytesOrEmpty(),
             clientNonce.bytesOrEmpty(),
             sha256(serverLeaf),
@@ -109,7 +110,7 @@ class ChannelBoundSignatureDataTest {
             clientNonce);
 
     assertArrayEquals(
-        Bytes.concat(
+        concat(
             channelThumbprint.bytesOrEmpty(),
             serverNonce.bytesOrEmpty(),
             sha256(serverLeaf),
@@ -139,7 +140,7 @@ class ChannelBoundSignatureDataTest {
             clientNonce);
 
     assertArrayEquals(
-        Bytes.concat(
+        concat(
             channelThumbprint.bytesOrEmpty(),
             serverNonce.bytesOrEmpty(),
             sha256(serverLeaf),
@@ -221,7 +222,7 @@ class ChannelBoundSignatureDataTest {
     SecurityPolicyProfile profile = SecurityPolicy.Basic256Sha256.getProfile();
     byte[] leafBytes = selfSignedCertificate(leafKeyPair, "Leaf").getEncoded();
     byte[] chainBytes =
-        Bytes.concat(leafBytes, selfSignedCertificate(issuerKeyPair, "Issuer").getEncoded());
+        concat(leafBytes, selfSignedCertificate(issuerKeyPair, "Issuer").getEncoded());
     ByteString serverNonce = bytes(0x0a, 0x0b, 0x0c);
 
     byte[] data =
@@ -235,7 +236,7 @@ class ChannelBoundSignatureDataTest {
             bytes(0x7f));
 
     assertArrayEquals(
-        Bytes.concat(chainBytes, serverNonce.bytesOrEmpty()),
+        concat(chainBytes, serverNonce.bytesOrEmpty()),
         data,
         "a supplied chain must not be reduced to its leaf");
   }
@@ -284,7 +285,7 @@ class ChannelBoundSignatureDataTest {
             clientNonce);
 
     assertArrayEquals(
-        Bytes.concat(
+        concat(
             channelThumbprint.bytesOrEmpty(),
             serverNonce.bytesOrEmpty(),
             sha256(serverLeaf),
@@ -317,8 +318,7 @@ class ChannelBoundSignatureDataTest {
             clientNonce);
 
     assertArrayEquals(
-        Bytes.concat(serverNonce.bytesOrEmpty(), sha256(serverLeaf), clientNonce.bytesOrEmpty()),
-        data);
+        concat(serverNonce.bytesOrEmpty(), sha256(serverLeaf), clientNonce.bytesOrEmpty()), data);
   }
 
   // Legacy user-token policies keep the historical ServerCertificate || ServerNonce layout
@@ -433,7 +433,7 @@ class ChannelBoundSignatureDataTest {
 
   // A certificate field carrying the leaf followed by its issuer, as allowed on the wire.
   private static ByteString chain(X509Certificate certificate) throws Exception {
-    return ByteString.of(Bytes.concat(certificate.getEncoded(), issuer.getEncoded()));
+    return ByteString.of(concat(certificate.getEncoded(), issuer.getEncoded()));
   }
 
   private static X509Certificate caSignedCertificate(String commonName) throws Exception {
@@ -449,5 +449,9 @@ class ChannelBoundSignatureDataTest {
         .setCommonName(commonName)
         .setApplicationUri("urn:eclipse:milo:test:" + commonName.toLowerCase().replace(" ", "-"))
         .build();
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    return ByteBufUtil.getBytes(Unpooled.wrappedBuffer(parts));
   }
 }

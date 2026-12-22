@@ -14,7 +14,8 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.google.common.primitives.Bytes;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
@@ -73,8 +74,7 @@ class X509ChannelBoundSignatureTest {
         securedChannel ? NonceUtil.generateNonce(32) : ByteString.NULL_VALUE;
     ByteString serverNonce = NonceUtil.generateNonce(32);
     ByteString clientNonce = NonceUtil.generateNonce(32);
-    ByteString serverChain =
-        ByteString.of(Bytes.concat(serverLeaf.getEncoded(), issuer.getEncoded()));
+    ByteString serverChain = ByteString.of(concat(serverLeaf.getEncoded(), issuer.getEncoded()));
 
     var inputs =
         new ChannelSignatureInputs(
@@ -131,7 +131,7 @@ class X509ChannelBoundSignatureTest {
 
     if (securedChannel) {
       byte[] clientCertificateHash = sha256(clientLeaf.getEncoded());
-      return Bytes.concat(
+      return concat(
           channelThumbprint.bytesOrEmpty(),
           serverNonce.bytesOrEmpty(),
           sha256(hashedServerCertificate),
@@ -140,7 +140,7 @@ class X509ChannelBoundSignatureTest {
           clientCertificateHash,
           clientNonce.bytesOrEmpty());
     } else {
-      return Bytes.concat(
+      return concat(
           serverNonce.bytesOrEmpty(), sha256(hashedServerCertificate), clientNonce.bytesOrEmpty());
     }
   }
@@ -177,5 +177,9 @@ class X509ChannelBoundSignatureTest {
         },
         "http://opcfoundation.org/UA-Profile/Transport/uatcp-uasc-uabinary",
         ubyte(0));
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    return ByteBufUtil.getBytes(Unpooled.wrappedBuffer(parts));
   }
 }

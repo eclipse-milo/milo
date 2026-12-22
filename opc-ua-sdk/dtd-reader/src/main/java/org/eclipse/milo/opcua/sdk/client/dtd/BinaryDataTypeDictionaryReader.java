@@ -14,9 +14,6 @@ import static java.util.concurrent.CompletableFuture.completedFuture;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.eclipse.milo.opcua.stack.core.util.FutureUtils.failedFuture;
 
-import com.google.common.base.Preconditions;
-import com.google.common.io.ByteStreams;
-import com.google.common.primitives.Ints;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
@@ -177,7 +174,7 @@ public class BinaryDataTypeDictionaryReader {
 
         assert inputStream != null;
 
-        ByteString bs = ByteString.of(ByteStreams.toByteArray(inputStream));
+        ByteString bs = ByteString.of(inputStream.readAllBytes());
 
         return completedFuture(bs);
       } catch (IOException e) {
@@ -222,7 +219,9 @@ public class BinaryDataTypeDictionaryReader {
   private CompletableFuture<ByteBuf> readFragments(
       NodeId nodeId, CompositeByteBuf fragmentBuffer, int fragmentSize, int index) {
 
-    Preconditions.checkArgument(fragmentSize > 0, "fragmentSize=" + fragmentSize);
+    if (fragmentSize <= 0) {
+      throw new IllegalArgumentException("fragmentSize=" + fragmentSize);
+    }
 
     String indexRange =
         fragmentSize == 1
@@ -527,7 +526,7 @@ public class BinaryDataTypeDictionaryReader {
     return effective
         .maxNodesPerRead()
         .filter(m -> m.longValue() > 0)
-        .map(m -> Ints.saturatedCast(m.longValue()))
+        .map(m -> (int) Math.min(m.longValue(), Integer.MAX_VALUE))
         .orElse(PARTITION_SIZE);
   }
 

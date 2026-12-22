@@ -10,8 +10,8 @@
 
 package org.eclipse.milo.opcua.stack.core.channel.headers;
 
-import com.google.common.base.MoreObjects;
 import io.netty.buffer.ByteBuf;
+import java.util.StringJoiner;
 
 public class SymmetricSecurityHeader {
 
@@ -48,7 +48,9 @@ public class SymmetricSecurityHeader {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this).add("tokenId", tokenId).toString();
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("tokenId=" + tokenId)
+        .toString();
   }
 
   public static ByteBuf encode(SymmetricSecurityHeader header, ByteBuf buffer) {

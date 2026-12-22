@@ -17,8 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.google.common.primitives.Bytes;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
@@ -168,7 +169,7 @@ class CreateSessionClientCertificateChainTest {
     try (var f = new Fixture(policy)) {
       f.connect();
 
-      byte[] chain = Bytes.concat(f.clientCertificate.getEncoded(), f.ca.getEncoded());
+      byte[] chain = concat(f.clientCertificate.getEncoded(), f.ca.getEncoded());
       assertArrayEquals(chain, f.senderCertificates.poll().bytesOrEmpty());
       assertArrayEquals(chain, f.createSessionCertificates.poll().bytesOrEmpty());
       assertEquals(
@@ -233,8 +234,7 @@ class CreateSessionClientCertificateChainTest {
       OpcUaSession recovered = f.reconnect();
 
       assertNotEquals(original.getSessionId(), recovered.getSessionId());
-      byte[] chain =
-          Bytes.concat(f.material.replacementCertificate().getEncoded(), f.ca.getEncoded());
+      byte[] chain = concat(f.material.replacementCertificate().getEncoded(), f.ca.getEncoded());
       assertArrayEquals(chain, f.senderCertificates.poll().bytesOrEmpty());
       assertArrayEquals(chain, f.createSessionCertificates.poll().bytesOrEmpty());
       f.read();
@@ -533,5 +533,9 @@ class CreateSessionClientCertificateChainTest {
 
   private static BigInteger serial() {
     return new BigInteger(120, new SecureRandom());
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    return ByteBufUtil.getBytes(Unpooled.wrappedBuffer(parts));
   }
 }

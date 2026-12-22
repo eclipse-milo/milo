@@ -10,9 +10,9 @@
 
 package org.eclipse.milo.opcua.sdk.core;
 
-import com.google.common.base.MoreObjects;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.function.Predicate;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -143,11 +143,11 @@ public class Reference {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("sourceNodeId", sourceNodeId)
-        .add("referenceTypeId", referenceTypeId)
-        .add("targetNodeId", targetNodeId)
-        .add("direction", direction)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("sourceNodeId=" + sourceNodeId)
+        .add("referenceTypeId=" + referenceTypeId)
+        .add("targetNodeId=" + targetNodeId)
+        .add("direction=" + direction)
         .toString();
   }
 

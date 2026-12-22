@@ -10,8 +10,8 @@
 
 package org.eclipse.milo.examples.client;
 
-import com.google.common.base.MoreObjects;
 import java.util.List;
+import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -98,9 +98,9 @@ public class BrowseAsyncExample implements ClientExample {
 
     @Override
     public String toString() {
-      return MoreObjects.toStringHelper(this)
-          .add("node", node)
-          .add("children", children)
+      return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+          .add("node=" + node)
+          .add("children=" + children)
           .toString();
     }
   }

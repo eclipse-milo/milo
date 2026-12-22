@@ -14,10 +14,10 @@ import static org.eclipse.milo.opcua.sdk.core.Reference.ALWAYS_GENERATES_EVENT_P
 import static org.eclipse.milo.opcua.sdk.core.Reference.HAS_MODELLING_RULE_PREDICATE;
 import static org.eclipse.milo.opcua.sdk.core.Reference.HAS_PROPERTY_PREDICATE;
 
-import com.google.common.base.Preconditions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -412,9 +412,9 @@ public class UaMethodNode extends UaNode implements MethodNode {
      * @return a {@link UaMethodNode} built from the configuration of this builder.
      */
     public UaMethodNode build() {
-      Preconditions.checkNotNull(nodeId, "NodeId cannot be null");
-      Preconditions.checkNotNull(browseName, "BrowseName cannot be null");
-      Preconditions.checkNotNull(displayName, "DisplayName cannot be null");
+      Objects.requireNonNull(nodeId, "NodeId cannot be null");
+      Objects.requireNonNull(browseName, "BrowseName cannot be null");
+      Objects.requireNonNull(displayName, "DisplayName cannot be null");
 
       UaMethodNode node =
           new UaMethodNode(

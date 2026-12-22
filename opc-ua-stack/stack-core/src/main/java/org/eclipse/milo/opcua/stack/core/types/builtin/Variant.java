@@ -10,10 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.core.types.builtin;
 
-import static com.google.common.base.Preconditions.checkArgument;
-
-import com.google.common.base.MoreObjects;
-import com.google.common.base.MoreObjects.ToStringHelper;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
@@ -181,11 +177,10 @@ public record Variant(@Nullable Object value) {
 
   @Override
   public String toString() {
-    ToStringHelper helper = MoreObjects.toStringHelper(this);
+    // deepToString prints an array of any type by its elements, but takes only an Object[].
+    String wrapped = Arrays.deepToString(new Object[] {value});
 
-    helper.add("value", value);
-
-    return helper.toString();
+    return "Variant{value=" + wrapped.substring(1, wrapped.length() - 1) + "}";
   }
 
   /**
@@ -212,13 +207,18 @@ public record Variant(@Nullable Object value) {
 
       Class<?> clazz = clazzIsArray ? ArrayUtil.getType(value) : value.getClass();
 
-      checkArgument(clazzIsArray || !Variant.class.equals(clazz), "Variant cannot contain Variant");
-      checkArgument(!DiagnosticInfo.class.equals(clazz), "Variant cannot contain DiagnosticInfo");
-      checkArgument(
-          variant.getDataType().isPresent(), "Variant cannot contain %s", value.getClass());
-      checkArgument(
-          !clazzIsArray || ArrayUtil.getValueRank(value) == 1,
-          "Multi-dimensional arrays must be wrapped in Matrix");
+      if (!clazzIsArray && Variant.class.equals(clazz)) {
+        throw new IllegalArgumentException("Variant cannot contain Variant");
+      }
+      if (DiagnosticInfo.class.equals(clazz)) {
+        throw new IllegalArgumentException("Variant cannot contain DiagnosticInfo");
+      }
+      if (variant.getDataType().isEmpty()) {
+        throw new IllegalArgumentException("Variant cannot contain " + value.getClass());
+      }
+      if (clazzIsArray && ArrayUtil.getValueRank(value) != 1) {
+        throw new IllegalArgumentException("Multi-dimensional arrays must be wrapped in Matrix");
+      }
     }
 
     return variant;

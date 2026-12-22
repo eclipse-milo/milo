@@ -12,9 +12,8 @@ package org.eclipse.milo.opcua.stack.core.util;
 
 import static org.eclipse.milo.opcua.stack.core.util.DigestUtil.sha1;
 
-import com.google.common.base.Preconditions;
-import com.google.common.primitives.Bytes;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringWriter;
@@ -33,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import javax.security.auth.x500.X500Principal;
@@ -89,7 +89,7 @@ public class CertificateUtil {
    * @throws UaException if decoding the certificate fails.
    */
   public static X509Certificate decodeCertificate(byte[] certificateBytes) throws UaException {
-    Preconditions.checkNotNull(certificateBytes, "certificateBytes cannot be null");
+    Objects.requireNonNull(certificateBytes, "certificateBytes cannot be null");
 
     return decodeCertificate(new ByteArrayInputStream(certificateBytes));
   }
@@ -126,7 +126,7 @@ public class CertificateUtil {
    */
   public static List<X509Certificate> decodeCertificates(InputStream inputStream)
       throws UaException {
-    Preconditions.checkNotNull(inputStream, "inputStream cannot be null");
+    Objects.requireNonNull(inputStream, "inputStream cannot be null");
 
     CertificateFactory factory;
 
@@ -153,7 +153,7 @@ public class CertificateUtil {
    * @throws UaException if decoding the CRL fails or the bytes contain no CRL.
    */
   public static X509CRL decodeCrl(byte[] crlBytes) throws UaException {
-    Preconditions.checkNotNull(crlBytes, "crlBytes cannot be null");
+    Objects.requireNonNull(crlBytes, "crlBytes cannot be null");
 
     return decodeCrl(new ByteArrayInputStream(crlBytes));
   }
@@ -183,7 +183,7 @@ public class CertificateUtil {
    * @throws UaException if decoding fails.
    */
   public static List<X509CRL> decodeCrls(byte[] crlBytes) throws UaException {
-    Preconditions.checkNotNull(crlBytes, "crlBytes cannot be null");
+    Objects.requireNonNull(crlBytes, "crlBytes cannot be null");
 
     return decodeCrls(new ByteArrayInputStream(crlBytes));
   }
@@ -196,7 +196,7 @@ public class CertificateUtil {
    * @throws UaException if decoding fails.
    */
   public static List<X509CRL> decodeCrls(InputStream inputStream) throws UaException {
-    Preconditions.checkNotNull(inputStream, "inputStream cannot be null");
+    Objects.requireNonNull(inputStream, "inputStream cannot be null");
 
     CertificateFactory factory;
 
@@ -691,18 +691,16 @@ public class CertificateUtil {
 
   public static ByteString getCertificateChainBytes(List<X509Certificate> certificateChain)
       throws UaException {
-    List<byte[]> certificates = new ArrayList<>(certificateChain.size());
+    var encoded = new ByteArrayOutputStream();
 
     for (X509Certificate certificate : certificateChain) {
       try {
-        certificates.add(certificate.getEncoded());
+        encoded.writeBytes(certificate.getEncoded());
       } catch (CertificateEncodingException e) {
         throw new UaException(StatusCodes.Bad_CertificateInvalid, e);
       }
     }
 
-    byte[] encoded = certificates.stream().reduce(new byte[0], Bytes::concat);
-
-    return ByteString.of(encoded);
+    return ByteString.of(encoded.toByteArray());
   }
 }

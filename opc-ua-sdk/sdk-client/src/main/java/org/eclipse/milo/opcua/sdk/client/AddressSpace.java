@@ -17,11 +17,10 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.eclipse.milo.opcua.stack.core.util.FutureUtils.failedFuture;
 import static org.eclipse.milo.opcua.stack.core.util.FutureUtils.failedUaFuture;
 
-import com.google.common.base.Preconditions;
-import com.google.common.collect.Sets;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -975,11 +974,28 @@ public class AddressSpace {
     };
   }
 
+  /**
+   * Get the attributes of a NodeClass that {@link AttributeId#BASE_ATTRIBUTES} doesn't have, in the
+   * order of {@code attributes}. The values read for them are matched to attributes by position.
+   */
+  private static Set<AttributeId> withoutBaseAttributes(Set<AttributeId> attributes) {
+    var remaining = new LinkedHashSet<>(attributes);
+    remaining.removeAll(AttributeId.BASE_ATTRIBUTES);
+
+    return remaining;
+  }
+
+  private static void checkNodeClass(NodeClass expected, NodeClass actual) {
+    if (actual != expected) {
+      throw new IllegalArgumentException(
+          "expected NodeClass." + expected + ", got NodeClass." + actual);
+    }
+  }
+
   private CompletableFuture<UaDataTypeNode> createDataTypeNodeFromBaseAttributes(
       NodeId nodeId, DataValue[] baseAttributeValues) {
 
-    Set<AttributeId> remainingAttributes =
-        Sets.difference(AttributeId.DATA_TYPE_ATTRIBUTES, AttributeId.BASE_ATTRIBUTES);
+    Set<AttributeId> remainingAttributes = withoutBaseAttributes(AttributeId.DATA_TYPE_ATTRIBUTES);
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
@@ -1002,8 +1018,7 @@ public class AddressSpace {
   private CompletableFuture<UaMethodNode> createMethodNodeFromBaseAttributes(
       NodeId nodeId, DataValue[] baseAttributeValues) {
 
-    Set<AttributeId> remainingAttributes =
-        Sets.difference(AttributeId.METHOD_ATTRIBUTES, AttributeId.BASE_ATTRIBUTES);
+    Set<AttributeId> remainingAttributes = withoutBaseAttributes(AttributeId.METHOD_ATTRIBUTES);
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
@@ -1026,8 +1041,7 @@ public class AddressSpace {
   private CompletableFuture<UaObjectNode> createObjectNodeFromBaseAttributes(
       NodeId nodeId, DataValue[] baseAttributeValues) {
 
-    Set<AttributeId> remainingAttributes =
-        Sets.difference(AttributeId.OBJECT_ATTRIBUTES, AttributeId.BASE_ATTRIBUTES);
+    Set<AttributeId> remainingAttributes = withoutBaseAttributes(AttributeId.OBJECT_ATTRIBUTES);
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
     CompletableFuture<NodeId> typeDefinitionFuture = readTypeDefinition(nodeId);
@@ -1056,7 +1070,7 @@ public class AddressSpace {
       NodeId nodeId, DataValue[] baseAttributeValues) {
 
     Set<AttributeId> remainingAttributes =
-        Sets.difference(AttributeId.OBJECT_TYPE_ATTRIBUTES, AttributeId.BASE_ATTRIBUTES);
+        withoutBaseAttributes(AttributeId.OBJECT_TYPE_ATTRIBUTES);
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
@@ -1080,7 +1094,7 @@ public class AddressSpace {
       NodeId nodeId, DataValue[] baseAttributeValues) {
 
     Set<AttributeId> remainingAttributes =
-        Sets.difference(AttributeId.REFERENCE_TYPE_ATTRIBUTES, AttributeId.BASE_ATTRIBUTES);
+        withoutBaseAttributes(AttributeId.REFERENCE_TYPE_ATTRIBUTES);
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
@@ -1103,8 +1117,7 @@ public class AddressSpace {
   private CompletableFuture<UaVariableNode> createVariableNodeFromBaseAttributes(
       NodeId nodeId, DataValue[] baseAttributeValues) {
 
-    Set<AttributeId> remainingAttributes =
-        Sets.difference(AttributeId.VARIABLE_ATTRIBUTES, AttributeId.BASE_ATTRIBUTES);
+    Set<AttributeId> remainingAttributes = withoutBaseAttributes(AttributeId.VARIABLE_ATTRIBUTES);
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
     CompletableFuture<NodeId> typeDefinitionFuture = readTypeDefinition(nodeId);
@@ -1133,7 +1146,7 @@ public class AddressSpace {
       NodeId nodeId, DataValue[] baseAttributeValues) {
 
     Set<AttributeId> remainingAttributes =
-        Sets.difference(AttributeId.VARIABLE_TYPE_ATTRIBUTES, AttributeId.BASE_ATTRIBUTES);
+        withoutBaseAttributes(AttributeId.VARIABLE_TYPE_ATTRIBUTES);
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
@@ -1156,8 +1169,7 @@ public class AddressSpace {
   private CompletableFuture<UaViewNode> createViewNodeFromBaseAttributes(
       NodeId nodeId, DataValue[] baseAttributeValues) {
 
-    Set<AttributeId> remainingAttributes =
-        Sets.difference(AttributeId.VIEW_ATTRIBUTES, AttributeId.BASE_ATTRIBUTES);
+    Set<AttributeId> remainingAttributes = withoutBaseAttributes(AttributeId.VIEW_ATTRIBUTES);
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
@@ -1199,9 +1211,7 @@ public class AddressSpace {
       NodeClass nodeClass =
           NodeClass.from((Integer) requireNonNullElse(attributeValues[1].value().value(), 0));
 
-      Preconditions.checkArgument(
-          nodeClass == NodeClass.DataType,
-          "expected NodeClass.DataType, got NodeClass." + nodeClass);
+      checkNodeClass(NodeClass.DataType, nodeClass);
 
       QualifiedName browseName = (QualifiedName) attributeValues[2].value().value();
       LocalizedText displayName = (LocalizedText) attributeValues[3].value().value();
@@ -1254,8 +1264,7 @@ public class AddressSpace {
       NodeClass nodeClass =
           NodeClass.from((Integer) requireNonNullElse(attributeValues[1].value().value(), 0));
 
-      Preconditions.checkArgument(
-          nodeClass == NodeClass.Method, "expected NodeClass.Method, got NodeClass." + nodeClass);
+      checkNodeClass(NodeClass.Method, nodeClass);
 
       QualifiedName browseName = (QualifiedName) attributeValues[2].value().value();
       LocalizedText displayName = (LocalizedText) attributeValues[3].value().value();
@@ -1307,8 +1316,7 @@ public class AddressSpace {
       NodeClass nodeClass =
           NodeClass.from((Integer) requireNonNullElse(attributeValues[1].value().value(), 0));
 
-      Preconditions.checkArgument(
-          nodeClass == NodeClass.Object, "expected NodeClass.Object, got NodeClass." + nodeClass);
+      checkNodeClass(NodeClass.Object, nodeClass);
 
       QualifiedName browseName = (QualifiedName) attributeValues[2].value().value();
       LocalizedText displayName = (LocalizedText) attributeValues[3].value().value();
@@ -1363,9 +1371,7 @@ public class AddressSpace {
       NodeClass nodeClass =
           NodeClass.from((Integer) requireNonNullElse(attributeValues[1].value().value(), 0));
 
-      Preconditions.checkArgument(
-          nodeClass == NodeClass.ObjectType,
-          "expected NodeClass.ObjectType, got NodeClass." + nodeClass);
+      checkNodeClass(NodeClass.ObjectType, nodeClass);
 
       QualifiedName browseName = (QualifiedName) attributeValues[2].value().value();
       LocalizedText displayName = (LocalizedText) attributeValues[3].value().value();
@@ -1415,9 +1421,7 @@ public class AddressSpace {
       NodeClass nodeClass =
           NodeClass.from((Integer) requireNonNullElse(attributeValues[1].value().value(), 0));
 
-      Preconditions.checkArgument(
-          nodeClass == NodeClass.ReferenceType,
-          "expected NodeClass.ReferenceType, got NodeClass." + nodeClass);
+      checkNodeClass(NodeClass.ReferenceType, nodeClass);
 
       QualifiedName browseName = (QualifiedName) attributeValues[2].value().value();
       LocalizedText displayName = (LocalizedText) attributeValues[3].value().value();
@@ -1471,9 +1475,7 @@ public class AddressSpace {
       NodeClass nodeClass =
           NodeClass.from((Integer) requireNonNullElse(attributeValues[1].value().value(), 0));
 
-      Preconditions.checkArgument(
-          nodeClass == NodeClass.Variable,
-          "expected NodeClass.Variable, got NodeClass." + nodeClass);
+      checkNodeClass(NodeClass.Variable, nodeClass);
 
       QualifiedName browseName = (QualifiedName) attributeValues[2].value().value();
       LocalizedText displayName = (LocalizedText) attributeValues[3].value().value();
@@ -1546,9 +1548,7 @@ public class AddressSpace {
       NodeClass nodeClass =
           NodeClass.from((Integer) requireNonNullElse(attributeValues[1].value().value(), 0));
 
-      Preconditions.checkArgument(
-          nodeClass == NodeClass.VariableType,
-          "expected NodeClass.VariableType, got NodeClass." + nodeClass);
+      checkNodeClass(NodeClass.VariableType, nodeClass);
 
       QualifiedName browseName = (QualifiedName) attributeValues[2].value().value();
       LocalizedText displayName = (LocalizedText) attributeValues[3].value().value();
@@ -1604,8 +1604,7 @@ public class AddressSpace {
       NodeClass nodeClass =
           NodeClass.from((Integer) requireNonNullElse(attributeValues[1].value().value(), 0));
 
-      Preconditions.checkArgument(
-          nodeClass == NodeClass.View, "expected NodeClass.View, got NodeClass." + nodeClass);
+      checkNodeClass(NodeClass.View, nodeClass);
 
       QualifiedName browseName = (QualifiedName) attributeValues[2].value().value();
       LocalizedText displayName = (LocalizedText) attributeValues[3].value().value();

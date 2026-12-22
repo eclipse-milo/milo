@@ -10,9 +10,8 @@
 
 package org.eclipse.milo.opcua.stack.core.channel.messages;
 
-import com.google.common.base.MoreObjects;
-import com.google.common.base.Preconditions;
 import io.netty.buffer.ByteBuf;
+import java.util.StringJoiner;
 
 public class AcknowledgeMessage {
 
@@ -48,11 +47,14 @@ public class AcknowledgeMessage {
       long maxMessageSize,
       long maxChunkCount) {
 
-    Preconditions.checkArgument(
-        receiveBufferSize >= 8192, "receiverBufferSize must be greater than or equal to 8192");
+    if (receiveBufferSize < 8192) {
+      throw new IllegalArgumentException(
+          "receiverBufferSize must be greater than or equal to 8192");
+    }
 
-    Preconditions.checkArgument(
-        sendBufferSize >= 8192, "sendBufferSize must be greater than or equal to 8192");
+    if (sendBufferSize < 8192) {
+      throw new IllegalArgumentException("sendBufferSize must be greater than or equal to 8192");
+    }
 
     this.protocolVersion = protocolVersion;
     this.receiveBufferSize = receiveBufferSize;
@@ -107,12 +109,12 @@ public class AcknowledgeMessage {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("protocolVersion", protocolVersion)
-        .add("receiverBufferSize", receiveBufferSize)
-        .add("sendBufferSize", sendBufferSize)
-        .add("maxMessageSize", maxMessageSize)
-        .add("maxChunkCount", maxChunkCount)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("protocolVersion=" + protocolVersion)
+        .add("receiverBufferSize=" + receiveBufferSize)
+        .add("sendBufferSize=" + sendBufferSize)
+        .add("maxMessageSize=" + maxMessageSize)
+        .add("maxChunkCount=" + maxChunkCount)
         .toString();
   }
 

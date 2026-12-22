@@ -12,9 +12,9 @@ package org.eclipse.milo.opcua.sdk.core;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
-import com.google.common.base.MoreObjects;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
@@ -101,12 +101,12 @@ public class QualifiedProperty<T> {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("namespaceUri", namespaceUri)
-        .add("browseName", browseName)
-        .add("dataType", dataType)
-        .add("valueRank", valueRank)
-        .add("javaType", javaType)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("namespaceUri=" + namespaceUri)
+        .add("browseName=" + browseName)
+        .add("dataType=" + dataType)
+        .add("valueRank=" + valueRank)
+        .add("javaType=" + javaType)
         .toString();
   }
 

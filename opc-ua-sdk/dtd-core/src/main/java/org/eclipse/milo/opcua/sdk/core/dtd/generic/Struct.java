@@ -10,14 +10,13 @@
 
 package org.eclipse.milo.opcua.sdk.core.dtd.generic;
 
-import com.google.common.base.MoreObjects;
-import com.google.common.base.Preconditions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -28,8 +27,8 @@ public class Struct {
   private final Map<String, Member> members;
 
   public Struct(@NonNull String name, @NonNull Map<String, Member> members) {
-    Preconditions.checkNotNull(name);
-    Preconditions.checkNotNull(members);
+    Objects.requireNonNull(name);
+    Objects.requireNonNull(members);
 
     this.name = name;
     this.members = Map.copyOf(members);
@@ -70,7 +69,10 @@ public class Struct {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this).add("name", name).add("members", members).toString();
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("name=" + name)
+        .add("members=" + members)
+        .toString();
   }
 
   public static Builder builder(String name) {
@@ -122,7 +124,13 @@ public class Struct {
 
     @Override
     public String toString() {
-      return MoreObjects.toStringHelper(this).add("name", name).add("value", value).toString();
+      // deepToString prints an array of any type by its elements, but takes only an Object[].
+      String wrapped = Arrays.deepToString(new Object[] {value});
+
+      return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+          .add("name=" + name)
+          .add("value=" + wrapped.substring(1, wrapped.length() - 1))
+          .toString();
     }
   }
 
@@ -138,7 +146,9 @@ public class Struct {
     public Builder addMember(String name, Object value) {
       // Member can't contain another Member; it can contain
       // a Struct or any other kind of value type.
-      Preconditions.checkArgument(!(value instanceof Member));
+      if (value instanceof Member) {
+        throw new IllegalArgumentException("a Member cannot contain another Member");
+      }
 
       members.add(new Member(name, value));
 

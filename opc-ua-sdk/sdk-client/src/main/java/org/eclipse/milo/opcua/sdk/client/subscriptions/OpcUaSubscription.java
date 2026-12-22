@@ -14,7 +14,6 @@ import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
-import com.google.common.primitives.Ints;
 import com.google.common.util.concurrent.MoreExecutors;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
@@ -1810,10 +1809,11 @@ public class OpcUaSubscription {
         serverMaxMonitoredItemsPerCall = UInteger.MAX;
       }
 
-      int configuredMax = Ints.saturatedCast(maxMonitoredItemsPerCall.longValue());
-      int serverMax = Ints.saturatedCast(serverMaxMonitoredItemsPerCall.longValue());
+      long max =
+          Math.min(
+              maxMonitoredItemsPerCall.longValue(), serverMaxMonitoredItemsPerCall.longValue());
 
-      return uint(Math.min(configuredMax, serverMax));
+      return uint(Math.min(max, Integer.MAX_VALUE));
     });
   }
 
