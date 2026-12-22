@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -590,23 +591,17 @@ class OpcUaJsonEncoderTest {
       encoder
           .encodingContext
           .getNamespaceTable()
-          .update(map -> {
-            map.clear();
-            map.put(ushort(0), "http://opcfoundation.org/UA/"); // Index 0
-            map.put(ushort(1), "urn:eclipse:milo:test1"); // Index 1
-            map.put(ushort(2), "urn:eclipse:milo:test2"); // Index 2
-          });
+          .setAll(
+              List.of(
+                  "http://opcfoundation.org/UA/",
+                  "urn:eclipse:milo:test1",
+                  "urn:eclipse:milo:test2"));
 
       // Set up server table
       encoder
           .encodingContext
           .getServerTable()
-          .update(map -> {
-            map.clear();
-            map.put(uint(0), "localhost"); // Index 0
-            map.put(uint(1), "urn:eclipse:milo:server1"); // Index 1
-            map.put(uint(2), "urn:eclipse:milo:server2"); // Index 2
-          });
+          .setAll(List.of("localhost", "urn:eclipse:milo:server1", "urn:eclipse:milo:server2"));
 
       if (field != null) {
         encoder.jsonWriter.beginObject();
