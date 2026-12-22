@@ -12,13 +12,18 @@ package org.eclipse.milo.opcua.stack.core.util;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TaskQueueTest {
 
@@ -351,6 +356,323 @@ class TaskQueueTest {
     assertEquals(List.of(0, 1, 2, 3, 4), completed);
   }
 
+  // A thread pool that can't start a thread throws an OutOfMemoryError, not a rejection. TaskQueue
+  // used to lose the task it was dispatching then, or to keep that task's place among the running
+  // ones, and never run another. This throws a plain Error, because JUnit aborts the whole run when
+  // an OutOfMemoryError reaches it.
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1})
+  void executorErrorDoesNotStopTheQueue(int failingDispatch) throws Exception {
+    var dispatches = new AtomicInteger();
+    var taskQueue =
+        new TaskQueue(command -> {
+          if (dispatches.getAndIncrement() == failingDispatch) {
+            throw new Error("unable to create native thread");
+          }
+          executor.execute(command);
+        });
+
+    // Hold the first task, so the dispatches after it are a worker's and not a caller's.
+    var heldTask = new TriggeredTestTask();
+    var completed = new CopyOnWriteArrayList<Integer>();
+    assertTrue(taskQueue.execute(heldTask));
+    for (int i = 1; i < 6; i++) {
+      int n = i;
+      assertTrue(taskQueue.execute(() -> completed.add(n)));
+    }
+    heldTask.trigger();
+    drain(taskQueue);
+
+    assertEquals(0, heldTask.seq);
+    assertEquals(List.of(1, 2, 3, 4, 5), completed);
+    assertTrue(taskQueue.shutdown(true).isEmpty());
+    assertEquals(0, taskQueue.getPending());
+  }
+
+  // Dispatch used to run under the queue's lock, so an executor that was slow to accept a task held
+  // up every caller. The task being dispatched has left the queue: it takes no capacity, and
+  // neither a later critical task nor pause() may get ahead of it.
+  @Test
+  void taskBeingDispatchedIsNoLongerQueued() throws Exception {
+    var dispatchEntered = new CountDownLatch(1);
+    var releaseDispatch = new CountDownLatch(1);
+    var taskQueue =
+        TaskQueue.newBuilder()
+            .setExecutor(command -> {
+              dispatchEntered.countDown();
+              await(releaseDispatch);
+              executor.execute(command);
+            })
+            .setMaxQueueSize(1)
+            .build();
+
+    var completed = new CopyOnWriteArrayList<String>();
+    var submitter = executor.submit(() -> taskQueue.execute(() -> completed.add("dispatched")));
+    try {
+      await(dispatchEntered);
+
+      var whileDispatching =
+          executor.submit(() -> {
+            assertEquals(1, taskQueue.getPending());
+            assertEquals(0, taskQueue.getQueueSize());
+            assertTrue(taskQueue.execute(critical(() -> completed.add("critical"))));
+            assertFalse(taskQueue.execute(() -> completed.add("refused")));
+            taskQueue.pause();
+          });
+      whileDispatching.get(5, TimeUnit.SECONDS);
+    } finally {
+      releaseDispatch.countDown();
+    }
+    assertTrue(submitter.get(5, TimeUnit.SECONDS));
+
+    assertEquals(1, taskQueue.shutdown(true).size(), "the critical task is still queued");
+    assertEquals(List.of("dispatched"), completed);
+  }
+
+  // A worker takes its next task and keeps its place while its next batch waits for the executor.
+  // Otherwise that task would still count against the queue's size, and new workers would start
+  // beyond the limit.
+  @Test
+  void waitingBatchKeepsItsTaskAndItsPlace() {
+    var batches = new ArrayDeque<Runnable>();
+    var taskQueue =
+        TaskQueue.newBuilder().setExecutor(batches::add).setMaxConcurrentTasks(2).build();
+
+    var completed = new ArrayList<Integer>();
+    for (int i = 1; i <= 5; i++) {
+      int number = i;
+      taskQueue.execute(() -> completed.add(number));
+    }
+    assertEquals(2, batches.size());
+    assertEquals(3, taskQueue.getQueueSize());
+
+    batches.remove().run();
+    assertEquals(List.of(1, 3), completed);
+    assertEquals(2, batches.size());
+    assertEquals(2, taskQueue.getPending());
+    assertEquals(1, taskQueue.getQueueSize(), "task 4 waits with its batch, task 5 in the queue");
+
+    taskQueue.pause();
+    while (!batches.isEmpty()) {
+      batches.remove().run();
+    }
+    assertEquals(List.of(1, 3, 2, 4), completed);
+    assertEquals(1, taskQueue.getQueueSize());
+  }
+
+  // When a fallback thread can't start either, execute() throws and the task stays queued. It has
+  // had its choice by priority, so it keeps its turn when a later call starts a worker.
+  @Test
+  void taskNoThreadTookKeepsItsTurn() throws Exception {
+    var failing = new AtomicBoolean(true);
+    var taskQueue = failingQueue(failing, Integer.MAX_VALUE);
+
+    var completed = new CopyOnWriteArrayList<String>();
+    assertThrows(Error.class, () -> taskQueue.execute(() -> completed.add("first")));
+    assertEquals(1, taskQueue.getQueueSize());
+    assertEquals(0, taskQueue.getPending());
+    assertThrows(Error.class, () -> taskQueue.execute(() -> completed.add("second")));
+
+    failing.set(false);
+    assertTrue(taskQueue.execute(critical(() -> completed.add("critical"))));
+    drain(taskQueue);
+
+    assertEquals(List.of("first", "critical", "second"), completed);
+  }
+
+  // A failed dispatch can leave a full queue without a worker. The queue refuses every task then,
+  // so a refused call has to start the worker, or none ever would.
+  @Test
+  void fullQueueGetsAWorkerAgainAfterAFailedDispatch() throws Exception {
+    var failing = new AtomicBoolean(true);
+    var taskQueue = failingQueue(failing, 1);
+
+    var completed = new CopyOnWriteArrayList<Integer>();
+    var firstRan = new CountDownLatch(1);
+    assertThrows(
+        Error.class,
+        () ->
+            taskQueue.execute(() -> {
+              completed.add(1);
+              firstRan.countDown();
+            }));
+    assertFalse(taskQueue.execute(() -> completed.add(2)), "refused, and no thread to make room");
+
+    failing.set(false);
+    assertFalse(taskQueue.execute(() -> completed.add(3)), "refused, but makes room");
+    await(firstRan);
+    drain(taskQueue);
+
+    assertEquals(List.of(1), completed);
+  }
+
+  // shutdown(true) must wait for a task that is being dispatched, and has to return it if no thread
+  // takes it, or nobody would learn that it never ran.
+  @Test
+  void shutdownReturnsTaskThatFailsToDispatch() throws Exception {
+    var dispatchEntered = new CountDownLatch(1);
+    var releaseDispatch = new CountDownLatch(1);
+    var taskQueue =
+        new TaskQueue(
+            command -> {
+              dispatchEntered.countDown();
+              await(releaseDispatch);
+              throw new Error("unable to create native thread");
+            },
+            1,
+            Integer.MAX_VALUE,
+            5,
+            TaskQueueTest::failToHandOff);
+
+    var task = new TestTask();
+    var submitter = executor.submit(() -> taskQueue.execute(task));
+    Future<List<TaskQueue.Task>> shutdown;
+    try {
+      await(dispatchEntered);
+      shutdown = executor.submit(() -> taskQueue.shutdown(true));
+      assertThrows(TimeoutException.class, () -> shutdown.get(40, TimeUnit.MILLISECONDS));
+    } finally {
+      releaseDispatch.countDown();
+    }
+
+    assertThrows(ExecutionException.class, () -> submitter.get(5, TimeUnit.SECONDS));
+    assertEquals(List.of(task), shutdown.get(5, TimeUnit.SECONDS));
+  }
+
+  // When no other thread can take a completion, it has to run on the worker's own. A callback can
+  // wait for a later task of the same queue, as a blocking service call in a client callback does,
+  // so the worker must have given up its place first.
+  @Test
+  void callbackNoThreadTookCanWaitForALaterTask() throws Exception {
+    var failing = new AtomicBoolean();
+    var taskQueue = failingQueue(failing, Integer.MAX_VALUE);
+
+    var heldTask = new TriggeredTestTask();
+    var callback =
+        taskQueue.submit(() -> {
+          heldTask.execute();
+          failing.set(true);
+        });
+    assertNotNull(callback);
+
+    var outcome =
+        callback.thenRun(() -> {
+          failing.set(false);
+          var laterTask = new TestTask();
+          assertTrue(taskQueue.execute(laterTask));
+          laterTask.awaitExecution();
+        });
+    heldTask.trigger();
+
+    outcome.toCompletableFuture().get(10, TimeUnit.SECONDS);
+  }
+
+  // An executor can wait for the worker it starts, and then the worker leaves its next batch to
+  // the waiting thread. A callback that no other thread took must not run on the worker's thread
+  // at that point: this one waits for a task of the batch that only the waiting thread can
+  // dispatch.
+  @Test
+  void callbackNoThreadTookCanWaitForTheNextBatch() throws Exception {
+    var failing = new AtomicBoolean();
+    var taskQueue =
+        new TaskQueue(
+            command -> {
+              if (failing.get()) {
+                throw new Error("unable to create native thread");
+              }
+              try {
+                executor.submit(command).get(10, TimeUnit.SECONDS);
+              } catch (Exception e) {
+                throw new AssertionError(e);
+              }
+            },
+            1,
+            Integer.MAX_VALUE,
+            5,
+            TaskQueueTest::failToHandOff);
+
+    taskQueue.pause();
+    var callback = taskQueue.submit(() -> failing.set(true));
+    assertNotNull(callback);
+    var secondTask = new TestTask();
+    var thirdTask = new TestTask();
+    taskQueue.execute(secondTask);
+    taskQueue.execute(thirdTask);
+    var outcome = callback.thenRun(thirdTask::awaitExecution).toCompletableFuture();
+
+    // The first two tasks run. No thread takes the callback, and none takes the third task.
+    assertThrows(Error.class, taskQueue::resume);
+    secondTask.awaitExecution();
+    assertFalse(outcome.isDone());
+
+    failing.set(false);
+    taskQueue.resume();
+    outcome.get(5, TimeUnit.SECONDS);
+  }
+
+  // Callbacks no thread took wait for the next worker. After a shutdown there is none, and they
+  // have to complete all the same, even if the shutdown comes while a worker is being dispatched
+  // in vain. The newest completes first, because a callback can wait for the callback of a later
+  // task.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void callbacksNoThreadTookCompleteOnShutdown(boolean duringDispatch) throws Exception {
+    var taskQueue = new AtomicReference<TaskQueue>();
+    var calls = new AtomicInteger();
+    taskQueue.set(
+        new TaskQueue(
+            command -> {
+              int call = calls.getAndIncrement();
+              if (call == 0) {
+                command.run();
+                return;
+              }
+              // Calls 1 and 2 are for the callbacks, and call 3 is for the next batch.
+              if (call == 3 && duringDispatch) {
+                assertDoesNotThrow(() -> taskQueue.get().shutdown(false));
+              }
+              throw new Error("unable to create native thread");
+            },
+            1,
+            Integer.MAX_VALUE,
+            5,
+            TaskQueueTest::failToHandOff));
+
+    taskQueue.get().pause();
+    var first = taskQueue.get().submit(new TestTask());
+    var second = taskQueue.get().submit(new TestTask());
+    assertNotNull(first);
+    assertNotNull(second);
+    taskQueue.get().execute(new TestTask());
+    var secondWasDone = first.thenApply(unit -> second.toCompletableFuture().isDone());
+
+    assertThrows(Error.class, () -> taskQueue.get().resume());
+    if (!duringDispatch) {
+      assertFalse(first.toCompletableFuture().isDone());
+      taskQueue.get().shutdown(false);
+    }
+
+    assertTrue(first.toCompletableFuture().isDone());
+    assertTrue(secondWasDone.toCompletableFuture().getNow(false));
+  }
+
+  // The callback is a caller's only way to learn that its task has run. PublishingManager
+  // releases a Publish permit in it, and would lose the permit if submit() threw and the task ran
+  // later.
+  @Test
+  void submitReturnsTheCallbackOfATaskNoThreadTook() throws Exception {
+    var failing = new AtomicBoolean(true);
+    var taskQueue = failingQueue(failing, Integer.MAX_VALUE);
+
+    var callback = taskQueue.submit(new TestTask());
+    assertNotNull(callback);
+    assertFalse(callback.toCompletableFuture().isDone());
+
+    failing.set(false);
+    taskQueue.resume();
+    callback.toCompletableFuture().get(5, TimeUnit.SECONDS);
+  }
+
   @Test
   void getQueueSizeAndPending() throws InterruptedException {
     var taskQueue = TaskQueue.newBuilder().setExecutor(executor).setMaxConcurrentTasks(1).build();
@@ -405,6 +727,47 @@ class TaskQueueTest {
     void awaitExecution() {
       await(executed);
     }
+  }
+
+  /** A queue whose executor and fallback both fail while {@code failing} is set. */
+  private TaskQueue failingQueue(AtomicBoolean failing, int maxQueueSize) {
+    return new TaskQueue(
+        command -> {
+          if (failing.get()) {
+            throw new Error("unable to create native thread");
+          }
+          executor.execute(command);
+        },
+        1,
+        maxQueueSize,
+        5,
+        TaskQueueTest::failToHandOff);
+  }
+
+  /** A fallback that can't take a batch, as when the JVM can't create another thread. */
+  private static void failToHandOff(Runnable batch, Throwable cause) {
+    throw new Error("unable to create a fallback thread");
+  }
+
+  private static TaskQueue.Task critical(Runnable runnable) {
+    return new TaskQueue.Task() {
+      @Override
+      public void execute() {
+        runnable.run();
+      }
+
+      @Override
+      public TaskQueue.TaskPriority getPriority() {
+        return TaskQueue.TaskPriority.CRITICAL;
+      }
+    };
+  }
+
+  /** Wait until every task submitted to {@code taskQueue} before this call has run. */
+  private static void drain(TaskQueue taskQueue) throws Exception {
+    var drained = new CompletableFuture<Void>();
+    assertTrue(taskQueue.execute(() -> drained.complete(null)));
+    drained.get(5, TimeUnit.SECONDS);
   }
 
   private static void await(CountDownLatch latch) {
