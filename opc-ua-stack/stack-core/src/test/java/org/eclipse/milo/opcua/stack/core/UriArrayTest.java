@@ -10,13 +10,16 @@
 
 package org.eclipse.milo.opcua.stack.core;
 
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.AbstractList;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.junit.jupiter.api.Test;
 
@@ -90,14 +93,35 @@ class UriArrayTest {
     assertEquals(1, array.add("foo").intValue());
   }
 
+  /**
+   * The client replaces its tables while other threads use them to decode NodeIds. Such a thread
+   * must see the old URIs or the new ones, never a table that is empty or half full.
+   */
   @Test
-  void update() {
-    array.add("foo");
-    array.add("bar");
-    assertEquals("bar", array.get(1));
+  void setAllShowsNothingBeforeItHasEveryUri() {
+    List<String> before = List.of("ns0", "a", "b", "c");
+    List<String> after = List.of("ns0", "c", "b", "a", "d");
+    array.setAll(before);
 
-    array.update(m -> m.put(ushort(1), "baz"));
-    assertEquals("baz", array.get(1));
+    // A list that looks at the table each time setAll takes a URI from it.
+    var seen = new ArrayList<List<String>>();
+    array.setAll(
+        new AbstractList<>() {
+          @Override
+          public String get(int index) {
+            seen.add(List.of(array.toArray()));
+            return after.get(index);
+          }
+
+          @Override
+          public int size() {
+            return after.size();
+          }
+        });
+
+    assertEquals(Collections.nCopies(after.size(), before), seen);
+    assertEquals(after, List.of(array.toArray()));
+    assertEquals(3, array.getIndex("a").intValue());
   }
 
   @Test

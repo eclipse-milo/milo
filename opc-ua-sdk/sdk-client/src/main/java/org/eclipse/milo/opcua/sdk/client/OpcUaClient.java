@@ -16,6 +16,8 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1411,16 +1413,11 @@ public class OpcUaClient {
       logger.warn("NamespaceTable returned by server contains {} entries", namespaceArray.length);
     }
 
-    NamespaceTable namespaceTable = getNamespaceTable();
+    var uris = new ArrayList<String>();
+    uris.add(Namespaces.OPC_UA);
+    Collections.addAll(uris, namespaceArray);
 
-    namespaceTable.update(uriTable -> {
-      uriTable.clear();
-
-      namespaceTable.add(Namespaces.OPC_UA);
-      for (String uri : namespaceArray) {
-        namespaceTable.add(uri);
-      }
-    });
+    getNamespaceTable().setAll(uris);
   }
 
   private void updateServerTable(String[] serverArray) {
@@ -1428,15 +1425,7 @@ public class OpcUaClient {
       logger.warn("ServerTable returned by server contains {} entries", serverArray.length);
     }
 
-    ServerTable serverTable = getServerTable();
-
-    serverTable.update(map -> {
-      map.clear();
-
-      for (String uri : serverArray) {
-        serverTable.add(uri);
-      }
-    });
+    getServerTable().setAll(Arrays.asList(serverArray));
   }
 
   /**
