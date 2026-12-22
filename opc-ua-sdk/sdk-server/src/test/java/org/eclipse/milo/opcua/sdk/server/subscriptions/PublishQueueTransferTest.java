@@ -483,16 +483,15 @@ class PublishQueueTransferTest {
     second.whenComplete((r, e) -> releaseTransfer.complete(null));
     doAnswer(
             call -> {
-              if (call.getArgument(0) instanceof SubscriptionDeletedEvent deleted
-                  && deleted.getSubscription() == subscription) {
+              if (call.getArgument(0) == subscription) {
                 detached.complete(null);
                 releaseTransfer.get(5, TimeUnit.SECONDS);
                 premature.complete(second.isDone());
               }
               return null;
             })
-        .when(server.getInternalEventBus())
-        .post(any());
+        .when(server.getSubscriptionListener())
+        .onSubscriptionDeleted(any());
 
     // Waiting on first itself can run its callback on the thread that must start the transfer.
     var callbackStarted = new CompletableFuture<Void>();
@@ -561,8 +560,7 @@ class PublishQueueTransferTest {
     var result = new CompletableFuture<CompletableFuture<PublishResponse>>();
     doAnswer(
             call -> {
-              if (call.getArgument(0) instanceof SubscriptionDeletedEvent deleted
-                  && deleted.getSubscription() == subscription) {
+              if (call.getArgument(0) == subscription) {
                 if (original != null) {
                   original.cancel(false);
                 }
@@ -572,8 +570,8 @@ class PublishQueueTransferTest {
               }
               return null;
             })
-        .when(server.getInternalEventBus())
-        .post(any());
+        .when(server.getSubscriptionListener())
+        .onSubscriptionDeleted(any());
 
     transfer();
 

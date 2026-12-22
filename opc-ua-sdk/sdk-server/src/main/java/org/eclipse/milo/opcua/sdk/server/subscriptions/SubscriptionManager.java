@@ -455,7 +455,7 @@ public class SubscriptionManager {
 
       server.getSubscriptions().put(subscriptionId, subscription);
       server.getDiagnosticsSummary().getCumulatedSubscriptionCount().increment();
-      server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
+      server.getSubscriptionListener().onSubscriptionCreated(subscription);
 
       setClosingStateListener(subscription);
 
@@ -521,7 +521,7 @@ public class SubscriptionManager {
       if (subscription != null && deletion != null) {
         List<BaseMonitoredItem<?>> deletedItems = deletion.items();
 
-        server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
+        server.getSubscriptionListener().onSubscriptionDeleted(subscription);
 
         publishQueue.removeSubscription(subscriptionId, subscription);
 
@@ -2237,7 +2237,7 @@ public class SubscriptionManager {
    * a Session that lists the Subscription is the caller's to release.
    */
   private void reportDeleted(Subscription subscription, List<BaseMonitoredItem<?>> deletedItems) {
-    server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
+    server.getSubscriptionListener().onSubscriptionDeleted(subscription);
 
     /*
      * Notify AddressSpaces the items for this subscription are deleted.
@@ -2372,10 +2372,10 @@ public class SubscriptionManager {
     // The move is complete before anything outside this class hears of it. A listener sees the
     // Subscription leave the old Session before it joins this one.
     if (released != null) {
-      server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
+      server.getSubscriptionListener().onSubscriptionDeleted(subscription);
     }
 
-    server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
+    server.getSubscriptionListener().onSubscriptionCreated(subscription);
 
     return true;
   }
@@ -2515,7 +2515,7 @@ public class SubscriptionManager {
       monitoredItemCount.addAndGet(itemCount);
     }
 
-    server.getInternalEventBus().post(new SubscriptionCreatedEvent(subscription));
+    server.getSubscriptionListener().onSubscriptionCreated(subscription);
 
     setClosingStateListener(subscription);
   }
@@ -2531,7 +2531,7 @@ public class SubscriptionManager {
     Subscription subscription = release(subscriptionId);
 
     if (subscription != null) {
-      server.getInternalEventBus().post(new SubscriptionDeletedEvent(subscription));
+      server.getSubscriptionListener().onSubscriptionDeleted(subscription);
     }
 
     return subscription;
@@ -2595,7 +2595,7 @@ public class SubscriptionManager {
 
         server.getSubscriptions().remove(s.getId());
         Subscription.afterPublishing(s, sendResponses);
-        server.getInternalEventBus().post(new SubscriptionDeletedEvent(s));
+        server.getSubscriptionListener().onSubscriptionDeleted(s);
 
         /*
          * Notify AddressSpaces the items for this subscription are deleted.

@@ -24,17 +24,17 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.server.NodeManagerBatch;
 import org.eclipse.milo.opcua.sdk.server.NodeManagerBatchException;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.UaNodeManager;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ServerDiagnosticsTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.variables.SubscriptionDiagnosticsArrayTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
-import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionCreatedEvent;
-import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionDeletedEvent;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
 import org.junit.jupiter.api.AfterEach;
@@ -119,7 +119,7 @@ class SubscriptionDiagnosticsVariableArrayCatchUpTest {
     target.awaitPaused();
     assertEquals(1, elementCount(), "the catch-up's element is published while it is paused");
 
-    Thread poster = post(new SubscriptionCreatedEvent(subscription));
+    Thread poster = notify(listener -> listener.onSubscriptionCreated(subscription));
     try {
       awaitBlockedOrFinished(poster);
       assertEquals(
@@ -147,7 +147,7 @@ class SubscriptionDiagnosticsVariableArrayCatchUpTest {
     assertEquals(1, elementCount(), "the catch-up's element is published while it is paused");
 
     subscriptions.remove(subscription);
-    Thread poster = post(new SubscriptionDeletedEvent(subscription));
+    Thread poster = notify(listener -> listener.onSubscriptionDeleted(subscription));
     try {
       awaitBlockedOrFinished(poster);
     } finally {
@@ -161,8 +161,8 @@ class SubscriptionDiagnosticsVariableArrayCatchUpTest {
     assertEquals(0, elementCount(), "no element remains for a Subscription deleted mid-creation");
   }
 
-  private Thread post(Object event) {
-    var poster = new Thread(() -> server.getInternalEventBus().post(event), "event");
+  private Thread notify(Consumer<SubscriptionListener> notification) {
+    var poster = new Thread(() -> notification.accept(server.getSubscriptionListener()), "event");
     poster.start();
     return poster;
   }

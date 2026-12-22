@@ -21,6 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
+import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
@@ -37,8 +38,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** How {@link OpcUaServer} delivers data item notifications to its {@link DataItemListener}s. */
-class OpcUaServerDataItemListenerTest {
+/**
+ * How {@link OpcUaServer} delivers notifications to its {@link DataItemListener}s and {@link
+ * SubscriptionListener}s.
+ */
+class OpcUaServerListenersTest {
 
   private static final OpcServerTransportFactory NO_OP_TRANSPORTS =
       transportProfile ->
@@ -87,7 +91,7 @@ class OpcUaServerDataItemListenerTest {
   // A listener is best-effort observation: one that throws must not keep the others, or the
   // service call that is notifying them, from completing.
   @Test
-  void aThrowingListenerDoesNotStopTheOthers() {
+  void aThrowingDataItemListenerDoesNotStopTheOthers() {
     var seen = new CopyOnWriteArrayList<String>();
     server.addDataItemListener(
         new DataItemListener() {
@@ -106,6 +110,32 @@ class OpcUaServerDataItemListenerTest {
         });
 
     server.getDataItemListener().onDataItemsCreated(List.of(dataItem()));
+
+    assertEquals(List.of("first", "second"), seen);
+  }
+
+  // The same holds for Subscriptions. The SDK's own diagnostics listen too, so an application's
+  // listener that throws must not leave a Subscription without its diagnostics Node.
+  @Test
+  void aThrowingSubscriptionListenerDoesNotStopTheOthers() {
+    var seen = new CopyOnWriteArrayList<String>();
+    server.addSubscriptionListener(
+        new SubscriptionListener() {
+          @Override
+          public void onSubscriptionCreated(Subscription subscription) {
+            seen.add("first");
+            throw new IllegalStateException("listener failure");
+          }
+        });
+    server.addSubscriptionListener(
+        new SubscriptionListener() {
+          @Override
+          public void onSubscriptionCreated(Subscription subscription) {
+            seen.add("second");
+          }
+        });
+
+    server.getSubscriptionListener().onSubscriptionCreated(mock(Subscription.class));
 
     assertEquals(List.of("first", "second"), seen);
   }
