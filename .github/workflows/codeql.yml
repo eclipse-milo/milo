@@ -17,7 +17,7 @@ on:
   pull_request:
     branches:
       - "main"
-      - "integration/1.2"
+      - "integration/1.3"
   schedule:
     - cron: '19 13 * * 5'
 
