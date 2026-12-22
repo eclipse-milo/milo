@@ -11,6 +11,7 @@
 package org.eclipse.milo.opcua.stack.core.util.internal;
 
 import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.bitString;
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.bool;
 import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.explicit;
 import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.implicit;
 import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.integer;
@@ -44,12 +45,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
 import org.jspecify.annotations.NullMarked;
 
 /**
- * Builds and signs X.509 v3 certificates (RFC 5280) that certify the key they are signed with.
+ * Builds and signs X.509 v3 certificates (RFC 5280) that certify the key they are signed with, and
+ * PKCS #10 certificate signing requests (RFC 2986).
  *
- * <p>A certificate consists of parts that the other methods return, each already encoded in DER.
+ * <p>Both consist of parts that the other methods return, each already encoded in DER.
  */
 @NullMarked
 public final class X509Encoder {
@@ -95,24 +98,7 @@ public final class X509Encoder {
   }
 
   /**
-   * A bit of the KeyUsage extension.
-   *
-   * <p>The order matters: the ordinal is the number of the bit in RFC 5280, section 4.2.1.3.
-   */
-  public enum KeyUsage {
-    DIGITAL_SIGNATURE,
-    NON_REPUDIATION,
-    KEY_ENCIPHERMENT,
-    DATA_ENCIPHERMENT,
-    KEY_AGREEMENT,
-    KEY_CERT_SIGN,
-    CRL_SIGN,
-    ENCIPHER_ONLY,
-    DECIPHER_ONLY
-  }
-
-  /**
-   * Returns whether {@link #selfSignedCertificate} can sign with {@code signatureAlgorithm}.
+   * Returns whether this class can sign with {@code signatureAlgorithm}.
    *
    * @param signatureAlgorithm the JCA name of the algorithm, in any case.
    * @return {@code true} if the algorithm is supported.
@@ -153,26 +139,26 @@ public final class X509Encoder {
 
   /** Encodes the AuthorityKeyIdentifier extension for a certificate signed with this key's pair. */
   public static byte[] authorityKeyIdentifier(PublicKey publicKey) throws NoSuchAlgorithmException {
-    return extension("2.5.29.35", sequence(implicit(0, keyIdentifier(publicKey))));
+    return extension("2.5.29.35", false, sequence(implicit(0, keyIdentifier(publicKey))));
   }
 
   /** Encodes the SubjectKeyIdentifier extension for a certificate of this key. */
   public static byte[] subjectKeyIdentifier(PublicKey publicKey) throws NoSuchAlgorithmException {
-    return extension("2.5.29.14", octetString(keyIdentifier(publicKey)));
+    return extension("2.5.29.14", false, octetString(keyIdentifier(publicKey)));
   }
 
   /** Encodes a BasicConstraints extension that says the subject is not a CA. */
-  public static byte[] basicConstraintsNotCa() {
+  public static byte[] basicConstraintsNotCa(boolean critical) {
     // FALSE is the default of "cA", and DER leaves out a default value.
-    return extension("2.5.29.19", sequence());
+    return extension("2.5.29.19", critical, sequence());
   }
 
   /** Encodes the KeyUsage extension. */
-  public static byte[] keyUsage(Set<KeyUsage> usages) {
+  public static byte[] keyUsage(boolean critical, Set<CertificateKeyUsage> usages) {
     var bits = new BitSet();
     usages.forEach(usage -> bits.set(usage.ordinal()));
 
-    return extension("2.5.29.15", namedBits(bits));
+    return extension("2.5.29.15", critical, namedBits(bits));
   }
 
   /**
@@ -184,6 +170,7 @@ public final class X509Encoder {
   public static byte[] extendedKeyUsage(List<String> purposes) {
     return extension(
         "2.5.29.37",
+        false,
         sequence(purposes.stream().map(DerWriter::objectIdentifier).toArray(byte[][]::new)));
   }
 
@@ -194,7 +181,7 @@ public final class X509Encoder {
    * @return the encoded Extension.
    */
   public static byte[] subjectAltName(List<byte[]> names) {
-    return extension("2.5.29.17", sequence(names.toArray(byte[][]::new)));
+    return extension("2.5.29.17", false, sequence(names.toArray(byte[][]::new)));
   }
 
   /** Encodes a URI for {@link #subjectAltName}. */
@@ -271,29 +258,77 @@ public final class X509Encoder {
       String signatureAlgorithm)
       throws GeneralSecurityException {
 
-    byte[] algorithmIdentifier =
-        SIGNATURE_ALGORITHMS.get(signatureAlgorithm.toUpperCase(Locale.ROOT));
-
-    if (algorithmIdentifier == null) {
-      throw new NoSuchAlgorithmException(signatureAlgorithm);
-    }
-
     byte[] version3 = integer(BigInteger.TWO);
 
     byte[] tbsCertificate =
         sequence(
             explicit(0, version3),
             integer(serialNumber),
-            algorithmIdentifier,
+            algorithmIdentifier(signatureAlgorithm),
             name,
             sequence(time(notBefore), time(notAfter)),
             name,
             keyPair.getPublic().getEncoded(),
             explicit(3, sequence(extensions.toArray(byte[][]::new))));
 
-    byte[] signature = sign(tbsCertificate, keyPair.getPrivate(), signatureAlgorithm);
+    return signed(tbsCertificate, keyPair.getPrivate(), signatureAlgorithm);
+  }
 
-    return sequence(tbsCertificate, algorithmIdentifier, bitString(signature));
+  /**
+   * Builds a certificate signing request for the public key of {@code keyPair} and signs it with
+   * the private key.
+   *
+   * @param subject the encoded name to request.
+   * @param extensions the encoded extensions to request, in the order they appear in.
+   * @param keyPair the key pair.
+   * @param signatureAlgorithm the JCA name of an algorithm that {@link #supportsSignatureAlgorithm}
+   *     accepts.
+   * @return the encoded CertificationRequest.
+   * @throws GeneralSecurityException if no provider can sign with this key and algorithm.
+   */
+  public static byte[] certificationRequest(
+      byte[] subject, List<byte[]> extensions, KeyPair keyPair, String signatureAlgorithm)
+      throws GeneralSecurityException {
+
+    byte[] version1 = integer(BigInteger.ZERO);
+
+    byte[] extensionRequest =
+        sequence(
+            objectIdentifier("1.2.840.113549.1.9.14"),
+            set(sequence(extensions.toArray(byte[][]::new))));
+
+    byte[] certificationRequestInfo =
+        sequence(
+            version1,
+            subject,
+            keyPair.getPublic().getEncoded(),
+            // The tag [0] takes the place of the SET that holds the attributes.
+            explicit(0, extensionRequest));
+
+    return signed(certificationRequestInfo, keyPair.getPrivate(), signatureAlgorithm);
+  }
+
+  private static byte[] algorithmIdentifier(String signatureAlgorithm)
+      throws NoSuchAlgorithmException {
+
+    byte[] identifier = SIGNATURE_ALGORITHMS.get(signatureAlgorithm.toUpperCase(Locale.ROOT));
+
+    if (identifier == null) {
+      throw new NoSuchAlgorithmException(signatureAlgorithm);
+    }
+
+    return identifier;
+  }
+
+  /** Signs {@code content} and returns it together with the algorithm and the signature. */
+  private static byte[] signed(byte[] content, PrivateKey privateKey, String signatureAlgorithm)
+      throws GeneralSecurityException {
+
+    // First, because a hardware key should not sign if the algorithm turns out to be unsupported.
+    byte[] algorithmIdentifier = algorithmIdentifier(signatureAlgorithm);
+    byte[] signature = sign(content, privateKey, signatureAlgorithm);
+
+    return sequence(content, algorithmIdentifier, bitString(signature));
   }
 
   private static byte[] sign(byte[] content, PrivateKey privateKey, String signatureAlgorithm)
@@ -323,9 +358,11 @@ public final class X509Encoder {
     return signature.sign();
   }
 
-  /** Encodes an extension that is not critical. */
-  private static byte[] extension(String oid, byte[] value) {
-    return sequence(objectIdentifier(oid), octetString(value));
+  private static byte[] extension(String oid, boolean critical, byte[] value) {
+    // FALSE is the default of "critical", so DER leaves it out.
+    return critical
+        ? sequence(objectIdentifier(oid), bool(true), octetString(value))
+        : sequence(objectIdentifier(oid), octetString(value));
   }
 
   /** Returns the SHA-1 hash of the public key without its algorithm (RFC 5280, 4.2.1.2). */

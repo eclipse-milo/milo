@@ -84,7 +84,7 @@ public class SelfSignedCertificateBuilder {
   private @Nullable String applicationUri = null;
   private final List<String> dnsNames = new ArrayList<>();
   private final List<String> ipAddresses = new ArrayList<>();
-  private String signatureAlgorithm = SA_SHA256_RSA;
+  private String signatureAlgorithm;
 
   private final KeyPair keyPair;
   private final SelfSignedCertificateGenerator generator;
@@ -120,24 +120,15 @@ public class SelfSignedCertificateBuilder {
     this.keyPair = keyPair;
     this.generator = generator;
 
-    PublicKey publicKey = keyPair.getPublic();
+    signatureAlgorithm = defaultSignatureAlgorithm(keyPair.getPublic());
 
-    if (publicKey instanceof RSAPublicKey) {
-      signatureAlgorithm = SA_SHA256_RSA;
-
-      int bitLength = ((RSAPublicKey) keyPair.getPublic()).getModulus().bitLength();
+    if (keyPair.getPublic() instanceof RSAPublicKey publicKey) {
+      int bitLength = publicKey.getModulus().bitLength();
 
       if (bitLength <= 1024) {
         Logger logger = LoggerFactory.getLogger(getClass());
         logger.warn("Using legacy key size: {}", bitLength);
       }
-    } else if (keyPair.getPublic() instanceof ECPublicKey ecPublicKey) {
-      signatureAlgorithm =
-          ecPublicKey.getParams().getOrder().bitLength() > 256 ? SA_SHA384_ECDSA : SA_SHA256_ECDSA;
-    } else if (isEd25519PublicKey(keyPair.getPublic())) {
-      signatureAlgorithm = SA_ED25519;
-    } else if (isEd448PublicKey(keyPair.getPublic())) {
-      signatureAlgorithm = SA_ED448;
     }
   }
 
@@ -356,6 +347,21 @@ public class SelfSignedCertificateBuilder {
         dnsNames,
         ipAddresses,
         signatureAlgorithm);
+  }
+
+  /** Returns the algorithm to sign a certificate or signing request for {@code publicKey} with. */
+  static String defaultSignatureAlgorithm(PublicKey publicKey) {
+    if (publicKey instanceof ECPublicKey ecPublicKey) {
+      return ecPublicKey.getParams().getOrder().bitLength() > 256
+          ? SA_SHA384_ECDSA
+          : SA_SHA256_ECDSA;
+    } else if (isEd25519PublicKey(publicKey)) {
+      return SA_ED25519;
+    } else if (isEd448PublicKey(publicKey)) {
+      return SA_ED448;
+    } else {
+      return SA_SHA256_RSA;
+    }
   }
 
   private static boolean isEd25519PublicKey(PublicKey publicKey) {

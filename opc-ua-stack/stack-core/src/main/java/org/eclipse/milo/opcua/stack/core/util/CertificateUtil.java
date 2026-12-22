@@ -16,10 +16,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.StringWriter;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
-import java.security.Provider;
 import java.security.cert.CRL;
 import java.security.cert.CRLException;
 import java.security.cert.Certificate;
@@ -29,6 +28,7 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -44,28 +44,11 @@ import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.ASN1TaggedObject;
-import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x500.style.IETFUtils;
-import org.bouncycastle.asn1.x500.style.RFC4519Style;
-import org.bouncycastle.asn1.x509.BasicConstraints;
-import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
-import org.bouncycastle.asn1.x509.ExtensionsGenerator;
 import org.bouncycastle.asn1.x509.GeneralName;
-import org.bouncycastle.asn1.x509.GeneralNames;
-import org.bouncycastle.asn1.x509.KeyPurposeId;
-import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.cert.X509CertificateHolder;
-import org.bouncycastle.openssl.MiscPEMGenerator;
-import org.bouncycastle.operator.ContentSigner;
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
-import org.bouncycastle.pkcs.PKCS10CertificationRequest;
-import org.bouncycastle.pkcs.PKCS10CertificationRequestBuilder;
-import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
-import org.bouncycastle.util.io.pem.PemWriter;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
@@ -219,253 +202,47 @@ public class CertificateUtil {
   }
 
   /**
-   * Generate a {@link PKCS10CertificationRequest} for the provided {@code certificate} and {@code
-   * keyPair}.
+   * Generate a PKCS #10 certificate signing request that asks for a certificate like {@code
+   * certificate}, for example to renew it.
    *
-   * @param keyPair the {@link KeyPair} for {@code certificate}.
-   * @param certificate the {@link X509Certificate} to request signing for.
-   * @return a {@link PKCS10CertificationRequest}.
+   * <p>The request has the subject of {@code certificate} and its URIs, DNS names and IP addresses.
+   * The key usages and the signature algorithm follow from the key, as described in {@link
+   * CertificateSigningRequestBuilder}.
+   *
+   * @param keyPair the {@link KeyPair} to request a certificate for.
+   * @param certificate the {@link X509Certificate} to take the names from.
+   * @return the DER-encoded request.
    * @throws Exception if creating the signing request fails for any reason.
    */
-  public static PKCS10CertificationRequest generateCsr(KeyPair keyPair, X509Certificate certificate)
+  public static ByteString generateCsr(KeyPair keyPair, X509Certificate certificate)
       throws Exception {
 
-    PKCS10CertificationRequestBuilder builder =
-        new JcaPKCS10CertificationRequestBuilder(
-            certificate.getSubjectX500Principal(), certificate.getPublicKey());
-
-    List<GeneralName> subjectAltNames = getSubjectAltNames(certificate);
-
-    ExtensionsGenerator extGen = new ExtensionsGenerator();
-    if (!subjectAltNames.isEmpty()) {
-      extGen.addExtension(
-          Extension.subjectAlternativeName,
-          false,
-          new GeneralNames(subjectAltNames.toArray(new GeneralName[0])));
+    List<byte[]> subjectAltNames = new ArrayList<>();
+    for (GeneralName generalName : getSubjectAltNames(certificate)) {
+      subjectAltNames.add(generalName.getEncoded(ASN1Encoding.DER));
     }
 
-    KeyUsage keyUsage =
-        new KeyUsage(
-            KeyUsage.digitalSignature
-                | KeyUsage.nonRepudiation
-                | KeyUsage.keyEncipherment
-                | KeyUsage.dataEncipherment);
-    extGen.addExtension(Extension.keyUsage, true, keyUsage);
-
-    ExtendedKeyUsage extendedKeyUsage =
-        new ExtendedKeyUsage(
-            new KeyPurposeId[] {KeyPurposeId.id_kp_clientAuth, KeyPurposeId.id_kp_serverAuth});
-    extGen.addExtension(Extension.extendedKeyUsage, false, extendedKeyUsage);
-
-    BasicConstraints basicConstraints = new BasicConstraints(false);
-    extGen.addExtension(Extension.basicConstraints, true, basicConstraints);
-
-    builder.addAttribute(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest, extGen.generate());
-
-    JcaContentSignerBuilder signerBuilder =
-        new JcaContentSignerBuilder(certificate.getSigAlgName());
-
-    ContentSigner signer = signerBuilder.build(keyPair.getPrivate());
-
-    return builder.build(signer);
-  }
-
-  /**
-   * Generate a {@link PKCS10CertificationRequest}.
-   *
-   * @param keyPair the {@link KeyPair} containing Public and Private keys.
-   * @param subjectName the subject name, in RFC 4519 style, for example {@code CN=foo,O=bar}.
-   * @param sanUri the URI to request in the SAN.
-   * @param sanDnsNames the DNS names to request in the SAN.
-   * @param sanIpAddresses the IP addresses to request in the SAN.
-   * @param signatureAlgorithm the signature algorithm to use when generating the signature to
-   *     validate the certificate.
-   * @return a {@link PKCS10CertificationRequest}.
-   * @throws Exception if creating the signing request fails for any reason.
-   */
-  public static PKCS10CertificationRequest generateCsr(
-      KeyPair keyPair,
-      String subjectName,
-      String sanUri,
-      List<String> sanDnsNames,
-      List<String> sanIpAddresses,
-      String signatureAlgorithm)
-      throws Exception {
-
-    X500Name subject = new X500Name(IETFUtils.rDNsFromString(subjectName, RFC4519Style.INSTANCE));
-
-    return generateCsr(keyPair, subject, sanUri, sanDnsNames, sanIpAddresses, signatureAlgorithm);
-  }
-
-  /**
-   * Generate a {@link PKCS10CertificationRequest}.
-   *
-   * @param keyPair the {@link KeyPair} containing Public and Private keys.
-   * @param subject the subject name {@link X500Name}.
-   * @param sanUri the URI to request in the SAN.
-   * @param sanDnsNames the DNS names to request in the SAN.
-   * @param sanIpAddresses the IP addresses to request in the SAN.
-   * @param signatureAlgorithm the signature algorithm to use when generating the signature to
-   *     validate the certificate.
-   * @return a {@link PKCS10CertificationRequest}.
-   * @throws Exception if creating the signing request fails for any reason.
-   */
-  public static PKCS10CertificationRequest generateCsr(
-      KeyPair keyPair,
-      X500Name subject,
-      String sanUri,
-      List<String> sanDnsNames,
-      List<String> sanIpAddresses,
-      String signatureAlgorithm)
-      throws Exception {
-
-    return generateCsr(
-        keyPair,
-        subject,
-        sanUri,
-        sanDnsNames,
-        sanIpAddresses,
-        signatureAlgorithm,
-        KeyUsage.digitalSignature
-            | KeyUsage.nonRepudiation
-            | KeyUsage.keyEncipherment
-            | KeyUsage.dataEncipherment,
-        List.of(KeyPurposeId.id_kp_clientAuth, KeyPurposeId.id_kp_serverAuth));
-  }
-
-  /**
-   * Generate a {@link PKCS10CertificationRequest}.
-   *
-   * @param keyPair the {@link KeyPair} containing Public and Private keys.
-   * @param subject the subject name {@link X500Name}.
-   * @param sanUri the URI to request in the SAN.
-   * @param sanDnsNames the DNS names to request in the SAN.
-   * @param sanIpAddresses the IP addresses to request in the SAN.
-   * @param signatureAlgorithm the signature algorithm to use when generating the signature to
-   *     validate the certificate.
-   * @param keyUsageFlags the requested KeyUsage flags.
-   * @param extendedKeyUsageIds the requested ExtendedKeyUsage IDs, or {@code null} to omit the
-   *     extension.
-   * @return a {@link PKCS10CertificationRequest}.
-   * @throws Exception if creating the signing request fails for any reason.
-   */
-  public static PKCS10CertificationRequest generateCsr(
-      KeyPair keyPair,
-      X500Name subject,
-      String sanUri,
-      List<String> sanDnsNames,
-      List<String> sanIpAddresses,
-      String signatureAlgorithm,
-      int keyUsageFlags,
-      @Nullable List<KeyPurposeId> extendedKeyUsageIds)
-      throws Exception {
-
-    return generateCsr(
-        keyPair,
-        subject,
-        sanUri,
-        sanDnsNames,
-        sanIpAddresses,
-        signatureAlgorithm,
-        keyUsageFlags,
-        extendedKeyUsageIds,
-        null);
-  }
-
-  /**
-   * Generate a {@link PKCS10CertificationRequest}.
-   *
-   * @param keyPair the {@link KeyPair} containing Public and Private keys.
-   * @param subject the subject name {@link X500Name}.
-   * @param sanUri the URI to request in the SAN.
-   * @param sanDnsNames the DNS names to request in the SAN.
-   * @param sanIpAddresses the IP addresses to request in the SAN.
-   * @param signatureAlgorithm the signature algorithm to use when generating the signature to
-   *     validate the certificate.
-   * @param keyUsageFlags the requested KeyUsage flags.
-   * @param extendedKeyUsageIds the requested ExtendedKeyUsage IDs, or {@code null} to omit the
-   *     extension.
-   * @param provider the JCA provider to use for signing, or {@code null} for normal provider
-   *     lookup. Use this when the private key or signature algorithm requires a provider that the
-   *     JVM would not reliably choose by default.
-   * @return a {@link PKCS10CertificationRequest}.
-   * @throws Exception if creating the signing request fails for any reason.
-   */
-  public static PKCS10CertificationRequest generateCsr(
-      KeyPair keyPair,
-      X500Name subject,
-      String sanUri,
-      List<String> sanDnsNames,
-      List<String> sanIpAddresses,
-      String signatureAlgorithm,
-      int keyUsageFlags,
-      @Nullable List<KeyPurposeId> extendedKeyUsageIds,
-      @Nullable Provider provider)
-      throws Exception {
-
-    PKCS10CertificationRequestBuilder builder =
-        new PKCS10CertificationRequestBuilder(
-            subject, SubjectPublicKeyInfo.getInstance(keyPair.getPublic().getEncoded()));
-
-    List<GeneralName> generalNames = new ArrayList<>();
-
-    generalNames.add(new GeneralName(SUBJECT_ALT_NAME_URI, sanUri));
-
-    sanDnsNames.stream()
-        .map(n -> new GeneralName(SUBJECT_ALT_NAME_DNS_NAME, n))
-        .forEach(generalNames::add);
-
-    sanIpAddresses.stream()
-        .map(n -> new GeneralName(SUBJECT_ALT_NAME_IP_ADDRESS, n))
-        .forEach(generalNames::add);
-
-    ExtensionsGenerator extGen = new ExtensionsGenerator();
-
-    extGen.addExtension(
-        Extension.subjectAlternativeName,
-        false,
-        new GeneralNames(generalNames.toArray(new GeneralName[0])));
-
-    KeyUsage keyUsage = new KeyUsage(keyUsageFlags);
-    extGen.addExtension(Extension.keyUsage, true, keyUsage);
-
-    if (extendedKeyUsageIds != null && !extendedKeyUsageIds.isEmpty()) {
-      ExtendedKeyUsage extendedKeyUsage =
-          new ExtendedKeyUsage(extendedKeyUsageIds.toArray(new KeyPurposeId[0]));
-      extGen.addExtension(Extension.extendedKeyUsage, false, extendedKeyUsage);
-    }
-
-    BasicConstraints basicConstraints = new BasicConstraints(false);
-    extGen.addExtension(Extension.basicConstraints, true, basicConstraints);
-
-    builder.addAttribute(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest, extGen.generate());
-
-    JcaContentSignerBuilder signerBuilder = new JcaContentSignerBuilder(signatureAlgorithm);
-    if (provider != null) {
-      signerBuilder.setProvider(provider);
-    }
-
-    ContentSigner signer = signerBuilder.build(keyPair.getPrivate());
-
-    return builder.build(signer);
+    return new CertificateSigningRequestBuilder(
+            keyPair, certificate.getSubjectX500Principal(), subjectAltNames)
+        .build();
   }
 
   /**
    * Get a PEM-encoded String containing a PKCS #10 certificate signing request.
    *
-   * @param csr the {@link X509Certificate} to request signing for.
+   * @param csr the DER-encoded request.
    * @return a PEM-encoded String containing a PKCS #10 CSR.
-   * @throws IOException if creating the signing request fails for any reason.
    */
-  public static String getCsrPem(PKCS10CertificationRequest csr) throws IOException {
-    StringWriter stringWriter = new StringWriter();
+  public static String getCsrPem(ByteString csr) {
+    String newline = System.lineSeparator();
+    var encoder = Base64.getMimeEncoder(64, newline.getBytes(StandardCharsets.US_ASCII));
 
-    try (PemWriter pemWriter = new PemWriter(stringWriter)) {
-      pemWriter.writeObject(new MiscPEMGenerator(csr));
-      pemWriter.flush();
-    }
-
-    return stringWriter.toString();
+    return "-----BEGIN CERTIFICATE REQUEST-----"
+        + newline
+        + encoder.encodeToString(csr.bytesOrEmpty())
+        + newline
+        + "-----END CERTIFICATE REQUEST-----"
+        + newline;
   }
 
   private record SubjectAltNameEntry(GeneralName generalName, Object value) {}

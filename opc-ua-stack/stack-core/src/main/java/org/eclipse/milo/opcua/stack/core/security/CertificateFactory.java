@@ -14,9 +14,10 @@ import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
-import org.bouncycastle.asn1.x500.X500Name;
+import javax.security.auth.x500.X500Principal;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.util.CertificateSigningRequestBuilder;
 
 /**
  * Creates key pairs, certificate chains, and signing requests for the certificate types a {@link
@@ -54,7 +55,8 @@ public interface CertificateFactory {
    *
    * @param certificateTypeId the {@link NodeId} identifying the type of certificate.
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request. One made from text has the attributes
+   *     in reverse, see {@link CertificateSigningRequestBuilder}.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -64,7 +66,7 @@ public interface CertificateFactory {
   ByteString createSigningRequest(
       NodeId certificateTypeId,
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)

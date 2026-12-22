@@ -15,9 +15,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import javax.security.auth.x500.X500Principal;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfigBuilder;
 import org.eclipse.milo.opcua.sdk.client.gds.GdsClient;
@@ -42,6 +42,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.structured.TrustListDataType;
+import org.eclipse.milo.opcua.stack.core.util.CertificateSigningRequestBuilder;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.slf4j.Logger;
@@ -157,15 +158,10 @@ public class GdsPullExample implements ClientExample {
     // renewing and install the result into its CertificateGroup with updateCertificate.
     KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     ByteString csr =
-        ByteString.of(
-            CertificateUtil.generateCsr(
-                    keyPair,
-                    "CN=Eclipse Milo GDS Pull Example",
-                    applicationUri,
-                    List.of("localhost"),
-                    List.of(),
-                    "SHA256withRSA")
-                .getEncoded());
+        new CertificateSigningRequestBuilder(
+                keyPair, new X500Principal("CN=Eclipse Milo GDS Pull Example"), applicationUri)
+            .addDnsName("localhost")
+            .build();
 
     NodeId requestId = gds.startSigningRequest(applicationId, groupId, certificateTypeId, csr);
     logger.info("Signing request {} submitted", requestId);

@@ -47,29 +47,29 @@ import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder;
-import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder.KeyUsage;
 import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder.NameAttribute;
 import org.jspecify.annotations.Nullable;
 
 public class SelfSignedCertificateGenerator {
 
-  private final Set<KeyUsage> keyUsage;
+  private final Set<CertificateKeyUsage> keyUsage;
   private final List<String> extendedKeyUsage;
 
   /** Create a generator for RSA application instance certificates. */
   public SelfSignedCertificateGenerator() {
     this(
         EnumSet.of(
-            KeyUsage.DIGITAL_SIGNATURE,
-            KeyUsage.NON_REPUDIATION,
-            KeyUsage.KEY_ENCIPHERMENT,
-            KeyUsage.DATA_ENCIPHERMENT,
-            KeyUsage.KEY_CERT_SIGN),
+            CertificateKeyUsage.DIGITAL_SIGNATURE,
+            CertificateKeyUsage.NON_REPUDIATION,
+            CertificateKeyUsage.KEY_ENCIPHERMENT,
+            CertificateKeyUsage.DATA_ENCIPHERMENT,
+            CertificateKeyUsage.KEY_CERT_SIGN),
         List.of(X509Encoder.CLIENT_AUTH, X509Encoder.SERVER_AUTH));
   }
 
   /** An empty {@code keyUsage} or {@code extendedKeyUsage} leaves out that extension. */
-  private SelfSignedCertificateGenerator(Set<KeyUsage> keyUsage, List<String> extendedKeyUsage) {
+  private SelfSignedCertificateGenerator(
+      Set<CertificateKeyUsage> keyUsage, List<String> extendedKeyUsage) {
     this.keyUsage = keyUsage;
     this.extendedKeyUsage = extendedKeyUsage;
   }
@@ -200,7 +200,8 @@ public class SelfSignedCertificateGenerator {
     // profiles, so omit the RSA/default EKU extension:
     // https://reference.opcfoundation.org/specs/OPC-10000-6/6.2.2/
     return new SelfSignedCertificateGenerator(
-        EnumSet.of(KeyUsage.DIGITAL_SIGNATURE, KeyUsage.KEY_CERT_SIGN), List.of());
+        EnumSet.of(CertificateKeyUsage.DIGITAL_SIGNATURE, CertificateKeyUsage.KEY_CERT_SIGN),
+        List.of());
   }
 
   /** Create a generator for HTTPS certificates, which omit KeyUsage and ExtendedKeyUsage. */
@@ -263,9 +264,9 @@ public class SelfSignedCertificateGenerator {
 
     List<byte[]> extensions = new ArrayList<>();
     extensions.add(X509Encoder.authorityKeyIdentifier(keyPair.getPublic()));
-    extensions.add(X509Encoder.basicConstraintsNotCa());
+    extensions.add(X509Encoder.basicConstraintsNotCa(false));
     if (!keyUsage.isEmpty()) {
-      extensions.add(X509Encoder.keyUsage(keyUsage));
+      extensions.add(X509Encoder.keyUsage(false, keyUsage));
     }
     if (!extendedKeyUsage.isEmpty()) {
       extensions.add(X509Encoder.extendedKeyUsage(extendedKeyUsage));
@@ -430,7 +431,7 @@ public class SelfSignedCertificateGenerator {
 
   protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
     if (!keyUsage.isEmpty()) {
-      certificateBuilder.addExtension(Extension.getInstance(X509Encoder.keyUsage(keyUsage)));
+      certificateBuilder.addExtension(Extension.getInstance(X509Encoder.keyUsage(false, keyUsage)));
     }
   }
 

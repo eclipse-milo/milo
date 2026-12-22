@@ -10,9 +10,11 @@
 
 package org.eclipse.milo.opcua.stack.core.util;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,9 +34,12 @@ import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.openssl.PEMParser;
+import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.util.validation.CaSignedCertificateBuilder;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -60,9 +65,10 @@ public class CertificateUtilTest {
 
   @Test
   public void testGenerateCsrPem() throws Exception {
-    PKCS10CertificationRequest csr = CertificateUtil.generateCsr(keyPair, certificate);
+    ByteString encoded = CertificateUtil.generateCsr(keyPair, certificate);
+    var csr = new PKCS10CertificationRequest(encoded.bytesOrEmpty());
 
-    try (PEMParser parser = new PEMParser(new StringReader(CertificateUtil.getCsrPem(csr)))) {
+    try (PEMParser parser = new PEMParser(new StringReader(CertificateUtil.getCsrPem(encoded)))) {
       assertEquals(csr, parser.readObject());
     }
   }
@@ -86,7 +92,8 @@ public class CertificateUtilTest {
 
   @Test
   public void testGenerateCsrContainsRequiredExtensions() throws Exception {
-    PKCS10CertificationRequest csr = CertificateUtil.generateCsr(keyPair, certificate);
+    ByteString encoded = CertificateUtil.generateCsr(keyPair, certificate);
+    var csr = new PKCS10CertificationRequest(encoded.bytesOrEmpty());
 
     Attribute[] attributes = csr.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest);
     assertNotNull(attributes, "extension request attribute should be present");
@@ -129,6 +136,36 @@ public class CertificateUtilTest {
     BasicConstraints basicConstraints =
         BasicConstraints.getInstance(basicConstraintsExt.getParsedValue());
     assertFalse(basicConstraints.isCA(), "basicConstraints should have cA=false");
+  }
+
+  // A renewal request used to be signed with the algorithm of the old certificate, which belongs to
+  // the CA's key, so it failed for an ECC application with an RSA CA. It also asked for the usages
+  // of an RSA key and for a certificate of the old public key.
+  @Test
+  public void renewalRequestFollowsTheNewKey() throws Exception {
+    KeyPair oldKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    X509Certificate oldCertificate =
+        new CaSignedCertificateBuilder(oldKeyPair, certificate, keyPair.getPrivate())
+            .setSignatureAlgorithm("SHA256withRSA")
+            .setCommonName("Milo")
+            .setOrganization("Eclipse")
+            .build();
+
+    KeyPair newKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    ByteString encoded = CertificateUtil.generateCsr(newKeyPair, oldCertificate);
+    var csr = new PKCS10CertificationRequest(encoded.bytesOrEmpty());
+
+    assertArrayEquals(
+        newKeyPair.getPublic().getEncoded(), csr.getSubjectPublicKeyInfo().getEncoded());
+    assertTrue(
+        csr.isSignatureValid(
+            new JcaContentVerifierProviderBuilder().build(newKeyPair.getPublic())));
+    assertArrayEquals(
+        oldCertificate.getSubjectX500Principal().getEncoded(), csr.getSubject().getEncoded());
+
+    Extensions extensions = csr.getRequestedExtensions();
+    assertEquals(new KeyUsage(KeyUsage.digitalSignature), KeyUsage.fromExtensions(extensions));
+    assertNull(extensions.getExtension(Extension.extendedKeyUsage));
   }
 
   // A GDS TrustList delivers CRLs as bare DER ByteStrings (Part 12 §7.8.2.8); the decoded CRL
