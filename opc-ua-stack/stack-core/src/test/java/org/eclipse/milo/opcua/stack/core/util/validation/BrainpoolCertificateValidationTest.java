@@ -27,27 +27,26 @@ import java.util.Date;
 import java.util.List;
 import java.util.Set;
 import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.CRLReason;
 import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.cert.CertIOException;
 import org.bouncycastle.cert.X509v2CRLBuilder;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.security.DefaultClientCertificateValidator;
 import org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator;
 import org.eclipse.milo.opcua.stack.core.security.MemoryCertificateQuarantine;
 import org.eclipse.milo.opcua.stack.core.security.MemoryTrustListManager;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile;
+import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -140,6 +139,54 @@ class BrainpoolCertificateValidationTest {
     assertDoesNotThrow(() ->
         serverValidator(chain.root(), Set.of(chain.root()))
             .validateCertificateChain(List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
+  }
+
+  // An untrusted certificate is kept for the administrator to approve, and a client reports it as
+  // untrusted, only once its signature is verified. That verification needs Bouncy Castle too. The
+  // server keeps it as well, but tells its peer only that a security check failed.
+  @Test
+  void untrustedBrainpoolCertificatesAreReportedAsUntrusted() throws Exception {
+    startWithBouncyCastleRemoved();
+
+    X509Certificate selfSigned = sunDecode(generateSelfSignedBrainpoolP384());
+    BrainpoolChain chain = generateCaSignedBrainpoolP384Chain();
+
+    assertReportedAsUntrusted(List.of(selfSigned), Set.of());
+    assertReportedAsUntrusted(List.of(chain.leaf(), chain.root()), Set.of(chain.root()));
+  }
+
+  private static void assertReportedAsUntrusted(
+      List<X509Certificate> chain, Set<X509Certificate> approvedUriIssuers) {
+
+    var clientQuarantine = new MemoryCertificateQuarantine();
+    var clientValidator =
+        new DefaultClientCertificateValidator(
+            new MemoryTrustListManager(),
+            ValidationCheck.NO_OPTIONAL_CHECKS,
+            clientQuarantine,
+            approvedUriIssuers);
+
+    UaException clientError =
+        assertThrows(
+            UaException.class, () -> clientValidator.validateCertificateChain(chain, null, null));
+
+    assertEquals(StatusCodes.Bad_CertificateUntrusted, clientError.getStatusCode().value());
+    assertTrue(clientQuarantine.getRejectedCertificates().containsAll(chain));
+
+    var serverQuarantine = new MemoryCertificateQuarantine();
+    var serverValidator =
+        new DefaultServerCertificateValidator(
+            new MemoryTrustListManager(),
+            ValidationCheck.NO_OPTIONAL_CHECKS,
+            serverQuarantine,
+            approvedUriIssuers);
+
+    UaException serverError =
+        assertThrows(
+            UaException.class, () -> serverValidator.validateCertificateChain(chain, null, null));
+
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, serverError.getStatusCode().value());
+    assertTrue(serverQuarantine.getRejectedCertificates().containsAll(chain));
   }
 
   // A valid CRL must reach the revocation checker even when missing CRLs are allowed. Otherwise
@@ -254,7 +301,13 @@ class BrainpoolCertificateValidationTest {
   private static BrainpoolChain generateCaSignedBrainpoolChain(int keySize) throws Exception {
     KeyPair rootKeyPair = generateBrainpoolKeyPair(keySize);
     X509Certificate root =
-        new SelfSignedCertificateBuilder(rootKeyPair, new BrainpoolCaGenerator())
+        TestCertificateBuilder.selfSigned(rootKeyPair)
+            .setProvider(BOUNCY_CASTLE_PROVIDER)
+            .setCa()
+            .setNonCriticalKeyUsage(
+                CertificateKeyUsage.KEY_CERT_SIGN,
+                CertificateKeyUsage.CRL_SIGN,
+                CertificateKeyUsage.DIGITAL_SIGNATURE)
             .setCommonName("Brainpool Root CA")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:eclipse:milo:test:brainpool-root")
@@ -263,13 +316,13 @@ class BrainpoolCertificateValidationTest {
 
     KeyPair leafKeyPair = generateBrainpoolKeyPair(keySize);
     X509Certificate leaf =
-        new CaSignedCertificateBuilder(leafKeyPair, root, rootKeyPair.getPrivate())
+        TestCertificateBuilder.issued(leafKeyPair, root, rootKeyPair.getPrivate())
+            .setProvider(BOUNCY_CASTLE_PROVIDER)
             .setCommonName("Brainpool Leaf")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:eclipse:milo:test:brainpool-leaf")
             .addDnsName("localhost")
-            .setIsCa(false)
-            .setKeyUsage(KeyUsage.digitalSignature)
+            .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
             .setSignatureAlgorithm(SelfSignedCertificateBuilder.SA_SHA384_ECDSA)
             .build();
 
@@ -294,28 +347,6 @@ class BrainpoolCertificateValidationTest {
 
     return (X509Certificate)
         certificateFactory.generateCertificate(new ByteArrayInputStream(certificate.getEncoded()));
-  }
-
-  /** Generates a self-signed Brainpool CA: BasicConstraints cA=true with keyCertSign + cRLSign. */
-  private static final class BrainpoolCaGenerator extends SelfSignedCertificateGenerator {
-    @Override
-    protected void addBasicConstraints(
-        X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
-        throws CertIOException {
-
-      super.addBasicConstraints(certificateBuilder, new BasicConstraints(true));
-    }
-
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-      certificateBuilder.addExtension(
-          Extension.keyUsage,
-          false,
-          new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign | KeyUsage.digitalSignature));
-    }
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
   }
 
   private record BrainpoolChain(

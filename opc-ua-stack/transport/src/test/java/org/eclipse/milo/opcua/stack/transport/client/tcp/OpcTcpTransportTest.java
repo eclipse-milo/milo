@@ -138,6 +138,10 @@ import org.slf4j.LoggerFactory;
 @SuppressWarnings("LoggingSimilarMessage")
 class OpcTcpTransportTest extends SecurityFixture {
 
+  /** Leaves out the Brainpool policies, for a test run without Bouncy Castle. */
+  private static final boolean WITHOUT_BOUNCY_CASTLE =
+      Boolean.getBoolean("milo.test.withoutBouncyCastle");
+
   private static final Logger LOGGER = LoggerFactory.getLogger(OpcTcpTransportTest.class);
 
   private static final String FALLBACK_THREAD = "milo-rejected-execution-fallback-";
@@ -187,6 +191,7 @@ class OpcTcpTransportTest extends SecurityFixture {
             SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
             SecurityPolicy.RSA_DH_AesGcm,
             SecurityPolicy.RSA_DH_ChaChaPoly)
+        .filter(policy -> !WITHOUT_BOUNCY_CASTLE || !policy.name().contains("brainpool"))
         .map(OpcTcpTransportTest::enhancedParameters);
   }
 

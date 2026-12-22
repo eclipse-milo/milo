@@ -17,16 +17,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
-import org.bouncycastle.asn1.x509.BasicConstraints;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.KeyPurposeId;
-import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.cert.CertIOException;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder;
 
 /**
  * Utility class for generating test certificates for {@link CertificateValidationUtilTest}.
@@ -122,6 +118,17 @@ public class TestCertificateGenerator {
     }
   }
 
+  /** Starts a certificate like {@link #ALIAS_CA_ROOT} for {@code keyPair}. */
+  public static TestCertificateBuilder caRootBuilder(KeyPair keyPair) {
+    return TestCertificateBuilder.selfSigned(keyPair)
+        .setCommonName("Test Root CA")
+        .setOrganization("Eclipse Milo")
+        .setApplicationUri("urn:eclipse:milo:test:test-root-ca")
+        .setCa()
+        .setKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN)
+        .setExtendedKeyUsage(X509Encoder.SERVER_AUTH, X509Encoder.CLIENT_AUTH);
+  }
+
   private static TestCertificates generateFresh() throws Exception {
     TestCertificates testCerts = new TestCertificates();
 
@@ -132,37 +139,18 @@ public class TestCertificateGenerator {
     // Generate ca-root (self-signed root CA)
     KeyPair caRootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate caRoot =
-        new CustomSelfSignedCertificateGenerator(true, true)
-            .generateSelfSigned(
-                caRootKeyPair,
-                caNotBefore,
-                caNotAfter,
-                "Test Root CA",
-                "Eclipse Milo",
-                null,
-                null,
-                null,
-                null,
-                "urn:eclipse:milo:test:test-root-ca",
-                List.of(),
-                List.of(),
-                CaSignedCertificateBuilder.SA_SHA256_RSA);
+        caRootBuilder(caRootKeyPair).setValidity(caNotBefore, caNotAfter).build();
 
     testCerts.put(ALIAS_CA_ROOT, caRoot, caRootKeyPair.getPrivate());
 
     // Generate ca-intermediate (signed by ca-root)
     KeyPair caIntermediateKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate caIntermediate =
-        new CaSignedCertificateBuilder(caIntermediateKeyPair, caRoot, caRootKeyPair.getPrivate())
+        TestCertificateBuilder.issued(caIntermediateKeyPair, caRoot, caRootKeyPair.getPrivate())
             .setCommonName("Test Intermediate CA")
             .setOrganization("Eclipse Milo")
-            .setOrganizationalUnit("Test")
-            .setLocalityName("Test City")
-            .setStateName("Test State")
-            .setCountryCode("US")
-            .setIsCa(true)
-            .setPathLengthConstraint(0)
-            .setKeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign)
+            .setCa(0)
+            .setKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN)
             .setValidity(caNotBefore, caNotAfter)
             .build();
 
@@ -185,22 +173,19 @@ public class TestCertificateGenerator {
     // Generate leaf-intermediate-signed (signed by ca-intermediate)
     KeyPair leafIntermediateSignedKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate leafIntermediateSigned =
-        new CaSignedCertificateBuilder(
+        TestCertificateBuilder.issued(
                 leafIntermediateSignedKeyPair, caIntermediate, caIntermediateKeyPair.getPrivate())
             .setCommonName("Test Leaf Intermediate-Signed")
             .setOrganization("Eclipse Milo")
-            .setOrganizationalUnit("Test")
             .setApplicationUri("urn:eclipse:milo:test:leaf-intermediate-signed")
             .addDnsName("localhost")
             .addIpAddress("127.0.0.1")
-            .setIsCa(false)
             .setKeyUsage(
-                KeyUsage.digitalSignature
-                    | KeyUsage.nonRepudiation
-                    | KeyUsage.keyEncipherment
-                    | KeyUsage.dataEncipherment)
-            .setExtendedKeyUsage(
-                List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
+                CertificateKeyUsage.DIGITAL_SIGNATURE,
+                CertificateKeyUsage.NON_REPUDIATION,
+                CertificateKeyUsage.KEY_ENCIPHERMENT,
+                CertificateKeyUsage.DATA_ENCIPHERMENT)
+            .setExtendedKeyUsage(X509Encoder.SERVER_AUTH, X509Encoder.CLIENT_AUTH)
             .build();
 
     testCerts.put(
@@ -262,48 +247,29 @@ public class TestCertificateGenerator {
   private static X509Certificate createSelfSignedCertificate(
       KeyPair keyPair, String commonName, boolean hasKeyUsage, boolean isCa) throws Exception {
 
-    SelfSignedCertificateBuilder builder =
-        new SelfSignedCertificateBuilder(
-            keyPair, new CustomSelfSignedCertificateGenerator(hasKeyUsage, isCa));
+    TestCertificateBuilder builder =
+        TestCertificateBuilder.selfSigned(keyPair)
+            .setCommonName(commonName)
+            .setOrganization("Eclipse Milo")
+            .setApplicationUri(
+                "urn:eclipse:milo:test:" + commonName.toLowerCase().replace(" ", "-"))
+            .setExtendedKeyUsage(X509Encoder.SERVER_AUTH, X509Encoder.CLIENT_AUTH);
 
-    return builder
-        .setCommonName(commonName)
-        .setOrganization("Eclipse Milo")
-        .setApplicationUri("urn:eclipse:milo:test:" + commonName.toLowerCase().replace(" ", "-"))
-        .build();
-  }
-
-  /** Custom certificate generator that allows control over KeyUsage and BasicConstraints. */
-  private static class CustomSelfSignedCertificateGenerator extends SelfSignedCertificateGenerator {
-    private final boolean hasKeyUsage;
-    private final boolean isCa;
-
-    public CustomSelfSignedCertificateGenerator(boolean hasKeyUsage, boolean isCa) {
-      this.hasKeyUsage = hasKeyUsage;
-      this.isCa = isCa;
+    if (isCa) {
+      builder.setCa();
     }
 
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-      if (hasKeyUsage) {
-        // Add CA-appropriate key usage
-        if (isCa) {
-          certificateBuilder.addExtension(
-              Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
-        } else {
-          super.addKeyUsage(certificateBuilder);
-        }
-      }
-      // Otherwise, omit KeyUsage extension
+    if (hasKeyUsage && isCa) {
+      builder.setKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN);
+    } else if (hasKeyUsage) {
+      builder.setNonCriticalKeyUsage(
+          CertificateKeyUsage.DIGITAL_SIGNATURE,
+          CertificateKeyUsage.NON_REPUDIATION,
+          CertificateKeyUsage.KEY_ENCIPHERMENT,
+          CertificateKeyUsage.DATA_ENCIPHERMENT,
+          CertificateKeyUsage.KEY_CERT_SIGN);
     }
 
-    @Override
-    protected void addBasicConstraints(
-        X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
-        throws CertIOException {
-
-      // Override the BasicConstraints to match our requirement
-      super.addBasicConstraints(certificateBuilder, new BasicConstraints(isCa));
-    }
+    return builder.build();
   }
 }

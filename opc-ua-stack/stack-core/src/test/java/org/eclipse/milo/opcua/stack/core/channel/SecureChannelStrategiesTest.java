@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
@@ -47,9 +48,14 @@ import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 @NullMarked
 class SecureChannelStrategiesTest {
+
+  /** Leaves out the Brainpool policies, for a test run without Bouncy Castle. */
+  private static final boolean WITHOUT_BOUNCY_CASTLE =
+      Boolean.getBoolean("milo.test.withoutBouncyCastle");
 
   // RSA strategy resolution must agree with profile sizes or the symmetric codecs frame chunks
   // with keys, IVs, or signatures that no peer can verify.
@@ -123,24 +129,7 @@ class SecureChannelStrategiesTest {
   // Enhanced SecureChannel setup carries ephemeral public keys in ClientNonce/ServerNonce and both
   // sides must derive the same directional AEAD key material from those exact wire values.
   @ParameterizedTest
-  @EnumSource(
-      value = SecurityPolicy.class,
-      names = {
-        "ECC_nistP256_AesGcm",
-        "ECC_nistP256_ChaChaPoly",
-        "ECC_nistP384_AesGcm",
-        "ECC_nistP384_ChaChaPoly",
-        "ECC_brainpoolP256r1_AesGcm",
-        "ECC_brainpoolP256r1_ChaChaPoly",
-        "ECC_curve25519_AesGcm",
-        "ECC_curve25519_ChaChaPoly",
-        "ECC_curve448_AesGcm",
-        "ECC_curve448_ChaChaPoly",
-        "ECC_brainpoolP384r1_AesGcm",
-        "ECC_brainpoolP384r1_ChaChaPoly",
-        "RSA_DH_AesGcm",
-        "RSA_DH_ChaChaPoly"
-      })
+  @MethodSource("ephemeralKeyPolicies")
   void ephemeralOpenSecureChannelDerivesMatchingAeadKeys(SecurityPolicy securityPolicy)
       throws Exception {
 
@@ -176,6 +165,25 @@ class SecureChannelStrategiesTest {
     assertArrayEquals(
         clientKeys.getServerKeys().getInitializationVector(),
         serverKeys.getServerKeys().getInitializationVector());
+  }
+
+  private static Stream<SecurityPolicy> ephemeralKeyPolicies() {
+    return Stream.of(
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            SecurityPolicy.ECC_nistP256_ChaChaPoly,
+            SecurityPolicy.ECC_nistP384_AesGcm,
+            SecurityPolicy.ECC_nistP384_ChaChaPoly,
+            SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
+            SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
+            SecurityPolicy.ECC_curve25519_AesGcm,
+            SecurityPolicy.ECC_curve25519_ChaChaPoly,
+            SecurityPolicy.ECC_curve448_AesGcm,
+            SecurityPolicy.ECC_curve448_ChaChaPoly,
+            SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
+            SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
+            SecurityPolicy.RSA_DH_AesGcm,
+            SecurityPolicy.RSA_DH_ChaChaPoly)
+        .filter(policy -> !WITHOUT_BOUNCY_CASTLE || !policy.name().contains("brainpool"));
   }
 
   // Part 6 renewal derives the next token from current IKM XOR fresh IKM. Deriving from the fresh
@@ -495,17 +503,7 @@ class SecureChannelStrategiesTest {
   // SecureChannelEnhancements sign the first OpenSecureChannel response over its own bytes plus the
   // request signature; verifying only the response bytes recreates the interop failure.
   @ParameterizedTest
-  @EnumSource(
-      value = SecurityPolicy.class,
-      names = {
-        "ECC_nistP256_AesGcm",
-        "ECC_nistP384_AesGcm",
-        "ECC_brainpoolP256r1_AesGcm",
-        "ECC_brainpoolP384r1_AesGcm",
-        "ECC_curve25519_ChaChaPoly",
-        "ECC_curve448_ChaChaPoly",
-        "RSA_DH_AesGcm"
-      })
+  @MethodSource("authenticationPolicies")
   void asymmetricAuthenticationBindsAdditionalOpenSecureChannelBytes(SecurityPolicy securityPolicy)
       throws Exception {
 
@@ -537,6 +535,18 @@ class SecureChannelStrategiesTest {
                     certificate,
                     signature,
                     ByteBuffer.wrap(new byte[] {0x01, 0x02, 0x03})));
+  }
+
+  private static Stream<SecurityPolicy> authenticationPolicies() {
+    return Stream.of(
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            SecurityPolicy.ECC_nistP384_AesGcm,
+            SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
+            SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
+            SecurityPolicy.ECC_curve25519_ChaChaPoly,
+            SecurityPolicy.ECC_curve448_ChaChaPoly,
+            SecurityPolicy.RSA_DH_AesGcm)
+        .filter(policy -> !WITHOUT_BOUNCY_CASTLE || !policy.name().contains("brainpool"));
   }
 
   // The capability gates (endpoint advertisement, client OPN, server OPN) derive AEAD-Sign support

@@ -25,6 +25,7 @@ import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -45,6 +46,7 @@ public class SecurityProviderResolverTest {
 
   // The switch must hold for every policy. One that Bouncy Castle cannot run would silently stay on
   // the JDK, as happened with versions that have no HKDF-SHA256.
+  @Tag("bouncy-castle")
   @ParameterizedTest
   @MethodSource("jdkPortableEnhancedPolicies")
   public void testSwitchPrefersBouncyCastle(SecurityPolicy securityPolicy) throws UaException {
@@ -60,6 +62,7 @@ public class SecurityProviderResolverTest {
   }
 
   // The JDK has no Brainpool curves, so these must not follow the default order.
+  @Tag("bouncy-castle")
   @ParameterizedTest
   @MethodSource("brainpoolPolicies")
   public void testDefaultResolverUsesBouncyCastleForBrainpool(BrainpoolPolicy expectation)
@@ -84,6 +87,7 @@ public class SecurityProviderResolverTest {
     assertTrue(exception.getMessage().contains(JDK.name()));
   }
 
+  @Tag("bouncy-castle")
   @Test
   public void testResolverDoesNotInstallBouncyCastleGlobally() throws UaException {
     Provider installedBefore = Security.getProvider("BC");

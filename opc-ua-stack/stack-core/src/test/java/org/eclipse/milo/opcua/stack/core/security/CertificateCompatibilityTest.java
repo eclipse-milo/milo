@@ -19,18 +19,16 @@ import java.security.KeyPairGenerator;
 import java.security.cert.X509Certificate;
 import java.util.Optional;
 import java.util.stream.Stream;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.cert.CertIOException;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
-import org.eclipse.milo.opcua.stack.core.util.validation.CaSignedCertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
 import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -49,8 +47,6 @@ class CertificateCompatibilityTest {
     private static final X509Certificate NIST_P256_NO_KEY_CERT_SIGN;
     private static final X509Certificate NIST_P256_EXTRA_KEY_USAGE;
     private static final X509Certificate NIST_P384;
-    private static final X509Certificate BRAINPOOL_P256;
-    private static final X509Certificate BRAINPOOL_P384;
     private static final X509Certificate ED25519;
     private static final X509Certificate ED448;
     private static final X509Certificate X25519;
@@ -66,11 +62,9 @@ class CertificateCompatibilityTest {
         NIST_P256_KEY_PAIR = SelfSignedCertificateGenerator.generateNistP256KeyPair();
         NIST_P256 = buildEccApplicationCertificate(NIST_P256_KEY_PAIR);
         NIST_P256_NO_DIGITAL_SIGNATURE =
-            buildEccApplicationCertificate(
-                NIST_P256_KEY_PAIR, new KeyUsageCertificateGenerator(KeyUsage.keyCertSign));
+            buildCertificateWithKeyUsage(NIST_P256_KEY_PAIR, CertificateKeyUsage.KEY_CERT_SIGN);
         NIST_P256_NO_KEY_CERT_SIGN =
-            buildEccApplicationCertificate(
-                NIST_P256_KEY_PAIR, new KeyUsageCertificateGenerator(KeyUsage.digitalSignature));
+            buildCertificateWithKeyUsage(NIST_P256_KEY_PAIR, CertificateKeyUsage.DIGITAL_SIGNATURE);
         NIST_P256_EXTRA_KEY_USAGE =
             new SelfSignedCertificateBuilder(NIST_P256_KEY_PAIR)
                 .setApplicationUri("urn:eclipse:milo:test")
@@ -80,12 +74,6 @@ class CertificateCompatibilityTest {
         NIST_P384 =
             buildEccApplicationCertificate(
                 SelfSignedCertificateGenerator.generateNistP384KeyPair());
-        BRAINPOOL_P256 =
-            buildEccApplicationCertificate(
-                SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair());
-        BRAINPOOL_P384 =
-            buildEccApplicationCertificate(
-                SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair());
 
         KeyPair ed25519KeyPair = SelfSignedCertificateGenerator.generateEd25519KeyPair();
         ED25519 = buildEccApplicationCertificate(ed25519KeyPair);
@@ -96,6 +84,28 @@ class CertificateCompatibilityTest {
         X448 = buildX448Certificate(ed448KeyPair, ED448);
 
         DSA = buildDsaCertificate();
+      } catch (Exception e) {
+        throw new ExceptionInInitializerError(e);
+      }
+    }
+  }
+
+  /**
+   * Apart from the others, because the JDK has no Brainpool curves and so only these need Bouncy
+   * Castle.
+   */
+  private static final class BrainpoolCertificates {
+    private static final X509Certificate P256;
+    private static final X509Certificate P384;
+
+    static {
+      try {
+        P256 =
+            buildEccApplicationCertificate(
+                SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair());
+        P384 =
+            buildEccApplicationCertificate(
+                SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair());
       } catch (Exception e) {
         throw new ExceptionInInitializerError(e);
       }
@@ -123,23 +133,25 @@ class CertificateCompatibilityTest {
   // Brainpool P-256 has the same coordinate size and signature size as NIST P-256, so accepting the
   // profile means checking the certificate curve rather than only its EC key shape.
   @Test
+  @Tag("bouncy-castle")
   void acceptsBrainpoolP256ApplicationCertificate() {
     assertDoesNotThrow(() ->
         CertificateCompatibility.checkCompatible(
             SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getProfile(),
             NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
-            Certificates.BRAINPOOL_P256));
+            BrainpoolCertificates.P256));
   }
 
   // Brainpool policies must advertise and select certificates with the matching Brainpool
   // application certificate type and curve.
   @Test
+  @Tag("bouncy-castle")
   void acceptsBrainpoolP384ApplicationCertificate() {
     assertDoesNotThrow(() ->
         CertificateCompatibility.checkCompatible(
             SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getProfile(),
             NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
-            Certificates.BRAINPOOL_P384));
+            BrainpoolCertificates.P384));
   }
 
   // Curve25519 profiles use Ed25519 application certificates. X25519 belongs only in the ephemeral
@@ -275,6 +287,7 @@ class CertificateCompatibilityTest {
   }
 
   @Test
+  @Tag("bouncy-castle")
   void rejectsBrainpoolP256CertificateForNistP256Policy() {
     UaException exception =
         assertThrows(
@@ -283,7 +296,7 @@ class CertificateCompatibilityTest {
                 CertificateCompatibility.checkCompatible(
                     SecurityPolicy.ECC_nistP256_AesGcm.getProfile(),
                     NodeIds.EccNistP256ApplicationCertificateType,
-                    Certificates.BRAINPOOL_P256));
+                    BrainpoolCertificates.P256));
 
     assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
@@ -291,6 +304,7 @@ class CertificateCompatibilityTest {
   // Certificate selection must reject the reverse mismatch too, otherwise a Brainpool identity
   // could be chosen for a NIST P-256 endpoint based only on being an EC certificate.
   @Test
+  @Tag("bouncy-castle")
   void rejectsBrainpoolP384CertificateForNistPolicy() {
     UaException exception =
         assertThrows(
@@ -299,7 +313,7 @@ class CertificateCompatibilityTest {
                 CertificateCompatibility.checkCompatible(
                     SecurityPolicy.ECC_nistP256_AesGcm.getProfile(),
                     NodeIds.EccNistP256ApplicationCertificateType,
-                    Certificates.BRAINPOOL_P384));
+                    BrainpoolCertificates.P384));
 
     assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
@@ -354,6 +368,17 @@ class CertificateCompatibilityTest {
         CertificateCompatibility.inferCertificateTypeId(certificate));
   }
 
+  @Test
+  @Tag("bouncy-castle")
+  void inferCertificateTypeIdMapsBrainpoolCurvesToCertificateType() {
+    assertEquals(
+        Optional.of(NodeIds.EccBrainpoolP256r1ApplicationCertificateType),
+        CertificateCompatibility.inferCertificateTypeId(BrainpoolCertificates.P256));
+    assertEquals(
+        Optional.of(NodeIds.EccBrainpoolP384r1ApplicationCertificateType),
+        CertificateCompatibility.inferCertificateTypeId(BrainpoolCertificates.P384));
+  }
+
   // A key no OPC UA security policy can use must not be forced into a nearby type; callers rely on
   // empty to reject the configuration up front instead of failing during the handshake.
   @ParameterizedTest(name = "{0}")
@@ -371,14 +396,6 @@ class CertificateCompatibilityTest {
             "NIST P-256", Certificates.NIST_P256, NodeIds.EccNistP256ApplicationCertificateType),
         Arguments.of(
             "NIST P-384", Certificates.NIST_P384, NodeIds.EccNistP384ApplicationCertificateType),
-        Arguments.of(
-            "Brainpool P-256r1",
-            Certificates.BRAINPOOL_P256,
-            NodeIds.EccBrainpoolP256r1ApplicationCertificateType),
-        Arguments.of(
-            "Brainpool P-384r1",
-            Certificates.BRAINPOOL_P384,
-            NodeIds.EccBrainpoolP384r1ApplicationCertificateType),
         Arguments.of(
             "Ed25519", Certificates.ED25519, NodeIds.EccCurve25519ApplicationCertificateType),
         Arguments.of("Ed448", Certificates.ED448, NodeIds.EccCurve448ApplicationCertificateType));
@@ -403,22 +420,24 @@ class CertificateCompatibilityTest {
     generator.initialize(2048);
     KeyPair keyPair = generator.generateKeyPair();
 
-    return new SelfSignedCertificateBuilder(keyPair)
-        .setSignatureAlgorithm("SHA256withDSA")
+    return TestCertificateBuilder.selfSigned(keyPair)
         .setApplicationUri("urn:eclipse:milo:test")
         .addDnsName("localhost")
         .build();
   }
 
   private static X509Certificate buildEccApplicationCertificate(KeyPair keyPair) throws Exception {
-    return buildEccApplicationCertificate(
-        keyPair, SelfSignedCertificateGenerator.eccApplicationCertificateGenerator());
+    return SelfSignedCertificateBuilder.forEccApplicationCertificate(keyPair)
+        .setApplicationUri("urn:eclipse:milo:test")
+        .addDnsName("localhost")
+        .build();
   }
 
-  private static X509Certificate buildEccApplicationCertificate(
-      KeyPair keyPair, SelfSignedCertificateGenerator generator) throws Exception {
+  private static X509Certificate buildCertificateWithKeyUsage(
+      KeyPair keyPair, CertificateKeyUsage keyUsage) throws Exception {
 
-    return new SelfSignedCertificateBuilder(keyPair, generator)
+    return TestCertificateBuilder.selfSigned(keyPair)
+        .setNonCriticalKeyUsage(keyUsage)
         .setApplicationUri("urn:eclipse:milo:test")
         .addDnsName("localhost")
         .build();
@@ -428,13 +447,12 @@ class CertificateCompatibilityTest {
       KeyPair issuerKeyPair, X509Certificate issuerCertificate) throws Exception {
     KeyPair x25519KeyPair = KeyPairGenerator.getInstance("X25519").generateKeyPair();
 
-    return new CaSignedCertificateBuilder(
+    return TestCertificateBuilder.issued(
             x25519KeyPair, issuerCertificate, issuerKeyPair.getPrivate())
         .setCommonName("X25519 Application Certificate")
         .setOrganization("Eclipse Milo")
         .setApplicationUri("urn:eclipse:milo:test:x25519")
-        .setKeyUsage(KeyUsage.digitalSignature)
-        .setSignatureAlgorithm(SelfSignedCertificateBuilder.SA_ED25519)
+        .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
         .build();
   }
 
@@ -442,30 +460,11 @@ class CertificateCompatibilityTest {
       KeyPair issuerKeyPair, X509Certificate issuerCertificate) throws Exception {
     KeyPair x448KeyPair = KeyPairGenerator.getInstance("X448").generateKeyPair();
 
-    return new CaSignedCertificateBuilder(
-            x448KeyPair, issuerCertificate, issuerKeyPair.getPrivate())
+    return TestCertificateBuilder.issued(x448KeyPair, issuerCertificate, issuerKeyPair.getPrivate())
         .setCommonName("X448 Application Certificate")
         .setOrganization("Eclipse Milo")
         .setApplicationUri("urn:eclipse:milo:test:x448")
-        .setKeyUsage(KeyUsage.digitalSignature)
-        .setSignatureAlgorithm(SelfSignedCertificateBuilder.SA_ED448)
+        .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
         .build();
-  }
-
-  private static final class KeyUsageCertificateGenerator extends SelfSignedCertificateGenerator {
-    private final int keyUsage;
-
-    KeyUsageCertificateGenerator(int keyUsage) {
-      this.keyUsage = keyUsage;
-    }
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
-
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-
-      certificateBuilder.addExtension(Extension.keyUsage, false, new KeyUsage(keyUsage));
-    }
   }
 }

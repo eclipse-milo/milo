@@ -39,7 +39,8 @@ import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
-import org.eclipse.milo.opcua.stack.core.util.validation.CaSignedCertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.internal.CrlTestUtil;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -145,8 +146,7 @@ public class CertificateUtilTest {
   public void renewalRequestFollowsTheNewKey() throws Exception {
     KeyPair oldKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
     X509Certificate oldCertificate =
-        new CaSignedCertificateBuilder(oldKeyPair, certificate, keyPair.getPrivate())
-            .setSignatureAlgorithm("SHA256withRSA")
+        TestCertificateBuilder.issued(oldKeyPair, certificate, keyPair.getPrivate())
             .setCommonName("Milo")
             .setOrganization("Eclipse")
             .build();

@@ -53,8 +53,10 @@ import org.eclipse.milo.opcua.stack.core.types.structured.TrustListDataType;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+@Tag("bouncy-castle")
 public class GdsClientTest extends AbstractGdsClientTest {
 
   private static final KeyPair RSA_KEY_PAIR = generateRsaKeyPair();
