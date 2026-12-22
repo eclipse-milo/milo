@@ -25,10 +25,12 @@ import org.eclipse.milo.opcua.stack.core.security.EccKeyAgreementUtil.DerivedKey
 import org.eclipse.milo.opcua.stack.core.security.SecurityProviderResolver.ProviderProfile;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 @NullMarked
+@Tag("bouncy-castle")
 class RsaDhCryptoTest {
 
   // RSA-DH nonce fields carry an RFC 7919 ffdhe3072 public value: exactly 384 bytes, unsigned

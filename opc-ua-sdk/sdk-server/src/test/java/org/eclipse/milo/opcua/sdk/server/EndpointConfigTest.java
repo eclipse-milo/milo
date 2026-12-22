@@ -60,6 +60,7 @@ import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -69,8 +70,6 @@ public class EndpointConfigTest {
   private static KeyPair rsaKeyPair;
   private static CertificateMaterial nistP256Cert;
   private static CertificateMaterial nistP384Cert;
-  private static CertificateMaterial brainpoolP256Cert;
-  private static CertificateMaterial brainpoolP384Cert;
   private static CertificateMaterial ed25519Cert;
   private static CertificateMaterial ed448Cert;
 
@@ -87,16 +86,6 @@ public class EndpointConfigTest {
             NodeIds.EccNistP384ApplicationCertificateType,
             SelfSignedCertificateGenerator.generateNistP384KeyPair(),
             "ecc-nistp384");
-    brainpoolP256Cert =
-        eccCertificate(
-            NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
-            SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair(),
-            "ecc-brainpoolp256");
-    brainpoolP384Cert =
-        eccCertificate(
-            NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
-            SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair(),
-            "ecc-brainpoolp384");
     ed25519Cert =
         eccCertificate(
             NodeIds.EccCurve25519ApplicationCertificateType,
@@ -616,14 +605,6 @@ public class EndpointConfigTest {
                 NodeIds.EccNistP384ApplicationCertificateType,
                 nistP384Cert),
             endpointExpectation(
-                SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
-                NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
-                brainpoolP256Cert),
-            endpointExpectation(
-                SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
-                NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
-                brainpoolP256Cert),
-            endpointExpectation(
                 SecurityPolicy.ECC_curve25519_AesGcm,
                 NodeIds.EccCurve25519ApplicationCertificateType,
                 ed25519Cert),
@@ -638,7 +619,36 @@ public class EndpointConfigTest {
             endpointExpectation(
                 SecurityPolicy.ECC_curve448_ChaChaPoly,
                 NodeIds.EccCurve448ApplicationCertificateType,
-                ed448Cert),
+                ed448Cert));
+
+    assertEndpointsAdvertised(expectations, nistP256Cert, nistP384Cert, ed25519Cert, ed448Cert);
+  }
+
+  // The Brainpool policies follow the same rules, but only Bouncy Castle can run them.
+  @Test
+  @Tag("bouncy-castle")
+  public void brainpoolEndpointsAreAdvertisedWithCompatibleIdentities() throws Exception {
+    CertificateMaterial brainpoolP256Cert =
+        eccCertificate(
+            NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
+            SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair(),
+            "ecc-brainpoolp256");
+    CertificateMaterial brainpoolP384Cert =
+        eccCertificate(
+            NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
+            SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair(),
+            "ecc-brainpoolp384");
+
+    List<EndpointExpectation> expectations =
+        List.of(
+            endpointExpectation(
+                SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
+                NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
+                brainpoolP256Cert),
+            endpointExpectation(
+                SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
+                NodeIds.EccBrainpoolP256r1ApplicationCertificateType,
+                brainpoolP256Cert),
             endpointExpectation(
                 SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
                 NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
@@ -648,14 +658,7 @@ public class EndpointConfigTest {
                 NodeIds.EccBrainpoolP384r1ApplicationCertificateType,
                 brainpoolP384Cert));
 
-    assertEndpointsAdvertised(
-        expectations,
-        nistP256Cert,
-        nistP384Cert,
-        brainpoolP256Cert,
-        brainpoolP384Cert,
-        ed25519Cert,
-        ed448Cert);
+    assertEndpointsAdvertised(expectations, brainpoolP256Cert, brainpoolP384Cert);
   }
 
   // RSA-DH endpoints (both Sign and SignAndEncrypt) use RSA application identities even though

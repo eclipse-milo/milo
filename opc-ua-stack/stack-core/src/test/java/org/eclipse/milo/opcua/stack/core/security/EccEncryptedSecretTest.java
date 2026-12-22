@@ -63,6 +63,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 @NullMarked
 class EccEncryptedSecretTest {
 
+  /** Leaves out the Brainpool policies, for a test run without Bouncy Castle. */
+  private static final boolean WITHOUT_BOUNCY_CASTLE =
+      Boolean.getBoolean("milo.test.withoutBouncyCastle");
+
   private static final ByteString NONCE =
       ByteString.of(new byte[] {0x10, 0x11, 0x12, 0x13, 0x14, 0x15});
 
@@ -818,20 +822,22 @@ class EccEncryptedSecretTest {
 
   private static Stream<Arguments> supportedEnhancedProfiles() {
     return Stream.of(
-        Arguments.of(SecurityPolicy.ECC_nistP256_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_nistP256_ChaChaPoly.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_nistP384_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_nistP384_ChaChaPoly.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_curve25519_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_curve25519_ChaChaPoly.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_curve448_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_curve448_ChaChaPoly.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly.getProfile()),
-        Arguments.of(SecurityPolicy.RSA_DH_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.RSA_DH_ChaChaPoly.getProfile()));
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            SecurityPolicy.ECC_nistP256_ChaChaPoly,
+            SecurityPolicy.ECC_nistP384_AesGcm,
+            SecurityPolicy.ECC_nistP384_ChaChaPoly,
+            SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
+            SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
+            SecurityPolicy.ECC_curve25519_AesGcm,
+            SecurityPolicy.ECC_curve25519_ChaChaPoly,
+            SecurityPolicy.ECC_curve448_AesGcm,
+            SecurityPolicy.ECC_curve448_ChaChaPoly,
+            SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
+            SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly,
+            SecurityPolicy.RSA_DH_AesGcm,
+            SecurityPolicy.RSA_DH_ChaChaPoly)
+        .filter(policy -> !WITHOUT_BOUNCY_CASTLE || !policy.name().contains("brainpool"))
+        .map(policy -> Arguments.of(policy.getProfile()));
   }
 
   private static Stream<Arguments> representativeProfiles() {
@@ -842,13 +848,15 @@ class EccEncryptedSecretTest {
 
   private static Stream<Arguments> distinctAuthAxisProfiles() {
     return Stream.of(
-        Arguments.of(SecurityPolicy.ECC_nistP256_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_nistP384_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_curve25519_ChaChaPoly.getProfile()),
-        Arguments.of(SecurityPolicy.ECC_curve448_ChaChaPoly.getProfile()),
-        Arguments.of(SecurityPolicy.RSA_DH_AesGcm.getProfile()));
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            SecurityPolicy.ECC_nistP384_AesGcm,
+            SecurityPolicy.ECC_brainpoolP256r1_AesGcm,
+            SecurityPolicy.ECC_brainpoolP384r1_AesGcm,
+            SecurityPolicy.ECC_curve25519_ChaChaPoly,
+            SecurityPolicy.ECC_curve448_ChaChaPoly,
+            SecurityPolicy.RSA_DH_AesGcm)
+        .filter(policy -> !WITHOUT_BOUNCY_CASTLE || !policy.name().contains("brainpool"))
+        .map(policy -> Arguments.of(policy.getProfile()));
   }
 
   private static ApplicationIdentity applicationIdentity(SecurityPolicyProfile profile) {

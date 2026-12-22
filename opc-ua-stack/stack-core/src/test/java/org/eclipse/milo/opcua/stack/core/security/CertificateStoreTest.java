@@ -22,6 +22,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 abstract class CertificateStoreTest {
@@ -73,6 +74,7 @@ abstract class CertificateStoreTest {
     assertTrue(certificateStore.contains(id("test2")));
   }
 
+  @Tag("bouncy-castle")
   @Test
   void supportsMultipleCertificateTypeIds() throws Exception {
     KeyPair nistP256KeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();

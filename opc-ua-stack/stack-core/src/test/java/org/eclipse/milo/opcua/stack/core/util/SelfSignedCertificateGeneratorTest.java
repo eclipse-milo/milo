@@ -19,11 +19,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.List;
-import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.security.CertificateCompatibility;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder;
 import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 @NullMarked
@@ -83,6 +84,7 @@ class SelfSignedCertificateGeneratorTest {
 
   // Brainpool P-256 certificates require BC-backed key generation while still using the minimal ECC
   // application-certificate key usage expected by endpoint compatibility checks.
+  @Tag("bouncy-castle")
   @Test
   void generatesBrainpoolP256ApplicationCertificate() throws Exception {
     KeyPair keyPair = SelfSignedCertificateGenerator.generateBrainpoolP256r1KeyPair();
@@ -99,6 +101,7 @@ class SelfSignedCertificateGeneratorTest {
 
   // Self-signed Brainpool certificates need SHA384/ECDSA signatures and the minimal ECC
   // application-certificate key usage so endpoint compatibility checks can accept them.
+  @Tag("bouncy-castle")
   @Test
   void generatesBrainpoolP384ApplicationCertificate() throws Exception {
     KeyPair keyPair = SelfSignedCertificateGenerator.generateBrainpoolP384r1KeyPair();
@@ -173,10 +176,10 @@ class SelfSignedCertificateGeneratorTest {
         requireNonNull(certificate.getExtendedKeyUsage(), "extendedKeyUsage");
 
     assertTrue(
-        extendedKeyUsage.contains(KeyPurposeId.id_kp_clientAuth.getId()),
+        extendedKeyUsage.contains(X509Encoder.CLIENT_AUTH),
         "ExtendedKeyUsage should include clientAuth");
     assertTrue(
-        extendedKeyUsage.contains(KeyPurposeId.id_kp_serverAuth.getId()),
+        extendedKeyUsage.contains(X509Encoder.SERVER_AUTH),
         "ExtendedKeyUsage should include serverAuth");
   }
 

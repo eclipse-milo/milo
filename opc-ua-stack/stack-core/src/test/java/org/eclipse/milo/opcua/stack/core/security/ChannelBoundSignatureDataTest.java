@@ -29,7 +29,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.structured.SignatureData;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
-import org.eclipse.milo.opcua.stack.core.util.validation.CaSignedCertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -437,7 +437,7 @@ class ChannelBoundSignatureDataTest {
   }
 
   private static X509Certificate caSignedCertificate(String commonName) throws Exception {
-    return new CaSignedCertificateBuilder(leafKeyPair, issuer, issuerKeyPair.getPrivate())
+    return TestCertificateBuilder.issued(leafKeyPair, issuer, issuerKeyPair.getPrivate())
         .setCommonName(commonName)
         .setApplicationUri("urn:eclipse:milo:test:" + commonName)
         .build();

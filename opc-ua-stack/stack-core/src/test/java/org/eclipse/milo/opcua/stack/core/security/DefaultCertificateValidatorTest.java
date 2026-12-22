@@ -18,7 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -36,25 +35,14 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
-import org.bouncycastle.asn1.ASN1ObjectIdentifier;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x509.BasicConstraints;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.cert.CertIOException;
-import org.bouncycastle.cert.X509CertificateHolder;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
-import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
-import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
-import org.eclipse.milo.opcua.stack.core.util.CrlTestUtil;
+import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
-import org.eclipse.milo.opcua.stack.core.util.validation.CaSignedCertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.internal.CrlTestUtil;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator;
 import org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.TestCertificates;
 import org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck;
@@ -104,11 +92,14 @@ class DefaultCertificateValidatorTest {
             .setApplicationUri("urn:eclipse:milo:test")
             .addDnsName("localhost")
             .build();
-    rsaCertificateWithoutKeyUsage = buildSelfSignedRsaCertificate(new NoKeyUsageGenerator());
+    rsaCertificateWithoutKeyUsage = rsaCertificateBuilder().build();
     rsaCertificateMissingLegacyKeyUsageBits =
-        buildSelfSignedRsaCertificate(
-            new NonCriticalKeyUsageGenerator(
-                KeyUsage.digitalSignature | KeyUsage.keyEncipherment | KeyUsage.keyCertSign));
+        rsaCertificateBuilder()
+            .setNonCriticalKeyUsage(
+                CertificateKeyUsage.DIGITAL_SIGNATURE,
+                CertificateKeyUsage.KEY_ENCIPHERMENT,
+                CertificateKeyUsage.KEY_CERT_SIGN)
+            .build();
     expiredSelfSigned = buildSelfSignedCertificate(rsaKeyPair, -2, -1);
     notYetValidSelfSigned = buildSelfSignedCertificate(rsaKeyPair, 1, 2);
     minimalEccCertificate =
@@ -737,28 +728,21 @@ class DefaultCertificateValidatorTest {
 
   private static X509Certificate buildSelfSignedCertificate(
       KeyPair keyPair, int notBeforeDays, int notAfterDays) throws Exception {
-    var subject = new X500Name("CN=Validity test");
     Instant now = Instant.now();
-    var builder =
-        new JcaX509v3CertificateBuilder(
-            subject,
-            BigInteger.ONE,
-            Date.from(now.plus(notBeforeDays, ChronoUnit.DAYS)),
-            Date.from(now.plus(notAfterDays, ChronoUnit.DAYS)),
-            subject,
-            keyPair.getPublic());
 
-    return new JcaX509CertificateConverter()
-        .getCertificate(
-            builder.build(
-                new JcaContentSignerBuilder("SHA256withRSA").build(keyPair.getPrivate())));
+    return TestCertificateBuilder.selfSigned(keyPair)
+        .setCommonName("Validity test")
+        .setValidity(
+            Date.from(now.plus(notBeforeDays, ChronoUnit.DAYS)),
+            Date.from(now.plus(notAfterDays, ChronoUnit.DAYS)))
+        .build();
   }
 
   /** An RSA certificate issued by the test intermediate CA that expired a day ago. */
   private static X509Certificate createExpiredCaIssuedCertificate() throws Exception {
     Instant now = Instant.now();
 
-    return new CaSignedCertificateBuilder(rsaKeyPair, caIntermediate, caIntermediateKey)
+    return TestCertificateBuilder.issued(rsaKeyPair, caIntermediate, caIntermediateKey)
         .setCommonName("Expired CA-issued leaf")
         .setValidity(
             Date.from(now.minus(2, ChronoUnit.DAYS)), Date.from(now.minus(1, ChronoUnit.DAYS)))
@@ -781,80 +765,30 @@ class DefaultCertificateValidatorTest {
     return rsaCertificateMissingLegacyKeyUsageBits;
   }
 
-  private static X509Certificate buildSelfSignedRsaCertificate(
-      SelfSignedCertificateGenerator generator) {
-    try {
-      return new SelfSignedCertificateBuilder(rsaKeyPair, generator)
-          .setCommonName("Eclipse Milo OPC UA Test")
-          .setOrganization("digitalpetri")
-          .setApplicationUri("urn:eclipse:milo:test")
-          .addDnsName("localhost")
-          .build();
-    } catch (Exception e) {
-      throw new RuntimeException(e);
-    }
-  }
-
-  private static final class NoKeyUsageGenerator extends SelfSignedCertificateGenerator {
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
-  }
-
-  private static final class NonCriticalKeyUsageGenerator extends SelfSignedCertificateGenerator {
-    private final int keyUsage;
-
-    NonCriticalKeyUsageGenerator(int keyUsage) {
-      this.keyUsage = keyUsage;
-    }
-
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-      certificateBuilder.addExtension(Extension.keyUsage, false, new KeyUsage(keyUsage));
-    }
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
-  }
-
-  /** Generates a self-signed CA certificate: BasicConstraints cA lets it issue certificates. */
-  private static final class CaCertificateGenerator extends SelfSignedCertificateGenerator {
-
-    @Override
-    protected void addBasicConstraints(
-        X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
-        throws CertIOException {
-
-      super.addBasicConstraints(certificateBuilder, new BasicConstraints(true));
-    }
-
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-      certificateBuilder.addExtension(
-          Extension.keyUsage, false, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
-    }
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
+  private static TestCertificateBuilder rsaCertificateBuilder() {
+    return TestCertificateBuilder.selfSigned(rsaKeyPair)
+        .setCommonName("Eclipse Milo OPC UA Test")
+        .setOrganization("digitalpetri")
+        .setApplicationUri("urn:eclipse:milo:test")
+        .addDnsName("localhost");
   }
 
   private static CertificateChain createX25519CertificateChain() throws Exception {
     KeyPair issuerKeyPair = SelfSignedCertificateGenerator.generateEd25519KeyPair();
     X509Certificate issuerCertificate =
-        new SelfSignedCertificateBuilder(issuerKeyPair, new CaCertificateGenerator())
+        TestCertificateBuilder.selfSigned(issuerKeyPair)
+            .setCa()
+            .setNonCriticalKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN)
             .setCommonName("Ed25519 Test CA")
             .setApplicationUri("urn:eclipse:milo:test:issuer")
             .build();
     KeyPair x25519KeyPair = KeyPairGenerator.getInstance("X25519").generateKeyPair();
     X509Certificate certificate =
-        new CaSignedCertificateBuilder(x25519KeyPair, issuerCertificate, issuerKeyPair.getPrivate())
+        TestCertificateBuilder.issued(x25519KeyPair, issuerCertificate, issuerKeyPair.getPrivate())
             .setCommonName("X25519 Application Certificate")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:eclipse:milo:test:x25519")
-            .setKeyUsage(KeyUsage.digitalSignature)
-            .setSignatureAlgorithm(SelfSignedCertificateBuilder.SA_ED25519)
+            .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
             .build();
 
     return new CertificateChain(certificate, issuerCertificate);
@@ -863,18 +797,19 @@ class DefaultCertificateValidatorTest {
   private static CertificateChain createX448CertificateChain() throws Exception {
     KeyPair issuerKeyPair = SelfSignedCertificateGenerator.generateEd448KeyPair();
     X509Certificate issuerCertificate =
-        new SelfSignedCertificateBuilder(issuerKeyPair, new CaCertificateGenerator())
+        TestCertificateBuilder.selfSigned(issuerKeyPair)
+            .setCa()
+            .setNonCriticalKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN)
             .setCommonName("Ed448 Test CA")
             .setApplicationUri("urn:eclipse:milo:test:issuer")
             .build();
     KeyPair x448KeyPair = KeyPairGenerator.getInstance("X448").generateKeyPair();
     X509Certificate certificate =
-        new CaSignedCertificateBuilder(x448KeyPair, issuerCertificate, issuerKeyPair.getPrivate())
+        TestCertificateBuilder.issued(x448KeyPair, issuerCertificate, issuerKeyPair.getPrivate())
             .setCommonName("X448 Application Certificate")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:eclipse:milo:test:x448")
-            .setKeyUsage(KeyUsage.digitalSignature)
-            .setSignatureAlgorithm(SelfSignedCertificateBuilder.SA_ED448)
+            .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
             .build();
 
     return new CertificateChain(certificate, issuerCertificate);
@@ -950,25 +885,12 @@ class DefaultCertificateValidatorTest {
 
   /** A renewal of the test root CA: same name, key, and extensions, with a new serial number. */
   private static X509Certificate renewRoot() throws Exception {
-    X509CertificateHolder root = new JcaX509CertificateHolder(caRoot);
     Instant now = Instant.now();
 
-    var builder =
-        new JcaX509v3CertificateBuilder(
-            caRoot.getSubjectX500Principal(),
-            caRoot.getSerialNumber().add(BigInteger.ONE),
-            Date.from(now.minus(1, ChronoUnit.DAYS)),
-            Date.from(now.plus(730, ChronoUnit.DAYS)),
-            caRoot.getSubjectX500Principal(),
-            caRoot.getPublicKey());
-
-    for (ASN1ObjectIdentifier oid : root.getExtensions().getExtensionOIDs()) {
-      builder.copyAndAddExtension(oid, root.getExtension(oid).isCritical(), root);
-    }
-
-    return new JcaX509CertificateConverter()
-        .getCertificate(
-            builder.build(new JcaContentSignerBuilder("SHA256withRSA").build(caRootKey)));
+    return TestCertificateGenerator.caRootBuilder(new KeyPair(caRoot.getPublicKey(), caRootKey))
+        .setValidity(
+            Date.from(now.minus(1, ChronoUnit.DAYS)), Date.from(now.plus(730, ChronoUnit.DAYS)))
+        .build();
   }
 
   private record CertificateChain(X509Certificate certificate, X509Certificate issuerCertificate) {}

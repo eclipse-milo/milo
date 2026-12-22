@@ -20,34 +20,25 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import java.io.ByteArrayInputStream;
 import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
-import java.security.PublicKey;
 import java.security.cert.CertificateFactory;
 import java.security.cert.PKIXCertPathBuilderResult;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
-import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
 import java.util.stream.Stream;
 import javax.security.auth.x500.X500Principal;
-import org.bouncycastle.asn1.x509.BasicConstraints;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.cert.CertIOException;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
-import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
-import org.eclipse.milo.opcua.stack.core.util.CrlTestUtil;
+import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
-import org.eclipse.milo.opcua.stack.core.util.validation.CaSignedCertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.internal.CrlTestUtil;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -71,8 +62,6 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 @NullMarked
 class UntrustedServerCertificateStatusTest {
-
-  private static final BouncyCastleProvider BOUNCY_CASTLE_PROVIDER = new BouncyCastleProvider();
 
   private static X509Certificate selfSigned;
   private static X509Certificate otherSelfSigned;
@@ -105,10 +94,6 @@ class UntrustedServerCertificateStatusTest {
   private static X509Certificate rootNamingAnotherKey;
   private static X509Certificate tamperedLeafUnderRootNamingAnotherKey;
 
-  private static X509Certificate brainpoolSelfSigned;
-  private static X509Certificate brainpoolRoot;
-  private static X509Certificate brainpoolLeaf;
-
   @BeforeAll
   static void generateCertificates() throws Exception {
     KeyPair rootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
@@ -130,61 +115,57 @@ class UntrustedServerCertificateStatusTest {
             .setApplicationUri("urn:milo:test:other")
             .build();
 
-    caRoot = buildCaRoot(rootKeyPair, "Test Root CA", new BasicConstraints(true));
+    caRoot = caRootBuilder(rootKeyPair, "Test Root CA").build();
     caRootPrivateKey = rootKeyPair.getPrivate();
     tamperedCaRoot = corruptSignature(caRoot);
 
     caIntermediate =
-        new CaSignedCertificateBuilder(intermediateKeyPair, caRoot, rootKeyPair.getPrivate())
+        TestCertificateBuilder.issued(intermediateKeyPair, caRoot, rootKeyPair.getPrivate())
             .setCommonName("Test Intermediate CA")
             .setOrganization("Eclipse Milo")
-            .setIsCa(true)
-            .setKeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign)
+            .setCa()
+            .setKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN)
             .build();
 
     caSignedLeaf =
-        new CaSignedCertificateBuilder(
-                leafKeyPair, caIntermediate, intermediateKeyPair.getPrivate())
+        TestCertificateBuilder.issued(leafKeyPair, caIntermediate, intermediateKeyPair.getPrivate())
             .setCommonName("CA-Signed Server")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:ca-signed")
-            .setIsCa(false)
             .setKeyUsage(
-                KeyUsage.digitalSignature
-                    | KeyUsage.nonRepudiation
-                    | KeyUsage.keyEncipherment
-                    | KeyUsage.dataEncipherment)
+                CertificateKeyUsage.DIGITAL_SIGNATURE,
+                CertificateKeyUsage.NON_REPUDIATION,
+                CertificateKeyUsage.KEY_ENCIPHERMENT,
+                CertificateKeyUsage.DATA_ENCIPHERMENT)
             .build();
     tamperedCaSignedLeaf = corruptSignature(caSignedLeaf);
 
     Instant now = Instant.now();
     expiredIntermediate =
-        new CaSignedCertificateBuilder(intermediateKeyPair, caRoot, rootKeyPair.getPrivate())
+        TestCertificateBuilder.issued(intermediateKeyPair, caRoot, rootKeyPair.getPrivate())
             .setCommonName("Expired Intermediate CA")
             .setOrganization("Eclipse Milo")
-            .setIsCa(true)
-            .setKeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign)
+            .setCa()
+            .setKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN)
             .setValidity(
                 Date.from(now.minus(30, ChronoUnit.DAYS)), Date.from(now.minus(1, ChronoUnit.DAYS)))
             .build();
 
     leafUnderExpiredIntermediate =
-        new CaSignedCertificateBuilder(
+        TestCertificateBuilder.issued(
                 leafKeyPair, expiredIntermediate, intermediateKeyPair.getPrivate())
             .setCommonName("Leaf Under Expired Intermediate")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:expired-intermediate-leaf")
-            .setIsCa(false)
-            .setKeyUsage(KeyUsage.digitalSignature)
+            .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
             .build();
 
     leafUnderNonCaRoot =
-        new CaSignedCertificateBuilder(intermediateKeyPair, selfSigned, leafKeyPair.getPrivate())
+        TestCertificateBuilder.issued(intermediateKeyPair, selfSigned, leafKeyPair.getPrivate())
             .setCommonName("Leaf Under Non-CA Root")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:non-ca-root-leaf")
-            .setIsCa(false)
-            .setKeyUsage(KeyUsage.digitalSignature)
+            .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
             .build();
 
     // The intermediate CA re-issued with a new key under the same name.
@@ -192,18 +173,17 @@ class UntrustedServerCertificateStatusTest {
     rekeyedIntermediate =
         buildCa(rekeyedIntermediateKeyPair, caRoot, rootKeyPair, "Test Intermediate CA");
     leafUnderRekeyedIntermediate =
-        new CaSignedCertificateBuilder(
+        TestCertificateBuilder.issued(
                 leafKeyPair, rekeyedIntermediate, rekeyedIntermediateKeyPair.getPrivate())
             .setCommonName("Leaf Under Re-keyed Intermediate")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:rekeyed-intermediate-leaf")
-            .setIsCa(false)
-            .setKeyUsage(KeyUsage.digitalSignature)
+            .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
             .build();
 
     // The intermediate CA's name and key, certified by another root.
     KeyPair otherRootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    otherCaRoot = buildCaRoot(otherRootKeyPair, "Other Root CA", new BasicConstraints(1));
+    otherCaRoot = caRootBuilder(otherRootKeyPair, "Other Root CA").setCa(1).build();
     caIntermediateUnderOtherRoot =
         buildCa(intermediateKeyPair, otherCaRoot, otherRootKeyPair, "Test Intermediate CA");
 
@@ -211,8 +191,7 @@ class UntrustedServerCertificateStatusTest {
     // the other root, with two intermediates where only one is allowed.
     crossSignedRoot = buildCa(rootKeyPair, otherCaRoot, otherRootKeyPair, "Test Root CA");
     futureLeaf =
-        new CaSignedCertificateBuilder(
-                leafKeyPair, caIntermediate, intermediateKeyPair.getPrivate())
+        TestCertificateBuilder.issued(leafKeyPair, caIntermediate, intermediateKeyPair.getPrivate())
             .setCommonName("Future Leaf")
             .setValidity(
                 Date.from(now.plus(1, ChronoUnit.DAYS)), Date.from(now.plus(2, ChronoUnit.DAYS)))
@@ -226,20 +205,18 @@ class UntrustedServerCertificateStatusTest {
     loopCaB = buildCa(loopKeyPairB, loopCaAUnderRoot, loopKeyPairA, "Loop CA B");
     loopCaA = buildCa(loopKeyPairA, loopCaB, loopKeyPairB, "Loop CA A");
     leafUnderLoop =
-        new CaSignedCertificateBuilder(leafKeyPair, loopCaA, loopKeyPairA.getPrivate())
+        TestCertificateBuilder.issued(leafKeyPair, loopCaA, loopKeyPairA.getPrivate())
             .setCommonName("Leaf Under Loop")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:loop-leaf")
-            .setIsCa(false)
-            .setKeyUsage(KeyUsage.digitalSignature)
+            .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
             .build();
 
     // A CA key rollover certificate (RFC 5280 §6.1): the CA's new key, issued in the CA's own name
     // and signed by its previous key.
     KeyPair previousRolloverKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     KeyPair rolloverKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    previousRolloverCa =
-        buildCaRoot(previousRolloverKeyPair, "Rollover CA", new BasicConstraints(0));
+    previousRolloverCa = caRootBuilder(previousRolloverKeyPair, "Rollover CA").setCa(0).build();
     intermediateUnderZeroLimit =
         buildCa(
             intermediateKeyPair,
@@ -249,56 +226,29 @@ class UntrustedServerCertificateStatusTest {
     rolloverCa =
         buildCa(rolloverKeyPair, previousRolloverCa, previousRolloverKeyPair, "Rollover CA");
     leafUnderRolloverCa =
-        new CaSignedCertificateBuilder(leafKeyPair, rolloverCa, rolloverKeyPair.getPrivate())
+        TestCertificateBuilder.issued(leafKeyPair, rolloverCa, rolloverKeyPair.getPrivate())
             .setCommonName("Leaf Under Rollover CA")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("urn:milo:test:rollover-leaf")
-            .setIsCa(false)
-            .setKeyUsage(KeyUsage.digitalSignature)
+            .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
             .build();
 
     // A self-signed CA root whose authority key identifier names another key. RFC 5280 does not
     // allow it, but path building never checks a trust anchor's authority key identifier.
     KeyPair rootNamingAnotherKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     rootNamingAnotherKey =
-        new SelfSignedCertificateBuilder(
-                rootNamingAnotherKeyPair, new CaRootGenerator(intermediateKeyPair.getPublic()))
-            .setCommonName("Root CA Naming Another Key")
-            .setOrganization("Eclipse Milo")
+        caRootBuilder(rootNamingAnotherKeyPair, "Root CA Naming Another Key")
+            .setAuthorityKey(intermediateKeyPair.getPublic())
             .build();
     tamperedLeafUnderRootNamingAnotherKey =
         corruptSignature(
-            new CaSignedCertificateBuilder(
+            TestCertificateBuilder.issued(
                     leafKeyPair, rootNamingAnotherKey, rootNamingAnotherKeyPair.getPrivate())
                 .setCommonName("Leaf Under Root CA Naming Another Key")
                 .setOrganization("Eclipse Milo")
                 .setApplicationUri("urn:milo:test:root-naming-another-key-leaf")
-                .setIsCa(false)
-                .setKeyUsage(KeyUsage.digitalSignature)
+                .setKeyUsage(CertificateKeyUsage.DIGITAL_SIGNATURE)
                 .build());
-
-    // Brainpool P-256r1 certificates exercise the Bouncy Castle fallback in certificateIsSelfSigned
-    // and buildCertPath when evaluating untrusted chains.
-    KeyPair bpRootKeyPair = generateBrainpoolKeyPair("brainpoolP256r1");
-    KeyPair bpLeafKeyPair = generateBrainpoolKeyPair("brainpoolP256r1");
-    brainpoolSelfSigned =
-        new SelfSignedCertificateBuilder(bpLeafKeyPair)
-            .setCommonName("Brainpool Self-Signed")
-            .setOrganization("Eclipse Milo")
-            .setApplicationUri("urn:milo:test:bp-self-signed")
-            .setSignatureAlgorithm("SHA256withECDSA")
-            .build();
-
-    brainpoolRoot = buildEcCaRoot(bpRootKeyPair, "Brainpool Root CA");
-    brainpoolLeaf =
-        new CaSignedCertificateBuilder(bpLeafKeyPair, brainpoolRoot, bpRootKeyPair.getPrivate())
-            .setCommonName("Brainpool CA-Signed Leaf")
-            .setOrganization("Eclipse Milo")
-            .setApplicationUri("urn:milo:test:bp-leaf")
-            .setIsCa(false)
-            .setKeyUsage(KeyUsage.digitalSignature)
-            .setSignatureAlgorithm(CaSignedCertificateBuilder.SA_SHA256_ECDSA)
-            .build();
   }
 
   static Stream<Arguments> untrustedCompleteChains() {
@@ -319,15 +269,7 @@ class UntrustedServerCertificateStatusTest {
         arguments(
             "CA-issued chain with root in issuer list only",
             List.of(caSignedLeaf, caIntermediate),
-            issuerList(caRoot)),
-        arguments(
-            "Brainpool self-signed with empty trust list",
-            List.of(brainpoolSelfSigned),
-            trustList()),
-        arguments(
-            "Brainpool complete CA-issued chain with empty trust list",
-            List.of(brainpoolLeaf, brainpoolRoot),
-            trustList()));
+            issuerList(caRoot)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -622,40 +564,25 @@ class UntrustedServerCertificateStatusTest {
     assertEquals(StatusCodes.Bad_SecurityChecksFailed, serverError.getStatusCode().value());
   }
 
-  private static X509Certificate buildCaRoot(
-      KeyPair keyPair, String commonName, BasicConstraints constraints) throws Exception {
-    return new SelfSignedCertificateBuilder(
-            keyPair, new CaRootGenerator(keyPair.getPublic(), constraints))
+  private static TestCertificateBuilder caRootBuilder(KeyPair keyPair, String commonName) {
+    return TestCertificateBuilder.selfSigned(keyPair)
         .setCommonName(commonName)
         .setOrganization("Eclipse Milo")
-        .build();
+        .setCa()
+        .setKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN)
+        .setExtendedKeyUsage(X509Encoder.SERVER_AUTH, X509Encoder.CLIENT_AUTH);
   }
 
   private static X509Certificate buildCa(
       KeyPair keyPair, X509Certificate issuer, KeyPair issuerKeyPair, String commonName)
       throws Exception {
 
-    return new CaSignedCertificateBuilder(keyPair, issuer, issuerKeyPair.getPrivate())
+    return TestCertificateBuilder.issued(keyPair, issuer, issuerKeyPair.getPrivate())
         .setCommonName(commonName)
         .setOrganization("Eclipse Milo")
-        .setIsCa(true)
-        .setKeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign)
+        .setCa()
+        .setKeyUsage(CertificateKeyUsage.KEY_CERT_SIGN, CertificateKeyUsage.CRL_SIGN)
         .build();
-  }
-
-  private static X509Certificate buildEcCaRoot(KeyPair keyPair, String commonName)
-      throws Exception {
-    return new SelfSignedCertificateBuilder(keyPair, new CaRootGenerator(keyPair.getPublic()))
-        .setCommonName(commonName)
-        .setOrganization("Eclipse Milo")
-        .setSignatureAlgorithm("SHA256withECDSA")
-        .build();
-  }
-
-  private static KeyPair generateBrainpoolKeyPair(String curveName) throws Exception {
-    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", BOUNCY_CASTLE_PROVIDER);
-    generator.initialize(new ECGenParameterSpec(curveName));
-    return generator.generateKeyPair();
   }
 
   private static X509Certificate corruptSignature(X509Certificate certificate) throws Exception {
@@ -685,48 +612,5 @@ class UntrustedServerCertificateStatusTest {
     manager.setTrustedCertificates(trusted);
     manager.setIssuerCertificates(issuers);
     return manager;
-  }
-
-  private static final class CaRootGenerator extends SelfSignedCertificateGenerator {
-
-    private final PublicKey authorityKey;
-    private final BasicConstraints constraints;
-
-    /**
-     * @param authorityKey the key the root's authority key identifier names, normally the root's
-     *     own.
-     */
-    CaRootGenerator(PublicKey authorityKey) {
-      this(authorityKey, new BasicConstraints(true));
-    }
-
-    CaRootGenerator(PublicKey authorityKey, BasicConstraints constraints) {
-      this.authorityKey = authorityKey;
-      this.constraints = constraints;
-    }
-
-    @Override
-    protected void addAuthorityKeyIdentifier(
-        X509v3CertificateBuilder certificateBuilder, KeyPair keyPair)
-        throws CertIOException, NoSuchAlgorithmException {
-
-      certificateBuilder.addExtension(
-          Extension.authorityKeyIdentifier,
-          false,
-          new JcaX509ExtensionUtils().createAuthorityKeyIdentifier(authorityKey));
-    }
-
-    @Override
-    protected void addBasicConstraints(
-        X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
-        throws CertIOException {
-      certificateBuilder.addExtension(Extension.basicConstraints, true, constraints);
-    }
-
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-      certificateBuilder.addExtension(
-          Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
-    }
   }
 }

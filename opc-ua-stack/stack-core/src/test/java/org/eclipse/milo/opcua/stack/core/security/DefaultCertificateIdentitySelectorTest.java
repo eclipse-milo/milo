@@ -20,24 +20,20 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.cert.CertIOException;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.CertificateIdentitySelectionContext.Purpose;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 @NullMarked
 class DefaultCertificateIdentitySelectorTest {
-
-  private static final int LEGACY_KEY_USAGE = KeyUsage.digitalSignature | KeyUsage.keyEncipherment;
 
   private static final AtomicInteger NEXT_STANDARD = new AtomicInteger();
   private static final AtomicInteger NEXT_LEGACY = new AtomicInteger();
@@ -55,8 +51,7 @@ class DefaultCertificateIdentitySelectorTest {
         };
     legacyCertificates =
         new X509Certificate[] {
-          buildLegacyCertificate("legacy-1", LEGACY_KEY_USAGE),
-          buildLegacyCertificate("legacy-2", LEGACY_KEY_USAGE)
+          buildLegacyCertificate("legacy-1"), buildLegacyCertificate("legacy-2")
         };
   }
 
@@ -66,8 +61,7 @@ class DefaultCertificateIdentitySelectorTest {
   // endpoint advertisement / client connection setup. Local selection must keep it.
   @Test
   void selectsRsaIdentityMissingStrictLegacyKeyUsageBits() throws Exception {
-    CertificateGroup group =
-        group(rsaMaterial(NodeIds.RsaSha256ApplicationCertificateType, LEGACY_KEY_USAGE));
+    CertificateGroup group = group(legacyRsaMaterial(NodeIds.RsaSha256ApplicationCertificateType));
 
     CertificateIdentitySelectionContext context =
         CertificateIdentitySelectionContext.forEndpointAdvertisement(
@@ -81,8 +75,7 @@ class DefaultCertificateIdentitySelectorTest {
   // an external RSA cert is advertised rather than vanishing without cause.
   @Test
   void selectsExplicitlyConfiguredRsaIdentityMissingStrictLegacyKeyUsageBits() throws Exception {
-    CertificateGroup group =
-        group(rsaMaterial(NodeIds.RsaSha256ApplicationCertificateType, LEGACY_KEY_USAGE));
+    CertificateGroup group = group(legacyRsaMaterial(NodeIds.RsaSha256ApplicationCertificateType));
     CertificateIdentity identity = onlyIdentity(group);
 
     CertificateIdentitySelectionContext context =
@@ -101,9 +94,9 @@ class DefaultCertificateIdentitySelectorTest {
   @Test
   void returnsEmptyWhenExplicitCertificateIsHeldByNoCandidateGroup() throws Exception {
     CertificateGroup candidate =
-        group(rsaMaterial(NodeIds.RsaSha256ApplicationCertificateType, LEGACY_KEY_USAGE));
+        group(legacyRsaMaterial(NodeIds.RsaSha256ApplicationCertificateType));
     CertificateGroup nonCandidate =
-        group(rsaMaterial(NodeIds.RsaSha256ApplicationCertificateType, LEGACY_KEY_USAGE));
+        group(legacyRsaMaterial(NodeIds.RsaSha256ApplicationCertificateType));
 
     var context =
         new CertificateIdentitySelectionContext(
@@ -120,9 +113,8 @@ class DefaultCertificateIdentitySelectorTest {
   // different identity when the pinned identity is incompatible with the security policy.
   @Test
   void returnsEmptyWhenExplicitCertificateIsIncompatible() throws Exception {
-    Material compatible =
-        rsaMaterial(NodeIds.RsaSha256ApplicationCertificateType, LEGACY_KEY_USAGE);
-    Material explicit = rsaMaterial(NodeIds.RsaMinApplicationCertificateType, LEGACY_KEY_USAGE);
+    Material compatible = legacyRsaMaterial(NodeIds.RsaSha256ApplicationCertificateType);
+    Material explicit = legacyRsaMaterial(NodeIds.RsaMinApplicationCertificateType);
     CertificateGroup group = group(compatible, explicit);
 
     var context =
@@ -268,12 +260,9 @@ class DefaultCertificateIdentitySelectorTest {
     return new Material(certificateTypeId, rsaKeyPair, new X509Certificate[] {certificate});
   }
 
-  private static Material rsaMaterial(NodeId certificateTypeId, int keyUsage) throws Exception {
+  private static Material legacyRsaMaterial(NodeId certificateTypeId) {
     X509Certificate certificate =
-        keyUsage == LEGACY_KEY_USAGE
-            ? legacyCertificates[
-                Math.floorMod(NEXT_LEGACY.getAndIncrement(), legacyCertificates.length)]
-            : buildLegacyCertificate("custom-" + keyUsage, keyUsage);
+        legacyCertificates[Math.floorMod(NEXT_LEGACY.getAndIncrement(), legacyCertificates.length)];
 
     return new Material(certificateTypeId, rsaKeyPair, new X509Certificate[] {certificate});
   }
@@ -286,9 +275,10 @@ class DefaultCertificateIdentitySelectorTest {
         .build();
   }
 
-  private static X509Certificate buildLegacyCertificate(String commonName, int keyUsage)
-      throws Exception {
-    return new SelfSignedCertificateBuilder(rsaKeyPair, new KeyUsageCertificateGenerator(keyUsage))
+  private static X509Certificate buildLegacyCertificate(String commonName) throws Exception {
+    return TestCertificateBuilder.selfSigned(rsaKeyPair)
+        .setNonCriticalKeyUsage(
+            CertificateKeyUsage.DIGITAL_SIGNATURE, CertificateKeyUsage.KEY_ENCIPHERMENT)
         .setCommonName(commonName)
         .setApplicationUri("urn:eclipse:milo:test:" + commonName)
         .addDnsName("localhost")
@@ -300,22 +290,6 @@ class DefaultCertificateIdentitySelectorTest {
 
     X509Certificate certificate() {
       return certificateChain[0];
-    }
-  }
-
-  private static final class KeyUsageCertificateGenerator extends SelfSignedCertificateGenerator {
-    private final int keyUsage;
-
-    KeyUsageCertificateGenerator(int keyUsage) {
-      this.keyUsage = keyUsage;
-    }
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
-
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-      certificateBuilder.addExtension(Extension.keyUsage, false, new KeyUsage(keyUsage));
     }
   }
 }

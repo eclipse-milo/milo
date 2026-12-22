@@ -8,27 +8,28 @@
  * SPDX-License-Identifier: EPL-2.0
  */
 
-package org.eclipse.milo.opcua.stack.core.util;
+package org.eclipse.milo.opcua.stack.core.util.internal;
 
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.explicit;
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.integer;
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.objectIdentifier;
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.octetString;
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.sequence;
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.time;
+
+import java.io.ByteArrayInputStream;
 import java.math.BigInteger;
 import java.security.PrivateKey;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
-import org.bouncycastle.asn1.x509.CRLNumber;
-import org.bouncycastle.asn1.x509.CRLReason;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.GeneralName;
-import org.bouncycastle.asn1.x509.GeneralNames;
-import org.bouncycastle.cert.X509CRLHolder;
-import org.bouncycastle.cert.X509v2CRLBuilder;
-import org.bouncycastle.cert.jcajce.JcaX509CRLConverter;
-import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.jspecify.annotations.NullMarked;
 
 /** Builds X.509 CRLs for tests that need real, decodable CRL bytes. */
+@NullMarked
 public final class CrlTestUtil {
 
   private CrlTestUtil() {}
@@ -71,39 +72,43 @@ public final class CrlTestUtil {
       X509Certificate... revoked)
       throws Exception {
 
-    var builder =
-        new X509v2CRLBuilder(
-            X500Name.getInstance(issuer.getSubjectX500Principal().getEncoded()), thisUpdate);
+    byte[] version2 = integer(BigInteger.ONE);
+    byte[] issuerName = issuer.getSubjectX500Principal().getEncoded();
+    String signatureAlgorithm = TestCertificateBuilder.signatureAlgorithm(issuerKey);
 
-    builder.setNextUpdate(nextUpdate);
+    var elements = new ArrayList<byte[]>();
+    elements.add(version2);
+    elements.add(TestCertificateBuilder.algorithmIdentifier(signatureAlgorithm));
+    elements.add(issuerName);
+    elements.add(time(thisUpdate.toInstant()));
+    elements.add(time(nextUpdate.toInstant()));
+
+    if (revoked.length > 0) {
+      elements.add(revokedCertificates(revoked));
+    }
 
     // Real CAs identify their signing key on the CRL, and PKIX uses it to choose a signer when
     // more than one certificate carries the issuer name.
-    var issuerName =
-        new GeneralNames(
-            new GeneralName(X500Name.getInstance(issuer.getSubjectX500Principal().getEncoded())));
-    builder.addExtension(
-        Extension.authorityKeyIdentifier,
-        false,
-        new AuthorityKeyIdentifier(
-            new JcaX509ExtensionUtils().createAuthorityKeyIdentifier(issuer).getKeyIdentifier(),
-            issuerName,
-            issuer.getSerialNumber()));
-    builder.addExtension(Extension.cRLNumber, false, new CRLNumber(BigInteger.ONE));
+    byte[] crlNumber =
+        sequence(objectIdentifier("2.5.29.20"), octetString(integer(BigInteger.ONE)));
+    elements.add(
+        explicit(0, sequence(TestCertificateBuilder.authorityKeyIdentifier(issuer), crlNumber)));
 
+    byte[] tbsCertList = sequence(elements.toArray(byte[][]::new));
+    byte[] crl = TestCertificateBuilder.signed(tbsCertList, issuerKey, signatureAlgorithm, null);
+
+    return (X509CRL)
+        CertificateFactory.getInstance("X.509").generateCRL(new ByteArrayInputStream(crl));
+  }
+
+  private static byte[] revokedCertificates(X509Certificate... revoked) {
+    Instant aMinuteAgo = Instant.now().minusSeconds(60);
+
+    var entries = new ArrayList<byte[]>();
     for (X509Certificate certificate : revoked) {
-      builder.addCRLEntry(
-          certificate.getSerialNumber(),
-          new Date(System.currentTimeMillis() - 60_000),
-          CRLReason.privilegeWithdrawn);
+      entries.add(sequence(integer(certificate.getSerialNumber()), time(aMinuteAgo)));
     }
 
-    String signatureAlgorithm =
-        "EC".equals(issuerKey.getAlgorithm()) ? "SHA256withECDSA" : "SHA256WithRSAEncryption";
-
-    X509CRLHolder holder =
-        builder.build(new JcaContentSignerBuilder(signatureAlgorithm).build(issuerKey));
-
-    return new JcaX509CRLConverter().getCRL(holder);
+    return sequence(entries.toArray(byte[][]::new));
   }
 }

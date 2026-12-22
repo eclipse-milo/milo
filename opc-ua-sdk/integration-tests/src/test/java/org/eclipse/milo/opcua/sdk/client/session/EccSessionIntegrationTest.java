@@ -24,6 +24,7 @@ import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -178,15 +179,17 @@ class EccSessionIntegrationTest {
       throws Exception {
 
     int port = freePort();
-    List<CertificateMaterial> serverCertificates =
-        List.of(
-            certificate(NodeIds.EccNistP256ApplicationCertificateType, "server", SERVER_URI),
-            certificate(NodeIds.EccNistP384ApplicationCertificateType, "server", SERVER_URI),
-            certificate(NodeIds.EccBrainpoolP256r1ApplicationCertificateType, "server", SERVER_URI),
-            certificate(NodeIds.EccBrainpoolP384r1ApplicationCertificateType, "server", SERVER_URI),
-            certificate(NodeIds.EccCurve25519ApplicationCertificateType, "server", SERVER_URI),
-            certificate(NodeIds.EccCurve448ApplicationCertificateType, "server", SERVER_URI),
-            certificate(NodeIds.RsaSha256ApplicationCertificateType, "server", SERVER_URI));
+
+    Set<NodeId> certificateTypeIds = new LinkedHashSet<>();
+    for (PolicySpec spec : ALL_ENHANCED_POLICIES) {
+      certificateTypeIds.add(spec.certificateTypeId());
+    }
+
+    List<CertificateMaterial> serverCertificates = new ArrayList<>();
+    for (NodeId certificateTypeId : certificateTypeIds) {
+      serverCertificates.add(certificate(certificateTypeId, "server", SERVER_URI));
+    }
+
     CertificateManager certificateManager =
         certificateManager(serverCertificates.toArray(CertificateMaterial[]::new));
 
@@ -1455,7 +1458,7 @@ class EccSessionIntegrationTest {
   private record PolicySpec(SecurityPolicy policy, NodeId certificateTypeId) {}
 
   private static final List<PolicySpec> ALL_ECC_POLICIES =
-      List.of(
+      runnable(
           new PolicySpec(
               SecurityPolicy.ECC_nistP256_AesGcm, NodeIds.EccNistP256ApplicationCertificateType),
           new PolicySpec(
@@ -1499,6 +1502,15 @@ class EccSessionIntegrationTest {
   private static final List<PolicySpec> ALL_ENHANCED_POLICIES =
       Stream.concat(ALL_ECC_POLICIES.stream(), ALL_RSA_DH_POLICIES.stream()).toList();
 
+  /** Leaves out the Brainpool policies in a test run without Bouncy Castle. */
+  private static List<PolicySpec> runnable(PolicySpec... specs) {
+    boolean withoutBouncyCastle = Boolean.getBoolean("milo.test.withoutBouncyCastle");
+
+    return Stream.of(specs)
+        .filter(spec -> !withoutBouncyCastle || !spec.policy().name().contains("brainpool"))
+        .toList();
+  }
+
   // The full matrix pairs each executable enhanced policy with the application certificate type
   // that should be selected for both endpoint advertisement and client identity selection.
   private static Stream<Arguments> currentEnhancedPolicies() {
@@ -1508,16 +1520,16 @@ class EccSessionIntegrationTest {
 
   // Representative covering set across every key-agreement family, curve family, and AEAD cipher.
   private static Stream<Arguments> representativeEnhancedPolicies() {
-    return Stream.of(
-        Arguments.of(
-            SecurityPolicy.ECC_nistP256_AesGcm, NodeIds.EccNistP256ApplicationCertificateType),
-        Arguments.of(
+    Set<SecurityPolicy> representative =
+        EnumSet.of(
+            SecurityPolicy.ECC_nistP256_AesGcm,
             SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly,
-            NodeIds.EccBrainpoolP256r1ApplicationCertificateType),
-        Arguments.of(
             SecurityPolicy.ECC_curve25519_ChaChaPoly,
-            NodeIds.EccCurve25519ApplicationCertificateType),
-        Arguments.of(SecurityPolicy.RSA_DH_AesGcm, NodeIds.RsaSha256ApplicationCertificateType));
+            SecurityPolicy.RSA_DH_AesGcm);
+
+    return ALL_ENHANCED_POLICIES.stream()
+        .filter(spec -> representative.contains(spec.policy()))
+        .map(spec -> Arguments.of(spec.policy(), spec.certificateTypeId()));
   }
 
   // Representative covering set for tag-only AEAD Sign mode across both ciphers and signature

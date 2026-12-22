@@ -17,12 +17,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.List;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.CertificateValidator.InsecureCertificateValidator;
-import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.eclipse.milo.opcua.stack.core.util.internal.TestCertificateBuilder;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.Test;
 
@@ -90,7 +89,7 @@ class CertificateValidatorTest {
     try {
       KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
 
-      return new SelfSignedCertificateBuilder(keyPair, new NoKeyUsageGenerator())
+      return TestCertificateBuilder.selfSigned(keyPair)
           .setCommonName("Eclipse Milo OPC UA Test")
           .setOrganization("digitalpetri")
           .setApplicationUri("urn:eclipse:milo:test")
@@ -99,13 +98,5 @@ class CertificateValidatorTest {
     } catch (Exception e) {
       throw new RuntimeException(e);
     }
-  }
-
-  private static final class NoKeyUsageGenerator extends SelfSignedCertificateGenerator {
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
   }
 }
