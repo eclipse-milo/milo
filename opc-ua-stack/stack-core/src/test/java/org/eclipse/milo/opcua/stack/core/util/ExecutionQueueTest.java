@@ -273,20 +273,23 @@ public class ExecutionQueueTest {
     List<Runnable> kept = new CopyOnWriteArrayList<>();
     AtomicBoolean failing = new AtomicBoolean(true);
     ExecutionQueue queue =
-        new ExecutionQueue(task -> {
-          if (failing.get()) {
-            kept.add(task);
-            throw new HandOffFailure();
-          }
-          executor.execute(task);
-        });
+        new ExecutionQueue(
+            task -> {
+              if (failing.get()) {
+                kept.add(task);
+                throw new Error("unable to create native thread");
+              }
+              executor.execute(task);
+            },
+            1,
+            ExecutionQueueTest::failToHandOff);
 
     List<Integer> completed = new CopyOnWriteArrayList<>();
     CountDownLatch firstStarted = new CountDownLatch(1);
     CountDownLatch releaseFirst = new CountDownLatch(1);
     try {
       assertThrows(
-          HandOffFailure.class,
+          HandOffError.class,
           () ->
               queue.submit(() -> {
                 firstStarted.countDown();
@@ -323,13 +326,16 @@ public class ExecutionQueueTest {
     CountDownLatch firstStarted = new CountDownLatch(1);
     CountDownLatch releaseFirst = new CountDownLatch(1);
     ExecutionQueue queue =
-        new ExecutionQueue(task -> {
-          executor.execute(task);
-          if (dispatches.getAndIncrement() == 0) {
-            await(firstStarted);
-            throw new HandOffFailure();
-          }
-        });
+        new ExecutionQueue(
+            task -> {
+              executor.execute(task);
+              if (dispatches.getAndIncrement() == 0) {
+                await(firstStarted);
+                throw new Error("failed after the worker started");
+              }
+            },
+            1,
+            ExecutionQueueTest::failToHandOff);
 
     List<Integer> completed = new CopyOnWriteArrayList<>();
     try {
@@ -349,17 +355,20 @@ public class ExecutionQueueTest {
   }
 
   // A worker that can't hand its next batch to any thread still has the one it is running on. If it
-  // stopped there, the tasks behind it would wait for a submission that may never come. The logger
-  // can't print this failure either, and that must not stop the worker.
+  // stopped there, the tasks behind it would wait for a submission that may never come. Logging the
+  // failure can fail too, as on a full heap, and that must not stop the worker either.
   @Test
   void workerKeepsItsThreadWhenNoOtherTakesTheNextBatch() {
     AtomicReference<Runnable> worker = new AtomicReference<>();
     ExecutionQueue queue =
-        new ExecutionQueue(task -> {
-          if (!worker.compareAndSet(null, task)) {
-            throw new HandOffFailure();
-          }
-        });
+        new ExecutionQueue(
+            task -> {
+              if (!worker.compareAndSet(null, task)) {
+                throw new Error("unable to create native thread");
+              }
+            },
+            1,
+            ExecutionQueueTest::failToHandOff);
     List<Integer> completed = new ArrayList<>();
     for (int i = 0; i < 7; i++) {
       int n = i;
@@ -482,17 +491,17 @@ public class ExecutionQueueTest {
     }
   }
 
-  /**
-   * An {@link Error} that also makes the hand-off to a fallback thread fail, as it does when the
-   * JVM can't create another thread. The hand-off logs the failure it is given at WARN before it
-   * needs a thread, and printing this one throws it again. A hand-off that survives a failure to
-   * log needs another way to fail here.
-   */
-  private static final class HandOffFailure extends Error {
+  /** A fallback that can't take a batch, as when the JVM can't create another thread. */
+  private static void failToHandOff(Runnable batch, Throwable cause) {
+    throw new HandOffError();
+  }
+
+  /** What the fallback fails with. A logger that prints it fails too. */
+  private static final class HandOffError extends Error {
 
     @Override
     public String toString() {
-      throw this;
+      throw new IllegalStateException("can't print this");
     }
   }
 

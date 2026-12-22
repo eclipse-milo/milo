@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.core.util;
 
 import java.util.ArrayDeque;
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -51,14 +52,28 @@ public class ExecutionQueue {
 
   private final Executor executor;
   private final int concurrencyLimit;
+  private final BiConsumer<Runnable, Throwable> fallback;
 
   public ExecutionQueue(Executor executor) {
     this(executor, 1);
   }
 
   public ExecutionQueue(Executor executor, int concurrencyLimit) {
+    this(executor, concurrencyLimit, RejectedExecutionFallback::handOff);
+  }
+
+  /**
+   * Create a queue with its own fallback, so that a test can make the fallback fail.
+   *
+   * @param executor the {@link Executor} that runs the queued tasks.
+   * @param concurrencyLimit the number of tasks that can run at once.
+   * @param fallback takes each batch {@code executor} failed to accept, and what it threw.
+   */
+  ExecutionQueue(
+      Executor executor, int concurrencyLimit, BiConsumer<Runnable, Throwable> fallback) {
     this.executor = executor;
     this.concurrencyLimit = concurrencyLimit;
+    this.fallback = fallback;
   }
 
   /**
@@ -195,7 +210,7 @@ public class ExecutionQueue {
         executor.execute(turn);
       } catch (Throwable t) {
         // Not only a rejection: a thread pool that can't start a thread throws an Error.
-        RejectedExecutionFallback.handOff(turn, t);
+        fallback.accept(turn, t);
       }
     }
 
