@@ -169,7 +169,9 @@ public class Session {
     sessionDiagnostics = new SessionDiagnostics(this);
     sessionSecurityDiagnostics = new SessionSecurityDiagnostics(this);
 
-    subscriptionManager = new SubscriptionManager(this, server);
+    subscriptionManager =
+        new SubscriptionManager(
+            this, server, server.getSubscriptionListener(), server.getDataItemListener());
 
     synchronized (timeoutLock) {
       checkTimeoutFuture = scheduleTimeoutCheck(server, sessionTimeout);

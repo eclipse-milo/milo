@@ -134,15 +134,14 @@ class SubscriptionManagerEventItemTest {
     when(server.getConfig()).thenReturn(config);
     when(server.getAccessController()).thenReturn(accessController);
     when(server.getAddressSpaceManager()).thenReturn(addressSpaceManager);
-    when(server.getDataItemListener()).thenReturn(new DataItemListener() {});
     when(server.getEventNotifier()).thenReturn(eventNotifier);
     when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getMonitoredItemCount()).thenReturn(new AtomicLong());
-
-    when(server.getSubscriptionListener()).thenReturn(new SubscriptionListener() {});
     when(server.getSubscriptions()).thenReturn(new HashMap<>());
 
-    manager = new SubscriptionManager(session, server);
+    manager =
+        new SubscriptionManager(
+            session, server, new SubscriptionListener() {}, new DataItemListener() {});
     subscription = new Subscription(manager, SUBSCRIPTION_ID, 1000d, 3, 10, 0, true, 0);
     server.getSubscriptions().put(SUBSCRIPTION_ID, subscription);
     manager.addSubscription(subscription);

@@ -120,15 +120,12 @@ class SubscriptionManagerDataItemListenerTest {
     when(server.getConfig()).thenReturn(config);
     when(server.getAccessController()).thenReturn(accessController);
     when(server.getAddressSpaceManager()).thenReturn(addressSpaceManager);
-    when(server.getDataItemListener()).thenReturn(listener);
     when(server.getEventNotifier()).thenReturn(mock(EventNotifier.class));
     when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getMonitoredItemCount()).thenReturn(new AtomicLong());
-
-    when(server.getSubscriptionListener()).thenReturn(new SubscriptionListener() {});
     when(server.getSubscriptions()).thenReturn(new HashMap<>());
 
-    manager = new SubscriptionManager(session, server);
+    manager = new SubscriptionManager(session, server, new SubscriptionListener() {}, listener);
     subscription =
         new Subscription(manager, SUBSCRIPTION_ID, 1000d, 3, 10, 0, true, 0) {
           @Override
@@ -243,7 +240,8 @@ class SubscriptionManagerDataItemListenerTest {
   @Test
   void aDeletionDeferredUntilAfterPublishingReleasesTheItemOnce() throws Exception {
     var destination = mock(Session.class, RETURNS_DEEP_STUBS);
-    var incoming = new SubscriptionManager(destination, server);
+    var incoming =
+        new SubscriptionManager(destination, server, new SubscriptionListener() {}, listener);
     var sessions = mock(SessionManager.class);
     when(server.getSessionManager()).thenReturn(sessions);
     when(sessions.getSession(eq(context), any())).thenReturn(destination);
@@ -263,7 +261,7 @@ class SubscriptionManagerDataItemListenerTest {
                   requestHeader(), new UInteger[] {SUBSCRIPTION_ID}, false);
           try {
             var result =
-                new DefaultSubscriptionServiceSet(server)
+                new DefaultSubscriptionServiceSet(server, listener)
                     .onTransferSubscriptions(context, transfer);
             assertEquals(StatusCode.GOOD, requireNonNull(result.getResults())[0].getStatusCode());
           } catch (Exception e) {
