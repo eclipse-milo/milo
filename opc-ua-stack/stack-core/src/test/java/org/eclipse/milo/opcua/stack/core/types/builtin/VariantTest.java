@@ -63,6 +63,14 @@ public class VariantTest {
     assertThrows(IllegalArgumentException.class, () -> Variant.of(new int[2][2][2]));
   }
 
+  // Log messages print Variants. An array must show its elements, not its identity hash.
+  @Test
+  void toStringPrintsTheElementsOfAnArray() {
+    assertEquals("Variant{value=[1, 2, 3]}", Variant.of(new int[] {1, 2, 3}).toString());
+    assertEquals("Variant{value=[a, null]}", Variant.of(new String[] {"a", null}).toString());
+    assertEquals("Variant{value=null}", Variant.of(null).toString());
+  }
+
   @Test
   void arrayEquality() {
     assertEquals(Variant.of(new int[] {1, 2, 3}), Variant.of(new int[] {1, 2, 3}));

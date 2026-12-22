@@ -137,6 +137,23 @@ class SessionHeaderFailureTest {
     verifyNoInteractions(listener);
   }
 
+  /**
+   * NaN passes through the min and max that revise a requested timeout. Rounding it must fail,
+   * because a cast to long would turn it into a Session that times out after 0 ms.
+   */
+  @Test
+  void createSessionRejectsATimeoutThatIsNotANumber() throws Exception {
+    ServiceRequestContext context = context(1, "/a");
+
+    assertThrows(
+        RuntimeException.class,
+        () -> manager.createSession(context, createRequest(null, Double.NaN)));
+    assertTrue(manager.getAllSessions().isEmpty());
+
+    manager.createSession(context, createRequest(null, 60_000.0));
+    assertEquals(1, manager.getAllSessions().size(), "control: only the timeout was wrong");
+  }
+
   /** The initial activation must remain pending if preparing its response fails. */
   @Test
   void failedInitialActivationDoesNotAuthorizeServices() throws Exception {
@@ -256,6 +273,12 @@ class SessionHeaderFailureTest {
   }
 
   private static CreateSessionRequest createRequest(ExtensionObject additionalHeader) {
+    return createRequest(additionalHeader, 60_000.0);
+  }
+
+  private static CreateSessionRequest createRequest(
+      ExtensionObject additionalHeader, double requestedSessionTimeout) {
+
     return new CreateSessionRequest(
         header(NodeId.NULL_VALUE, additionalHeader),
         new ApplicationDescription(
@@ -271,7 +294,7 @@ class SessionHeaderFailureTest {
         "header-test",
         NonceUtil.generateNonce(32),
         ByteString.NULL_VALUE,
-        60_000.0,
+        requestedSessionTimeout,
         uint(0));
   }
 
