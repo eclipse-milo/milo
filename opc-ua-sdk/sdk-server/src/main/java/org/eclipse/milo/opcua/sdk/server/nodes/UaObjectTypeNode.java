@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.server.nodes;
 
-import com.google.common.base.Preconditions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -275,9 +274,9 @@ public class UaObjectTypeNode extends UaNode implements ObjectTypeNode {
      * @return a {@link UaObjectTypeNode} built from the configuration of this builder.
      */
     public UaObjectTypeNode build() {
-      Preconditions.checkNotNull(nodeId, "NodeId cannot be null");
-      Preconditions.checkNotNull(browseName, "BrowseName cannot be null");
-      Preconditions.checkNotNull(displayName, "DisplayName cannot be null");
+      Objects.requireNonNull(nodeId, "NodeId cannot be null");
+      Objects.requireNonNull(browseName, "BrowseName cannot be null");
+      Objects.requireNonNull(displayName, "DisplayName cannot be null");
 
       UaObjectTypeNode node =
           new UaObjectTypeNode(

@@ -36,7 +36,6 @@ import com.digitalpetri.fsm.FsmContext;
 import com.digitalpetri.fsm.dsl.ActionContext;
 import com.digitalpetri.fsm.dsl.FsmBuilder;
 import com.digitalpetri.fsm.dsl.Transition;
-import com.google.common.collect.Streams;
 import io.netty.channel.Channel;
 import java.security.KeyPair;
 import java.security.PrivateKey;
@@ -59,7 +58,6 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.*;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener.AttemptStep;
 import org.eclipse.milo.opcua.sdk.client.identity.ChannelSignatureInputs;
@@ -3635,25 +3633,18 @@ public class SessionFsmFactory {
 
               if (LOGGER.isDebugEnabled()) {
                 try {
-                  Stream<UInteger> subscriptionIds = Stream.of(subscriptionIdsArray);
-                  Stream<StatusCode> statusCodes =
-                      Stream.of(results).map(TransferResult::getStatusCode);
+                  int count = Math.min(subscriptionIdsArray.length, results.length);
+                  var ss = new String[count];
 
-                  //noinspection UnstableApiUsage
-                  String[] ss =
-                      Streams.zip(
-                              subscriptionIds,
-                              statusCodes,
-                              (i, s) -> {
-                                assert s != null;
-                                return String.format(
-                                    "id=%s/%s",
-                                    i,
-                                    StatusCodes.lookup(s.value())
-                                        .map(sa -> sa[0])
-                                        .orElse(s.toString()));
-                              })
-                          .toArray(String[]::new);
+                  for (int i = 0; i < count; i++) {
+                    StatusCode statusCode = results[i].getStatusCode();
+                    String statusName =
+                        StatusCodes.lookup(statusCode.value())
+                            .map(sa -> sa[0])
+                            .orElse(statusCode.toString());
+
+                    ss[i] = "id=%s/%s".formatted(subscriptionIdsArray[i], statusName);
+                  }
 
                   LOGGER.debug("TransferSubscriptions results: {}", Arrays.toString(ss));
                 } catch (Throwable t) {

@@ -15,7 +15,6 @@ import static org.eclipse.milo.opcua.sdk.core.Reference.HAS_MODELLING_RULE_PREDI
 import static org.eclipse.milo.opcua.sdk.core.Reference.HAS_PROPERTY_PREDICATE;
 import static org.eclipse.milo.opcua.sdk.core.Reference.HAS_TYPE_DEFINITION_PREDICATE;
 
-import com.google.common.base.Preconditions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -712,9 +711,9 @@ public class UaVariableNode extends UaNode implements VariableNode {
      * @return a {@link UaVariableNode} built from the configuration of this builder.
      */
     public UaVariableNode build() {
-      Preconditions.checkNotNull(nodeId, "NodeId cannot be null");
-      Preconditions.checkNotNull(browseName, "BrowseName cannot be null");
-      Preconditions.checkNotNull(displayName, "DisplayName cannot be null");
+      Objects.requireNonNull(nodeId, "NodeId cannot be null");
+      Objects.requireNonNull(browseName, "BrowseName cannot be null");
+      Objects.requireNonNull(displayName, "DisplayName cannot be null");
 
       long hasTypeDefinitionCount =
           references.stream()
@@ -723,9 +722,8 @@ public class UaVariableNode extends UaNode implements VariableNode {
 
       if (hasTypeDefinitionCount == 0) {
         setTypeDefinition(NodeIds.BaseDataVariableType);
-      } else {
-        Preconditions.checkState(
-            hasTypeDefinitionCount == 1,
+      } else if (hasTypeDefinitionCount != 1) {
+        throw new IllegalStateException(
             "Variable Node must have exactly one HasTypeDefinition reference.");
       }
 

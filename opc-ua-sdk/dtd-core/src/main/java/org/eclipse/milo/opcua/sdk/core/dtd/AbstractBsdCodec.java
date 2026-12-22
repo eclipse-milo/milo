@@ -10,8 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.core.dtd;
 
-import com.google.common.collect.Iterators;
-import com.google.common.collect.PeekingIterator;
 import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -94,11 +92,7 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
 
     LinkedHashMap<String, MemberT> members = new LinkedHashMap<>();
 
-    PeekingIterator<FieldType> fieldIterator =
-        Iterators.peekingIterator(structuredType.getField().iterator());
-
-    while (fieldIterator.hasNext()) {
-      FieldType field = fieldIterator.next();
+    for (FieldType field : structuredType.getField()) {
       String fieldName = field.getName();
       String typeName = field.getTypeName().getLocalPart();
       String typeNamespace = field.getTypeName().getNamespaceURI();
@@ -189,11 +183,7 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
 
     LinkedHashMap<String, MemberT> members = new LinkedHashMap<>(getMembers(unwrappedStructure));
 
-    PeekingIterator<FieldType> fieldIterator =
-        Iterators.peekingIterator(structuredType.getField().iterator());
-
-    while (fieldIterator.hasNext()) {
-      FieldType field = fieldIterator.next();
+    for (FieldType field : structuredType.getField()) {
 
       if (fieldIsAbsent(field, members)) {
         continue;

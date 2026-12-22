@@ -15,8 +15,7 @@ import static org.eclipse.milo.opcua.sdk.server.servicesets.AbstractServiceSet.c
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.eclipse.milo.opcua.stack.core.util.DigestUtil.sha1;
 
-import com.google.common.base.Objects;
-import com.google.common.math.DoubleMath;
+import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
@@ -26,6 +25,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -281,7 +281,7 @@ public class SessionManager {
     List<EndpointDescription> candidateEndpoints =
         server.getApplicationContext().getEndpointDescriptions().stream()
             .filter(ed -> !EndpointFilter.isDiscoveryEndpoint(ed))
-            .filter(ed -> Objects.equal(transportProfileUri, ed.getTransportProfileUri()))
+            .filter(ed -> Objects.equals(transportProfileUri, ed.getTransportProfileUri()))
             .distinct()
             .toList();
 
@@ -311,7 +311,7 @@ public class SessionManager {
       X509Certificate clientCertificateFromRequest =
           CertificateUtil.decodeCertificate(request.getClientCertificate().bytesOrEmpty());
 
-      if (!Objects.equal(
+      if (!Objects.equals(
           clientCertificateFromRequest, context.getSecureChannel().getRemoteCertificate())) {
 
         throw new UaException(
@@ -367,8 +367,10 @@ public class SessionManager {
 
     NodeId sessionId = new NodeId(1, "Session:" + UUID.randomUUID());
     String sessionName = request.getSessionName();
+    // BigDecimal refuses NaN, which a cast to long would turn into a timeout of 0.
     Duration sessionTimeout =
-        Duration.ofMillis(DoubleMath.roundToLong(revisedSessionTimeout, RoundingMode.UP));
+        Duration.ofMillis(
+            new BigDecimal(revisedSessionTimeout).setScale(0, RoundingMode.UP).longValueExact());
 
     Session session =
         new Session(
@@ -996,7 +998,7 @@ public class SessionManager {
           // Compare against the original Session's client certificate (the prior configuration
           // captured above), confirming the same client is reactivating.
           boolean sameCertificate =
-              Objects.equal(
+              Objects.equals(
                   clientCertificateBytes, securityConfiguration.getClientCertificateBytes());
 
           if (sameIdentity && sameCertificate) {
@@ -1335,7 +1337,7 @@ public class SessionManager {
 
       Optional<UserTokenPolicy> policy =
           Stream.of(userIdentityTokens)
-              .filter(t -> Objects.equal(policyId, t.getPolicyId()))
+              .filter(t -> Objects.equals(policyId, t.getPolicyId()))
               .findFirst();
 
       return policy.orElseThrow(() ->

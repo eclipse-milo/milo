@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.stack.core.encoding.xml;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.*;
 
-import com.google.common.io.CharStreams;
 import java.io.*;
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
@@ -105,8 +104,10 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
   }
 
   public OpcUaXmlDecoder setInput(Reader reader) throws IOException, SAXException {
-    return setInput(
-        new ByteArrayInputStream(CharStreams.toString(reader).getBytes(StandardCharsets.UTF_8)));
+    var writer = new StringWriter();
+    reader.transferTo(writer);
+
+    return setInput(new ByteArrayInputStream(writer.toString().getBytes(StandardCharsets.UTF_8)));
   }
 
   public OpcUaXmlDecoder setInput(InputStream inputStream) throws IOException, SAXException {

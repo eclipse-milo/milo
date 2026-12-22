@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.core.util;
 
-import com.google.common.base.Preconditions;
 import java.lang.reflect.Array;
 import java.util.Arrays;
 import java.util.function.Function;
@@ -25,7 +24,9 @@ public class ArrayUtil {
    * @return a 1-dimensional array.
    */
   public static Object flatten(Object array) {
-    Preconditions.checkArgument(array.getClass().isArray(), "array");
+    if (!array.getClass().isArray()) {
+      throw new IllegalArgumentException("array");
+    }
 
     Class<?> type = getType(array);
     int[] dimensions = getDimensions(array);

@@ -10,12 +10,12 @@
 
 package org.eclipse.milo.opcua.stack.core.channel;
 
-import com.google.common.base.MoreObjects;
 import io.netty.util.DefaultAttributeMap;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
+import java.util.StringJoiner;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
@@ -176,9 +176,9 @@ public class ServerSecureChannel extends DefaultAttributeMap implements SecureCh
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("channelId", channelId)
-        .add("securityPolicy", securityPolicy)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("channelId=" + channelId)
+        .add("securityPolicy=" + securityPolicy)
         .toString();
   }
 }

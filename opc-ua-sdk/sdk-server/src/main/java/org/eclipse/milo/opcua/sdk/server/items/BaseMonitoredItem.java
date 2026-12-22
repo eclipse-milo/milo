@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.server.items;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
-import com.google.common.primitives.Ints;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,7 +84,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
   }
 
   protected void setQueueSize(UInteger queueSize) {
-    int qs = Ints.saturatedCast(queueSize.longValue());
+    int qs = (int) Math.min(queueSize.longValue(), Integer.MAX_VALUE);
     qs = Math.min(qs, MAX_QUEUE_SIZE);
     qs = Math.max(qs, 1);
     this.queueSize = qs;

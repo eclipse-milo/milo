@@ -10,10 +10,10 @@
 
 package org.eclipse.milo.opcua.stack.core.channel.headers;
 
-import com.google.common.base.MoreObjects;
-import com.google.common.base.Preconditions;
 import io.netty.buffer.ByteBuf;
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
+import java.util.StringJoiner;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
@@ -40,14 +40,16 @@ public class AsymmetricSecurityHeader {
       @NonNull ByteString senderCertificate,
       @NonNull ByteString receiverThumbprint) {
 
-    Preconditions.checkNotNull(securityPolicyUri);
-    Preconditions.checkArgument(
-        securityPolicyUri.getBytes(StandardCharsets.UTF_8).length <= 255,
-        "securityPolicyUri length cannot be greater than 255 bytes");
+    Objects.requireNonNull(securityPolicyUri);
+    if (securityPolicyUri.getBytes(StandardCharsets.UTF_8).length > 255) {
+      throw new IllegalArgumentException(
+          "securityPolicyUri length cannot be greater than 255 bytes");
+    }
 
-    Preconditions.checkArgument(
-        receiverThumbprint.bytes() == null || receiverThumbprint.length() == 20,
-        "receiverThumbprint length must be either null or exactly 20 bytes");
+    if (receiverThumbprint.bytes() != null && receiverThumbprint.length() != 20) {
+      throw new IllegalArgumentException(
+          "receiverThumbprint length must be either null or exactly 20 bytes");
+    }
 
     this.securityPolicyUri = securityPolicyUri;
     this.senderCertificate = senderCertificate;
@@ -91,10 +93,10 @@ public class AsymmetricSecurityHeader {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("securityPolicyUri", securityPolicyUri)
-        .add("senderCertificate", senderCertificate)
-        .add("receiverThumbprint", receiverThumbprint)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("securityPolicyUri=" + securityPolicyUri)
+        .add("senderCertificate=" + senderCertificate)
+        .add("receiverThumbprint=" + receiverThumbprint)
         .toString();
   }
 

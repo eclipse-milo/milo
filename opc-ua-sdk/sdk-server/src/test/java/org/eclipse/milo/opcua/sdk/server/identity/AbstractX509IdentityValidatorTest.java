@@ -16,7 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.google.common.primitives.Bytes;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
@@ -149,7 +150,7 @@ class AbstractX509IdentityValidatorTest {
         ChannelBoundSignatureData.sign(
             SecurityPolicy.Basic256Sha256,
             user.keyPair().getPrivate(),
-            Bytes.concat(serverCertificate, SERVER_NONCE.bytesOrEmpty()));
+            concat(serverCertificate, SERVER_NONCE.bytesOrEmpty()));
 
     Identity identity =
         new TestX509Validator()
@@ -240,7 +241,7 @@ class AbstractX509IdentityValidatorTest {
 
     if (securedChannel) {
       byte[] clientCertificateHash = sha256(client.certificate().getEncoded());
-      return Bytes.concat(
+      return concat(
           CHANNEL_THUMBPRINT.bytesOrEmpty(),
           SERVER_NONCE.bytesOrEmpty(),
           sha256(hashedServerCertificate),
@@ -249,7 +250,7 @@ class AbstractX509IdentityValidatorTest {
           clientCertificateHash,
           CLIENT_NONCE.bytesOrEmpty());
     } else {
-      return Bytes.concat(
+      return concat(
           SERVER_NONCE.bytesOrEmpty(),
           sha256(hashedServerCertificate),
           CLIENT_NONCE.bytesOrEmpty());
@@ -422,7 +423,11 @@ class AbstractX509IdentityValidatorTest {
     }
 
     byte[] chainBytes() throws Exception {
-      return Bytes.concat(leaf.getEncoded(), issuer.getEncoded());
+      return concat(leaf.getEncoded(), issuer.getEncoded());
     }
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    return ByteBufUtil.getBytes(Unpooled.wrappedBuffer(parts));
   }
 }

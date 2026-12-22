@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.core.channel;
 
-import com.google.common.base.Preconditions;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 
@@ -63,8 +62,9 @@ public class EncodingLimits {
   public EncodingLimits(
       int maxChunkSize, int maxChunkCount, int maxMessageSize, int maxRecursionDepth) {
 
-    Preconditions.checkArgument(
-        maxChunkSize >= 8196, "maxChunkSize must be greater than or equal to 8196");
+    if (maxChunkSize < 8196) {
+      throw new IllegalArgumentException("maxChunkSize must be greater than or equal to 8196");
+    }
 
     this.maxChunkSize = maxChunkSize;
     this.maxChunkCount = maxChunkCount;

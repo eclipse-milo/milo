@@ -10,13 +10,13 @@
 
 package org.eclipse.milo.opcua.sdk.server;
 
-import com.google.common.base.MoreObjects;
-import com.google.common.base.Objects;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.function.Supplier;
 import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
@@ -144,19 +144,19 @@ public class EndpointConfig {
     EndpointConfig that = (EndpointConfig) o;
     return bindPort == that.bindPort
         && transportProfile == that.transportProfile
-        && Objects.equal(bindAddress, that.bindAddress)
-        && Objects.equal(hostname, that.hostname)
-        && Objects.equal(path, that.path)
-        && Objects.equal(getCertificate(), that.getCertificate())
-        && Objects.equal(endpointCertificateConfig, that.endpointCertificateConfig)
+        && Objects.equals(bindAddress, that.bindAddress)
+        && Objects.equals(hostname, that.hostname)
+        && Objects.equals(path, that.path)
+        && Objects.equals(getCertificate(), that.getCertificate())
+        && Objects.equals(endpointCertificateConfig, that.endpointCertificateConfig)
         && securityPolicy == that.securityPolicy
         && securityMode == that.securityMode
-        && Objects.equal(tokenPolicies, that.tokenPolicies);
+        && Objects.equals(tokenPolicies, that.tokenPolicies);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hashCode(
+    return Objects.hash(
         transportProfile,
         bindAddress,
         bindPort,
@@ -171,17 +171,17 @@ public class EndpointConfig {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("transportProfile", transportProfile)
-        .add("bindAddress", bindAddress)
-        .add("bindPort", bindPort)
-        .add("hostname", hostname)
-        .add("path", path)
-        .add("certificate", getCertificate())
-        .add("endpointCertificateConfig", endpointCertificateConfig)
-        .add("securityPolicy", securityPolicy)
-        .add("securityMode", securityMode)
-        .add("tokenPolicies", tokenPolicies)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("transportProfile=" + transportProfile)
+        .add("bindAddress=" + bindAddress)
+        .add("bindPort=" + bindPort)
+        .add("hostname=" + hostname)
+        .add("path=" + path)
+        .add("certificate=" + getCertificate())
+        .add("endpointCertificateConfig=" + endpointCertificateConfig)
+        .add("securityPolicy=" + securityPolicy)
+        .add("securityMode=" + securityMode)
+        .add("tokenPolicies=" + tokenPolicies)
         .toString();
   }
 

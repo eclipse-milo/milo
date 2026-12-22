@@ -10,8 +10,8 @@
 
 package org.eclipse.milo.opcua.sdk.server;
 
-import com.google.common.collect.Lists;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -80,10 +80,12 @@ public final class LifecycleManager extends AbstractLifecycle {
 
   @Override
   protected void onShutdown() {
-    Iterator<Lifecycle> iterator =
-        shutdownOrder == ShutdownOrder.LINEAR
-            ? lifecycles.iterator()
-            : Lists.reverse(lifecycles).iterator();
+    var ordered = new ArrayList<>(lifecycles);
+    if (shutdownOrder != ShutdownOrder.LINEAR) {
+      Collections.reverse(ordered);
+    }
+
+    Iterator<Lifecycle> iterator = ordered.iterator();
 
     try {
       while (iterator.hasNext()) {

@@ -10,8 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.server.sampling;
 
-import com.google.common.math.DoubleMath;
-import com.google.common.math.LongMath;
+import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Objects;
 import java.util.concurrent.Executor;
@@ -203,15 +202,18 @@ public record SamplingManagerConfig(
    * @return the interval of the group the item belongs in.
    */
   public long groupIntervalMillis(double samplingIntervalMillis) {
+    // longValueExact refuses an interval too large for a long. A cast would clamp it, and rounding
+    // it up to a bucket below would then overflow.
     long millis =
         samplingIntervalMillis > 0 && Double.isFinite(samplingIntervalMillis)
-            ? DoubleMath.roundToLong(samplingIntervalMillis, RoundingMode.UP)
+            ? new BigDecimal(samplingIntervalMillis).setScale(0, RoundingMode.UP).longValueExact()
             : 0;
 
     millis = Math.max(minimumIntervalMillis, millis);
 
     if (bucketMillis > 0) {
-      millis = LongMath.divide(millis, bucketMillis, RoundingMode.CEILING) * bucketMillis;
+      long buckets = -Math.floorDiv(-millis, bucketMillis); // rounds up
+      millis = buckets * bucketMillis;
     }
 
     return millis;

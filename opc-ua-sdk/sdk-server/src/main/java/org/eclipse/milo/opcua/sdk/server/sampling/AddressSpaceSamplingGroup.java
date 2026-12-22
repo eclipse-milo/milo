@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.server.sampling;
 
-import com.google.common.collect.Lists;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +25,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
+import org.eclipse.milo.opcua.stack.core.util.Lists;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -123,7 +123,7 @@ public class AddressSpaceSamplingGroup extends SamplingGroup {
 
     int requestCount = 0;
 
-    for (List<DataItem> request : Lists.partition(sessionItems, maxNodesPerRead)) {
+    for (List<DataItem> request : Lists.partition(sessionItems, maxNodesPerRead).toList()) {
       requestCount++;
 
       try {

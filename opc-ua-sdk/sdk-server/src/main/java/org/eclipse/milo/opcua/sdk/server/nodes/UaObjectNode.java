@@ -18,7 +18,6 @@ import static org.eclipse.milo.opcua.sdk.core.Reference.HAS_TYPE_DEFINITION_PRED
 import static org.eclipse.milo.opcua.sdk.core.Reference.ORGANIZES_PREDICATE;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 
-import com.google.common.base.Preconditions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -477,9 +476,9 @@ public class UaObjectNode extends UaNode implements ObjectNode {
      * @throws IllegalStateException if exactly one HasTypeDefinition reference is not present.
      */
     public UaObjectNode build() {
-      Preconditions.checkNotNull(nodeId, "NodeId cannot be null");
-      Preconditions.checkNotNull(browseName, "BrowseName cannot be null");
-      Preconditions.checkNotNull(displayName, "DisplayName cannot be null");
+      Objects.requireNonNull(nodeId, "NodeId cannot be null");
+      Objects.requireNonNull(browseName, "BrowseName cannot be null");
+      Objects.requireNonNull(displayName, "DisplayName cannot be null");
 
       long hasTypeDefinitionCount =
           references.stream()
@@ -488,9 +487,8 @@ public class UaObjectNode extends UaNode implements ObjectNode {
 
       if (hasTypeDefinitionCount == 0) {
         setTypeDefinition(NodeIds.BaseObjectType);
-      } else {
-        Preconditions.checkState(
-            hasTypeDefinitionCount == 1,
+      } else if (hasTypeDefinitionCount != 1) {
+        throw new IllegalStateException(
             "Object Node must have exactly one HasTypeDefinition reference.");
       }
 

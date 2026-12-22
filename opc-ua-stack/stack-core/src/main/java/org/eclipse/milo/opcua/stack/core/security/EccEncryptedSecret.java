@@ -14,6 +14,7 @@ import static java.util.Objects.requireNonNull;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -974,17 +975,17 @@ public final class EccEncryptedSecret {
       return ByteString.NULL_VALUE;
     }
 
-    byte[] bytes = new byte[0];
+    var encoded = new ByteArrayOutputStream();
 
     for (X509Certificate certificate : certificateChain) {
       try {
-        bytes = com.google.common.primitives.Bytes.concat(bytes, certificate.getEncoded());
+        encoded.writeBytes(certificate.getEncoded());
       } catch (CertificateEncodingException e) {
         throw new UaException(StatusCodes.Bad_CertificateInvalid, e);
       }
     }
 
-    return ByteString.of(bytes);
+    return ByteString.of(encoded.toByteArray());
   }
 
   private static PublicKey senderApplicationPublicKey(

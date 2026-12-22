@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.server.dtd;
 
-import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.Objects.requireNonNullElse;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
@@ -548,7 +547,7 @@ public class BinaryDataTypeDictionaryManager implements Lifecycle {
 
     UaNode dataTypeNode = addressSpaceManager.getManagedNode(dataTypeId).orElse(null);
 
-    checkNotNull(dataTypeNode, "dataTypeNode for dataTypeId=" + dataTypeId);
+    Objects.requireNonNull(dataTypeNode, "dataTypeNode for dataTypeId=" + dataTypeId);
 
     if (dataTypeId.getNamespaceIndex().intValue() == 0) {
       long id = ((UInteger) dataTypeId.getIdentifier()).longValue();
@@ -576,7 +575,8 @@ public class BinaryDataTypeDictionaryManager implements Lifecycle {
             .findFirst()
             .orElse(null);
 
-    checkNotNull(dataTypeEncodingNode, "dataTypeEncodingNode for dataTypeId=" + dataTypeId);
+    Objects.requireNonNull(
+        dataTypeEncodingNode, "dataTypeEncodingNode for dataTypeId=" + dataTypeId);
 
     UaNode dataTypeDescriptionNode =
         dataTypeEncodingNode.getReferences().stream()
@@ -585,7 +585,8 @@ public class BinaryDataTypeDictionaryManager implements Lifecycle {
             .findFirst()
             .orElse(null);
 
-    checkNotNull(dataTypeDescriptionNode, "dataTypeDescriptionNode for dataTypeId=" + dataTypeId);
+    Objects.requireNonNull(
+        dataTypeDescriptionNode, "dataTypeDescriptionNode for dataTypeId=" + dataTypeId);
 
     String dataTypeName = dataTypeDescriptionNode.getBrowseName().name();
 
@@ -596,12 +597,13 @@ public class BinaryDataTypeDictionaryManager implements Lifecycle {
             .findFirst()
             .orElse(null);
 
-    checkNotNull(dictionaryNode, "dictionaryNode for dataTypeId=" + dataTypeId);
+    Objects.requireNonNull(dictionaryNode, "dictionaryNode for dataTypeId=" + dataTypeId);
 
     String dictionaryNamespaceUri =
         dictionaryNode.getProperty(DataTypeDictionaryType.NAMESPACE_URI).orElse(null);
 
-    checkNotNull(dictionaryNamespaceUri, "dictionaryNamespaceUri for dataTypeId=" + dataTypeId);
+    Objects.requireNonNull(
+        dictionaryNamespaceUri, "dictionaryNamespaceUri for dataTypeId=" + dataTypeId);
 
     return new QualifiedTypeName(dictionaryNamespaceUri, dataTypeName);
   }

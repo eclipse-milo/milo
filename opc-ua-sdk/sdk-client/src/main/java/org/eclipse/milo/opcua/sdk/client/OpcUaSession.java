@@ -10,9 +10,9 @@
 
 package org.eclipse.milo.opcua.sdk.client;
 
-import com.google.common.base.MoreObjects;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
@@ -288,9 +288,9 @@ public class OpcUaSession extends ConcurrentHashMap<String, Object> implements U
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("sessionId", sessionId)
-        .add("sessionName", sessionName)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("sessionId=" + sessionId)
+        .add("sessionName=" + sessionName)
         .toString();
   }
 }

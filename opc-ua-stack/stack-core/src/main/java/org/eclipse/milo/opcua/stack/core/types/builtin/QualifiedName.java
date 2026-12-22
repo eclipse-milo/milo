@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.stack.core.types.builtin;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 
-import com.google.common.base.Preconditions;
 import java.util.Objects;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
@@ -34,8 +33,10 @@ public record QualifiedName(UShort namespaceIndex, @Nullable String name) {
   public static final QualifiedName NULL_VALUE = new QualifiedName(ushort(0), null);
 
   public QualifiedName {
-    Preconditions.checkNotNull(namespaceIndex);
-    Preconditions.checkArgument(name == null || name.length() <= 512, "name");
+    Objects.requireNonNull(namespaceIndex);
+    if (name != null && name.length() > 512) {
+      throw new IllegalArgumentException("name");
+    }
   }
 
   /**

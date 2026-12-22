@@ -10,8 +10,8 @@
 
 package org.eclipse.milo.opcua.stack.core.security;
 
-import com.google.common.primitives.Bytes;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -86,14 +86,14 @@ public final class ChannelBoundSignatureData {
       throws UaException {
 
     if (profile.secureChannelEnhancements()) {
-      return Bytes.concat(
+      return concat(
           requiredBytes(channelThumbprint, "channel thumbprint"),
           requiredBytes(clientNonce, "client nonce"),
           certificateHash(profile, serverChannelCertificate),
           certificateHash(profile, clientChannelCertificate),
           requiredBytes(serverNonce, "server nonce"));
     } else {
-      return Bytes.concat(clientCertificate.bytesOrEmpty(), clientNonce.bytesOrEmpty());
+      return concat(clientCertificate.bytesOrEmpty(), clientNonce.bytesOrEmpty());
     }
   }
 
@@ -142,7 +142,7 @@ public final class ChannelBoundSignatureData {
           serverChannelCertificate,
           clientChannelCertificate);
     } else {
-      return Bytes.concat(serverCertificate.bytesOrEmpty(), serverNonce.bytesOrEmpty());
+      return concat(serverCertificate.bytesOrEmpty(), serverNonce.bytesOrEmpty());
     }
   }
 
@@ -208,7 +208,7 @@ public final class ChannelBoundSignatureData {
           clientChannelCertificate);
     } else {
       // SecureChannel SecurityMode None: no channel thumbprint or channel certificates to bind.
-      return Bytes.concat(
+      return concat(
           requiredBytes(serverNonce, "server nonce"),
           certificateHash(profile, serverCertificate),
           requiredBytes(clientNonce, "client nonce"));
@@ -228,7 +228,7 @@ public final class ChannelBoundSignatureData {
   public static byte[] legacyUserTokenSignatureData(
       ByteString serverCertificate, ByteString serverNonce) {
 
-    return Bytes.concat(serverCertificate.bytesOrEmpty(), serverNonce.bytesOrEmpty());
+    return concat(serverCertificate.bytesOrEmpty(), serverNonce.bytesOrEmpty());
   }
 
   /**
@@ -254,7 +254,7 @@ public final class ChannelBoundSignatureData {
     }
     parts.add(requiredBytes(clientNonce, "client nonce"));
 
-    return Bytes.concat(parts.toArray(new byte[0][]));
+    return concat(parts.toArray(new byte[0][]));
   }
 
   /**
@@ -435,5 +435,14 @@ public final class ChannelBoundSignatureData {
     }
 
     return value.bytesOrEmpty();
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    var concatenated = new ByteArrayOutputStream();
+    for (byte[] part : parts) {
+      concatenated.writeBytes(part);
+    }
+
+    return concatenated.toByteArray();
   }
 }

@@ -15,10 +15,9 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import com.google.common.collect.Iterators;
 import com.google.common.collect.PeekingIterator;
-import com.google.common.math.DoubleMath;
-import com.google.common.primitives.Ints;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
+import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -466,7 +465,7 @@ public class Subscription {
         || maxNotificationsPerPublish > MAX_NOTIFICATIONS_PER_PUBLISH) {
       maxNotificationsPerPublish = MAX_NOTIFICATIONS_PER_PUBLISH;
     }
-    this.maxNotificationsPerPublish = Ints.saturatedCast(maxNotificationsPerPublish);
+    this.maxNotificationsPerPublish = (int) Math.min(maxNotificationsPerPublish, Integer.MAX_VALUE);
   }
 
   private synchronized PublishQueue publishQueue() {
@@ -1516,9 +1515,7 @@ public class Subscription {
   private void restartPublishingTimer(long startNanos) {
     long nowNanos = System.nanoTime();
 
-    long intervalNanos =
-        TimeUnit.NANOSECONDS.convert(
-            DoubleMath.roundToLong(publishingInterval, RoundingMode.UP), TimeUnit.MILLISECONDS);
+    long intervalNanos = publishingIntervalNanos();
 
     nextPublishTargetNanos =
         nextPublishTargetNanos(
@@ -1565,10 +1562,15 @@ public class Subscription {
     return nextTarget;
   }
 
+  /** The publishing interval, rounded up to a whole millisecond. */
+  private long publishingIntervalNanos() {
+    long millis = new BigDecimal(publishingInterval).setScale(0, RoundingMode.UP).longValueExact();
+
+    return TimeUnit.MILLISECONDS.toNanos(millis);
+  }
+
   synchronized void startPublishingTimer() {
-    long intervalNanos =
-        TimeUnit.NANOSECONDS.convert(
-            DoubleMath.roundToLong(publishingInterval, RoundingMode.UP), TimeUnit.MILLISECONDS);
+    long intervalNanos = publishingIntervalNanos();
 
     nextPublishTargetNanos = System.nanoTime() + intervalNanos;
     hasNextPublishTarget = true;

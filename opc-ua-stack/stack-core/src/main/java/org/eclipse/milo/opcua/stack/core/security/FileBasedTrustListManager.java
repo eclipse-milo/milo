@@ -12,8 +12,6 @@ package org.eclipse.milo.opcua.stack.core.security;
 
 import static org.eclipse.milo.opcua.stack.core.util.DigestUtil.sha1;
 
-import com.google.common.base.Preconditions;
-import com.google.common.collect.Sets;
 import io.netty.buffer.ByteBufUtil;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
@@ -119,10 +117,18 @@ public class FileBasedTrustListManager implements TrustListManager, Closeable {
     this.trustedCertsDir = trustedCertsDir;
     this.trustedCrlDir = trustedCrlDir;
 
-    Preconditions.checkArgument(Files.exists(issuerCertsDir), "issuerCertsDir does not exist");
-    Preconditions.checkArgument(Files.exists(issuerCrlDir), "issuerCrlDir does not exist");
-    Preconditions.checkArgument(Files.exists(trustedCertsDir), "trustedCertsDir does not exist");
-    Preconditions.checkArgument(Files.exists(trustedCrlDir), "trustedCrlDir does not exist");
+    if (!Files.exists(issuerCertsDir)) {
+      throw new IllegalArgumentException("issuerCertsDir does not exist");
+    }
+    if (!Files.exists(issuerCrlDir)) {
+      throw new IllegalArgumentException("issuerCrlDir does not exist");
+    }
+    if (!Files.exists(trustedCertsDir)) {
+      throw new IllegalArgumentException("trustedCertsDir does not exist");
+    }
+    if (!Files.exists(trustedCrlDir)) {
+      throw new IllegalArgumentException("trustedCrlDir does not exist");
+    }
   }
 
   /**
@@ -525,11 +531,14 @@ public class FileBasedTrustListManager implements TrustListManager, Closeable {
     Set<T> currentSet = Set.copyOf(current);
     Set<T> replacementSet = new LinkedHashSet<>(replacement);
 
-    for (T added : Sets.difference(replacementSet, currentSet)) {
-      write.write(added, directory);
+    for (T entry : replacementSet) {
+      if (!currentSet.contains(entry)) {
+        write.write(entry, directory);
+      }
     }
 
-    Set<T> removed = Sets.difference(currentSet, replacementSet);
+    Set<T> removed = new LinkedHashSet<>(currentSet);
+    removed.removeAll(replacementSet);
     if (!removed.isEmpty()) {
       delete.delete(removed, directory);
     }

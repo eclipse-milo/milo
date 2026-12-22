@@ -10,11 +10,9 @@
 
 package org.eclipse.milo.opcua.stack.core.channel.messages;
 
-import static com.google.common.base.Preconditions.checkArgument;
-
-import com.google.common.base.MoreObjects;
 import io.netty.buffer.ByteBuf;
 import java.nio.charset.StandardCharsets;
+import java.util.StringJoiner;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.jspecify.annotations.Nullable;
@@ -56,12 +54,17 @@ public class HelloMessage {
       long maxChunkCount,
       @Nullable String endpointUrl) {
 
-    checkArgument(receiveBufferSize >= 8192, "receiverBufferSize must be at least 8192 bytes");
-    checkArgument(sendBufferSize >= 8192, "sendBufferSize must be at least 8192 bytes");
-    checkArgument(
-        endpointUrl == null
-            || endpointUrl.getBytes(StandardCharsets.UTF_8).length <= MAX_ENDPOINT_URL_LENGTH,
-        "endpointUrl encoded length cannot be greater than 4096 bytes");
+    if (receiveBufferSize < 8192) {
+      throw new IllegalArgumentException("receiverBufferSize must be at least 8192 bytes");
+    }
+    if (sendBufferSize < 8192) {
+      throw new IllegalArgumentException("sendBufferSize must be at least 8192 bytes");
+    }
+    if (endpointUrl != null
+        && endpointUrl.getBytes(StandardCharsets.UTF_8).length > MAX_ENDPOINT_URL_LENGTH) {
+      throw new IllegalArgumentException(
+          "endpointUrl encoded length cannot be greater than 4096 bytes");
+    }
 
     this.protocolVersion = protocolVersion;
     this.receiveBufferSize = receiveBufferSize;
@@ -124,13 +127,13 @@ public class HelloMessage {
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("protocolVersion", protocolVersion)
-        .add("receiverBufferSize", receiveBufferSize)
-        .add("sendBufferSize", sendBufferSize)
-        .add("maxMessageSize", maxMessageSize)
-        .add("maxChunkCount", maxChunkCount)
-        .add("endpointUrl", endpointUrl)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("protocolVersion=" + protocolVersion)
+        .add("receiverBufferSize=" + receiveBufferSize)
+        .add("sendBufferSize=" + sendBufferSize)
+        .add("maxMessageSize=" + maxMessageSize)
+        .add("maxChunkCount=" + maxChunkCount)
+        .add("endpointUrl=" + endpointUrl)
         .toString();
   }
 

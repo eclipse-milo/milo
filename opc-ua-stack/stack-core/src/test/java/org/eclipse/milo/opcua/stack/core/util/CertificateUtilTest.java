@@ -16,7 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.google.common.primitives.Bytes;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import java.io.StringReader;
 import java.security.KeyPair;
 import java.security.cert.X509CRL;
@@ -146,7 +147,8 @@ public class CertificateUtilTest {
   public void decodeCrlsDecodesConcatenatedDerCrls() throws Exception {
     X509CRL crl1 = CrlTestUtil.generateCrl(certificate, keyPair.getPrivate());
     X509CRL crl2 = CrlTestUtil.generateCrl(certificate, keyPair.getPrivate(), certificate);
-    byte[] concatenated = Bytes.concat(crl1.getEncoded(), crl2.getEncoded());
+    byte[] concatenated =
+        ByteBufUtil.getBytes(Unpooled.wrappedBuffer(crl1.getEncoded(), crl2.getEncoded()));
 
     List<X509CRL> decoded = CertificateUtil.decodeCrls(concatenated);
 

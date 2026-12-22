@@ -12,8 +12,8 @@ package org.eclipse.milo.examples.server.types;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
-import com.google.common.base.MoreObjects;
-import com.google.common.base.Objects;
+import java.util.Objects;
+import java.util.StringJoiner;
 import org.eclipse.milo.examples.server.ExampleNamespace;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
@@ -97,23 +97,23 @@ public class CustomStructType implements UaStructuredType {
     if (o == null || getClass() != o.getClass()) return false;
     CustomStructType that = (CustomStructType) o;
     return baz == that.baz
-        && Objects.equal(foo, that.foo)
-        && Objects.equal(bar, that.bar)
+        && Objects.equals(foo, that.foo)
+        && Objects.equals(bar, that.bar)
         && customEnumType == that.customEnumType;
   }
 
   @Override
   public int hashCode() {
-    return Objects.hashCode(foo, bar, baz, customEnumType);
+    return Objects.hash(foo, bar, baz, customEnumType);
   }
 
   @Override
   public String toString() {
-    return MoreObjects.toStringHelper(this)
-        .add("foo", foo)
-        .add("bar", bar)
-        .add("baz", baz)
-        .add("customEnumType", customEnumType)
+    return new StringJoiner(", ", getClass().getSimpleName() + "{", "}")
+        .add("foo=" + foo)
+        .add("bar=" + bar)
+        .add("baz=" + baz)
+        .add("customEnumType=" + customEnumType)
         .toString();
   }
 

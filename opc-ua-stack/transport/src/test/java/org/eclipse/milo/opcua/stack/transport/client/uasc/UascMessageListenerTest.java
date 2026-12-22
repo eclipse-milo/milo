@@ -21,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.google.common.util.concurrent.MoreExecutors;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -35,6 +34,7 @@ import io.netty.util.ReferenceCountUtil;
 import io.netty.util.Timeout;
 import io.netty.util.Timer;
 import io.netty.util.TimerTask;
+import io.netty.util.concurrent.ImmediateEventExecutor;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -581,7 +581,7 @@ class UascMessageListenerTest {
     private Fixture(boolean listening, boolean channelReady) throws Exception {
       OpcTcpClientTransportConfigBuilder builder =
           OpcTcpClientTransportConfig.newBuilder()
-              .setExecutor(MoreExecutors.newDirectExecutorService())
+              .setExecutor(ImmediateEventExecutor.INSTANCE)
               .setWheelTimer(timer);
 
       if (listening) {
