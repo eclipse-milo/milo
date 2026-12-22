@@ -10,36 +10,36 @@
 
 package org.eclipse.milo.opcua.sdk.client;
 
-import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
+import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.jspecify.annotations.Nullable;
 
 public class NodeCache {
 
-  private final Cache<NodeId, UaNode> cachedNodes;
-  private final ConcurrentMap<NodeId, UaNode> canonicalNodes;
+  private final ExpiringLruMap<NodeId, UaNode> cachedNodes;
+  private final ConcurrentMap<NodeId, UaNode> canonicalNodes = new ConcurrentHashMap<>();
 
+  /** Create a NodeCache that keeps up to 16,384 Nodes, each for up to 2 minutes. */
   public NodeCache() {
-    this(builder -> {
-      builder.expireAfterWrite(2, TimeUnit.MINUTES);
-      builder.maximumSize(16384);
-      builder.recordStats();
-    });
+    this(16384, Duration.ofMinutes(2));
   }
 
-  public NodeCache(Consumer<CacheBuilder<Object, Object>> consumer) {
-    CacheBuilder<Object, Object> builder = CacheBuilder.newBuilder();
-
-    consumer.accept(builder);
-
-    this.cachedNodes = builder.build();
-    this.canonicalNodes = new ConcurrentHashMap<>();
+  /**
+   * Create a NodeCache with other limits.
+   *
+   * <p>They apply to Nodes passed to {@link #put}. A Node passed to {@link #canonicalize} stays
+   * until it is invalidated.
+   *
+   * @param maximumSize the number of Nodes to keep; beyond it, the least recently used Node goes.
+   * @param expireAfterWrite how long to keep a Node after it was put in the cache; {@code
+   *     ChronoUnit.FOREVER.getDuration()} means no limit.
+   * @throws IllegalArgumentException if a limit is negative.
+   */
+  public NodeCache(long maximumSize, Duration expireAfterWrite) {
+    cachedNodes = new ExpiringLruMap<>(maximumSize, expireAfterWrite, System::nanoTime);
   }
 
   /**
@@ -61,7 +61,7 @@ public class NodeCache {
 
   @Nullable
   public UaNode getIfPresent(NodeId nodeId) {
-    return canonicalNodes.getOrDefault(nodeId, cachedNodes.getIfPresent(nodeId));
+    return canonicalNodes.getOrDefault(nodeId, cachedNodes.get(nodeId));
   }
 
   public void put(NodeId nodeId, UaNode node) {
@@ -70,6 +70,6 @@ public class NodeCache {
 
   public void invalidate(NodeId nodeId) {
     canonicalNodes.remove(nodeId);
-    cachedNodes.invalidate(nodeId);
+    cachedNodes.remove(nodeId);
   }
 }
