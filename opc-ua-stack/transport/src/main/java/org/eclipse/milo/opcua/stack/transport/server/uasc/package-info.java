@@ -36,6 +36,12 @@
  * message to the next. The fault carries the request's RequestHandle if its RequestHeader decodes
  * on its own, and 0 if it doesn't. A chunk that fails its own checks still closes the channel.
  *
+ * <p>Before encoding a service response on an unwritable channel, the server checks how many bytes
+ * Netty must drain to make the channel writable again. If that exceeds four times the server's
+ * configured maximum message size, the server sends a transport Error and closes the connection. An
+ * unlimited message size uses the default size for this check. A single response can cross the
+ * threshold because the check runs between responses.
+ *
  * <p>Buffer ownership stays on the channel's event loop. Accumulation transfers retained buffers to
  * the decoder for message completion, and disconnect, handler removal, and exception cleanup
  * release buffers still owned by the handler. Service dispatch begins only after successful

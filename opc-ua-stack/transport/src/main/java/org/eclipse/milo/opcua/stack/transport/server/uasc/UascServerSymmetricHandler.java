@@ -17,6 +17,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.ByteToMessageCodec;
 import io.netty.util.ReferenceCountUtil;
+import java.nio.channels.ClosedChannelException;
 import java.util.List;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -26,6 +27,7 @@ import org.eclipse.milo.opcua.stack.core.channel.ChunkDecoder;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkDecoder.DecodedMessage;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder.EncodedMessage;
+import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.ExceptionHandler;
 import org.eclipse.milo.opcua.stack.core.channel.MessageAbortException;
 import org.eclipse.milo.opcua.stack.core.channel.MessageDecodeException;
@@ -60,6 +62,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
   private final int maxChunkCount;
   private final int maxChunkSize;
+  private final long maxResponseBacklog;
   private final ChunkBufferAccumulator chunkBuffers;
 
   private final OpcUaBinaryEncoder binaryEncoder;
@@ -74,9 +77,9 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   private final ServerSecureChannel secureChannel;
   private final SecurityTokenDeadlines tokenDeadlines;
 
-  // Set once a chunk is refused. Its error is reported once and the channel closes; any input
-  // still unread, the failed frame included, is discarded rather than decoded again. A request
-  // whose body alone fails to decode doesn't set it: it gets a ServiceFault, and the channel stays.
+  // Once the connection fails, discard unread input and suppress late responses while the
+  // transport Error drains. A request with an undecodable body gets a ServiceFault and leaves
+  // the channel open.
   private boolean failed;
 
   private boolean channelAttributesCached;
@@ -107,6 +110,12 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
     maxChunkCount = channelParameters.getLocalMaxChunkCount();
     maxChunkSize = channelParameters.getLocalReceiveBufferSize();
+
+    // The peer controls the remote message limit and can advertise no limit at all.
+    int maxMessageSize =
+        applicationContext.getEncodingContext().getEncodingLimits().getMaxMessageSize();
+    maxResponseBacklog =
+        4L * (maxMessageSize > 0 ? maxMessageSize : EncodingLimits.DEFAULT_MAX_MESSAGE_SIZE);
 
     chunkBuffers = new ChunkBufferAccumulator(maxChunkCount);
   }
@@ -466,6 +475,26 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
   private void sendServiceResponse(
       ChannelHandlerContext ctx, UascServiceResponse response, ChannelPromise promise) {
+    if (failed) {
+      if (!promise.isVoid()) {
+        promise.tryFailure(new ClosedChannelException());
+      }
+      return;
+    }
+
+    // A single large response can make the channel unwritable. Check the backlog only
+    // between responses, before allocating buffers for the next one.
+    if (!ctx.channel().isWritable() && ctx.channel().bytesBeforeWritable() > maxResponseBacklog) {
+      failed = true;
+      var error =
+          new UaException(StatusCodes.Bad_TcpNotEnoughResources, "response backlog exceeded");
+      if (!promise.isVoid()) {
+        promise.tryFailure(error);
+      }
+      closeChannelWithError(ctx, error);
+      return;
+    }
+
     List<ByteBuf> chunksToWrite;
     try {
       chunksToWrite =

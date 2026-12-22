@@ -22,6 +22,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
@@ -38,6 +39,7 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelParameters;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelSecurity;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkDecoder;
@@ -103,6 +105,52 @@ class UascChunkRecoveryTest {
       new ChannelParameters(100_000, 8192, 100, 20, 0, 8192, 8192, 1);
   private static final ChannelParameters NO_BODY_ROOM_PARAMETERS =
       new ChannelParameters(100_000, 8192, 79, 20, 0, 8192, 8192, 1);
+
+  // A blocked socket used to retain every encoded reply. Even responses already dispatched
+  // must stop adding to the backlog while the transport Error waits for the socket to drain.
+  @Test
+  void stalledConnectionStopsQueuingResponsesAndCloses() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+
+    channel
+        .pipeline()
+        .addFirst(
+            new ChannelOutboundHandlerAdapter() {
+              @Override
+              public void flush(ChannelHandlerContext ctx) {}
+            });
+
+    ByteBuf pending = Unpooled.wrappedBuffer(new byte[1024 * 1024]);
+    try {
+      // Crossing Netty's high watermark alone must still allow a response to queue.
+      channel.write(pending.retainedDuplicate());
+      assertFalse(channel.isWritable());
+      assertFalse(channel.writeAndFlush(response(0)).isDone());
+
+      // Bring the backlog to 9 MiB, above the server's default 8 MiB threshold.
+      for (int i = 0; i < 8; i++) {
+        channel.write(pending.retainedDuplicate());
+      }
+
+      UaException error =
+          assertInstanceOf(UaException.class, channel.writeAndFlush(response(0)).cause());
+      assertEquals(new StatusCode(StatusCodes.Bad_TcpNotEnoughResources), error.getStatusCode());
+
+      long backlog = channel.bytesBeforeWritable();
+      channel.writeAndFlush(response(0));
+      assertEquals(backlog, channel.bytesBeforeWritable());
+
+      channel.advanceTimeBy(3, TimeUnit.SECONDS);
+      channel.runScheduledPendingTasks();
+      assertFalse(channel.isOpen());
+    } finally {
+      pending.release();
+      channel.finishAndReleaseAll();
+    }
+  }
 
   // A peer may advertise unlimited message size but limit the number of chunks. The fallback
   // ServiceFault must use the next sequence number the peer expects, including its AEAD nonce.
