@@ -21,20 +21,22 @@ import java.security.Provider;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
 import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.asn1.x509.BasicConstraints;
-import org.bouncycastle.asn1.x509.ExtendedKeyUsage;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
-import org.bouncycastle.asn1.x509.KeyPurposeId;
-import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.cert.CertIOException;
 import org.bouncycastle.cert.X509CertificateHolder;
@@ -44,9 +46,33 @@ import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder.KeyUsage;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder.NameAttribute;
 import org.jspecify.annotations.Nullable;
 
 public class SelfSignedCertificateGenerator {
+
+  private final Set<KeyUsage> keyUsage;
+  private final List<String> extendedKeyUsage;
+
+  /** Create a generator for RSA application instance certificates. */
+  public SelfSignedCertificateGenerator() {
+    this(
+        EnumSet.of(
+            KeyUsage.DIGITAL_SIGNATURE,
+            KeyUsage.NON_REPUDIATION,
+            KeyUsage.KEY_ENCIPHERMENT,
+            KeyUsage.DATA_ENCIPHERMENT,
+            KeyUsage.KEY_CERT_SIGN),
+        List.of(X509Encoder.CLIENT_AUTH, X509Encoder.SERVER_AUTH));
+  }
+
+  /** An empty {@code keyUsage} or {@code extendedKeyUsage} leaves out that extension. */
+  private SelfSignedCertificateGenerator(Set<KeyUsage> keyUsage, List<String> extendedKeyUsage) {
+    this.keyUsage = keyUsage;
+    this.extendedKeyUsage = extendedKeyUsage;
+  }
 
   /**
    * Generate an RSA {@link KeyPair} of bit length {@code length}.
@@ -170,10 +196,111 @@ public class SelfSignedCertificateGenerator {
    * @return a generator for ECC and Edwards-curve application instance certificates.
    */
   public static SelfSignedCertificateGenerator eccApplicationCertificateGenerator() {
-    return new EccApplicationCertificateGenerator();
+    // OPC 10000-6, 6.2.2 makes serverAuth/clientAuth ExtendedKeyUsage optional for ECC
+    // profiles, so omit the RSA/default EKU extension:
+    // https://reference.opcfoundation.org/specs/OPC-10000-6/6.2.2/
+    return new SelfSignedCertificateGenerator(
+        EnumSet.of(KeyUsage.DIGITAL_SIGNATURE, KeyUsage.KEY_CERT_SIGN), List.of());
+  }
+
+  /** Create a generator for HTTPS certificates, which omit KeyUsage and ExtendedKeyUsage. */
+  static SelfSignedCertificateGenerator httpsCertificateGenerator() {
+    return new SelfSignedCertificateGenerator(Set.of(), List.of());
   }
 
   public X509Certificate generateSelfSigned(
+      KeyPair keyPair,
+      Date notBefore,
+      Date notAfter,
+      String commonName,
+      String organization,
+      @Nullable String organizationalUnit,
+      @Nullable String localityName,
+      @Nullable String stateName,
+      @Nullable String countryCode,
+      @Nullable String applicationUri,
+      List<String> dnsNames,
+      List<String> ipAddresses,
+      String signatureAlgorithm)
+      throws Exception {
+
+    // Only Bouncy Castle's certificate builder can run a subclass's add methods.
+    boolean isSubclass = getClass() != SelfSignedCertificateGenerator.class;
+
+    if (isSubclass || !X509Encoder.supportsSignatureAlgorithm(signatureAlgorithm)) {
+      return generateWithBouncyCastle(
+          keyPair,
+          notBefore,
+          notAfter,
+          commonName,
+          organization,
+          organizationalUnit,
+          localityName,
+          stateName,
+          countryCode,
+          applicationUri,
+          dnsNames,
+          ipAddresses,
+          signatureAlgorithm);
+    }
+
+    // Common Name and Organization are required attributes.
+    Map<NameAttribute, String> name = new LinkedHashMap<>();
+    name.put(NameAttribute.COMMON_NAME, requireNonNullElse(commonName, "not configured"));
+    name.put(NameAttribute.ORGANIZATION, requireNonNullElse(organization, "not configured"));
+
+    putIfNotEmpty(name, NameAttribute.ORGANIZATIONAL_UNIT, organizationalUnit);
+    putIfNotEmpty(name, NameAttribute.LOCALITY, localityName);
+    putIfNotEmpty(name, NameAttribute.STATE, stateName);
+    putIfNotEmpty(name, NameAttribute.COUNTRY, countryCode);
+
+    List<byte[]> subjectAltNames = new ArrayList<>();
+    if (applicationUri != null && !applicationUri.isBlank()) {
+      subjectAltNames.add(X509Encoder.uri(applicationUri));
+    }
+    dnsNames.stream().distinct().map(X509Encoder::dnsName).forEach(subjectAltNames::add);
+    ipAddresses.stream().distinct().map(X509Encoder::ipAddress).forEach(subjectAltNames::add);
+
+    List<byte[]> extensions = new ArrayList<>();
+    extensions.add(X509Encoder.authorityKeyIdentifier(keyPair.getPublic()));
+    extensions.add(X509Encoder.basicConstraintsNotCa());
+    if (!keyUsage.isEmpty()) {
+      extensions.add(X509Encoder.keyUsage(keyUsage));
+    }
+    if (!extendedKeyUsage.isEmpty()) {
+      extensions.add(X509Encoder.extendedKeyUsage(extendedKeyUsage));
+    }
+    if (!subjectAltNames.isEmpty()) {
+      extensions.add(X509Encoder.subjectAltName(subjectAltNames));
+    }
+    extensions.add(X509Encoder.subjectKeyIdentifier(keyPair.getPublic()));
+
+    // Using the current timestamp as the certificate serial number
+    BigInteger serialNumber = BigInteger.valueOf(System.currentTimeMillis());
+
+    // Not Date.toInstant(), which a java.sql.Date does not support.
+    byte[] certificate =
+        X509Encoder.selfSignedCertificate(
+            X509Encoder.name(name),
+            serialNumber,
+            Instant.ofEpochMilli(notBefore.getTime()),
+            Instant.ofEpochMilli(notAfter.getTime()),
+            extensions,
+            keyPair,
+            signatureAlgorithm);
+
+    return CertificateUtil.decodeCertificate(certificate);
+  }
+
+  private static void putIfNotEmpty(
+      Map<NameAttribute, String> name, NameAttribute attribute, @Nullable String value) {
+
+    if (value != null && !value.isEmpty()) {
+      name.put(attribute, value);
+    }
+  }
+
+  private X509Certificate generateWithBouncyCastle(
       KeyPair keyPair,
       Date notBefore,
       Date notAfter,
@@ -295,23 +422,16 @@ public class SelfSignedCertificateGenerator {
 
   protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder)
       throws CertIOException {
-    certificateBuilder.addExtension(
-        Extension.extendedKeyUsage,
-        false,
-        new ExtendedKeyUsage(
-            new KeyPurposeId[] {KeyPurposeId.id_kp_clientAuth, KeyPurposeId.id_kp_serverAuth}));
+    if (!extendedKeyUsage.isEmpty()) {
+      certificateBuilder.addExtension(
+          Extension.getInstance(X509Encoder.extendedKeyUsage(extendedKeyUsage)));
+    }
   }
 
   protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-    certificateBuilder.addExtension(
-        Extension.keyUsage,
-        false,
-        new KeyUsage(
-            KeyUsage.dataEncipherment
-                | KeyUsage.digitalSignature
-                | KeyUsage.keyCertSign
-                | KeyUsage.keyEncipherment
-                | KeyUsage.nonRepudiation));
+    if (!keyUsage.isEmpty()) {
+      certificateBuilder.addExtension(Extension.getInstance(X509Encoder.keyUsage(keyUsage)));
+    }
   }
 
   protected void addBasicConstraints(
@@ -329,24 +449,5 @@ public class SelfSignedCertificateGenerator {
         Extension.authorityKeyIdentifier,
         false,
         new JcaX509ExtensionUtils().createAuthorityKeyIdentifier(keyPair.getPublic()));
-  }
-
-  private static final class EccApplicationCertificateGenerator
-      extends SelfSignedCertificateGenerator {
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {
-      // OPC 10000-6, 6.2.2 makes serverAuth/clientAuth ExtendedKeyUsage optional for ECC
-      // profiles, so omit the RSA/default EKU extension:
-      // https://reference.opcfoundation.org/specs/OPC-10000-6/6.2.2/
-    }
-
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-      certificateBuilder.addExtension(
-          Extension.keyUsage,
-          false,
-          new KeyUsage(KeyUsage.digitalSignature | KeyUsage.keyCertSign));
-    }
   }
 }

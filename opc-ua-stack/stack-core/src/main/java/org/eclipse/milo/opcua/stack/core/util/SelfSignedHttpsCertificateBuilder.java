@@ -18,14 +18,14 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
 
 public class SelfSignedHttpsCertificateBuilder {
 
   /** Signature Algorithm for SHA256 with RSA. */
   private static final String SA_SHA256_RSA = "SHA256withRSA";
 
-  private final HttpsCertificateGenerator generator = new HttpsCertificateGenerator();
+  private final SelfSignedCertificateGenerator generator =
+      SelfSignedCertificateGenerator.httpsCertificateGenerator();
 
   private Period validityPeriod = Period.ofYears(3);
   private String commonName = "not configured";
@@ -92,18 +92,5 @@ public class SelfSignedHttpsCertificateBuilder {
         dnsNames,
         ipAddresses,
         SA_SHA256_RSA);
-  }
-
-  private static class HttpsCertificateGenerator extends SelfSignedCertificateGenerator {
-
-    @Override
-    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) {
-      // Don't set any KU fields
-    }
-
-    @Override
-    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {
-      // Don't set any EKU fields
-    }
   }
 }
