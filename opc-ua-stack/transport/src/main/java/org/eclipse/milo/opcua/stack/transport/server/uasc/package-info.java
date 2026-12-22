@@ -36,11 +36,14 @@
  * message to the next. The fault carries the request's RequestHandle if its RequestHeader decodes
  * on its own, and 0 if it doesn't. A chunk that fails its own checks still closes the channel.
  *
- * <p>Before encoding a service response on an unwritable channel, the server checks how many bytes
- * Netty must drain to make the channel writable again. If that exceeds four times the server's
- * configured maximum message size, the server sends a transport Error and closes the connection. An
- * unlimited message size uses the default size for this check. A single response can cross the
- * threshold because the check runs between responses.
+ * <p>A client that reads slowly, or not at all, is slowed down rather than buffered for. While the
+ * channel is unwritable, the symmetric handler holds service responses without encoding them and
+ * reads no more from the socket, so each connection queues at most Netty's high watermark plus one
+ * encoded response. Requests already read are still dispatched, and their held responses stay on
+ * the heap. When the channel becomes writable again, held responses are sent in order and reading
+ * resumes. A slow client keeps its connection, but one that accepts no data for a whole timeout is
+ * closed. Without that timeout, nothing would notice that the client had gone, because a paused
+ * channel doesn't read the end of the stream.
  *
  * <p>Buffer ownership stays on the channel's event loop. Accumulation transfers retained buffers to
  * the decoder for message completion, and disconnect, handler removal, and exception cleanup

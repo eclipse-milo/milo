@@ -13,12 +13,15 @@ package org.eclipse.milo.opcua.stack.transport.server.uasc;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelConfig;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.ByteToMessageCodec;
 import io.netty.util.ReferenceCountUtil;
 import java.nio.channels.ClosedChannelException;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Queue;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
@@ -27,7 +30,6 @@ import org.eclipse.milo.opcua.stack.core.channel.ChunkDecoder;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkDecoder.DecodedMessage;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder.EncodedMessage;
-import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.ExceptionHandler;
 import org.eclipse.milo.opcua.stack.core.channel.MessageAbortException;
 import org.eclipse.milo.opcua.stack.core.channel.MessageDecodeException;
@@ -62,7 +64,6 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
   private final int maxChunkCount;
   private final int maxChunkSize;
-  private final long maxResponseBacklog;
   private final ChunkBufferAccumulator chunkBuffers;
 
   private final OpcUaBinaryEncoder binaryEncoder;
@@ -77,9 +78,16 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   private final ServerSecureChannel secureChannel;
   private final SecurityTokenDeadlines tokenDeadlines;
 
-  // Once the connection fails, discard unread input and suppress late responses while the
-  // transport Error drains. A request with an undecodable body gets a ServiceFault and leaves
-  // the channel open.
+  // Responses waiting, not yet encoded, for the channel to become writable.
+  private final Queue<PendingResponse> pendingResponses = new ArrayDeque<>();
+  private final WriteStallTimeout writeStallTimeout = new WriteStallTimeout();
+  private boolean sendingResponses;
+  private boolean readsPaused;
+
+  // Set once the connection fails. Its error is reported once and the channel closes; any input
+  // still unread, the failed frame included, is discarded rather than decoded again, and responses
+  // not yet sent are dropped. A request whose body alone fails to decode doesn't set it: it gets a
+  // ServiceFault, and the channel stays.
   private boolean failed;
 
   private boolean channelAttributesCached;
@@ -111,12 +119,6 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     maxChunkCount = channelParameters.getLocalMaxChunkCount();
     maxChunkSize = channelParameters.getLocalReceiveBufferSize();
 
-    // The peer controls the remote message limit and can advertise no limit at all.
-    int maxMessageSize =
-        applicationContext.getEncodingContext().getEncodingLimits().getMaxMessageSize();
-    maxResponseBacklog =
-        4L * (maxMessageSize > 0 ? maxMessageSize : EncodingLimits.DEFAULT_MAX_MESSAGE_SIZE);
-
     chunkBuffers = new ChunkBufferAccumulator(maxChunkCount);
   }
 
@@ -130,6 +132,7 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   @Override
   public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
     chunkBuffers.releaseAll();
+    fail();
 
     super.handlerRemoved(ctx);
   }
@@ -137,14 +140,71 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   @Override
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
     chunkBuffers.releaseAll();
+    fail();
 
     super.channelInactive(ctx);
   }
 
   @Override
+  public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
+    if (sendPendingResponses(ctx)) {
+      ctx.flush();
+    }
+
+    // Read the state again: sending or flushing can change it, and events can arrive nested.
+    if (ctx.channel().isWritable()) {
+      writeStallTimeout.stop();
+      resumeReads(ctx);
+    } else {
+      writeStallTimeout.start(ctx);
+      pauseReads(ctx);
+    }
+
+    super.channelWritabilityChanged(ctx);
+  }
+
+  private void pauseReads(ChannelHandlerContext ctx) {
+    ChannelConfig config = ctx.channel().config();
+
+    if (config.isAutoRead()) {
+      readsPaused = true;
+      config.setAutoRead(false);
+    }
+  }
+
+  private void resumeReads(ChannelHandlerContext ctx) {
+    if (readsPaused) {
+      readsPaused = false;
+      ctx.channel().config().setAutoRead(true);
+    }
+  }
+
+  // Turning off autoRead is not enough to pause reads. Netty's decoders ask for another read when
+  // the last one produced no message for the next handler, which is what an undecodable request or
+  // an OpenSecureChannel request looks like to them. A client could keep sending those, and have
+  // their answers queued, without ever reading. The next two methods stop those extra reads: the
+  // first comes from this handler's decoder, the second from the asymmetric handler's.
+
+  @Override
+  public void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
+    if (readsPaused) {
+      ctx.fireChannelReadComplete();
+    } else {
+      super.channelReadComplete(ctx);
+    }
+  }
+
+  @Override
+  public void read(ChannelHandlerContext ctx) throws Exception {
+    if (!readsPaused) {
+      super.read(ctx);
+    }
+  }
+
+  @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
     chunkBuffers.releaseAll();
-    failed = true;
+    fail();
 
     super.exceptionCaught(ctx, cause);
   }
@@ -473,27 +533,67 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     }
   }
 
+  /**
+   * Send a response now if the channel is writable, or hold it until the channel is.
+   *
+   * <p>A held response is not encoded, so a client that stops reading ties up no more encoded data
+   * than Netty's high watermark plus one response.
+   */
   private void sendServiceResponse(
       ChannelHandlerContext ctx, UascServiceResponse response, ChannelPromise promise) {
+
+    var pendingResponse = new PendingResponse(response, promise);
+
     if (failed) {
-      if (!promise.isVoid()) {
-        promise.tryFailure(new ClosedChannelException());
-      }
-      return;
+      pendingResponse.drop();
+    } else {
+      pendingResponses.add(pendingResponse);
+      sendPendingResponses(ctx);
+    }
+  }
+
+  /**
+   * Encode and write pending responses, oldest first, for as long as the channel is writable.
+   *
+   * @return {@code true} if any were written and need to be flushed.
+   */
+  private boolean sendPendingResponses(ChannelHandlerContext ctx) {
+    // Writing a chunk can flush, and flushing can make the channel writable again, which calls this
+    // method while a response is only partly written. Sending another one then would put its
+    // chunks,
+    // with later sequence numbers, ahead of the rest of the first one's. The outer call's loop
+    // sends it instead.
+    if (sendingResponses) {
+      return false;
     }
 
-    // A single large response can make the channel unwritable. Check the backlog only
-    // between responses, before allocating buffers for the next one.
-    if (!ctx.channel().isWritable() && ctx.channel().bytesBeforeWritable() > maxResponseBacklog) {
-      failed = true;
-      var error =
-          new UaException(StatusCodes.Bad_TcpNotEnoughResources, "response backlog exceeded");
-      if (!promise.isVoid()) {
-        promise.tryFailure(error);
+    boolean sent = false;
+    sendingResponses = true;
+    try {
+      while (!pendingResponses.isEmpty() && ctx.channel().isWritable()) {
+        PendingResponse next = pendingResponses.remove();
+        encodeAndWriteResponse(ctx, next.response(), next.promise());
+        sent = true;
       }
-      closeChannelWithError(ctx, error);
-      return;
+    } finally {
+      sendingResponses = false;
     }
+    return sent;
+  }
+
+  /** Stop handling input and drop the responses not yet sent; the channel is closing. */
+  private void fail() {
+    failed = true;
+    writeStallTimeout.stop();
+
+    PendingResponse next;
+    while ((next = pendingResponses.poll()) != null) {
+      next.drop();
+    }
+  }
+
+  private void encodeAndWriteResponse(
+      ChannelHandlerContext ctx, UascServiceResponse response, ChannelPromise promise) {
 
     List<ByteBuf> chunksToWrite;
     try {
@@ -652,6 +752,8 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   }
 
   private void closeChannelWithError(ChannelHandlerContext ctx, Throwable cause) {
+    fail();
+
     try {
       ExceptionHandler.sendErrorMessage(ctx, cause);
     } catch (Exception e) {
@@ -684,6 +786,16 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
               + messageSize
               + " > "
               + maxBodySize);
+    }
+  }
+
+  private record PendingResponse(UascServiceResponse response, ChannelPromise promise) {
+
+    void drop() {
+      // Failing a void promise would report an exception on a channel that is already closing.
+      if (!promise.isVoid()) {
+        promise.tryFailure(new ClosedChannelException());
+      }
     }
   }
 }

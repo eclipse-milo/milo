@@ -1,0 +1,91 @@
+/*
+ * Copyright (c) 2026 the Eclipse Milo Authors
+ *
+ * This program and the accompanying materials are made
+ * available under the terms of the Eclipse Public License 2.0
+ * which is available at https://www.eclipse.org/legal/epl-2.0/
+ *
+ * SPDX-License-Identifier: EPL-2.0
+ */
+
+package org.eclipse.milo.opcua.stack.transport.server.uasc;
+
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundBuffer;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Closes a connection whose socket accepts no data at all for {@link #TIMEOUT_SECONDS}.
+ *
+ * <p>Any progress, even part of a chunk, starts a new interval, so a slow client is never closed
+ * for being slow. Because progress is only checked at the end of an interval, a connection closes
+ * between one and two intervals after its last progress.
+ *
+ * <p>Instances belong to one channel and must only be used on its event loop.
+ */
+@NullMarked
+final class WriteStallTimeout {
+
+  static final long TIMEOUT_SECONDS = 30;
+
+  private static final Logger LOGGER = LoggerFactory.getLogger(WriteStallTimeout.class);
+
+  private @Nullable ScheduledFuture<?> check;
+
+  private long pendingBytes;
+  private long currentProgress;
+
+  /** Start watching for a stall. Does nothing if already started. */
+  void start(ChannelHandlerContext ctx) {
+    ChannelOutboundBuffer buffer = ctx.channel().unsafe().outboundBuffer();
+
+    // The buffer is null once the channel has closed.
+    if (check == null && buffer != null) {
+      schedule(ctx, buffer);
+    }
+  }
+
+  /** Stop watching for a stall. */
+  void stop() {
+    if (check != null) {
+      check.cancel(false);
+      check = null;
+    }
+  }
+
+  private void schedule(ChannelHandlerContext ctx, ChannelOutboundBuffer buffer) {
+    // The pending byte count only drops when a whole chunk has been written. The progress of the
+    // chunk being written shows that a very slow client is still reading.
+    pendingBytes = buffer.totalPendingWriteBytes();
+    currentProgress = buffer.currentProgress();
+
+    check = ctx.executor().schedule(() -> check(ctx), TIMEOUT_SECONDS, TimeUnit.SECONDS);
+  }
+
+  private void check(ChannelHandlerContext ctx) {
+    check = null;
+
+    ChannelOutboundBuffer buffer = ctx.channel().unsafe().outboundBuffer();
+    if (buffer == null) {
+      return;
+    }
+
+    if (buffer.totalPendingWriteBytes() == pendingBytes
+        && buffer.currentProgress() == currentProgress) {
+      LOGGER.warn(
+          "[remote={}] closing connection: client accepted no data for {} seconds",
+          ctx.channel().remoteAddress(),
+          TIMEOUT_SECONDS);
+
+      // An Error message could not be delivered: it would wait behind the stalled data.
+      ctx.close();
+    } else {
+      schedule(ctx, buffer);
+    }
+  }
+}
