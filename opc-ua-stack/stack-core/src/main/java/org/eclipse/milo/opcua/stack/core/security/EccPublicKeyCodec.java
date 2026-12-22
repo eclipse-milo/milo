@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.stack.core.security;
 
 import static java.util.Objects.requireNonNull;
 
-import java.io.IOException;
 import java.math.BigInteger;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
@@ -29,16 +28,12 @@ import java.security.spec.NamedParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.security.spec.XECPublicKeySpec;
 import java.util.Arrays;
-import org.bouncycastle.crypto.params.X25519PublicKeyParameters;
-import org.bouncycastle.crypto.params.X448PublicKeyParameters;
-import org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory;
-import org.bouncycastle.jcajce.interfaces.XDHPublicKey;
-import org.bouncycastle.jce.ECNamedCurveTable;
-import org.bouncycastle.jce.spec.ECNamedCurveParameterSpec;
+import java.util.HexFormat;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityProviderResolver.ProviderProfile;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.util.internal.BrainpoolCurves;
 import org.jspecify.annotations.NullMarked;
 
 /**
@@ -68,13 +63,17 @@ public final class EccPublicKeyCodec {
   private static final int NIST_P384_COORDINATE_LENGTH = 48;
   private static final int BRAINPOOL_P256R1_COORDINATE_LENGTH = 32;
   private static final int BRAINPOOL_P384R1_COORDINATE_LENGTH = 48;
-  private static final String BRAINPOOL_P256R1_CURVE_NAME = "brainpoolP256r1";
-  private static final String BRAINPOOL_P384R1_CURVE_NAME = "brainpoolP384r1";
   private static final ECParameterSpec NIST_P256 = nistP256ParameterSpec();
   private static final ECParameterSpec NIST_P384 = nistP384ParameterSpec();
-  private static final ECParameterSpec BRAINPOOL_P256R1 =
-      brainpoolParameterSpec(BRAINPOOL_P256R1_CURVE_NAME);
-  private static final ECParameterSpec BRAINPOOL_P384R1 = brainpoolP384r1ParameterSpec();
+  private static final ECParameterSpec BRAINPOOL_P256R1 = BrainpoolCurves.P256R1;
+  private static final ECParameterSpec BRAINPOOL_P384R1 = BrainpoolCurves.P384R1;
+
+  // The SubjectPublicKeyInfo bytes that precede the public value (RFC 8410).
+  private static final byte[] X25519_SPKI_PREFIX =
+      HexFormat.of().parseHex("302a300506032b656e032100");
+  private static final byte[] X448_SPKI_PREFIX =
+      HexFormat.of().parseHex("3042300506032b656f033900");
+
   private static final NamedParameterSpec X25519 = new NamedParameterSpec("X25519");
   private static final NamedParameterSpec X448 = new NamedParameterSpec("X448");
 
@@ -257,8 +256,8 @@ public final class EccPublicKeyCodec {
   /**
    * Encode an X25519 public key as its 32-byte RFC 7748 public value.
    *
-   * <p>The JDK and Bouncy Castle expose X25519 public values through different key interfaces; this
-   * method normalizes either representation to the protocol byte layout.
+   * <p>The key can come from any provider. It must implement {@link XECPublicKey}, as the JDK's
+   * keys do, or have the standard X.509 encoding of an X25519 key.
    *
    * @param publicKey the X25519 public key.
    * @return the OPC UA wire encoding.
@@ -267,20 +266,13 @@ public final class EccPublicKeyCodec {
   public static ByteString encodeX25519(PublicKey publicKey) throws UaException {
     requireNonNull(publicKey, "publicKey");
 
-    if (publicKey instanceof XDHPublicKey xdhPublicKey) {
-      byte[] encoded = xdhPublicKey.getUEncoding();
-      if (encoded.length == X25519_PUBLIC_KEY_LENGTH) {
-        return ByteString.of(encoded);
-      }
-    }
-
     if (publicKey instanceof XECPublicKey xecPublicKey
         && isNamedParameter(xecPublicKey, "X25519")) {
       return ByteString.of(
           xdhLittleEndian(xecPublicKey.getU(), X25519_PUBLIC_KEY_LENGTH, "X25519"));
     }
 
-    throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "expected X25519 public key");
+    return publicValue(publicKey, X25519_SPKI_PREFIX, X25519_PUBLIC_KEY_LENGTH, "X25519");
   }
 
   /**
@@ -317,12 +309,13 @@ public final class EccPublicKeyCodec {
 
       return switch (providerProfile) {
         case BOUNCY_CASTLE ->
-            keyFactory.generatePublic(new X509EncodedKeySpec(x25519Spki(publicValue)));
+            keyFactory.generatePublic(
+                new X509EncodedKeySpec(concat(X25519_SPKI_PREFIX, publicValue)));
         case JDK ->
             keyFactory.generatePublic(
                 new XECPublicKeySpec(X25519, littleEndianUnsigned(publicValue)));
       };
-    } catch (InvalidKeySpecException | IOException e) {
+    } catch (InvalidKeySpecException e) {
       throw new UaException(StatusCodes.Bad_NonceInvalid, e);
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, e);
@@ -332,8 +325,8 @@ public final class EccPublicKeyCodec {
   /**
    * Encode an X448 public key as its 56-byte RFC 7748 public value.
    *
-   * <p>The JDK and Bouncy Castle expose X448 public values through different key interfaces; this
-   * method normalizes either representation to the protocol byte layout.
+   * <p>The key can come from any provider. It must implement {@link XECPublicKey}, as the JDK's
+   * keys do, or have the standard X.509 encoding of an X448 key.
    *
    * @param publicKey the X448 public key.
    * @return the OPC UA wire encoding.
@@ -342,18 +335,11 @@ public final class EccPublicKeyCodec {
   public static ByteString encodeX448(PublicKey publicKey) throws UaException {
     requireNonNull(publicKey, "publicKey");
 
-    if (publicKey instanceof XDHPublicKey xdhPublicKey) {
-      byte[] encoded = xdhPublicKey.getUEncoding();
-      if (encoded.length == X448_PUBLIC_KEY_LENGTH) {
-        return ByteString.of(encoded);
-      }
-    }
-
     if (publicKey instanceof XECPublicKey xecPublicKey && isNamedParameter(xecPublicKey, "X448")) {
       return ByteString.of(xdhLittleEndian(xecPublicKey.getU(), X448_PUBLIC_KEY_LENGTH, "X448"));
     }
 
-    throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "expected X448 public key");
+    return publicValue(publicKey, X448_SPKI_PREFIX, X448_PUBLIC_KEY_LENGTH, "X448");
   }
 
   /**
@@ -387,12 +373,13 @@ public final class EccPublicKeyCodec {
 
       return switch (providerProfile) {
         case BOUNCY_CASTLE ->
-            keyFactory.generatePublic(new X509EncodedKeySpec(x448Spki(publicValue)));
+            keyFactory.generatePublic(
+                new X509EncodedKeySpec(concat(X448_SPKI_PREFIX, publicValue)));
         case JDK ->
             keyFactory.generatePublic(
                 new XECPublicKeySpec(X448, littleEndianUnsigned(publicValue)));
       };
-    } catch (InvalidKeySpecException | IOException e) {
+    } catch (InvalidKeySpecException e) {
       throw new UaException(StatusCodes.Bad_NonceInvalid, e);
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, e);
@@ -529,16 +516,31 @@ public final class EccPublicKeyCodec {
     return new BigInteger(1, reversed);
   }
 
-  private static byte[] x25519Spki(byte[] bytes) throws IOException {
-    return SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(
-            new X25519PublicKeyParameters(bytes))
-        .getEncoded();
+  /**
+   * Reads the public value from the key's SubjectPublicKeyInfo encoding, for a key that does not
+   * implement {@link XECPublicKey}. Bouncy Castle's keys implement it only when its jar is loaded
+   * as a multi-release jar, which a shaded copy often is not.
+   */
+  private static ByteString publicValue(
+      PublicKey publicKey, byte[] spkiPrefix, int length, String curveName) throws UaException {
+
+    byte[] encoded = publicKey.getEncoded();
+    int prefixLength = spkiPrefix.length;
+
+    if (encoded == null
+        || encoded.length != prefixLength + length
+        || !Arrays.equals(encoded, 0, prefixLength, spkiPrefix, 0, prefixLength)) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed, "expected " + curveName + " public key");
+    }
+
+    return ByteString.of(Arrays.copyOfRange(encoded, prefixLength, encoded.length));
   }
 
-  private static byte[] x448Spki(byte[] bytes) throws IOException {
-    return SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(
-            new X448PublicKeyParameters(bytes))
-        .getEncoded();
+  private static byte[] concat(byte[] first, byte[] second) {
+    byte[] bytes = Arrays.copyOf(first, first.length + second.length);
+    System.arraycopy(second, 0, bytes, first.length, second.length);
+    return bytes;
   }
 
   private static byte[] normalizeX25519ReceivedPublicValue(byte[] bytes) {
@@ -607,31 +609,6 @@ public final class EccPublicKeyCodec {
 
     return new ECParameterSpec(
         new EllipticCurve(new ECFieldFp(p), a, b), new ECPoint(gx, gy), n, 1);
-  }
-
-  private static ECParameterSpec brainpoolP384r1ParameterSpec() {
-    return brainpoolParameterSpec(BRAINPOOL_P384R1_CURVE_NAME);
-  }
-
-  private static ECParameterSpec brainpoolParameterSpec(String curveName) {
-    ECNamedCurveParameterSpec namedSpec = ECNamedCurveTable.getParameterSpec(curveName);
-
-    if (namedSpec == null) {
-      throw new ExceptionInInitializerError("unknown EC curve: " + curveName);
-    }
-
-    org.bouncycastle.math.ec.ECPoint generator = namedSpec.getG().normalize();
-    BigInteger p = namedSpec.getCurve().getField().getCharacteristic();
-    BigInteger a = namedSpec.getCurve().getA().toBigInteger();
-    BigInteger b = namedSpec.getCurve().getB().toBigInteger();
-    BigInteger gx = generator.getAffineXCoord().toBigInteger();
-    BigInteger gy = generator.getAffineYCoord().toBigInteger();
-
-    return new ECParameterSpec(
-        new EllipticCurve(new ECFieldFp(p), a, b),
-        new ECPoint(gx, gy),
-        namedSpec.getN(),
-        namedSpec.getH().intValueExact());
   }
 
   private static byte[] xdhLittleEndian(BigInteger value, int length, String curveName)

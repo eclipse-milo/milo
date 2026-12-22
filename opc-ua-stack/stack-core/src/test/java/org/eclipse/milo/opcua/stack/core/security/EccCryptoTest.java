@@ -712,6 +712,33 @@ class EccCryptoTest {
     assertThrows(UaException.class, () -> EccPublicKeyCodec.encodeX448(new X25519PublicKey()));
   }
 
+  // Bouncy Castle's X25519 and X448 keys implement XECPublicKey only when its jar is loaded as a
+  // multi-release jar, which a shaded copy often is not. The codec must then read the public value
+  // from the key's encoding, or no Curve25519 or Curve448 channel could open.
+  @Test
+  void xdhPublicKeyCodecEncodesKeysThatDoNotImplementXecPublicKey() throws Exception {
+    record EncodedPublicKey(String getAlgorithm, byte[] getEncoded) implements PublicKey {
+      @Override
+      public String getFormat() {
+        return "X.509";
+      }
+    }
+
+    PublicKey x25519 = EccKeyAgreementUtil.generateX25519KeyPair(ProviderProfile.JDK).getPublic();
+    PublicKey x448 = EccKeyAgreementUtil.generateX448KeyPair(ProviderProfile.JDK).getPublic();
+    var encodedX25519 = new EncodedPublicKey("X25519", x25519.getEncoded());
+    var encodedX448 = new EncodedPublicKey("X448", x448.getEncoded());
+
+    assertEquals(
+        EccPublicKeyCodec.encodeX25519(x25519), EccPublicKeyCodec.encodeX25519(encodedX25519));
+    assertEquals(EccPublicKeyCodec.encodeX448(x448), EccPublicKeyCodec.encodeX448(encodedX448));
+
+    // Ed25519 keys have the same encoded length as X25519 keys, so the length alone does not tell
+    // them apart.
+    PublicKey ed25519 = KeyPairGenerator.getInstance("Ed25519").generateKeyPair().getPublic();
+    assertThrows(UaException.class, () -> EccPublicKeyCodec.encodeX25519(ed25519));
+  }
+
   // Wrong-length X448 nonce fields are malformed, and all-zero shared secrets indicate invalid
   // or small-subgroup peer input.
   @Test

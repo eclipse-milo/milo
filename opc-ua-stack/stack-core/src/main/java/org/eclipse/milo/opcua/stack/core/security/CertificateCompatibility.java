@@ -14,7 +14,6 @@ import static java.util.Objects.requireNonNull;
 
 import java.security.AlgorithmParameters;
 import java.security.GeneralSecurityException;
-import java.security.Provider;
 import java.security.PublicKey;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPublicKey;
@@ -27,16 +26,15 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.AuthAxis;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.util.internal.BrainpoolCurves;
 import org.eclipse.milo.opcua.stack.core.util.validation.CertificateValidationUtil;
 import org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck;
 import org.jspecify.annotations.NullMarked;
-import org.jspecify.annotations.Nullable;
 
 /**
  * Checks whether application certificates and local identities are compatible with security policy
@@ -51,11 +49,9 @@ import org.jspecify.annotations.Nullable;
 public final class CertificateCompatibility {
 
   private static final ECParameterSpec NIST_P256 = nistP256ParameterSpec();
-  private static final ECParameterSpec NIST_P384 = ecParameterSpec("secp384r1", null);
-  private static final ECParameterSpec BRAINPOOL_P256R1 =
-      ecParameterSpec("brainpoolP256r1", new BouncyCastleProvider());
-  private static final ECParameterSpec BRAINPOOL_P384R1 =
-      ecParameterSpec("brainpoolP384r1", new BouncyCastleProvider());
+  private static final ECParameterSpec NIST_P384 = ecParameterSpec("secp384r1");
+  private static final ECParameterSpec BRAINPOOL_P256R1 = BrainpoolCurves.P256R1;
+  private static final ECParameterSpec BRAINPOOL_P384R1 = BrainpoolCurves.P384R1;
 
   private CertificateCompatibility() {}
 
@@ -348,15 +344,12 @@ public final class CertificateCompatibility {
   }
 
   private static ECParameterSpec nistP256ParameterSpec() {
-    return ecParameterSpec("secp256r1", null);
+    return ecParameterSpec("secp256r1");
   }
 
-  private static ECParameterSpec ecParameterSpec(String curveName, @Nullable Provider provider) {
+  private static ECParameterSpec ecParameterSpec(String curveName) {
     try {
-      AlgorithmParameters parameters =
-          provider != null
-              ? AlgorithmParameters.getInstance("EC", provider)
-              : AlgorithmParameters.getInstance("EC");
+      AlgorithmParameters parameters = AlgorithmParameters.getInstance("EC");
 
       parameters.init(new ECGenParameterSpec(curveName));
       return parameters.getParameterSpec(ECParameterSpec.class);
