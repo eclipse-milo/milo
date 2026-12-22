@@ -20,10 +20,13 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import java.lang.reflect.Field;
 import java.security.KeyPair;
+import java.security.Provider;
+import java.security.Security;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkDecoder.DecodedMessage;
 import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder.EncodedMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
@@ -42,7 +45,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 @NullMarked
 @Isolated("Changes the provider that the channel codecs use")
@@ -87,23 +90,46 @@ class ProviderInteropTest {
   // here uses the JDK and the other Bouncy Castle. The Brainpool policies are left out because the
   // JDK does not have those curves.
   @ParameterizedTest
-  @EnumSource(
-      value = SecurityPolicy.class,
-      names = {
-        "ECC_nistP256_AesGcm",
-        "ECC_nistP256_ChaChaPoly",
-        "ECC_nistP384_AesGcm",
-        "ECC_nistP384_ChaChaPoly",
-        "ECC_curve25519_AesGcm",
-        "ECC_curve25519_ChaChaPoly",
-        "ECC_curve448_AesGcm",
-        "ECC_curve448_ChaChaPoly",
-        "RSA_DH_AesGcm",
-        "RSA_DH_ChaChaPoly"
-      })
+  @MethodSource("policiesThatTheJdkCanRun")
   void peersWithDifferentProvidersExchangeMessages(SecurityPolicy policy) throws Exception {
-    var client = new Peer(new ClientSecureChannel(), policy, ProviderProfile.JDK);
-    var server = new Peer(new ServerSecureChannel(), policy, ProviderProfile.BOUNCY_CASTLE);
+    exchangeMessages(policy, ProviderProfile.JDK, ProviderProfile.BOUNCY_CASTLE);
+  }
+
+  // A PKCS#11 module can be the first provider in the JVM's list, have the algorithms, and still
+  // refuse every key that it did not make. The next provider must then get a try. That works only
+  // while each operation hands over its key or parameters inside the loop over the providers.
+  @ParameterizedTest
+  @MethodSource("policiesThatTheJdkCanRun")
+  void peersSkipProviderThatRefusesTheirKeys(SecurityPolicy policy) throws Exception {
+    var provider = new RefusingProvider();
+    Security.insertProviderAt(provider, 1);
+    try {
+      exchangeMessages(policy, ProviderProfile.JDK, ProviderProfile.JDK);
+    } finally {
+      Security.removeProvider(provider.getName());
+    }
+  }
+
+  private static Stream<SecurityPolicy> policiesThatTheJdkCanRun() {
+    return Stream.of(
+        SecurityPolicy.ECC_nistP256_AesGcm,
+        SecurityPolicy.ECC_nistP256_ChaChaPoly,
+        SecurityPolicy.ECC_nistP384_AesGcm,
+        SecurityPolicy.ECC_nistP384_ChaChaPoly,
+        SecurityPolicy.ECC_curve25519_AesGcm,
+        SecurityPolicy.ECC_curve25519_ChaChaPoly,
+        SecurityPolicy.ECC_curve448_AesGcm,
+        SecurityPolicy.ECC_curve448_ChaChaPoly,
+        SecurityPolicy.RSA_DH_AesGcm,
+        SecurityPolicy.RSA_DH_ChaChaPoly);
+  }
+
+  private void exchangeMessages(
+      SecurityPolicy policy, ProviderProfile clientProvider, ProviderProfile serverProvider)
+      throws Exception {
+
+    var client = new Peer(new ClientSecureChannel(), policy, clientProvider);
+    var server = new Peer(new ServerSecureChannel(), policy, serverProvider);
     client.channel.setRemoteCertificate(server.certificate.getEncoded());
     server.channel.setRemoteCertificate(client.certificate.getEncoded());
 
@@ -244,6 +270,49 @@ class ProviderInteropTest {
       } finally {
         message.getMessage().release();
       }
+    }
+  }
+
+  /**
+   * Has the algorithms of the policies, but refuses their keys and parameters, because it runs an
+   * unrelated algorithm of the JDK under each name.
+   */
+  private static final class RefusingProvider extends Provider {
+
+    private static final Map<String, String> ALGORITHMS =
+        Map.ofEntries(
+            Map.entry("KeyPairGenerator.EC", "RSA"),
+            Map.entry("KeyPairGenerator.DiffieHellman", "RSA"),
+            Map.entry("KeyFactory.EC", "RSA"),
+            Map.entry("KeyFactory.X25519", "RSA"),
+            Map.entry("KeyFactory.X448", "RSA"),
+            Map.entry("KeyFactory.DiffieHellman", "RSA"),
+            Map.entry("KeyAgreement.ECDH", "DiffieHellman"),
+            Map.entry("KeyAgreement.X25519", "DiffieHellman"),
+            Map.entry("KeyAgreement.X448", "DiffieHellman"),
+            Map.entry("KeyAgreement.DiffieHellman", "X25519"),
+            Map.entry("Mac.HmacSHA256", "HmacPBESHA256"),
+            Map.entry("Mac.HmacSHA384", "HmacPBESHA384"),
+            Map.entry("Cipher.AES/GCM/NoPadding", "DES"),
+            Map.entry("Cipher.ChaCha20-Poly1305", "DES"),
+            Map.entry("Signature.SHA256withECDSAinP1363Format", "SHA256withRSA"),
+            Map.entry("Signature.SHA384withECDSAinP1363Format", "SHA256withRSA"),
+            Map.entry("Signature.Ed25519", "SHA256withRSA"),
+            Map.entry("Signature.Ed448", "SHA256withRSA"));
+
+    private RefusingProvider() {
+      super("Refusing", "1", "Refuses every key");
+    }
+
+    @Override
+    public @Nullable Service getService(String type, String algorithm) {
+      String unrelated = ALGORITHMS.get(type + "." + algorithm);
+
+      if (unrelated == null) {
+        return null;
+      }
+
+      return Security.getProviders(type + "." + unrelated)[0].getService(type, unrelated);
     }
   }
 

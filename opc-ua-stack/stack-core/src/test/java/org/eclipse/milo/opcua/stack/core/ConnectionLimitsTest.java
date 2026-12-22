@@ -14,7 +14,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.eclipse.milo.opcua.stack.core.Stack.ConnectionLimits;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -27,7 +26,7 @@ class ConnectionLimitsTest {
   @ParameterizedTest
   @CsvSource({"1, 1", "500, 500", "' 500 ', 500", "2147483647, 2147483647"})
   void positiveIntPropertyUsesParsedValue(String value, int expected) {
-    assertEquals(expected, ConnectionLimits.parsePositiveInt(NAME, value, 100));
+    assertEquals(expected, Stack.parsePositiveInt(NAME, value, 100));
   }
 
   // Zero or a negative limit would reject every non-loopback connection: no attempt count is ever
@@ -36,13 +35,13 @@ class ConnectionLimitsTest {
   @NullAndEmptySource
   @ValueSource(strings = {"0", "-1", "abc", "1.5", "0x10", "2147483648"})
   void positiveIntPropertyFallsBackToDefault(String value) {
-    assertEquals(100, ConnectionLimits.parsePositiveInt(NAME, value, 100));
+    assertEquals(100, Stack.parsePositiveInt(NAME, value, 100));
   }
 
   @ParameterizedTest
   @CsvSource({"true, true", "TRUE, true", "false, false", "False, false", "' false ', false"})
   void booleanPropertyUsesParsedValue(String value, boolean expected) {
-    assertEquals(expected, ConnectionLimits.parseBoolean(NAME, value, !expected));
+    assertEquals(expected, Stack.parseBoolean(NAME, value, !expected));
   }
 
   // Boolean.parseBoolean treats anything but "true" as false, so a typo would silently turn off
@@ -51,7 +50,7 @@ class ConnectionLimitsTest {
   @NullAndEmptySource
   @ValueSource(strings = {"flase", "yes", "no", "1", "0"})
   void booleanPropertyFallsBackToDefault(String value) {
-    assertTrue(ConnectionLimits.parseBoolean(NAME, value, true));
-    assertFalse(ConnectionLimits.parseBoolean(NAME, value, false));
+    assertTrue(Stack.parseBoolean(NAME, value, true));
+    assertFalse(Stack.parseBoolean(NAME, value, false));
   }
 }

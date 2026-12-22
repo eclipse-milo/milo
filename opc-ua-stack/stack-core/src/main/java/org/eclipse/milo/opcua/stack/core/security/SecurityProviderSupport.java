@@ -11,10 +11,11 @@
 package org.eclipse.milo.opcua.stack.core.security;
 
 import java.security.GeneralSecurityException;
+import java.security.NoSuchAlgorithmException;
 import java.security.Provider;
 import java.security.Security;
-import java.util.ArrayList;
-import java.util.List;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.eclipse.milo.opcua.stack.core.security.SecurityProviderResolver.ProviderProfile;
 import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 import org.jspecify.annotations.NullMarked;
@@ -33,6 +34,18 @@ final class SecurityProviderSupport {
 
   private SecurityProviderSupport() {}
 
+  /**
+   * Runs {@code operation} with a provider of {@code providerProfile}.
+   *
+   * <p>The JDK profile tries each registered provider except Bouncy Castle, in order, until one
+   * succeeds. The operation should therefore include the setup that depends on the caller's key or
+   * parameters. A provider that has the algorithm can still refuse them, for example a hardware
+   * module that accepts only its own keys, or the JDK for a key that never leaves such a module.
+   *
+   * @throws GeneralSecurityException the first refusal if every provider that has the algorithm
+   *     refused, with the later ones suppressed, or {@link NoSuchAlgorithmException} if no provider
+   *     has it.
+   */
   static <T> T withProviderProfile(
       ProviderProfile providerProfile, String operationName, ProviderOperation<T> operation)
       throws GeneralSecurityException {
@@ -43,6 +56,23 @@ final class SecurityProviderSupport {
     };
   }
 
+  /**
+   * Returns the provider of {@code providerProfile} to use for {@code macAlgorithm} with a key that
+   * the stack derived.
+   */
+  static Provider macProvider(ProviderProfile providerProfile, String macAlgorithm)
+      throws GeneralSecurityException {
+
+    return withProviderProfile(
+        providerProfile,
+        macAlgorithm,
+        p -> {
+          Mac mac = Mac.getInstance(macAlgorithm, p);
+          mac.init(new SecretKeySpec(new byte[mac.getMacLength()], macAlgorithm));
+          return p;
+        });
+  }
+
   static Provider bouncyCastleProvider() {
     return BouncyCastle.provider();
   }
@@ -50,7 +80,7 @@ final class SecurityProviderSupport {
   private static <T> T withJdkProvider(String operationName, ProviderOperation<T> operation)
       throws GeneralSecurityException {
 
-    List<String> attempts = new ArrayList<>();
+    Exception refusal = null;
 
     for (Provider provider : Security.getProviders()) {
       if (BC_PROVIDER_NAME.equals(provider.getName())) {
@@ -59,13 +89,24 @@ final class SecurityProviderSupport {
 
       try {
         return operation.apply(provider);
+      } catch (NoSuchAlgorithmException e) {
+        // Most providers have only some of the algorithms.
       } catch (GeneralSecurityException | RuntimeException e) {
-        attempts.add(provider.getName() + ": " + e.getClass().getSimpleName());
+        if (refusal == null) {
+          refusal = e;
+        } else {
+          refusal.addSuppressed(e);
+        }
       }
     }
 
-    throw new GeneralSecurityException(
-        "no built-in JDK/JCA provider for " + operationName + "; attempted " + attempts);
+    if (refusal instanceof GeneralSecurityException e) {
+      throw e;
+    } else if (refusal != null) {
+      throw new GeneralSecurityException(operationName + " failed", refusal);
+    } else {
+      throw new NoSuchAlgorithmException("no JDK/JCA provider for " + operationName);
+    }
   }
 
   @FunctionalInterface

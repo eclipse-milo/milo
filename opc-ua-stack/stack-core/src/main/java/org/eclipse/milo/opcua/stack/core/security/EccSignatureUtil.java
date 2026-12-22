@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.core.security;
 
 import static java.util.Objects.requireNonNull;
 
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
 import java.security.Key;
@@ -19,6 +20,7 @@ import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.EdECKey;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -357,9 +359,11 @@ public final class EccSignatureUtil {
           SecurityProviderSupport.withProviderProfile(
               providerProfile,
               transformation,
-              provider -> Signature.getInstance(transformation, provider));
-
-      signature.initSign((PrivateKey) toUsableKey(signature, privateKey));
+              provider -> {
+                Signature s = Signature.getInstance(transformation, provider);
+                s.initSign((PrivateKey) toUsableKey(s, privateKey));
+                return s;
+              });
 
       update(signature, buffers);
 
@@ -388,14 +392,20 @@ public final class EccSignatureUtil {
           StatusCodes.Bad_SecurityChecksFailed, "signature must be " + signatureLength + " bytes");
     }
 
+    if (publicKey instanceof ECPublicKey ecPublicKey) {
+      checkEcdsaRange(ecPublicKey, signatureBytes);
+    }
+
     try {
       Signature signature =
           SecurityProviderSupport.withProviderProfile(
               providerProfile,
               transformation,
-              provider -> Signature.getInstance(transformation, provider));
-
-      signature.initVerify((PublicKey) toUsableKey(signature, publicKey));
+              provider -> {
+                Signature s = Signature.getInstance(transformation, provider);
+                s.initVerify((PublicKey) toUsableKey(s, publicKey));
+                return s;
+              });
 
       update(signature, buffers);
 
@@ -404,6 +414,26 @@ public final class EccSignatureUtil {
       }
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
+    }
+  }
+
+  /**
+   * Rejects an ECDSA signature unless both of its integers are from 1 to n - 1, where n is the
+   * order of the curve.
+   *
+   * <p>Providers should check this too, but the JDK does so only since Java 17.0.3.
+   */
+  private static void checkEcdsaRange(ECPublicKey publicKey, byte[] signatureBytes)
+      throws UaException {
+
+    BigInteger order = publicKey.getParams().getOrder();
+    int length = signatureBytes.length / 2;
+
+    BigInteger r = new BigInteger(1, signatureBytes, 0, length);
+    BigInteger s = new BigInteger(1, signatureBytes, length, length);
+
+    if (r.signum() == 0 || r.compareTo(order) >= 0 || s.signum() == 0 || s.compareTo(order) >= 0) {
+      throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "ECDSA signature out of range");
     }
   }
 

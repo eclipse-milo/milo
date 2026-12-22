@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.Provider;
@@ -54,6 +55,7 @@ import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.core.util.SignatureUtil;
 import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -473,6 +475,44 @@ class EccEncryptedSecretTest {
                 ByteString.of(malformed)));
   }
 
+  // The JDK's AES-GCM on Java 17 throws an unchecked exception for a payload shorter than its tag.
+  // The server must still answer with a status code, as it does for any payload it cannot decrypt.
+  @Test
+  void rejectsPayloadShorterThanItsTag() throws Exception {
+    SecurityPolicyProfile profile = SecurityPolicy.ECC_nistP256_AesGcm.getProfile();
+    ApplicationIdentity sender = applicationIdentity(profile);
+    KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
+    ByteString receiverPublicKey =
+        EccEncryptedSecret.encodeEphemeralPublicKey(profile, receiverEphemeralKeyPair.getPublic());
+    ByteString encryptedSecret = encryptedSecret(profile, sender, receiverPublicKey);
+
+    ParsedSecretParts parts = parseSecretParts(profile, encryptedSecret);
+    int signatureStart = parts.encryptedPayloadStart() + 8;
+    byte[] bytes = Arrays.copyOf(parts.bytes(), signatureStart + signatureLength(profile));
+
+    ByteBuffer.wrap(bytes)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(parts.lengthIndex(), bytes.length - parts.lengthIndex() - Integer.BYTES);
+
+    byte[] signature =
+        sign(profile, sender.keyPair().getPrivate(), ByteBuffer.wrap(bytes, 0, signatureStart));
+    System.arraycopy(signature, 0, bytes, signatureStart, signature.length);
+
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                EccEncryptedSecret.decrypt(
+                    profile,
+                    receiverEphemeralKeyPair,
+                    receiverPublicKey,
+                    sender.certificate(),
+                    NONCE,
+                    ByteString.of(bytes)));
+
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, exception.getStatusCode().getValue());
+  }
+
   private static ByteString encryptedSecret(
       SecurityPolicyProfile profile, ApplicationIdentity sender, ByteString receiverPublicKey)
       throws UaException {
@@ -503,6 +543,7 @@ class EccEncryptedSecretTest {
     ParsedSecretParts mutableParts =
         new ParsedSecretParts(
             bytes,
+            parts.lengthIndex(),
             parts.signingTimeIndex(),
             parts.encryptedPayloadStart(),
             parts.signatureStart(),
@@ -573,6 +614,7 @@ class EccEncryptedSecretTest {
 
     decoder.decodeNodeId();
     decoder.decodeByte(null);
+    int lengthIndex = buffer.readerIndex();
     decoder.decodeUInt32();
     decoder.decodeString();
     decoder.decodeByteString();
@@ -586,6 +628,7 @@ class EccEncryptedSecretTest {
 
     return new ParsedSecretParts(
         bytes,
+        lengthIndex,
         signingTimeIndex,
         encryptedPayloadStart,
         signatureStart,
@@ -900,6 +943,7 @@ class EccEncryptedSecretTest {
 
   private record ParsedSecretParts(
       byte[] bytes,
+      int lengthIndex,
       int signingTimeIndex,
       int encryptedPayloadStart,
       int signatureStart,

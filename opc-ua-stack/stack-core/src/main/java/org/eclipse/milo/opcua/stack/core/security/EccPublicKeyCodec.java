@@ -24,6 +24,7 @@ import java.security.spec.ECPoint;
 import java.security.spec.ECPublicKeySpec;
 import java.security.spec.EllipticCurve;
 import java.security.spec.InvalidKeySpecException;
+import java.security.spec.KeySpec;
 import java.security.spec.NamedParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.security.spec.XECPublicKeySpec;
@@ -303,18 +304,16 @@ public final class EccPublicKeyCodec {
     byte[] publicValue = normalizeX25519ReceivedPublicValue(wireBytes);
 
     try {
-      KeyFactory keyFactory =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile, "X25519 KeyFactory", p -> KeyFactory.getInstance("X25519", p));
+      KeySpec keySpec =
+          switch (providerProfile) {
+            case BOUNCY_CASTLE -> new X509EncodedKeySpec(concat(X25519_SPKI_PREFIX, publicValue));
+            case JDK -> new XECPublicKeySpec(X25519, littleEndianUnsigned(publicValue));
+          };
 
-      return switch (providerProfile) {
-        case BOUNCY_CASTLE ->
-            keyFactory.generatePublic(
-                new X509EncodedKeySpec(concat(X25519_SPKI_PREFIX, publicValue)));
-        case JDK ->
-            keyFactory.generatePublic(
-                new XECPublicKeySpec(X25519, littleEndianUnsigned(publicValue)));
-      };
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          "X25519 KeyFactory",
+          p -> KeyFactory.getInstance("X25519", p).generatePublic(keySpec));
     } catch (InvalidKeySpecException e) {
       throw new UaException(StatusCodes.Bad_NonceInvalid, e);
     } catch (GeneralSecurityException e) {
@@ -367,18 +366,16 @@ public final class EccPublicKeyCodec {
     }
 
     try {
-      KeyFactory keyFactory =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile, "X448 KeyFactory", p -> KeyFactory.getInstance("X448", p));
+      KeySpec keySpec =
+          switch (providerProfile) {
+            case BOUNCY_CASTLE -> new X509EncodedKeySpec(concat(X448_SPKI_PREFIX, publicValue));
+            case JDK -> new XECPublicKeySpec(X448, littleEndianUnsigned(publicValue));
+          };
 
-      return switch (providerProfile) {
-        case BOUNCY_CASTLE ->
-            keyFactory.generatePublic(
-                new X509EncodedKeySpec(concat(X448_SPKI_PREFIX, publicValue)));
-        case JDK ->
-            keyFactory.generatePublic(
-                new XECPublicKeySpec(X448, littleEndianUnsigned(publicValue)));
-      };
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          "X448 KeyFactory",
+          p -> KeyFactory.getInstance("X448", p).generatePublic(keySpec));
     } catch (InvalidKeySpecException e) {
       throw new UaException(StatusCodes.Bad_NonceInvalid, e);
     } catch (GeneralSecurityException e) {
@@ -443,11 +440,12 @@ public final class EccPublicKeyCodec {
     validatePoint(point, spec, curveLabel);
 
     try {
-      KeyFactory keyFactory =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile, "EC KeyFactory", p -> KeyFactory.getInstance("EC", p));
+      var keySpec = new ECPublicKeySpec(point, spec);
 
-      return keyFactory.generatePublic(new ECPublicKeySpec(point, spec));
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          "EC KeyFactory",
+          p -> KeyFactory.getInstance("EC", p).generatePublic(keySpec));
     } catch (InvalidKeySpecException e) {
       throw new UaException(StatusCodes.Bad_NonceInvalid, e);
     } catch (GeneralSecurityException e) {
