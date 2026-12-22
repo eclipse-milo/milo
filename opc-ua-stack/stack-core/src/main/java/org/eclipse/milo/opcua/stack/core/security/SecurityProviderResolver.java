@@ -28,6 +28,7 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyAgreement;
 import javax.crypto.Mac;
 import javax.crypto.SecretKeyFactory;
+import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.AuthAxis;
@@ -39,11 +40,12 @@ import org.jspecify.annotations.Nullable;
 /**
  * Resolves the provider profile that can satisfy a security policy.
  *
- * <p>The default resolver prefers Bouncy Castle for enhanced policies and falls back to the
- * built-in JDK/JCA providers when their primitives are available. Policies that do not require
- * enhanced authentication, key agreement, or AEAD chunk protection resolve to {@link
- * ProviderProfile#JDK}. Resolver instances are thread-safe and cache successful policy resolutions;
- * create a new resolver after changing provider preferences or JVM provider configuration.
+ * <p>The default resolver prefers the built-in JDK/JCA providers for enhanced policies and falls
+ * back to Bouncy Castle for a policy whose primitives they do not all have. {@link
+ * Stack.SecurityProviders} reverses that order. Policies that do not require enhanced
+ * authentication, key agreement, or AEAD chunk protection resolve to {@link ProviderProfile#JDK}.
+ * Resolver instances are thread-safe and cache successful policy resolutions; create a new resolver
+ * after changing provider preferences or JVM provider configuration.
  *
  * <p>A provider profile is a capability boundary, not just a provider name lookup. Some policy
  * families can use either Bouncy Castle or the JDK when all required transformations are present.
@@ -66,12 +68,17 @@ public final class SecurityProviderResolver {
   }
 
   /**
-   * Create a resolver that prefers Bouncy Castle and then tries the built-in JDK/JCA providers.
+   * Create a resolver that prefers the built-in JDK/JCA providers and then tries Bouncy Castle, or
+   * the other way around if {@link Stack.SecurityProviders#PREFER_BOUNCY_CASTLE} is set.
    *
    * @return the default resolver.
    */
   public static SecurityProviderResolver create() {
-    return withProviderProfiles(List.of(ProviderProfile.BOUNCY_CASTLE, ProviderProfile.JDK));
+    if (Stack.SecurityProviders.PREFER_BOUNCY_CASTLE) {
+      return withProviderProfiles(List.of(ProviderProfile.BOUNCY_CASTLE, ProviderProfile.JDK));
+    } else {
+      return withProviderProfiles(List.of(ProviderProfile.JDK, ProviderProfile.BOUNCY_CASTLE));
+    }
   }
 
   /**
@@ -526,7 +533,7 @@ public final class SecurityProviderResolver {
     /** Bouncy Castle provider profile. */
     BOUNCY_CASTLE,
 
-    /** Built-in JDK/JCA provider profile. */
+    /** Every provider registered with the JVM, in its order, except the one named {@code BC}. */
     JDK
   }
 

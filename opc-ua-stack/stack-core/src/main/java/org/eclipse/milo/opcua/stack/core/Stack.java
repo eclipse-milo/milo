@@ -350,61 +350,104 @@ public final class Stack {
      */
     public static int RATE_LIMIT_MAX_CONNECTIONS_PER_ADDRESS =
         positiveIntProperty(RATE_LIMIT_MAX_CONNECTIONS_PER_ADDRESS_PROPERTY, 100);
+  }
 
-    private static int positiveIntProperty(String name, int defaultValue) {
-      return parsePositiveInt(name, System.getProperty(name), defaultValue);
-    }
+  /**
+   * Stack-wide choice of the JCA providers that run the ECC and RSA_DH security policies.
+   *
+   * <p>The stack uses the JDK's providers for these policies, and Bouncy Castle for those that the
+   * JDK cannot run, such as the Brainpool policies. The JDK's providers are all those registered
+   * with the JVM, in their order, except the one named {@code BC}. To use Bouncy Castle first, set
+   * the system property at JVM startup:
+   *
+   * <pre>{@code
+   * java -Dmilo.stack.security.preferBouncyCastle=true -jar server.jar
+   * }</pre>
+   *
+   * <p>Code can also assign the field directly. An assignment must happen at startup, before the
+   * application uses any other class of the stack.
+   *
+   * <p>Two kinds of application need to know about the order:
+   *
+   * <ul>
+   *   <li>A PKCS#11 module in FIPS mode does not give out the shared secrets that these policies
+   *       derive their keys from. Where such a module is registered ahead of the JDK's software
+   *       providers, use Bouncy Castle first.
+   *   <li>A private key that stays inside a hardware module works only with the module's own
+   *       provider, which Bouncy Castle cannot replace. Leave the JDK's providers first.
+   * </ul>
+   *
+   * <p>The RSA signatures of the RSA_DH policies use the JVM's own provider order in both cases.
+   */
+  public static final class SecurityProviders {
 
-    private static boolean booleanProperty(String name, boolean defaultValue) {
-      return parseBoolean(name, System.getProperty(name), defaultValue);
-    }
+    private SecurityProviders() {}
 
-    static int parsePositiveInt(String name, @Nullable String value, int defaultValue) {
-      if (value == null) {
-        return defaultValue;
-      }
+    /** System property that sets {@link #PREFER_BOUNCY_CASTLE}. */
+    public static final String PREFER_BOUNCY_CASTLE_PROPERTY =
+        "milo.stack.security.preferBouncyCastle";
 
-      try {
-        int parsed = Integer.parseInt(value.trim());
+    /**
+     * Whether to use Bouncy Castle for every ECC and RSA_DH security policy that it can run, and
+     * the JDK's providers for the rest.
+     *
+     * <p>Set with {@value #PREFER_BOUNCY_CASTLE_PROPERTY}, which accepts {@code true} or {@code
+     * false}, ignoring case. Defaults to {@code false}.
+     */
+    public static boolean PREFER_BOUNCY_CASTLE =
+        booleanProperty(PREFER_BOUNCY_CASTLE_PROPERTY, false);
+  }
 
-        if (parsed > 0) {
-          return parsed;
-        }
-      } catch (NumberFormatException e) {
-        // fall through to the warning below
-      }
+  private static int positiveIntProperty(String name, int defaultValue) {
+    return parsePositiveInt(name, System.getProperty(name), defaultValue);
+  }
 
-      LoggerFactory.getLogger(ConnectionLimits.class)
-          .warn(
-              "Ignoring {}={}: expected a positive integer. Using default {}.",
-              name,
-              value,
-              defaultValue);
+  private static boolean booleanProperty(String name, boolean defaultValue) {
+    return parseBoolean(name, System.getProperty(name), defaultValue);
+  }
 
+  static int parsePositiveInt(String name, @Nullable String value, int defaultValue) {
+    if (value == null) {
       return defaultValue;
     }
 
-    static boolean parseBoolean(String name, @Nullable String value, boolean defaultValue) {
-      if (value == null) {
-        return defaultValue;
+    try {
+      int parsed = Integer.parseInt(value.trim());
+
+      if (parsed > 0) {
+        return parsed;
       }
+    } catch (NumberFormatException e) {
+      // fall through to the warning below
+    }
 
-      String trimmed = value.trim();
+    LoggerFactory.getLogger(Stack.class)
+        .warn(
+            "Ignoring {}={}: expected a positive integer. Using default {}.",
+            name,
+            value,
+            defaultValue);
 
-      if (trimmed.equalsIgnoreCase("true")) {
-        return true;
-      } else if (trimmed.equalsIgnoreCase("false")) {
-        return false;
-      }
+    return defaultValue;
+  }
 
-      LoggerFactory.getLogger(ConnectionLimits.class)
-          .warn(
-              "Ignoring {}={}: expected true or false. Using default {}.",
-              name,
-              value,
-              defaultValue);
-
+  static boolean parseBoolean(String name, @Nullable String value, boolean defaultValue) {
+    if (value == null) {
       return defaultValue;
     }
+
+    String trimmed = value.trim();
+
+    if (trimmed.equalsIgnoreCase("true")) {
+      return true;
+    } else if (trimmed.equalsIgnoreCase("false")) {
+      return false;
+    }
+
+    LoggerFactory.getLogger(Stack.class)
+        .warn(
+            "Ignoring {}={}: expected true or false. Using default {}.", name, value, defaultValue);
+
+    return defaultValue;
   }
 }

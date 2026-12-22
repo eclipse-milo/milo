@@ -559,6 +559,12 @@ public final class ChunkDecoder {
     }
 
     private void decryptChunk(SecureChannel channel, ByteBuf chunkBuffer) throws UaException {
+      if (isAead(channel) && chunkBuffer.readableBytes() < getSignatureSize(channel)) {
+        // Some versions of the JDK's AES-GCM throw an unchecked exception for this.
+        throw new UaException(
+            StatusCodes.Bad_SecurityChecksFailed, "chunk is shorter than its authentication tag");
+      }
+
       int cipherTextBlockSize = getCipherTextBlockSize(channel);
       int blockCount = chunkBuffer.readableBytes() / cipherTextBlockSize;
 

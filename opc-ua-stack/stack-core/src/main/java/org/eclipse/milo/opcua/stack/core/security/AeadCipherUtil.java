@@ -114,16 +114,17 @@ public final class AeadCipherUtil {
       AlgorithmParameterSpec parameterSpec)
       throws UaException {
 
+    var secretKey = new SecretKeySpec(key, keyAlgorithm);
+
     try {
-      Cipher cipher =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile,
-              transformation + " Cipher",
-              p -> Cipher.getInstance(transformation, p));
-
-      cipher.init(mode, new SecretKeySpec(key, keyAlgorithm), parameterSpec);
-
-      return cipher;
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          transformation + " Cipher",
+          p -> {
+            Cipher cipher = Cipher.getInstance(transformation, p);
+            cipher.init(mode, secretKey, parameterSpec);
+            return cipher;
+          });
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
     }

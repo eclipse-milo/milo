@@ -20,6 +20,7 @@ import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.Provider;
+import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.util.Arrays;
@@ -89,15 +90,14 @@ public final class FiniteFieldDhKeyAgreementUtil {
     requireNonNull(providerProfile, "providerProfile");
 
     try {
-      KeyPairGenerator generator =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile,
-              "DiffieHellman KeyPairGenerator",
-              FiniteFieldDhKeyAgreementUtil::dhKeyPairGenerator);
-
-      generator.initialize(ffdhe3072ParameterSpec());
-
-      return generator.generateKeyPair();
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          "DiffieHellman KeyPairGenerator",
+          p -> {
+            KeyPairGenerator generator = dhKeyPairGenerator(p);
+            generator.initialize(ffdhe3072ParameterSpec());
+            return generator.generateKeyPair();
+          });
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, e);
     }
@@ -154,13 +154,12 @@ public final class FiniteFieldDhKeyAgreementUtil {
     validateFfdhe3072PublicValue(y);
 
     try {
-      KeyFactory keyFactory =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile,
-              "DiffieHellman KeyFactory",
-              FiniteFieldDhKeyAgreementUtil::dhKeyFactory);
+      var keySpec = new DHPublicKeySpec(y, FFDHE_3072_P, FFDHE_3072_G);
 
-      return keyFactory.generatePublic(new DHPublicKeySpec(y, FFDHE_3072_P, FFDHE_3072_G));
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          "DiffieHellman KeyFactory",
+          p -> dhKeyFactory(p).generatePublic(keySpec));
     } catch (InvalidKeySpecException e) {
       throw new UaException(StatusCodes.Bad_NonceInvalid, e);
     } catch (GeneralSecurityException e) {
@@ -192,9 +191,12 @@ public final class FiniteFieldDhKeyAgreementUtil {
           SecurityProviderSupport.withProviderProfile(
               providerProfile,
               "DiffieHellman KeyAgreement",
-              FiniteFieldDhKeyAgreementUtil::dhKeyAgreement);
+              p -> {
+                KeyAgreement ka = dhKeyAgreement(p);
+                ka.init(privateKey);
+                return ka;
+              });
 
-      keyAgreement.init(privateKey);
       keyAgreement.doPhase(peerPublicKey, true);
 
       // Capture the raw provider secret in a local and the BigInteger's magnitude copy so both
@@ -212,7 +214,7 @@ public final class FiniteFieldDhKeyAgreementUtil {
           Arrays.fill(secretMagnitude, (byte) 0);
         }
       }
-    } catch (GeneralSecurityException e) {
+    } catch (GeneralSecurityException | ProviderException e) {
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
     }
   }

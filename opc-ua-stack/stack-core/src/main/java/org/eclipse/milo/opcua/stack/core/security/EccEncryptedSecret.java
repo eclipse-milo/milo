@@ -21,7 +21,6 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.Provider;
-import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.cert.CertificateEncodingException;
@@ -30,7 +29,6 @@ import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.util.Arrays;
 import javax.crypto.Cipher;
-import javax.crypto.Mac;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -673,6 +671,13 @@ public final class EccEncryptedSecret {
       byte[] encryptedPayload)
       throws UaException {
 
+    if (encryptedPayload.length < AeadCipherUtil.TAG_LENGTH_BITS / 8) {
+      // Some versions of the JDK's AES-GCM throw an unchecked exception for this.
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed,
+          "encrypted payload is shorter than its authentication tag");
+    }
+
     Cipher cipher =
         initAeadCipher(
             profile,
@@ -684,9 +689,7 @@ public final class EccEncryptedSecret {
 
     try {
       return cipher.doFinal(encryptedPayload);
-    } catch (GeneralSecurityException | ProviderException e) {
-      // On Java 17 the JDK's AES-GCM throws ProviderException, not AEADBadTagException, for a
-      // payload shorter than the authentication tag.
+    } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
     }
   }
@@ -777,14 +780,7 @@ public final class EccEncryptedSecret {
     String hmacTransformation = hkdfHmacTransformation(profile);
 
     try {
-      Provider provider =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile,
-              hmacTransformation,
-              p -> {
-                Mac.getInstance(hmacTransformation, p);
-                return p;
-              });
+      Provider provider = SecurityProviderSupport.macProvider(providerProfile, hmacTransformation);
 
       return switch (profile.keyAgreementAxis()) {
         case ECDH_NIST_P384, ECDH_BRAINPOOL_P384R1, X448 ->

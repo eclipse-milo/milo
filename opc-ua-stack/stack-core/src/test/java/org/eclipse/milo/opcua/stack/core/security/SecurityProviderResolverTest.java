@@ -21,6 +21,7 @@ import java.security.Provider;
 import java.security.Security;
 import java.util.List;
 import java.util.stream.Stream;
+import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.jspecify.annotations.NullMarked;
@@ -31,26 +32,41 @@ import org.junit.jupiter.params.provider.MethodSource;
 @NullMarked
 public class SecurityProviderResolverTest {
 
-  // Endpoint advertisement should get a deterministic provider answer for every executable
-  // enhanced policy without depending on global JVM provider ordering.
-  @ParameterizedTest
-  @MethodSource("currentEnhancedPolicies")
-  public void testDefaultResolverPrefersBouncyCastleForCurrentEnhancedPolicies(
-      SecurityPolicy securityPolicy) throws UaException {
-    SecurityProviderResolver resolver = SecurityProviderResolver.create();
-
-    assertEquals(BOUNCY_CASTLE, resolver.resolve(securityPolicy.getProfile()));
-  }
-
-  // The same policy tuples should remain executable on the built-in JDK providers for deployments
-  // that do not want the Bouncy Castle profile.
+  // A policy that silently falls back to Bouncy Castle still works, so only this test shows that
+  // the
+  // JDK lacks something the policy needs.
   @ParameterizedTest
   @MethodSource("jdkPortableEnhancedPolicies")
-  public void testCurrentPortableEnhancedPoliciesCanUseJdkProviderProfile(
-      SecurityPolicy securityPolicy) throws UaException {
-    SecurityProviderResolver resolver = SecurityProviderResolver.withProviderProfiles(List.of(JDK));
+  public void testDefaultResolverPrefersJdk(SecurityPolicy securityPolicy) throws UaException {
+    SecurityProviderResolver resolver = SecurityProviderResolver.create();
 
     assertEquals(JDK, resolver.resolve(securityPolicy.getProfile()));
+  }
+
+  // The switch must hold for every policy. One that Bouncy Castle cannot run would silently stay on
+  // the JDK, as happened with versions that have no HKDF-SHA256.
+  @ParameterizedTest
+  @MethodSource("jdkPortableEnhancedPolicies")
+  public void testSwitchPrefersBouncyCastle(SecurityPolicy securityPolicy) throws UaException {
+    boolean preferBouncyCastle = Stack.SecurityProviders.PREFER_BOUNCY_CASTLE;
+    Stack.SecurityProviders.PREFER_BOUNCY_CASTLE = true;
+    try {
+      SecurityProviderResolver resolver = SecurityProviderResolver.create();
+
+      assertEquals(BOUNCY_CASTLE, resolver.resolve(securityPolicy.getProfile()));
+    } finally {
+      Stack.SecurityProviders.PREFER_BOUNCY_CASTLE = preferBouncyCastle;
+    }
+  }
+
+  // The JDK has no Brainpool curves, so these must not follow the default order.
+  @ParameterizedTest
+  @MethodSource("brainpoolPolicies")
+  public void testDefaultResolverUsesBouncyCastleForBrainpool(BrainpoolPolicy expectation)
+      throws UaException {
+    SecurityProviderResolver resolver = SecurityProviderResolver.create();
+
+    assertEquals(BOUNCY_CASTLE, resolver.resolve(expectation.policy().getProfile()));
   }
 
   // Brainpool curves are not a "try JDK if BC is absent" policy family; callers should get a clear
@@ -72,7 +88,9 @@ public class SecurityProviderResolverTest {
   public void testResolverDoesNotInstallBouncyCastleGlobally() throws UaException {
     Provider installedBefore = Security.getProvider("BC");
 
-    SecurityProviderResolver.create().resolve(SecurityPolicy.ECC_nistP256_AesGcm.getProfile());
+    // This policy needs Bouncy Castle, whatever the order of the providers is.
+    SecurityProviderResolver.create()
+        .resolve(SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getProfile());
 
     assertSame(installedBefore, Security.getProvider("BC"));
   }
@@ -96,11 +114,6 @@ public class SecurityProviderResolverTest {
     SecurityProviderResolver resolver = SecurityProviderResolver.withProviderProfiles(List.of());
 
     assertEquals(JDK, resolver.resolve(SecurityPolicy.Basic256Sha256.getProfile()));
-  }
-
-  private static Stream<SecurityPolicy> currentEnhancedPolicies() {
-    return Stream.concat(
-        jdkPortableEnhancedPolicies(), brainpoolPolicies().map(BrainpoolPolicy::policy));
   }
 
   private static Stream<SecurityPolicy> jdkPortableEnhancedPolicies() {

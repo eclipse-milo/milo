@@ -18,11 +18,11 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.Provider;
+import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Arrays;
 import javax.crypto.KeyAgreement;
-import javax.crypto.Mac;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityProviderResolver.ProviderProfile;
@@ -121,13 +121,10 @@ public final class EccKeyAgreementUtil {
     requireNonNull(providerProfile, "providerProfile");
 
     try {
-      KeyPairGenerator generator =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile,
-              "X25519 KeyPairGenerator",
-              p -> KeyPairGenerator.getInstance("X25519", p));
-
-      return generator.generateKeyPair();
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          "X25519 KeyPairGenerator",
+          p -> KeyPairGenerator.getInstance("X25519", p).generateKeyPair());
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, e);
     }
@@ -144,13 +141,10 @@ public final class EccKeyAgreementUtil {
     requireNonNull(providerProfile, "providerProfile");
 
     try {
-      KeyPairGenerator generator =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile,
-              "X448 KeyPairGenerator",
-              p -> KeyPairGenerator.getInstance("X448", p));
-
-      return generator.generateKeyPair();
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          "X448 KeyPairGenerator",
+          p -> KeyPairGenerator.getInstance("X448", p).generateKeyPair());
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, e);
     }
@@ -391,14 +385,18 @@ public final class EccKeyAgreementUtil {
           SecurityProviderSupport.withProviderProfile(
               providerProfile,
               transformation + " KeyAgreement",
-              p -> KeyAgreement.getInstance(transformation, p));
+              p -> {
+                KeyAgreement ka = KeyAgreement.getInstance(transformation, p);
+                ka.init(privateKey);
+                return ka;
+              });
 
-      keyAgreement.init(privateKey);
       keyAgreement.doPhase(peerPublicKey, true);
 
       return keyAgreement.generateSecret();
-    } catch (GeneralSecurityException | IllegalStateException e) {
-      // BouncyCastle refuses a low-order X25519 peer key with an IllegalStateException.
+    } catch (GeneralSecurityException | IllegalStateException | ProviderException e) {
+      // BouncyCastle refuses a low-order X25519 peer key with an IllegalStateException. A PKCS#11
+      // module that does not give out the shared secret throws a ProviderException.
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
     }
   }
@@ -409,13 +407,14 @@ public final class EccKeyAgreementUtil {
     requireNonNull(providerProfile, "providerProfile");
 
     try {
-      KeyPairGenerator generator =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile, "EC KeyPairGenerator", p -> KeyPairGenerator.getInstance("EC", p));
-
-      generator.initialize(new ECGenParameterSpec(curveName));
-
-      return generator.generateKeyPair();
+      return SecurityProviderSupport.withProviderProfile(
+          providerProfile,
+          "EC KeyPairGenerator",
+          p -> {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", p);
+            generator.initialize(new ECGenParameterSpec(curveName));
+            return generator.generateKeyPair();
+          });
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, e);
     }
@@ -433,14 +432,7 @@ public final class EccKeyAgreementUtil {
     String hmacTransformation = hkdfHmacTransformation(profile);
 
     try {
-      Provider provider =
-          SecurityProviderSupport.withProviderProfile(
-              providerProfile,
-              hmacTransformation,
-              p -> {
-                Mac.getInstance(hmacTransformation, p);
-                return p;
-              });
+      Provider provider = SecurityProviderSupport.macProvider(providerProfile, hmacTransformation);
 
       return switch (profile.keyAgreementAxis()) {
         case ECDH_NIST_P384, ECDH_BRAINPOOL_P384R1, X448 ->
