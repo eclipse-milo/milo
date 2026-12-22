@@ -9,7 +9,7 @@ on:
   pull_request:
     branches:
       - 'main'
-      - 'integration/1.2'
+      - 'integration/1.3'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
