@@ -10,6 +10,8 @@
 
 package org.eclipse.milo.opcua.stack.core.util.internal;
 
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerReader.BIT_STRING;
+import static org.eclipse.milo.opcua.stack.core.util.internal.DerReader.SEQUENCE;
 import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.bitString;
 import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.bool;
 import static org.eclipse.milo.opcua.stack.core.util.internal.DerWriter.explicit;
@@ -44,7 +46,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
 import org.jspecify.annotations.NullMarked;
 
@@ -367,10 +368,15 @@ public final class X509Encoder {
 
   /** Returns the SHA-1 hash of the public key without its algorithm (RFC 5280, 4.2.1.2). */
   private static byte[] keyIdentifier(PublicKey publicKey) throws NoSuchAlgorithmException {
-    byte[] subjectPublicKey =
-        SubjectPublicKeyInfo.getInstance(publicKey.getEncoded()).getPublicKeyData().getBytes();
+    var publicKeyInfo = new DerReader(DerReader.content(publicKey.getEncoded(), SEQUENCE));
+    publicKeyInfo.next(); // the algorithm
+    byte[] bitString = publicKeyInfo.next(BIT_STRING);
 
-    return MessageDigest.getInstance("SHA-1").digest(subjectPublicKey);
+    // The first byte of a BIT STRING is its number of unused bits, which is not part of the key.
+    MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
+    sha1.update(bitString, 1, bitString.length - 1);
+
+    return sha1.digest();
   }
 
   /**

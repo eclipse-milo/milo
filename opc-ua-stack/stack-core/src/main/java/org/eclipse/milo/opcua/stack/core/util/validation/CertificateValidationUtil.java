@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.core.util.validation;
 
-import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -64,11 +63,6 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.security.auth.x500.X500Principal;
-import org.bouncycastle.asn1.ASN1Primitive;
-import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
-import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile;
@@ -76,6 +70,7 @@ import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.AuthAxis
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 import org.eclipse.milo.opcua.stack.core.util.internal.BrainpoolCurves;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509ExtensionReader;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -305,8 +300,8 @@ public class CertificateValidationUtil {
       return true;
     }
 
-    // Count URI tags even if the value is malformed or there is more than one.
-    if (CertificateUtil.getSubjectAltNameEntryCount(certificate, SUBJECT_ALT_NAME_URI) == 0) {
+    // A URI counts even if its value is malformed or the names cannot be read.
+    if (!X509ExtensionReader.mayHaveUri(certificate)) {
       return true;
     }
 
@@ -676,60 +671,19 @@ public class CertificateValidationUtil {
   /**
    * Returns the key identifier in {@code certificate}'s AuthorityKeyIdentifier extension as
    * uppercase hex, or {@code null} if the extension or its key identifier is absent, empty, or
-   * cannot be read.
+   * cannot be read. The issuer is then matched by name alone.
    */
   private static @Nullable String authorityKeyIdentifier(X509Certificate certificate) {
-    try {
-      byte[] extensionValue =
-          certificate.getExtensionValue(Extension.authorityKeyIdentifier.getId());
-      if (extensionValue == null) {
-        return null;
-      }
-
-      ASN1Primitive value = JcaX509ExtensionUtils.parseExtensionValue(extensionValue);
-      if (value == null) {
-        return null;
-      }
-
-      AuthorityKeyIdentifier authorityKeyIdentifier = AuthorityKeyIdentifier.getInstance(value);
-      if (authorityKeyIdentifier == null) {
-        return null;
-      }
-
-      return hexOrNull(authorityKeyIdentifier.getKeyIdentifierOctets());
-    } catch (IOException | RuntimeException e) {
-      // An extension that cannot be read identifies no key, so the issuer is matched by name alone.
-      return null;
-    }
+    return hexOrNull(X509ExtensionReader.authorityKeyIdentifier(certificate));
   }
 
   /**
    * Returns the key identifier in {@code certificate}'s SubjectKeyIdentifier extension as uppercase
-   * hex, or {@code null} if the extension is absent, empty, or cannot be read.
+   * hex, or {@code null} if the extension is absent, empty, or cannot be read. The certificate is
+   * then matched by name alone.
    */
   private static @Nullable String subjectKeyIdentifier(X509Certificate certificate) {
-    try {
-      byte[] extensionValue = certificate.getExtensionValue(Extension.subjectKeyIdentifier.getId());
-      if (extensionValue == null) {
-        return null;
-      }
-
-      ASN1Primitive value = JcaX509ExtensionUtils.parseExtensionValue(extensionValue);
-      if (value == null) {
-        return null;
-      }
-
-      SubjectKeyIdentifier subjectKeyIdentifier = SubjectKeyIdentifier.getInstance(value);
-      if (subjectKeyIdentifier == null) {
-        return null;
-      }
-
-      return hexOrNull(subjectKeyIdentifier.getKeyIdentifier());
-    } catch (IOException | RuntimeException e) {
-      // An extension that cannot be read identifies no key, so the certificate is matched by name
-      // alone.
-      return null;
-    }
+    return hexOrNull(X509ExtensionReader.subjectKeyIdentifier(certificate));
   }
 
   private static @Nullable String hexOrNull(byte @Nullable [] keyIdentifier) {

@@ -38,7 +38,9 @@ import java.security.cert.PKIXCertPathBuilderResult;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.Date;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
@@ -56,6 +58,7 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.CrlTestUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
@@ -600,16 +603,7 @@ public class CertificateValidationUtilTest {
     // Older Milo application certificates used cA=true and pathLength=0. That permits direct
     // issuance of a leaf, even though the operator trusted only the application itself.
     private final SelfSignedCertificateBuilder builder =
-        new SelfSignedCertificateBuilder(
-                rsaKeyPair2,
-                new SelfSignedCertificateGenerator() {
-                  @Override
-                  protected void addBasicConstraints(
-                      X509v3CertificateBuilder certificate, BasicConstraints ignored)
-                      throws CertIOException {
-                    super.addBasicConstraints(certificate, new BasicConstraints(0));
-                  }
-                })
+        new SelfSignedCertificateBuilder(rsaKeyPair2, new LegacyGenerator())
             .setApplicationUri("urn:eclipse:milo:test:legacy");
 
     private final X509Certificate application;
@@ -680,6 +674,40 @@ public class CertificateValidationUtilTest {
               .getTrustedCert());
     }
 
+    // The URI is what marks the certificate as that of an application. One name that the reader
+    // cannot get past, here because its tag number is above 30, makes all of them unreadable.
+    // Without a readable URI the application must not pass for a CA.
+    @Test
+    void applicationWithUnreadableNamesIsNotAnIssuer() throws Exception {
+      byte[] uriThenHighTag = HexFormat.of().parseHex("300d" + "860775726e3a706c63" + "9f1f0100");
+
+      X509Certificate unreadable =
+          new SelfSignedCertificateBuilder(
+                  rsaKeyPair2,
+                  new LegacyGenerator() {
+                    @Override
+                    protected void addSubjectAlternativeNames(
+                        X509v3CertificateBuilder certificate,
+                        KeyPair keyPair,
+                        String applicationUri,
+                        List<String> dnsNames,
+                        List<String> ipAddresses)
+                        throws CertIOException {
+                      certificate.addExtension(
+                          Extension.subjectAlternativeName, false, uriThenHighTag);
+                    }
+                  })
+              .build();
+
+      X509Certificate issued =
+          new CaSignedCertificateBuilder(rsaKeyPair1, unreadable, rsaKeyPair2.getPrivate())
+              .setCommonName("Test Leaf")
+              .build();
+
+      assertEquals(Optional.empty(), CertificateUtil.getSanUri(unreadable));
+      assertRejected(List.of(issued), Set.of(unreadable), emptySet());
+    }
+
     // An approval must not follow a certificate renewal, even if the public key, subject and
     // URI are reused. Only a certificate on the trust list can establish trust (Part 4 §6.1.3).
     @Test
@@ -705,6 +733,14 @@ public class CertificateValidationUtilTest {
           buildTrustedCertPath(chain, Set.of(leaf), emptySet(), approved)
               .getTrustAnchor()
               .getTrustedCert());
+    }
+
+    private static class LegacyGenerator extends SelfSignedCertificateGenerator {
+      @Override
+      protected void addBasicConstraints(
+          X509v3CertificateBuilder certificate, BasicConstraints ignored) throws CertIOException {
+        super.addBasicConstraints(certificate, new BasicConstraints(0));
+      }
     }
 
     private void assertRejected(
