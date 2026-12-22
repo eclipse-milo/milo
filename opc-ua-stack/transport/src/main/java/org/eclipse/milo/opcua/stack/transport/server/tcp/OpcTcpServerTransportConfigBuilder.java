@@ -14,6 +14,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
 import java.util.function.Consumer;
@@ -37,6 +38,14 @@ public class OpcTcpServerTransportConfigBuilder {
   /**
    * Set a {@link Consumer} that will be given a chance to customize the {@link Bootstrap} used by
    * this transport.
+   *
+   * <p>The {@link ChannelOption#WRITE_BUFFER_WATER_MARK} child option controls how much response
+   * data the server queues for a client that reads slowly. Above the high watermark, the server
+   * holds further responses and stops reading requests from that client until it catches up.
+   *
+   * <p><b>Warning:</b> a low watermark of 0 turns this protection off. The server then queues every
+   * response in direct memory, without limit, so a single client that stops reading can exhaust it
+   * and stop the server from accepting connections. Use this only if every client is trusted.
    *
    * @param bootstrapCustomizer a {@link Consumer} that will be given a chance to customize the
    *     {@link ServerBootstrap} used by this transport.

@@ -37,6 +37,7 @@ final class WriteStallTimeout {
 
   private @Nullable ScheduledFuture<?> check;
 
+  private int currentChunk;
   private long pendingBytes;
   private long currentProgress;
 
@@ -59,8 +60,11 @@ final class WriteStallTimeout {
   }
 
   private void schedule(ChannelHandlerContext ctx, ChannelOutboundBuffer buffer) {
-    // The pending byte count only drops when a whole chunk has been written. The progress of the
-    // chunk being written shows that a very slow client is still reading.
+    // No single value shows every kind of progress. The pending byte count only drops when a whole
+    // chunk has been written, and it can return to the same value if as much is queued meanwhile,
+    // because this can start partway through writing a response. By then a different chunk is being
+    // written. Within one chunk, only the progress changes.
+    currentChunk = System.identityHashCode(buffer.current());
     pendingBytes = buffer.totalPendingWriteBytes();
     currentProgress = buffer.currentProgress();
 
@@ -75,7 +79,8 @@ final class WriteStallTimeout {
       return;
     }
 
-    if (buffer.totalPendingWriteBytes() == pendingBytes
+    if (System.identityHashCode(buffer.current()) == currentChunk
+        && buffer.totalPendingWriteBytes() == pendingBytes
         && buffer.currentProgress() == currentProgress) {
       LOGGER.warn(
           "[remote={}] closing connection: client accepted no data for {} seconds",

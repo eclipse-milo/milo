@@ -40,10 +40,19 @@
  * channel is unwritable, the symmetric handler holds service responses without encoding them and
  * reads no more from the socket, so each connection queues at most Netty's high watermark plus one
  * encoded response. Requests already read are still dispatched, and their held responses stay on
- * the heap. When the channel becomes writable again, held responses are sent in order and reading
- * resumes. A slow client keeps its connection, but one that accepts no data for a whole timeout is
- * closed. Without that timeout, nothing would notice that the client had gone, because a paused
- * channel doesn't read the end of the stream.
+ * the heap. When the channel becomes writable again, held responses are sent in order, and reading
+ * resumes once none are left.
+ *
+ * <p>A slow client keeps its connection, but one that accepts no data for a whole timeout while the
+ * channel is unwritable is closed. Without that timeout, nothing would notice that the client had
+ * gone, because a paused channel doesn't read the end of the stream. Below the high watermark there
+ * is no timeout: little data is queued, and the server is still reading. A Renew is not read while
+ * reading is paused either, so a client that takes longer to catch up than its SecurityToken has
+ * left loses the SecureChannel.
+ *
+ * <p>All of this depends on Netty reporting the channel writable again, which it never does if the
+ * low watermark is 0. Such a channel gets no backpressure and no timeout: every response is encoded
+ * and queued at once, however many are waiting.
  *
  * <p>Buffer ownership stays on the channel's event loop. Accumulation transfers retained buffers to
  * the decoder for message completion, and disconnect, handler removal, and exception cleanup

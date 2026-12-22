@@ -81,6 +81,17 @@ public class OpcTcpServerTransport implements OpcServerTransport {
     config.getBootstrapCustomizer().accept(bootstrap);
 
     if (!boundAddresses.contains(bindAddress)) {
+      Object waterMark =
+          bootstrap.config().childOptions().get(ChannelOption.WRITE_BUFFER_WATER_MARK);
+
+      if (waterMark instanceof WriteBufferWaterMark w && w.low() == 0) {
+        LoggerFactory.getLogger(getClass())
+            .warn(
+                "Write buffer low watermark is 0: responses to a client that stops reading are"
+                    + " queued without limit and can exhaust direct memory. address={}",
+                bindAddress);
+      }
+
       ChannelFuture bindFuture = bootstrap.bind(bindAddress).sync();
 
       boundAddresses.add(bindAddress);
