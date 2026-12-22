@@ -30,19 +30,19 @@
  * it has, and a call that was dispatching a worker leaves the tasks queued for a later call.
  * Pausing stops new task execution after the tasks already dispatched finish; resuming makes queued
  * tasks eligible again. The queue lock is held neither while a task runs nor while the executor is
- * called. Workers submit a continuation between small batches; scheduling among executor users
- * depends on the supplied executor. The callback of a submitted task is dispatched separately, so
- * that it can wait for a later task of the same queue. That needs an executor with another thread
- * for the later task, and not one that runs the callback on the calling thread.
+ * called. Workers keep their place across batches and dispatch the completion of each submitted
+ * task separately. If both dispatch attempts fail, the worker keeps that result until it releases
+ * its place. It then retries dispatch and, if needed, completes the stage itself. A blocking
+ * dependent action can hold up that thread. The executor must allow independent progress if a
+ * callback waits for other work.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.util.ExecutionQueue} is the older API for plain
  * {@code Runnable}s, and runs on the workers of a {@code TaskQueue}. Its tasks stay queued until a
  * worker starts them, so pausing also holds back a task that has been dispatched and not started.
  *
- * <p>{@link org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback} is where every task
- * an application's executor rejects goes: daemon threads, made as rejected work needs them, that
- * never reject. Each rejected task has one to itself while it runs. {@code TaskQueue}, the
- * transports and the SDKs use it, so rejection never loses a task and never runs one on the thread
- * that submitted it, which is often a Netty event loop or timer thread.
+ * <p>{@link org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback} provides daemon
+ * threads for rejected work. Each task has a fallback thread to itself while it runs. This keeps
+ * rejected tasks off submitting threads such as Netty event loops and timers. The last resort
+ * described above applies only to completion of tasks that have already run.
  */
 package org.eclipse.milo.opcua.stack.core.util;
