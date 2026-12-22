@@ -13,20 +13,19 @@ package org.eclipse.milo.opcua.sdk.server.subscriptions;
 import static org.eclipse.milo.opcua.sdk.server.servicesets.AbstractServiceSet.createResponseHeader;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
-import com.google.common.collect.Iterators;
-import com.google.common.collect.PeekingIterator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
@@ -91,7 +90,9 @@ public class Subscription {
 
   private static final DiagnosticInfo[] EMPTY_DIAGNOSTIC_INFOS = new DiagnosticInfo[0];
 
-  private volatile Iterator<BaseMonitoredItem<?>> lastIterator = Collections.emptyIterator();
+  /** Items the last Publish response had no room for. The next one takes them first. */
+  private volatile Queue<BaseMonitoredItem<?>> unsentItems = new ArrayDeque<>(0);
+
   private int lastReadyItemCount = 16;
 
   private final AtomicLong itemIds = new AtomicLong(1L);
@@ -327,14 +328,15 @@ public class Subscription {
 
     // If every remaining item was deleted, the next Publish request must wait. Stop at the
     // first survivor so that individual deletes don't repeatedly scan the entire batch.
-    if (lastIterator.hasNext()) {
-      PeekingIterator<BaseMonitoredItem<?>> remaining = Iterators.peekingIterator(lastIterator);
-      while (remaining.hasNext() && !isCurrent(remaining.peek())) {
-        remaining.next();
+    if (!unsentItems.isEmpty()) {
+      while (!unsentItems.isEmpty() && !isCurrent(unsentItems.element())) {
+        unsentItems.remove();
       }
 
-      moreNotifications = remaining.hasNext();
-      lastIterator = moreNotifications ? remaining : Collections.emptyIterator();
+      moreNotifications = !unsentItems.isEmpty();
+      if (!moreNotifications) {
+        unsentItems = new ArrayDeque<>(0);
+      }
     }
 
     resetLifetimeCounter();
@@ -601,57 +603,50 @@ public class Subscription {
   private boolean returnNotifications(PendingPublish pending) {
     int estimatedReady = Math.min(itemsById.size(), Math.max(16, lastReadyItemCount));
 
-    if (!lastIterator.hasNext()) {
-      var readyItems = new ArrayList<BaseMonitoredItem<?>>(estimatedReady);
+    Queue<BaseMonitoredItem<?>> readyItems;
+
+    if (unsentItems.isEmpty()) {
+      readyItems = new ArrayDeque<>(estimatedReady);
 
       for (BaseMonitoredItem<?> item : itemsById.values()) {
         if (item.hasNotifications() || item.isTriggered()) {
           readyItems.add(item);
         }
       }
+    } else {
+      int capacity = Math.max(16, (int) (estimatedReady / 0.75f) + 1);
+      LinkedHashSet<BaseMonitoredItem<?>> items = new LinkedHashSet<>(capacity);
 
-      int readyCount = readyItems.size();
-      lastReadyItemCount = readyCount;
-
-      PeekingIterator<BaseMonitoredItem<?>> iterator =
-          Iterators.peekingIterator(readyItems.iterator());
-
-      boolean sent = gatherAndSend(iterator, pending, readyCount);
-
-      lastIterator = iterator.hasNext() ? iterator : Collections.emptyIterator();
-      return sent;
-    }
-
-    int capacity = Math.max(16, (int) (estimatedReady / 0.75f) + 1);
-    LinkedHashSet<BaseMonitoredItem<?>> items = new LinkedHashSet<>(capacity);
-
-    while (lastIterator.hasNext()) {
-      BaseMonitoredItem<?> item = lastIterator.next();
-      if (isCurrent(item)) {
-        items.add(item);
+      while (!unsentItems.isEmpty()) {
+        BaseMonitoredItem<?> item = unsentItems.remove();
+        if (isCurrent(item)) {
+          items.add(item);
+        }
       }
-    }
 
-    for (BaseMonitoredItem<?> item : itemsById.values()) {
-      if (item.hasNotifications() || item.isTriggered()) {
-        items.add(item);
+      for (BaseMonitoredItem<?> item : itemsById.values()) {
+        if (item.hasNotifications() || item.isTriggered()) {
+          items.add(item);
+        }
       }
+
+      readyItems = new ArrayDeque<>(items);
     }
 
-    int readyCount = items.size();
+    int readyCount = readyItems.size();
     lastReadyItemCount = readyCount;
 
-    PeekingIterator<BaseMonitoredItem<?>> iterator = Iterators.peekingIterator(items.iterator());
+    boolean sent = gatherAndSend(readyItems, pending, readyCount);
 
-    boolean sent = gatherAndSend(iterator, pending, readyCount);
+    // Keep what is left, but not the storage of a batch that was sent in full.
+    unsentItems = readyItems.isEmpty() ? new ArrayDeque<>(0) : readyItems;
 
-    lastIterator = iterator.hasNext() ? iterator : Collections.emptyIterator();
     return sent;
   }
 
   /** Return whether this request was answered, continuing with queued requests if needed. */
   private boolean gatherAndSend(
-      PeekingIterator<BaseMonitoredItem<?>> iterator, PendingPublish pending, int expectedItems) {
+      Queue<BaseMonitoredItem<?>> readyItems, PendingPublish pending, int expectedItems) {
     var notifications =
         new ArrayList<UaStructuredType>(
             Math.min(maxNotificationsPerPublish, Math.max(16, expectedItems)));
@@ -660,13 +655,13 @@ public class Subscription {
     // Read before the gather, so a change of the Session during it holds the message back.
     Authorization authorization = currentAuthorization();
 
-    while (notifications.size() < maxNotificationsPerPublish && iterator.hasNext()) {
-      BaseMonitoredItem<?> item = iterator.peek();
+    while (notifications.size() < maxNotificationsPerPublish && !readyItems.isEmpty()) {
+      BaseMonitoredItem<?> item = readyItems.element();
 
       boolean gatheredAllForItem = gather(item, notifications, origins, maxNotificationsPerPublish);
 
       if (gatheredAllForItem) {
-        iterator.next();
+        readyItems.remove();
       } else {
         // Not being able to gather all notifications for an item implies that
         // notifications.size() is no longer < maxNotificationsPerPublish, but
@@ -675,7 +670,7 @@ public class Subscription {
       }
     }
 
-    moreNotifications = iterator.hasNext();
+    moreNotifications = !readyItems.isEmpty();
 
     // An item can become unavailable after the readiness check. An empty message would look
     // like a keep-alive but consume its sequence number and enter the retransmission queue.
@@ -695,7 +690,7 @@ public class Subscription {
       PendingPublish next = takeRequest();
 
       if (next != null) {
-        if (!gatherAndSend(iterator, next, expectedItems)) {
+        if (!gatherAndSend(readyItems, next, expectedItems)) {
           requeue(next);
         }
       } else {
@@ -1590,7 +1585,7 @@ public class Subscription {
       // Only the final status may still be sent. Do not retain the retransmission queue or
       // the last batch of items while waiting for a Publish to carry it.
       availableMessages.clear();
-      lastIterator = Collections.emptyIterator();
+      unsentItems = new ArrayDeque<>(0);
       setState(State.Closed);
     } else {
       publishingTimer =
