@@ -10,13 +10,10 @@
 
 package org.eclipse.milo.opcua.sdk.server.nodes.factories;
 
-import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.nodes.ObjectTypeNode;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableTypeNode;
@@ -74,11 +71,15 @@ import org.slf4j.LoggerFactory;
 @Deprecated
 public class NodeFactory {
 
-  private static final Cache<NodeId, InstanceDeclarationHierarchy> IDH_CACHE =
-      CacheBuilder.newBuilder().maximumSize(1024).expireAfterAccess(1, TimeUnit.HOURS).build();
+  private static final IdhCache IDH_CACHE =
+      new IdhCache(1024, Duration.ofHours(1), System::nanoTime);
 
   /**
-   * Invalidate the cached {@link InstanceDeclarationHierarchy} for {@code typeDefinitionId}.
+   * Invalidate the cached {@link InstanceDeclarationHierarchy} for {@code typeDefinitionId}. Cached
+   * hierarchies for other types remain available.
+   *
+   * <p>Any hierarchy under construction may depend on the changed type. It can still serve its
+   * caller, but the cache discards it even if it belongs to another type.
    *
    * @param typeDefinitionId the {@link NodeId} type definition to invalidate.
    */
@@ -161,24 +162,18 @@ public class NodeFactory {
 
     NamespaceTable namespaceTable = context.getServer().getNamespaceTable();
 
-    InstanceDeclarationHierarchy idh;
+    InstanceDeclarationHierarchy idh =
+        IDH_CACHE.get(
+            typeDefinitionId,
+            () -> {
+              LoggerFactory.getLogger(NodeFactory.class)
+                  .debug(
+                      "InstanceDeclarationHierarchy cache miss for typeDefinitionId={}",
+                      typeDefinitionId);
 
-    try {
-      idh =
-          IDH_CACHE.get(
-              typeDefinitionId,
-              () -> {
-                LoggerFactory.getLogger(NodeFactory.class)
-                    .debug(
-                        "InstanceDeclarationHierarchy cache " + "miss for typeDefinitionId={}",
-                        typeDefinitionId);
-
-                return InstanceDeclarationHierarchy.create(
-                    addressSpaceManager, namespaceTable, typeDefinitionId);
-              });
-    } catch (ExecutionException e) {
-      throw new UaException(StatusCodes.Bad_InternalError, e);
-    }
+              return InstanceDeclarationHierarchy.create(
+                  addressSpaceManager, namespaceTable, typeDefinitionId);
+            });
 
     NodeTable nodeTable = idh.getNodeTable();
     ReferenceTable referenceTable = idh.getReferenceTable();

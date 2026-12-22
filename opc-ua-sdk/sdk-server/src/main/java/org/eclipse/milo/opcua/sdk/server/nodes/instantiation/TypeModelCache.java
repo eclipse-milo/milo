@@ -10,11 +10,12 @@
 
 package org.eclipse.milo.opcua.sdk.server.nodes.instantiation;
 
-import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
-import com.google.common.util.concurrent.UncheckedExecutionException;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ExecutionException;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
@@ -48,7 +49,13 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
  */
 public class TypeModelCache {
 
-  private volatile Cache<NodeId, TypeInstantiationModel> models = CacheBuilder.newBuilder().build();
+  private final Map<NodeId, TypeInstantiationModel> models = new HashMap<>();
+
+  /** The compilations in progress, to recognize one that needs its own result. */
+  private final Set<Compilation> compiling = new HashSet<>();
+
+  /** Counts invalidations. A model whose compilation overlaps one may be out of date. */
+  private long generation;
 
   private final Supplier<TypeModelCompiler> compilerFactory;
 
@@ -77,34 +84,55 @@ public class TypeModelCache {
    * Get the cached model of the type identified by {@code typeDefinitionId}, compiling and caching
    * it if absent.
    *
-   * <p>Concurrent calls for the same type share a single compilation and observe the same model
-   * instance. Failed compilations are not cached; a subsequent call compiles again.
+   * <p>Concurrent callers may each compile the type, without waiting for each other. The first
+   * model to finish is cached, and every call that succeeds returns that one. A model whose
+   * compilation overlapped an invalidation is neither cached nor returned: the lookup starts again.
+   * Failed compilations are not cached; a subsequent call compiles again.
    *
    * @param typeDefinitionId the NodeId of an ObjectType or VariableType node.
    * @return the cached or freshly compiled model.
    * @throws ModelCompilationException if the type graph admits no correct instantiation (see {@link
    *     TypeModelCompiler#compile(NodeId)}).
+   * @throws IllegalStateException if this thread is already compiling the same type, and no
+   *     invalidation has retired that compilation.
    */
   public TypeInstantiationModel getOrCompile(NodeId typeDefinitionId)
       throws ModelCompilationException {
 
-    try {
-      while (true) {
-        Cache<NodeId, TypeInstantiationModel> current = models;
-        TypeInstantiationModel model =
-            current.get(typeDefinitionId, () -> compilerFactory.get().compile(typeDefinitionId));
+    Objects.requireNonNull(typeDefinitionId);
+
+    while (true) {
+      Compilation compilation;
+
+      synchronized (this) {
+        compilation = new Compilation(typeDefinitionId, Thread.currentThread(), generation);
+        if (compiling.contains(compilation)) {
+          throw new IllegalStateException("type needs itself to compile: " + typeDefinitionId);
+        }
+
+        TypeInstantiationModel cached = models.get(typeDefinitionId);
+        if (cached != null) {
+          return cached;
+        }
+
+        compiling.add(compilation);
+      }
+
+      try {
+        // Reads from the application's NodeManagers, so the lock must not be held.
+        TypeInstantiationModel model = compilerFactory.get().compile(typeDefinitionId);
+
         synchronized (this) {
-          if (models == current) {
-            return model;
+          if (compilation.generation() == generation) {
+            TypeInstantiationModel first = models.putIfAbsent(typeDefinitionId, model);
+            return first != null ? first : model;
           }
         }
+      } finally {
+        synchronized (this) {
+          compiling.remove(compilation);
+        }
       }
-    } catch (ExecutionException e) {
-      // compile(...)'s only checked exception; Guava wraps it here.
-      throw (ModelCompilationException) e.getCause();
-    } catch (UncheckedExecutionException e) {
-      // An unchecked failure during compilation; unwrap to surface the original exception.
-      throw (RuntimeException) e.getCause();
     }
   }
 
@@ -115,8 +143,8 @@ public class TypeModelCache {
    * @param typeDefinitionId the NodeId of an ObjectType or VariableType node.
    * @return the cached model, or empty if the type is absent or was invalidated.
    */
-  public Optional<TypeInstantiationModel> getIfPresent(NodeId typeDefinitionId) {
-    return Optional.ofNullable(models.getIfPresent(typeDefinitionId));
+  public synchronized Optional<TypeInstantiationModel> getIfPresent(NodeId typeDefinitionId) {
+    return Optional.ofNullable(models.get(Objects.requireNonNull(typeDefinitionId)));
   }
 
   /**
@@ -130,27 +158,46 @@ public class TypeModelCache {
    * @param nodeId the {@link NodeId} of the changed node.
    */
   public synchronized void invalidate(NodeId nodeId) {
-    Cache<NodeId, TypeInstantiationModel> retained = CacheBuilder.newBuilder().build();
+    // Until compilation finishes we don't know which nodes the model depends on.
+    generation++;
     models
-        .asMap()
-        .forEach((typeId, model) -> {
-          if (!typeId.equals(nodeId) && !model.dependencies().contains(nodeId)) {
-            retained.put(typeId, model);
-          }
-        });
-    // Pending loads have unknown dependencies. Retiring the cache also retires their publication.
-    models = retained;
+        .entrySet()
+        .removeIf(entry ->
+            entry.getKey().equals(nodeId) || entry.getValue().dependencies().contains(nodeId));
   }
 
   /** Invalidate every cached model. */
   public synchronized void invalidateAll() {
-    models = CacheBuilder.newBuilder().build();
+    generation++;
+    models.clear();
   }
 
   /**
    * @return the number of models currently cached.
    */
-  public int size() {
-    return (int) models.size();
+  public synchronized int size() {
+    return models.size();
+  }
+
+  /**
+   * A compilation in progress. The generation is part of it because a NodeManager that loads its
+   * types on first use can invalidate the type and then ask for it again. That call has to compile
+   * it, not fail.
+   */
+  private record Compilation(NodeId typeDefinitionId, Thread thread, long generation) {
+    // A Thread subclass may override equals and hashCode. Only the same thread can recurse.
+    @Override
+    public boolean equals(Object obj) {
+      return obj instanceof Compilation other
+          && thread == other.thread
+          && generation == other.generation
+          && typeDefinitionId.equals(other.typeDefinitionId);
+    }
+
+    @Override
+    public int hashCode() {
+      int hash = 31 * typeDefinitionId.hashCode() + System.identityHashCode(thread);
+      return 31 * hash + Long.hashCode(generation);
+    }
   }
 }

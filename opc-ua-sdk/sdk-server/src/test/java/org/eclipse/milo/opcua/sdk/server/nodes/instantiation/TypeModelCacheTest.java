@@ -19,20 +19,22 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
-import java.util.Collections;
-import java.util.List;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests for {@link TypeModelCache}: per-server isolation, dependency-aware transitive invalidation,
@@ -236,7 +238,7 @@ public class TypeModelCacheTest {
     }
   }
 
-  /** Cache-hit and single-compilation semantics of {@link TypeModelCache#getOrCompile(NodeId)}. */
+  /** Cache hits and concurrent compilation in {@link TypeModelCache#getOrCompile(NodeId)}. */
   @Nested
   class Compilation {
 
@@ -254,33 +256,53 @@ public class TypeModelCacheTest {
       assertEquals(1, compilerRequests.get(), "a cache hit must not compile again");
     }
 
-    /**
-     * Concurrent describes of one type must not compile two observably different models; callers
-     * racing on the same key share a single compilation and observe one model instance.
-     */
-    @Test
-    void concurrentGetsForTheSameTypeShareOneCompilation() throws Exception {
-      AtomicInteger compilerRequests = new AtomicInteger(0);
-      TypeModelCache countingCache = newCountingCache(compilerRequests);
+    // A slow compiler must neither block a second caller nor displace its model, even on failure.
+    // It fails with a CompletionException because a cache of CompletableFutures would unwrap that
+    // one, and hide the exception that the NodeManager threw.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void concurrentGetsKeepTheFirstSuccessfulCompilation(boolean slowCompilerFails)
+        throws Exception {
+      NodeId typeId = fx.addObjectType("ContendedType", NodeIds.BaseObjectType).getNodeId();
+      var failure = new CompletionException(new IllegalArgumentException());
+      var first = new AtomicBoolean(true);
+      var started = new CountDownLatch(1);
+      var release = new CountDownLatch(1);
 
-      UaObjectTypeNode typeNode = fx.addObjectType("ContendedType", NodeIds.BaseObjectType);
-      NodeId typeId = typeNode.getNodeId();
+      cache =
+          new TypeModelCache(() -> {
+            if (first.getAndSet(false)) {
+              started.countDown();
+              try {
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+              }
+              if (slowCompilerFails) {
+                throw failure;
+              }
+            }
+            return fx.compiler();
+          });
 
-      int threads = 4;
-      ExecutorService executor = Executors.newFixedThreadPool(threads);
+      var executor = Executors.newFixedThreadPool(2);
       try {
-        List<Callable<TypeInstantiationModel>> calls =
-            Collections.nCopies(threads, () -> countingCache.getOrCompile(typeId));
+        var slow = executor.submit(() -> cache.getOrCompile(typeId));
+        assertTrue(started.await(10, TimeUnit.SECONDS));
+        var fast = executor.submit(() -> cache.getOrCompile(typeId));
+        TypeInstantiationModel winner = fast.get(5, TimeUnit.SECONDS);
+        release.countDown();
 
-        List<Future<TypeInstantiationModel>> results =
-            executor.invokeAll(calls, 30, TimeUnit.SECONDS);
-
-        TypeInstantiationModel first = results.get(0).get();
-        for (Future<TypeInstantiationModel> result : results) {
-          assertSame(first, result.get(), "every racing caller must observe the same model");
+        if (slowCompilerFails) {
+          var error = assertThrows(ExecutionException.class, () -> slow.get(5, TimeUnit.SECONDS));
+          assertSame(failure, error.getCause());
+        } else {
+          assertSame(winner, slow.get(5, TimeUnit.SECONDS));
         }
-        assertEquals(1, compilerRequests.get(), "racing callers must share one compilation");
+        assertSame(winner, cache.getOrCompile(typeId));
       } finally {
+        release.countDown();
         executor.shutdownNow();
       }
     }
@@ -303,8 +325,7 @@ public class TypeModelCacheTest {
 
     /**
      * Compiling reads from the application's NodeManagers, and one that creates its nodes on demand
-     * can ask for the type being compiled. That must fail. A thread that waits for its own
-     * compilation never ends, and neither does any other thread that needs the type.
+     * can ask for the type being compiled. That must fail, or it recurses until the stack is full.
      */
     @Test
     void compilationThatNeedsItsOwnResultFails() {
@@ -323,6 +344,35 @@ public class TypeModelCacheTest {
       assertTimeoutPreemptively(
           Duration.ofSeconds(10),
           () -> assertThrows(IllegalStateException.class, () -> cache.getOrCompile(typeId)));
+    }
+
+    /**
+     * A NodeManager that loads its types on first use can invalidate the cache while one of them is
+     * being compiled, for example by registering another NodeManager, and then need that type
+     * itself. The invalidation has retired the outer compilation, so this one has to run.
+     */
+    @Test
+    void compilationCanAskForItsTypeAgainAfterAnInvalidation() throws Exception {
+      NodeId typeId = fx.addObjectType("LoadedOnDemand", NodeIds.BaseObjectType).getNodeId();
+      var loaded = new AtomicBoolean(false);
+      var inner = new AtomicReference<TypeInstantiationModel>();
+
+      cache =
+          new TypeModelCache(() -> {
+            if (!loaded.getAndSet(true)) {
+              cache.invalidateAll();
+              try {
+                inner.set(cache.getOrCompile(typeId));
+              } catch (ModelCompilationException e) {
+                throw new AssertionError(e);
+              }
+            }
+            return fx.compiler();
+          });
+
+      TypeInstantiationModel outer = cache.getOrCompile(typeId);
+
+      assertSame(inner.get(), outer);
     }
   }
 }
