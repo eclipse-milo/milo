@@ -14,7 +14,6 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
-import java.security.AlgorithmParameters;
 import java.security.GeneralSecurityException;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
@@ -42,9 +41,6 @@ import java.security.cert.TrustAnchor;
 import java.security.cert.X509CRL;
 import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
-import java.security.interfaces.ECPublicKey;
-import java.security.spec.ECGenParameterSpec;
-import java.security.spec.ECParameterSpec;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -73,12 +69,13 @@ import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.AuthAxis;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
+import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
+import org.eclipse.milo.opcua.stack.core.util.internal.BrainpoolCurves;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -108,24 +105,7 @@ public class CertificateValidationUtil {
       Pattern.compile(
           "(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)");
 
-  private static final String BC_PROVIDER_NAME = "BC";
-
-  /**
-   * Shared fallback Bouncy Castle provider used when BC is not registered with {@link Security}.
-   *
-   * <p>A {@link BouncyCastleProvider} is fully populated at construction, which is expensive, and
-   * signature checks can fall back to it once per certificate in a chain the peer sends. A single
-   * instance is safe to share for verification and for registration with {@link Security}.
-   */
-  private static final BouncyCastleProvider BC_FALLBACK = new BouncyCastleProvider();
-
   private static final HexFormat HEX = HexFormat.of().withUpperCase();
-
-  // Brainpool curves are not verifiable by the JDK's default JCA providers (SunEC parses the SPKI
-  // but throws "Curve not supported" at signature time). When a certificate in the picture uses one
-  // of these curves, signature verification is routed to Bouncy Castle.
-  private static final ECParameterSpec BRAINPOOL_P256R1 = brainpoolParameterSpec("brainpoolP256r1");
-  private static final ECParameterSpec BRAINPOOL_P384R1 = brainpoolParameterSpec("brainpoolP384r1");
 
   /**
    * Given a possibly partial certificate chain with at least one certificate in it, builds a path
@@ -663,7 +643,7 @@ public class CertificateValidationUtil {
       } catch (SignatureException | InvalidKeyException e) {
         // The default providers cannot verify some curves, such as Brainpool, so Bouncy Castle
         // makes the final check.
-        certificate.verify(key, bouncyCastleProvider());
+        certificate.verify(key, BouncyCastle.provider());
       }
 
       return false;
@@ -1115,7 +1095,7 @@ public class CertificateValidationUtil {
       // Use the same provider routing as path validation so unsupported SunEC curves do not
       // cause a valid CRL to be discarded before the revocation checker sees it.
       if (usesUnsupportedCurve(issuer)) {
-        crl.verify(issuer.getPublicKey(), bouncyCastleProvider());
+        crl.verify(issuer.getPublicKey(), BouncyCastle.provider());
       } else {
         crl.verify(issuer.getPublicKey());
       }
@@ -1345,7 +1325,7 @@ public class CertificateValidationUtil {
       // the certificate is not self-signed. A genuine signature/key mismatch fails under BC too,
       // and is reported as "not self-signed".
       try {
-        cert.verify(key, bouncyCastleProvider());
+        cert.verify(key, BouncyCastle.provider());
         return true;
       } catch (SignatureException | InvalidKeyException | NoSuchAlgorithmException bcException) {
         // Invalid signature or key under both providers: not self-signed.
@@ -1741,7 +1721,7 @@ public class CertificateValidationUtil {
       return;
     }
 
-    Provider provider = bouncyCastleProvider();
+    Provider provider = BouncyCastle.provider();
 
     // PKIXParameters resolves the signature provider by name, so the resolved instance must be a
     // registered provider. Register it append-only (lowest precedence) when absent; this is
@@ -1762,55 +1742,6 @@ public class CertificateValidationUtil {
    * @return {@code true} if the certificate's public key uses an unsupported curve.
    */
   private static boolean usesUnsupportedCurve(X509Certificate certificate) {
-    if (!(certificate.getPublicKey() instanceof ECPublicKey ecPublicKey)) {
-      return false;
-    }
-
-    ECParameterSpec params = ecPublicKey.getParams();
-
-    return isSameCurve(BRAINPOOL_P256R1, params) || isSameCurve(BRAINPOOL_P384R1, params);
-  }
-
-  private static boolean isSameCurve(
-      @Nullable ECParameterSpec expected, @Nullable ECParameterSpec actual) {
-
-    if (expected == null || actual == null) {
-      return false;
-    }
-
-    return Objects.equals(expected.getCurve(), actual.getCurve())
-        && Objects.equals(expected.getGenerator(), actual.getGenerator())
-        && Objects.equals(expected.getOrder(), actual.getOrder())
-        && expected.getCofactor() == actual.getCofactor();
-  }
-
-  @Nullable
-  private static ECParameterSpec brainpoolParameterSpec(String curveName) {
-    try {
-      AlgorithmParameters parameters =
-          AlgorithmParameters.getInstance("EC", new BouncyCastleProvider());
-      parameters.init(new ECGenParameterSpec(curveName));
-
-      return parameters.getParameterSpec(ECParameterSpec.class);
-    } catch (GeneralSecurityException e) {
-      // Bouncy Castle is on the classpath wherever ECC policies are configured, but if the curve
-      // cannot be resolved here, Brainpool detection simply degrades to "not detected" rather than
-      // failing class initialization.
-      LOGGER.debug("could not resolve Brainpool curve '{}' for signature routing", curveName, e);
-      return null;
-    }
-  }
-
-  /**
-   * Resolve the Bouncy Castle {@link Provider}, preferring an already-registered instance and
-   * falling back to a shared instance otherwise. Mirrors the resolution used elsewhere in the stack
-   * (e.g. {@code SecurityProviderSupport}).
-   *
-   * @return the resolved Bouncy Castle {@link Provider}.
-   */
-  private static Provider bouncyCastleProvider() {
-    Provider provider = Security.getProvider(BC_PROVIDER_NAME);
-
-    return provider != null ? provider : BC_FALLBACK;
+    return BrainpoolCurves.contains(certificate.getPublicKey());
   }
 }

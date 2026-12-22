@@ -17,7 +17,6 @@ import java.security.cert.X509Certificate;
 import java.util.List;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -26,6 +25,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 
 /**
  * Base {@link CertificateFactory} for Milo-managed application certificate types.
@@ -595,7 +595,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
             "SHA256withECDSA",
             KeyUsage.digitalSignature,
             null,
-            new BouncyCastleProvider());
+            BouncyCastle.provider());
 
     return ByteString.of(csr.getEncoded());
   }
@@ -633,7 +633,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
             "SHA384withECDSA",
             KeyUsage.digitalSignature,
             null,
-            new BouncyCastleProvider());
+            BouncyCastle.provider());
 
     return ByteString.of(csr.getEncoded());
   }

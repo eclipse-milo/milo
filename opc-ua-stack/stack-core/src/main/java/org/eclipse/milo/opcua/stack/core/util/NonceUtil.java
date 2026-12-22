@@ -19,7 +19,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
-import org.bouncycastle.util.Arrays;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
@@ -225,8 +224,16 @@ public class NonceUtil {
           StatusCodes.Bad_NonceInvalid, "nonce must be at least " + minimumLength + " bytes");
     }
 
-    if (bs.length > 0 && Arrays.areAllZeroes(bs, 0, bs.length)) {
+    if (bs.length > 0 && isAllZeroes(bs)) {
       throw new UaException(StatusCodes.Bad_NonceInvalid, "nonce must be non-zero");
     }
+  }
+
+  private static boolean isAllZeroes(byte[] bytes) {
+    int bits = 0;
+    for (byte b : bytes) {
+      bits |= b;
+    }
+    return bits == 0;
   }
 }

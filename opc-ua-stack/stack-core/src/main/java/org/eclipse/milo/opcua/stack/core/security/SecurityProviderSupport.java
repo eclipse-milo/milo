@@ -15,8 +15,8 @@ import java.security.Provider;
 import java.security.Security;
 import java.util.ArrayList;
 import java.util.List;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.stack.core.security.SecurityProviderResolver.ProviderProfile;
+import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 import org.jspecify.annotations.NullMarked;
 
 /**
@@ -31,15 +31,6 @@ final class SecurityProviderSupport {
 
   private static final String BC_PROVIDER_NAME = "BC";
 
-  /**
-   * Shared fallback Bouncy Castle provider used when BC is not registered with {@link Security}.
-   *
-   * <p>A {@link BouncyCastleProvider} is fully populated at construction, so constructing a fresh
-   * one per crypto operation is wasteful. A single instance is safe to share for {@code
-   * getInstance} -style lookups, which is the only way it is used here.
-   */
-  private static final BouncyCastleProvider BC_FALLBACK = new BouncyCastleProvider();
-
   private SecurityProviderSupport() {}
 
   static <T> T withProviderProfile(
@@ -53,9 +44,7 @@ final class SecurityProviderSupport {
   }
 
   static Provider bouncyCastleProvider() {
-    Provider provider = Security.getProvider(BC_PROVIDER_NAME);
-
-    return provider != null ? provider : BC_FALLBACK;
+    return BouncyCastle.provider();
   }
 
   private static <T> T withJdkProvider(String operationName, ProviderOperation<T> operation)

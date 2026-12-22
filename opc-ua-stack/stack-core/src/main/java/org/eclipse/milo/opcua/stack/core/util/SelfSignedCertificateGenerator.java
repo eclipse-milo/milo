@@ -41,9 +41,9 @@ import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 import org.jspecify.annotations.Nullable;
 
 public class SelfSignedCertificateGenerator {
@@ -117,7 +117,7 @@ public class SelfSignedCertificateGenerator {
    * @throws GeneralSecurityException if no provider supports Brainpool P-256r1 generation.
    */
   public static KeyPair generateBrainpoolP256r1KeyPair() throws GeneralSecurityException {
-    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", new BouncyCastleProvider());
+    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", BouncyCastle.provider());
     generator.initialize(new ECGenParameterSpec("brainpoolP256r1"), new SecureRandom());
 
     return generator.generateKeyPair();
@@ -130,7 +130,7 @@ public class SelfSignedCertificateGenerator {
    * @throws GeneralSecurityException if no provider supports Brainpool P-384r1 generation.
    */
   public static KeyPair generateBrainpoolP384r1KeyPair() throws GeneralSecurityException {
-    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", new BouncyCastleProvider());
+    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", BouncyCastle.provider());
     generator.initialize(new ECGenParameterSpec("brainpoolP384r1"), new SecureRandom());
 
     return generator.generateKeyPair();
@@ -247,7 +247,7 @@ public class SelfSignedCertificateGenerator {
 
     ContentSigner contentSigner =
         new JcaContentSignerBuilder(signatureAlgorithm)
-            .setProvider(new BouncyCastleProvider())
+            .setProvider(BouncyCastle.provider())
             .build(keyPair.getPrivate());
 
     X509CertificateHolder certificateHolder = certificateBuilder.build(contentSigner);
