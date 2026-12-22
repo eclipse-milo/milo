@@ -22,6 +22,7 @@ import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -68,11 +69,18 @@ class RateLimitingHandlerTest {
     return ((java.util.concurrent.atomic.AtomicInteger) field.get(handler)).get();
   }
 
-  private static int multisetSize(RateLimitingHandler handler) throws Exception {
+  @SuppressWarnings("unchecked")
+  private static Map<InetAddress, Integer> connections(RateLimitingHandler handler)
+      throws Exception {
+
     Field field = RateLimitingHandler.class.getDeclaredField("connections");
     field.setAccessible(true);
 
-    return ((com.google.common.collect.Multiset<?>) field.get(handler)).size();
+    return (Map<InetAddress, Integer>) field.get(handler);
+  }
+
+  private static int sumOfConnections(RateLimitingHandler handler) throws Exception {
+    return connections(handler).values().stream().mapToInt(Integer::intValue).sum();
   }
 
   @SuppressWarnings("unchecked")
@@ -165,7 +173,7 @@ class RateLimitingHandlerTest {
     assertTrue(connect(handler, first.pipeline().firstContext(), "198.51.100.1", 40000));
     assertTrue(connect(handler, second.pipeline().firstContext(), "198.51.100.2", 40000));
     assertEquals(2, totalConnections(handler));
-    assertEquals(multisetSize(handler), totalConnections(handler));
+    assertEquals(sumOfConnections(handler), totalConnections(handler));
 
     // the cap is now full
     assertFalse(connect(handler, channel().pipeline().firstContext(), "198.51.100.3", 40000));
@@ -174,16 +182,16 @@ class RateLimitingHandlerTest {
     first.runPendingTasks();
 
     assertEquals(1, totalConnections(handler), "closing a connection did not free its slot");
-    assertEquals(multisetSize(handler), totalConnections(handler), "counters drifted apart");
+    assertEquals(sumOfConnections(handler), totalConnections(handler), "counters drifted apart");
 
     // and the freed slot is usable again
     assertTrue(connect(handler, channel().pipeline().firstContext(), "198.51.100.3", 40000));
     assertEquals(2, totalConnections(handler));
-    assertEquals(multisetSize(handler), totalConnections(handler));
+    assertEquals(sumOfConnections(handler), totalConnections(handler));
   }
 
   @Test
-  void totalMatchesTheMultisetAcrossOpensAndCloses() throws Exception {
+  void totalMatchesTheSumPerAddressAcrossOpensAndCloses() throws Exception {
     // Several connections per address, closed out of order, so that both the add/increment and the
     // remove/decrement paths run many times and interleave.
     RateLimitingHandler handler = handler(1000, 600_000, 1_000_000, 1_000_000);
@@ -206,7 +214,9 @@ class RateLimitingHandlerTest {
       assertEquals(
           open.size(), totalConnections(handler), "total diverged from the connections held open");
       assertEquals(
-          multisetSize(handler), totalConnections(handler), "total diverged from the multiset");
+          sumOfConnections(handler),
+          totalConnections(handler),
+          "total diverged from the sum per address");
     }
 
     while (!open.isEmpty()) {
@@ -216,7 +226,7 @@ class RateLimitingHandlerTest {
     }
 
     assertEquals(0, totalConnections(handler), "total did not return to zero");
-    assertEquals(0, multisetSize(handler));
+    assertEquals(0, sumOfConnections(handler));
   }
 
   @Test
@@ -232,5 +242,38 @@ class RateLimitingHandlerTest {
     assertFalse(
         handler.accept(ctx, new InetSocketAddress("198.51.100.2", 40000)),
         "the reserved slot was not visible to the next caller");
+  }
+
+  /**
+   * Both maps have an entry per remote address and live as long as the process. An entry that stays
+   * after the last connection, even one that counts 0, stays until that address comes back, and
+   * most do not. The timestamps have to outlive the window, or reconnecting would reset the limit.
+   */
+  @Test
+  void anAddressIsForgottenAfterItsLastConnection() throws Exception {
+    int windowMs = 1000;
+    RateLimitingHandler handler = handler(4, windowMs, 100, 100);
+
+    EmbeddedChannel first = channel();
+    EmbeddedChannel second = channel();
+    second.freezeTime();
+
+    assertTrue(connect(handler, first.pipeline().firstContext(), "198.51.100.1", 40000));
+    assertTrue(connect(handler, second.pipeline().firstContext(), "198.51.100.1", 40001));
+
+    first.close();
+    assertEquals(1, connections(handler).size(), "forgotten with a connection still open");
+
+    // EmbeddedChannel.close() would cancel the task that removes the timestamps.
+    second.pipeline().close();
+    assertEquals(0, connections(handler).size(), "connections kept for a closed address");
+
+    second.advanceTimeBy(windowMs - 1, TimeUnit.MILLISECONDS);
+    second.runScheduledPendingTasks();
+    assertEquals(1, timestamps(handler).size(), "timestamps removed within the window");
+
+    second.advanceTimeBy(1, TimeUnit.MILLISECONDS);
+    second.runScheduledPendingTasks();
+    assertEquals(0, timestamps(handler).size(), "timestamps kept after the window");
   }
 }

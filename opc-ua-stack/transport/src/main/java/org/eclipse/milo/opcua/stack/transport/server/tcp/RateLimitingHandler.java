@@ -10,8 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.transport.server.tcp;
 
-import com.google.common.collect.ConcurrentHashMultiset;
-import com.google.common.collect.Multiset;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
@@ -84,12 +82,11 @@ public class RateLimitingHandler extends AbstractRemoteAddressFilter<InetSocketA
   private final int maxConnections;
   private final int maxConnectionsPerAddress;
 
-  private final Multiset<InetAddress> connections = ConcurrentHashMultiset.create();
+  private final ConcurrentMap<InetAddress, Integer> connections = new ConcurrentHashMap<>();
 
   /**
-   * The total number of live connections, tracked alongside {@link #connections} because {@link
-   * Multiset#size()} sums every entry, which is O(distinct addresses) on a path that now runs for
-   * every inbound connection.
+   * The total number of live connections, tracked alongside {@link #connections} because adding up
+   * its values is O(distinct addresses) on a path that now runs for every inbound connection.
    */
   private final AtomicInteger totalConnections = new AtomicInteger(0);
 
@@ -140,7 +137,7 @@ public class RateLimitingHandler extends AbstractRemoteAddressFilter<InetSocketA
     }
 
     int connectionsTotal = totalConnections.get();
-    int connectionsFromAddress = connections.count(address);
+    int connectionsFromAddress = connections.getOrDefault(address, 0);
 
     // Checked for every connection, and before anything is recorded for the address: a rejected
     // connection never reaches channelAccepted(), so nothing would remove its timestamps entry.
@@ -219,7 +216,7 @@ public class RateLimitingHandler extends AbstractRemoteAddressFilter<InetSocketA
    * again.
    */
   private void admit(InetAddress address) {
-    connections.add(address);
+    connections.merge(address, 1, Integer::sum);
     totalConnections.incrementAndGet();
   }
 
@@ -246,11 +243,11 @@ public class RateLimitingHandler extends AbstractRemoteAddressFilter<InetSocketA
 
     @Override
     public void operationComplete(ChannelFuture channelFuture) {
-      if (connections.remove(address)) {
-        totalConnections.decrementAndGet();
-      }
+      // Every connection with this listener was counted by admit(), so there is one to take off.
+      connections.computeIfPresent(address, (a, count) -> count == 1 ? null : count - 1);
+      totalConnections.decrementAndGet();
 
-      if (connections.count(address) == 0) {
+      if (connections.getOrDefault(address, 0) == 0) {
         logger.debug("Scheduling timestamp removal for {}", address);
 
         ctx.executor()
@@ -261,7 +258,7 @@ public class RateLimitingHandler extends AbstractRemoteAddressFilter<InetSocketA
                   // Removing them before the window elapses would allow a remote address to
                   // connect/disconnect at an effectively unlimited rate.
 
-                  if (connections.count(address) == 0) {
+                  if (connections.getOrDefault(address, 0) == 0) {
                     timestamps.remove(address);
                     logger.debug("Removed timestamps for {}", address);
                   }
