@@ -51,14 +51,18 @@ public final class AeadCipherUtil {
       ProviderProfile providerProfile, int mode, byte[] key, byte[] nonce, ByteBuffer aad)
       throws UaException {
 
-    return init(
-        providerProfile,
-        "AES/GCM/NoPadding",
-        "AES",
-        mode,
-        key,
-        new GCMParameterSpec(TAG_LENGTH_BITS, nonce),
-        aad);
+    Cipher cipher =
+        init(
+            providerProfile,
+            "AES/GCM/NoPadding",
+            "AES",
+            mode,
+            key,
+            new GCMParameterSpec(TAG_LENGTH_BITS, nonce));
+
+    cipher.updateAAD(aad.duplicate());
+
+    return cipher;
   }
 
   /**
@@ -77,14 +81,28 @@ public final class AeadCipherUtil {
       ProviderProfile providerProfile, int mode, byte[] key, byte[] nonce, ByteBuffer aad)
       throws UaException {
 
-    return init(
-        providerProfile,
-        "ChaCha20-Poly1305",
-        "ChaCha20",
-        mode,
-        key,
-        new IvParameterSpec(nonce),
-        aad);
+    Cipher cipher =
+        init(
+            providerProfile,
+            "ChaCha20-Poly1305",
+            "ChaCha20",
+            mode,
+            key,
+            new IvParameterSpec(nonce));
+
+    if (providerProfile == ProviderProfile.JDK) {
+      // Pass an array, because the JDK's ChaCha20-Poly1305 mishandles updateAAD(ByteBuffer).
+      // Java 17 computes a wrong tag for a big-endian buffer of 16 bytes or more (JDK-8297972).
+      // Java 21 and 25 throw an unchecked exception for some heap buffers with an array offset
+      // (JDK-8366833).
+      byte[] aadBytes = new byte[aad.remaining()];
+      aad.duplicate().get(aadBytes);
+      cipher.updateAAD(aadBytes);
+    } else {
+      cipher.updateAAD(aad.duplicate());
+    }
+
+    return cipher;
   }
 
   private static Cipher init(
@@ -93,8 +111,7 @@ public final class AeadCipherUtil {
       String keyAlgorithm,
       int mode,
       byte[] key,
-      AlgorithmParameterSpec parameterSpec,
-      ByteBuffer aad)
+      AlgorithmParameterSpec parameterSpec)
       throws UaException {
 
     try {
@@ -105,7 +122,6 @@ public final class AeadCipherUtil {
               p -> Cipher.getInstance(transformation, p));
 
       cipher.init(mode, new SecretKeySpec(key, keyAlgorithm), parameterSpec);
-      cipher.updateAAD(aad.duplicate());
 
       return cipher;
     } catch (GeneralSecurityException e) {

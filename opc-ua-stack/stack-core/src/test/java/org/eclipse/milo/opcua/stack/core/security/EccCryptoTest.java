@@ -187,6 +187,23 @@ class EccCryptoTest {
                 providerProfile, keyPair.getPublic(), signature, ByteBuffer.wrap(message)));
   }
 
+  // Bouncy Castle's EdDSA keys implement EdECKey only when its jar is loaded as a multi-release
+  // jar, which a shaded copy often is not. SunEC refuses such a key unless it is converted first.
+  @Test
+  void jdkEd25519AcceptsKeysThatDoNotImplementEdEcKey() throws Exception {
+    KeyPair keyPair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+    var privateKey = new EncodedPrivateKey("Ed25519", keyPair.getPrivate().getEncoded());
+    var publicKey = new EncodedPublicKey("Ed25519", keyPair.getPublic().getEncoded());
+    byte[] message = hex("0a0b0c0d0e0f");
+
+    byte[] signature =
+        EccSignatureUtil.signEd25519(ProviderProfile.JDK, privateKey, ByteBuffer.wrap(message));
+
+    assertDoesNotThrow(() ->
+        EccSignatureUtil.verifyEd25519(
+            ProviderProfile.JDK, publicKey, signature, ByteBuffer.wrap(message)));
+  }
+
   // RFC 8032 fixes the byte-level signature result; this catches accidental pre-hashing or wrong
   // provider transformations that a generated round trip might miss.
   @Test
@@ -979,5 +996,41 @@ class EccCryptoTest {
 
   private static byte[] hex(String s) {
     return HexFormat.of().parseHex(s.replaceAll("\\s+", ""));
+  }
+
+  private record EncodedPrivateKey(String algorithm, byte[] encoded) implements PrivateKey {
+
+    @Override
+    public String getAlgorithm() {
+      return algorithm;
+    }
+
+    @Override
+    public String getFormat() {
+      return "PKCS#8";
+    }
+
+    @Override
+    public byte[] getEncoded() {
+      return encoded.clone();
+    }
+  }
+
+  private record EncodedPublicKey(String algorithm, byte[] encoded) implements PublicKey {
+
+    @Override
+    public String getAlgorithm() {
+      return algorithm;
+    }
+
+    @Override
+    public String getFormat() {
+      return "X.509";
+    }
+
+    @Override
+    public byte[] getEncoded() {
+      return encoded.clone();
+    }
   }
 }
