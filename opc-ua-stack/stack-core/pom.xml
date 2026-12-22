@@ -40,11 +40,6 @@
       <version>${bouncycastle.version}</version>
     </dependency>
     <dependency>
-      <groupId>org.eclipse.milo</groupId>
-      <artifactId>milo-guava-dependencies</artifactId>
-      <version>${project.version}</version>
-    </dependency>
-    <dependency>
       <groupId>io.netty</groupId>
       <artifactId>netty-codec</artifactId>
       <version>${netty.version}</version>
@@ -88,68 +83,11 @@
   <build>
     <plugins>
       <plugin>
-        <groupId>org.apache.felix</groupId>
-        <artifactId>maven-bundle-plugin</artifactId>
-        <configuration>
-          <instructions>
-            <!--
-              This bundle embeds the relocated Guava classes. org.eclipse.milo.shaded only holds
-              GuavaClasses, which lists the classes to keep when minimizing Guava.
-            -->
-            <Export-Package>!org.eclipse.milo.shaded, !*.internal*, !*.impl*, *</Export-Package>
-            <!-- Treat Guava's optional dependencies the way Guava's own manifest does. -->
-            <Import-Package>
-              !com.google.appengine.*,
-              !com.google.apphosting.*,
-              !com.google.errorprone.annotations.*,
-              sun.misc;resolution:=optional,
-              com.sun.management.*;resolution:=optional,
-              !javax.annotation.*,
-              *
-            </Import-Package>
-          </instructions>
-        </configuration>
-      </plugin>
-      <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
           <argLine>-Dio.netty.noReflectiveAccessible=false</argLine>
         </configuration>
-      </plugin>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-shade-plugin</artifactId>
-        <executions>
-          <execution>
-            <goals>
-              <goal>shade</goal>
-            </goals>
-            <configuration combine.self="override">
-              <artifactSet>
-                <includes>
-                  <include>org.eclipse.milo:milo-guava-dependencies</include>
-                </includes>
-              </artifactSet>
-              <relocations>
-                <relocation>
-                  <pattern>com.google.common</pattern>
-                  <shadedPattern>org.eclipse.milo.shaded.com.google.common</shadedPattern>
-                </relocation>
-              </relocations>
-              <filters>
-                <filter>
-                  <artifact>org.eclipse.milo:milo-guava-dependencies</artifact>
-                  <excludes>
-                    <exclude>META-INF/MANIFEST.MF</exclude>
-                    <exclude>module-info.class</exclude>
-                    <exclude>META-INF/versions/9/module-info.class</exclude>
-                  </excludes>
-                </filter>
-              </filters>
-            </configuration>
-          </execution>
-        </executions>
       </plugin>
       <plugin>
         <groupId>org.sonatype.central</groupId>

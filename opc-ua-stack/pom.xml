@@ -28,7 +28,6 @@
   <modules>
     <module>encoding-json</module>
     <module>encoding-xml</module>
-    <module>guava-dependencies</module>
     <module>stack-core</module>
     <module>stack-tests</module>
     <module>transport</module>
@@ -114,36 +113,6 @@
 
     <pluginManagement>
       <plugins>
-        <plugin>
-          <groupId>org.apache.maven.plugins</groupId>
-          <artifactId>maven-shade-plugin</artifactId>
-          <version>${maven-shade-plugin.version}</version>
-          <executions>
-            <execution>
-              <!-- Shade before maven-bundle-plugin generates the manifest in package. -->
-              <phase>prepare-package</phase>
-              <goals>
-                <goal>shade</goal>
-              </goals>
-              <configuration>
-                <artifactSet>
-                  <includes>
-                    <include>org.eclipse.milo:${project.artifactId}</include>
-                  </includes>
-                  <excludes>
-                    <exclude>org.eclipse.milo:milo-guava-dependencies</exclude>
-                  </excludes>
-                </artifactSet>
-                <relocations>
-                  <relocation>
-                    <pattern>com.google.common</pattern>
-                    <shadedPattern>org.eclipse.milo.shaded.com.google.common</shadedPattern>
-                  </relocation>
-                </relocations>
-              </configuration>
-            </execution>
-          </executions>
-        </plugin>
         <plugin>
           <groupId>org.sonatype.central</groupId>
           <artifactId>central-publishing-maven-plugin</artifactId>

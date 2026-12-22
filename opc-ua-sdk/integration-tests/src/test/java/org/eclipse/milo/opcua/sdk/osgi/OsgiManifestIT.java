@@ -11,7 +11,7 @@
 package org.eclipse.milo.opcua.sdk.osgi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.io.IOException;
@@ -28,31 +28,17 @@ import java.util.TreeSet;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * Checks the OSGi manifests of the packaged Milo bundles on the test class path.
+ * Checks the packaged Milo bundles on the test class path.
  *
- * <p>maven-shade-plugin relocates Guava to {@code org.eclipse.milo.shaded.com.google.common} when
- * it packages each module, and milo-stack-core embeds the relocated classes. These checks read the
- * packaged jars, so they run as failsafe integration tests after the reactor packages the
- * dependencies. When the dependencies resolve to class directories instead, the tests are skipped.
+ * <p>These checks read the packaged jars, so they run as failsafe integration tests after the
+ * reactor packages the dependencies. When the dependencies resolve to class directories instead,
+ * the tests are skipped.
  */
 class OsgiManifestIT {
-
-  private static final String SHADED_GUAVA = "org.eclipse.milo.shaded.com.google.common";
-
-  // milo-guava-dependencies holds the unrelocated Guava classes that milo-stack-core embeds. It is
-  // not published, and it is only on this class path because the reactor does not use the
-  // dependency-reduced POMs.
-  private static final String GUAVA_DEPENDENCIES = "org.eclipse.milo.guava-dependencies";
-
-  private static final Pattern SHADED_GUAVA_CLASS_REFERENCE =
-      Pattern.compile("org/eclipse/milo/shaded/com/google/common/[A-Za-z0-9_$/]+");
 
   private static List<MiloBundle> bundles;
 
@@ -64,52 +50,13 @@ class OsgiManifestIT {
     return bundles;
   }
 
-  // Bytecode that refers to a relocated Guava class the bundle neither contains nor imports fails
-  // at runtime with NoClassDefFoundError (issue #2030).
+  // Milo embedded a relocated copy of Guava until 1.3, and its manifests were wrong more than once
+  // (issues #1688 and #2030). A dependency that brings Guava back would bring that back too.
   @ParameterizedTest
   @MethodSource("bundles")
-  void importsEveryRelocatedGuavaPackageItsBytecodeUses(MiloBundle bundle) {
-    Set<String> missing = new TreeSet<>(bundle.referencedShadedPackages());
-    missing.removeAll(bundle.containedPackages());
-    missing.removeAll(bundle.importedPackages());
-
-    assertEquals(Set.of(), missing, bundle.symbolicName() + " is missing Import-Package entries");
-  }
-
-  // milo-stack-core embeds the relocated Guava classes, so it must export every relocated package
-  // another Milo bundle imports.
-  @Test
-  void everyImportedRelocatedGuavaPackageIsExported() throws IOException {
-    Set<String> exported = new TreeSet<>();
-    Set<String> imported = new TreeSet<>();
-    for (MiloBundle bundle : bundles()) {
-      exported.addAll(bundle.exportedPackages());
-      bundle.importedPackages().stream()
-          .filter(OsgiManifestIT::isShadedGuava)
-          .forEach(imported::add);
-    }
-
-    assertTrue(
-        exported.stream().anyMatch(p -> p.startsWith(SHADED_GUAVA + ".")),
-        "expected the stack to export relocated Guava packages");
-
-    imported.removeAll(exported);
-    assertEquals(Set.of(), imported, "imported but not exported by any Milo bundle");
-  }
-
-  // The bytecode never refers to com.google.common after relocation. Importing it would force
-  // users to install a Guava bundle that Milo never loads classes from.
-  @ParameterizedTest
-  @MethodSource("bundles")
-  void doesNotImportUnrelocatedGuava(MiloBundle bundle) {
-    List<String> guavaImports =
-        bundle.importedPackages().stream().filter(p -> p.startsWith("com.google.common")).toList();
-
-    assertEquals(List.of(), guavaImports, bundle.symbolicName() + " imports unrelocated Guava");
-  }
-
-  private static boolean isShadedGuava(String packageName) {
-    return packageName.equals(SHADED_GUAVA) || packageName.startsWith(SHADED_GUAVA + ".");
+  void doesNotUseGuava(MiloBundle bundle) {
+    assertEquals(Set.of(), bundle.classesThatUseGuava(), bundle.symbolicName() + " uses Guava");
+    assertFalse(bundle.imports().contains("com.google.common"), "Guava is in Import-Package");
   }
 
   private static List<MiloBundle> findMiloBundles() throws IOException {
@@ -126,9 +73,7 @@ class OsgiManifestIT {
         Manifest manifest = jar.getManifest();
         String symbolicName =
             manifest == null ? null : manifest.getMainAttributes().getValue("Bundle-SymbolicName");
-        if (symbolicName != null
-            && symbolicName.startsWith("org.eclipse.milo.")
-            && !symbolicName.equals(GUAVA_DEPENDENCIES)) {
+        if (symbolicName != null && symbolicName.startsWith("org.eclipse.milo.")) {
           found.add(MiloBundle.read(symbolicName, jar, manifest));
         }
       }
@@ -137,47 +82,30 @@ class OsgiManifestIT {
     return found;
   }
 
-  record MiloBundle(
-      String symbolicName,
-      Set<String> importedPackages,
-      Set<String> exportedPackages,
-      Set<String> containedPackages,
-      Set<String> referencedShadedPackages) {
+  record MiloBundle(String symbolicName, String imports, Set<String> classesThatUseGuava) {
 
     static MiloBundle read(String symbolicName, JarFile jar, Manifest manifest) {
-      var contained = new TreeSet<String>();
-      var referenced = new TreeSet<String>();
+      var classesThatUseGuava = new TreeSet<String>();
 
       for (JarEntry entry : Collections.list(jar.entries())) {
-        String name = entry.getName();
-        if (!name.endsWith(".class") || name.startsWith("META-INF/")) {
+        if (!entry.getName().endsWith(".class")) {
           continue;
         }
-        contained.add(packageOf(name));
 
         // Class names in the constant pool are ASCII, so a Latin-1 view of the bytes finds them.
         String bytes = new String(readAllBytes(jar, entry), StandardCharsets.ISO_8859_1);
-        Matcher matcher = SHADED_GUAVA_CLASS_REFERENCE.matcher(bytes);
-        while (matcher.find()) {
-          referenced.add(packageOf(matcher.group()));
+        if (bytes.contains("com/google/common/")) {
+          classesThatUseGuava.add(entry.getName());
         }
       }
 
-      return new MiloBundle(
-          symbolicName,
-          packageNames(manifest.getMainAttributes().getValue("Import-Package")),
-          packageNames(manifest.getMainAttributes().getValue("Export-Package")),
-          contained,
-          referenced);
+      String imports = manifest.getMainAttributes().getValue("Import-Package");
+      return new MiloBundle(symbolicName, imports == null ? "" : imports, classesThatUseGuava);
     }
 
     @Override
     public String toString() {
       return symbolicName;
-    }
-
-    private static String packageOf(String classPath) {
-      return classPath.substring(0, classPath.lastIndexOf('/')).replace('/', '.');
     }
 
     private static byte[] readAllBytes(JarFile jar, JarEntry entry) {
@@ -186,40 +114,6 @@ class OsgiManifestIT {
       } catch (IOException e) {
         throw new UncheckedIOException(e);
       }
-    }
-
-    /**
-     * Returns the package names in an Import-Package or Export-Package header.
-     *
-     * <p>Clauses are separated by commas outside quoted values. Within a clause, the names come
-     * before the first attribute or directive, separated by semicolons.
-     */
-    private static Set<String> packageNames(String header) {
-      var names = new TreeSet<String>();
-      if (header == null) {
-        return names;
-      }
-
-      var clause = new StringBuilder();
-      boolean quoted = false;
-      for (char c : (header + ",").toCharArray()) {
-        if (c == '"') {
-          quoted = !quoted;
-        }
-        if (c == ',' && !quoted) {
-          for (String part : clause.toString().split(";")) {
-            if (part.contains("=")) {
-              break;
-            }
-            names.add(part.trim());
-          }
-          clause.setLength(0);
-        } else {
-          clause.append(c);
-        }
-      }
-
-      return names;
     }
   }
 }
