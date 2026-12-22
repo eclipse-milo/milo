@@ -659,6 +659,27 @@ class TaskQueueTest {
     assertTrue(secondWasDone.toCompletableFuture().getNow(false));
   }
 
+  // A full or closed queue used to invoke application code just to refuse a task. A reentrant
+  // submission can also take the last slot while priority is being looked up.
+  @Test
+  void admissionChecksCapacityBeforeAndAfterLookingUpPriority() throws Exception {
+    var taskQueue = new TaskQueue(Runnable::run, 1, 1, 1);
+    taskQueue.pause();
+    var nested = new TestTask();
+    var task =
+        new TestTask() {
+          @Override
+          public TaskQueue.TaskPriority getPriority() {
+            assertTrue(taskQueue.execute(nested));
+            return TaskQueue.TaskPriority.REGULAR;
+          }
+        };
+    assertFalse(taskQueue.execute(task));
+    assertNull(taskQueue.submit(task));
+    assertEquals(List.of(nested), taskQueue.shutdown(false));
+    assertFalse(taskQueue.execute(task));
+  }
+
   // The callback is a caller's only way to learn that its task has run. PublishingManager
   // releases a Publish permit in it, and would lose the permit if submit() threw and the task ran
   // later.

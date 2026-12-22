@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.stack.core.util;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -167,7 +168,7 @@ public final class TaskQueue {
    *     being applied because the configured max queue size would be exceeded.
    */
   public boolean execute(Task task) {
-    return offer(new QueuedTask(task, null), false);
+    return offer(Objects.requireNonNull(task), null, false);
   }
 
   /**
@@ -177,7 +178,7 @@ public final class TaskQueue {
    * @return {@code true} if {@code task} was queued, as for {@link #execute(Task)}.
    */
   boolean executeFirst(Task task) {
-    return offer(new QueuedTask(task, null), true);
+    return offer(task, null, true);
   }
 
   /**
@@ -199,7 +200,7 @@ public final class TaskQueue {
   public @Nullable CompletionStage<Unit> submit(Task task) {
     var callback = new CompletableFuture<Unit>();
 
-    return offer(new QueuedTask(task, new Completion(callback)), false) ? callback : null;
+    return offer(Objects.requireNonNull(task), new Completion(callback), false) ? callback : null;
   }
 
   /** Pause execution of queued {@link Task}s. */
@@ -219,7 +220,7 @@ public final class TaskQueue {
     synchronized (queueLock) {
       paused = false;
     }
-    offer(null, false);
+    offer(null, null, false);
   }
 
   /**
@@ -298,17 +299,25 @@ public final class TaskQueue {
    * Queue {@code task} if there is room for it, and dispatch a worker if one is free.
    *
    * @param task the task to queue, or null to only dispatch a worker for the tasks already queued.
+   * @param completion the result to deliver for a submitted task.
    * @param first whether {@code task} goes ahead of the others of its priority.
    * @return {@code true} if {@code task} was queued.
    */
-  private boolean offer(@Nullable QueuedTask task, boolean first) {
+  private boolean offer(@Nullable Task task, @Nullable Completion completion, boolean first) {
+    // getPriority() is application code. Skip it when refusing a task, call it outside the lock,
+    // and check again in case the call itself filled or shut down the queue.
+    boolean eligible;
+    synchronized (queueLock) {
+      eligible = task != null && !shutdown && taskQueue.size() < maxQueueSize;
+    }
+    QueuedTask candidate = eligible ? new QueuedTask(task, completion) : null;
+
     boolean queued;
     Worker worker;
-
     synchronized (queueLock) {
-      queued = task != null && !shutdown && taskQueue.size() < maxQueueSize;
+      queued = candidate != null && !shutdown && taskQueue.size() < maxQueueSize;
       if (queued) {
-        taskQueue.add(task, first);
+        taskQueue.add(candidate, first);
       }
 
       // Go on even if the queue refused the task. A failed dispatch can leave a full queue without
@@ -346,7 +355,7 @@ public final class TaskQueue {
         deliverRemaining();
       }
 
-      if (task == null || (queued && task.completion == null)) {
+      if (task == null || (queued && completion == null)) {
         throw t;
       }
 
