@@ -58,7 +58,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.*;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener.AttemptStep;
@@ -2586,6 +2585,9 @@ public class SessionFsmFactory {
   /**
    * Validate the Session endpoints against the endpoints from discovery.
    *
+   * <p>Both lists must contain the same distinct endpoints. Order and repeated equivalent endpoints
+   * are ignored.
+   *
    * <p>Client shall compare only the following parameters:
    *
    * <ul>
@@ -2621,29 +2623,30 @@ public class SessionFsmFactory {
     List<EndpointDescription> filteredSessionEndpoints =
         sessionEndpoints.stream()
             .filter(e -> Objects.equals(transportProfileUri, e.getTransportProfileUri()))
-            .collect(Collectors.toList());
+            .toList();
 
     if (filteredDiscoveryEndpoints.isEmpty()) {
       return;
     }
 
-    if (filteredDiscoveryEndpoints.size() != filteredSessionEndpoints.size()) {
+    // Compare both ways. A one-way check would accept a list that has extra distinct endpoints.
+    boolean endpointsMatch =
+        containsAllEquivalent(filteredSessionEndpoints, filteredDiscoveryEndpoints)
+            && containsAllEquivalent(filteredDiscoveryEndpoints, filteredSessionEndpoints);
+
+    if (!endpointsMatch) {
       throw new SessionEndpointMismatchException();
     }
+  }
 
-    for (EndpointDescription discoveryEndpoint : filteredDiscoveryEndpoints) {
-      boolean matched = false;
-      for (EndpointDescription sessionEndpoint : filteredSessionEndpoints) {
-        if (checkEndpointEquivalence(sessionEndpoint, discoveryEndpoint)) {
-          filteredSessionEndpoints.remove(sessionEndpoint);
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) {
-        throw new SessionEndpointMismatchException();
-      }
-    }
+  /** Return {@code true} if {@code endpoints} has an equivalent for each {@code expected} one. */
+  private static boolean containsAllEquivalent(
+      List<EndpointDescription> endpoints, List<EndpointDescription> expected) {
+
+    return expected.stream()
+        .allMatch(expectedEndpoint ->
+            endpoints.stream()
+                .anyMatch(endpoint -> checkEndpointEquivalence(endpoint, expectedEndpoint)));
   }
 
   private static boolean checkEndpointEquivalence(
