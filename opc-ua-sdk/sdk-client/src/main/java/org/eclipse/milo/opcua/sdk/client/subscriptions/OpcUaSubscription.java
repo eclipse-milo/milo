@@ -14,7 +14,6 @@ import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
-import com.google.common.util.concurrent.MoreExecutors;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -43,6 +42,7 @@ import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener;
 import org.eclipse.milo.opcua.sdk.client.UaSession;
+import org.eclipse.milo.opcua.sdk.client.internal.SerialExecutor;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
@@ -252,8 +252,7 @@ public class OpcUaSubscription {
 
     Executor executor = client.getTransport().getConfig().getExecutor();
     deliveryQueue = new TaskQueue(executor);
-    transitionHandoffExecutor =
-        MoreExecutors.newSequentialExecutor(RejectedExecutionFallback.wrap(executor));
+    transitionHandoffExecutor = new SerialExecutor(executor);
   }
 
   /**

@@ -90,8 +90,8 @@ class OsgiManifestIT {
     }
 
     assertTrue(
-        imported.stream().anyMatch(p -> p.startsWith(SHADED_GUAVA + ".")),
-        "expected at least one bundle to import a relocated Guava package");
+        exported.stream().anyMatch(p -> p.startsWith(SHADED_GUAVA + ".")),
+        "expected the stack to export relocated Guava packages");
 
     imported.removeAll(exported);
     assertEquals(Set.of(), imported, "imported but not exported by any Milo bundle");
