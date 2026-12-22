@@ -17,18 +17,25 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOutboundBuffer;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.ClosedChannelException;
 import java.security.KeyPair;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -73,9 +80,11 @@ import org.eclipse.milo.opcua.stack.core.types.structured.OpenSecureChannelRespo
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
+import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
 import org.eclipse.milo.opcua.stack.core.util.DigestUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
+import org.eclipse.milo.opcua.stack.transport.CoalescingFlushHandler;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
@@ -85,6 +94,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Chunk failures must preserve the authenticated sequence stream for the next message. */
 class UascChunkRecoveryTest {
@@ -103,6 +113,442 @@ class UascChunkRecoveryTest {
       new ChannelParameters(100_000, 8192, 100, 20, 0, 8192, 8192, 1);
   private static final ChannelParameters NO_BODY_ROOM_PARAMETERS =
       new ChannelParameters(100_000, 8192, 79, 20, 0, 8192, 8192, 1);
+
+  // A client that stopped reading used to make the server encode and queue every response it asked
+  // for, until direct memory ran out (#2503). Waiting responses must stay unencoded. The size of
+  // the backlog must not close the connection, because a healthy client that asks for many large
+  // values at once has a large one too. Only a socket that accepts nothing at all is stalled.
+  @Test
+  void stalledConnectionQueuesNoMoreResponsesAndClosesOnlyWithoutProgress() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    channel.pipeline().addFirst(new Socket());
+
+    try {
+      ByteBuf chunk = Unpooled.wrappedBuffer(new byte[1024 * 1024]);
+      channel.writeAndFlush(chunk);
+      long backlog = channel.bytesBeforeWritable();
+
+      ChannelFuture response = channel.writeAndFlush(response(0));
+      assertEquals(backlog, channel.bytesBeforeWritable(), "the response is not encoded yet");
+
+      // One byte per interval is slow, not stalled. No whole chunk is ever written, so the number
+      // of pending bytes doesn't change.
+      ChannelOutboundBuffer outboundBuffer = channel.unsafe().outboundBuffer();
+      outboundBuffer.addFlush();
+      for (int i = 0; i < 3; i++) {
+        outboundBuffer.progress(1);
+        channel.advanceTimeBy(WriteStallTimeout.TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        channel.runScheduledPendingTasks();
+        assertTrue(channel.isOpen(), "a slow client stays connected");
+      }
+
+      // Queuing more, such as an Error message, is not progress.
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[100]));
+      channel.advanceTimeBy(WriteStallTimeout.TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      channel.runScheduledPendingTasks();
+      assertFalse(channel.isOpen(), "a stalled client is disconnected");
+      assertInstanceOf(ClosedChannelException.class, response.cause());
+      assertEquals(0, chunk.refCnt(), "the timeout releases the chunk it was watching");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // While a client is slow, as much can be queued as is sent, which leaves the number of pending
+  // bytes unchanged. That happens within one response too, because the timeout starts partway
+  // through writing it. The chunk being written doesn't prove a stall either: Netty recycles its
+  // buffers, so a later chunk can be the same object. The client must stay connected regardless.
+  @Test
+  void progressCountsEvenWhenTheQueueLooksTheSame() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    channel.pipeline().addFirst(new Socket());
+
+    try {
+      ChannelOutboundBuffer outboundBuffer = channel.unsafe().outboundBuffer();
+      channel.write(recyclableChunk());
+      outboundBuffer.addFlush();
+      channel.write(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      long pendingBytes = outboundBuffer.totalPendingWriteBytes();
+
+      // Send both, but not before queuing the same again.
+      outboundBuffer.addFlush();
+      outboundBuffer.remove();
+      channel.write(BufferUtil.pooledBuffer(8192).writeZero(8192));
+      channel.write(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      outboundBuffer.addFlush();
+      outboundBuffer.remove();
+      assertEquals(pendingBytes, outboundBuffer.totalPendingWriteBytes());
+
+      channel.advanceTimeBy(WriteStallTimeout.TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      channel.runScheduledPendingTasks();
+      assertTrue(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Netty only recycles some of its buffers, and none under paranoid leak detection. Find one that
+  // comes straight back after its release.
+  private static ByteBuf recyclableChunk() {
+    ByteBuf previous = BufferUtil.pooledBuffer(8192);
+    for (int i = 0; i < 1000; i++) {
+      previous.release();
+      ByteBuf next = BufferUtil.pooledBuffer(8192);
+      if (next == previous) {
+        return next.writeZero(8192);
+      }
+      previous = next;
+    }
+    previous.release();
+    return abort("Netty recycled no buffer");
+  }
+
+  // The channel can be unwritable before the first SecurityToken is issued, for example because of
+  // Netty's traffic shaping. Netty only reports changes, so nothing tells a handler added later.
+  @Test
+  void channelThatStartsUnwritableIsPausedAndTimedOut() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    var channel = new EmbeddedChannel(new Socket());
+
+    try {
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      channel.unsafe().outboundBuffer().addFlush();
+      channel
+          .pipeline()
+          .addLast(
+              fixture.symmetricHandler(
+                  new ChunkEncoder(PARAMETERS),
+                  new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT),
+                  PARAMETERS));
+      assertFalse(channel.config().isAutoRead());
+
+      channel.advanceTimeBy(WriteStallTimeout.TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      channel.runScheduledPendingTasks();
+      assertFalse(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // After an error the channel closes once the Error message is written, but a stalled client never
+  // lets that happen. The timeout has to keep running, or the connection keeps its queued data.
+  @Test
+  void stalledConnectionIsTimedOutEvenAfterAnError() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    channel.pipeline().addFirst(new Socket());
+    channel
+        .pipeline()
+        .addLast(
+            new ChannelInboundHandlerAdapter() {
+              @Override
+              public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {}
+            });
+
+    try {
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      channel.unsafe().outboundBuffer().addFlush();
+      channel.pipeline().fireExceptionCaught(new Exception("test"));
+      assertTrue(channel.isOpen());
+
+      // The timeout started before anything was flushed, so the first interval saw progress.
+      for (int i = 0; i < 2; i++) {
+        channel.advanceTimeBy(WriteStallTimeout.TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        channel.runScheduledPendingTasks();
+      }
+      assertFalse(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Netty never makes a channel with a low watermark of 0 writable again, so holding responses
+  // until it does would hang the connection for good. Such a channel gets no backpressure at all.
+  @Test
+  void lowWatermarkOfZeroTurnsBackpressureOff() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel = new EmbeddedChannel();
+    channel.config().setWriteBufferWaterMark(new WriteBufferWaterMark(0, 8192));
+    channel
+        .pipeline()
+        .addLast(
+            fixture.symmetricHandler(
+                new ChunkEncoder(PARAMETERS),
+                new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT),
+                PARAMETERS));
+
+    try {
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[10_000]));
+      channel.releaseOutbound();
+      assertFalse(channel.isWritable(), "everything is sent, but the channel stays unwritable");
+
+      assertTrue(channel.writeAndFlush(response(0)).isSuccess(), "the next response is sent");
+      assertTrue(channel.config().isAutoRead(), "requests are still read");
+
+      channel.advanceTimeBy(2 * WriteStallTimeout.TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      channel.runScheduledPendingTasks();
+      assertTrue(channel.isOpen(), "a drained connection is not stalled");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Netty discards a write whose promise was cancelled. If the response were encoded first, its
+  // sequence number would be used but never sent, and the client would reject everything after it.
+  @Test
+  void cancelledResponseLeavesNoGapInTheSequenceNumbers() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    var socket = new Socket();
+    channel.pipeline().addFirst(socket);
+
+    try {
+      channel.write(response(0));
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      ChannelFuture cancelled = channel.writeAndFlush(response(0));
+      channel.writeAndFlush(response(0));
+      assertTrue(cancelled.cancel(false));
+
+      socket.accepting = true;
+      channel.flush();
+
+      ByteBuf first = channel.readOutbound();
+      ByteBuf filler = channel.readOutbound();
+      ByteBuf second = channel.readOutbound();
+      assertEquals(first.getIntLE(16) + 1, second.getIntLE(16));
+      first.release();
+      filler.release();
+      second.release();
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Another handler can make the channel unwritable without anything waiting for the socket. One is
+  // Netty's ChannelTrafficShapingHandler, for as long as it holds data back to limit the rate. That
+  // is no reason to disconnect the client.
+  @Test
+  void unwritableChannelWithNothingToSendIsNotStalled() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+
+    try {
+      channel.unsafe().outboundBuffer().setUserDefinedWritability(1, false);
+      channel.runPendingTasks();
+
+      channel.advanceTimeBy(2 * WriteStallTimeout.TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      channel.runScheduledPendingTasks();
+      assertTrue(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Netty fails the promise of a write that throws, but a held response is sent long after its
+  // write returned. If sending it throws, its promise must still fail, or its sender waits forever.
+  @Test
+  void heldResponseThatCannotBeSentFailsItsPromise() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    var socket = new Socket();
+    channel.pipeline().addFirst(socket);
+
+    try {
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      // Without a ResponseHeader, neither the response nor a ServiceFault in its place can be made.
+      ChannelFuture malformed =
+          channel.writeAndFlush(new UascServiceResponse(new ServiceFault(null), 1));
+
+      socket.accepting = true;
+      channel.flush();
+
+      assertInstanceOf(NullPointerException.class, malformed.cause());
+      assertFalse(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Netty's decoders ask for another read, even with autoRead off, when a read produced no message
+  // for the next handler. An undecodable request looks like that to the symmetric handler, and an
+  // OpenSecureChannel request to the asymmetric one. Without reading a single answer, a client
+  // could send those forever and have an answer queued for each. That includes a server whose
+  // customizer has turned autoRead off, where the decoders' own reads must also work again
+  // afterwards: without them, a request that arrives in two parts is never completed.
+  @ParameterizedTest(name = "autoRead={0}")
+  @ValueSource(booleans = {true, false})
+  void pausedConnectionDoesNotReadMoreRequests(boolean autoRead) throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    var requestEncoder = new ChunkEncoder(PARAMETERS);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    var socket = new Socket();
+    channel.pipeline().addFirst(socket);
+    channel.config().setAutoRead(autoRead);
+
+    try {
+      // The channel becomes unwritable during a read that did produce a request.
+      channel.pipeline().fireChannelRead(encodeRequest(requestEncoder, fixture.client));
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      socket.reads = 0;
+      channel.pipeline().fireChannelReadComplete();
+
+      channel
+          .pipeline()
+          .fireChannelRead(encodeRequestBody(requestEncoder, fixture.client, new byte[16]))
+          .fireChannelReadComplete();
+      assertEquals(0, socket.reads, "read requested by the symmetric handler's decoder");
+
+      // The asymmetric handler is after the symmetric handler, so its decoder's request to read
+      // passes through the same handlers as this one does.
+      channel.pipeline().read();
+      assertEquals(0, socket.reads, "read requested by the asymmetric handler's decoder");
+
+      socket.accepting = true;
+      channel.flush();
+      assertTrue(socket.reads > 0, "reading resumes once the client catches up");
+      assertEquals(autoRead, channel.config().isAutoRead());
+
+      if (!autoRead) {
+        socket.reads = 0;
+        ByteBuf request = encodeRequest(requestEncoder, fixture.client);
+        channel.pipeline().fireChannelRead(request.readRetainedSlice(1)).fireChannelReadComplete();
+        request.release();
+        assertEquals(1, socket.reads, "the decoder asks for the rest of the request");
+      }
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // A read request travels from the handler that makes it to the socket, so only a handler closer
+  // to
+  // the socket can withhold it. A customizer's handlers are all added before the SecureChannel
+  // opens, and a server that turns autoRead off has one that asks for every read.
+  @Test
+  void pausedConnectionWithholdsTheReadsOfACustomizer() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    var channel = new EmbeddedChannel();
+    channel.config().setAutoRead(false);
+    channel
+        .pipeline()
+        .addLast(
+            new ChannelInboundHandlerAdapter() {
+              @Override
+              public void channelReadComplete(ChannelHandlerContext ctx) {
+                ctx.fireChannelReadComplete();
+                ctx.read();
+              }
+            })
+        .addLast(
+            fixture.symmetricHandler(
+                new ChunkEncoder(PARAMETERS),
+                new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT),
+                PARAMETERS));
+    var socket = new Socket();
+    channel.pipeline().addFirst(socket);
+
+    try {
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      socket.reads = 0;
+      channel.pipeline().fireChannelReadComplete();
+      assertEquals(0, socket.reads);
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Turning autoRead on starts a read, but not if it is already on. If a customizer's handler turns
+  // it on while reads are paused, that read is withheld, and turning autoRead on again afterwards
+  // wouldn't start another. The connection would never read again.
+  @Test
+  void autoReadTurnedOnDuringAPauseStillReadsAfterwards() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    var socket = new Socket();
+    channel.pipeline().addFirst(socket);
+
+    try {
+      channel.writeAndFlush(Unpooled.wrappedBuffer(new byte[1024 * 1024]));
+      socket.reads = 0;
+      channel.config().setAutoRead(true);
+      assertEquals(0, socket.reads, "still paused");
+
+      socket.accepting = true;
+      channel.flush();
+      assertTrue(socket.reads > 0);
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Writing a chunk can make the channel unwritable, which makes CoalescingFlushHandler flush,
+  // which makes the channel writable again, all while the rest of the response is still unwritten.
+  // Sending the next held response at that point puts its chunks on the wire too early, with
+  // sequence numbers the client doesn't expect yet.
+  @Test
+  void heldResponsesAreSentWholeAndInOrder() throws Exception {
+    var parameters = new ChannelParameters(100_000, 8192, 8192, 20, 0, 8192, 8192, 0);
+    var fixture = new Fixture(SecurityPolicy.None);
+    var encoder = new ChunkEncoder(parameters);
+    var decoder = new ChunkDecoder(parameters, EncodingLimits.DEFAULT);
+    startAfterOpen(encoder, decoder, SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            encoder, new ChunkDecoder(parameters, EncodingLimits.DEFAULT), parameters);
+    channel.pipeline().addFirst(new CoalescingFlushHandler());
+    channel.config().setWriteBufferWaterMark(new WriteBufferWaterMark(1024, 8192));
+
+    try {
+      ChannelOutboundBuffer outboundBuffer = channel.unsafe().outboundBuffer();
+      outboundBuffer.setUserDefinedWritability(1, false);
+
+      // CoalescingFlushHandler puts off flushes during a read, so there is one left to do when the
+      // first chunk of the large response makes the channel unwritable.
+      channel.pipeline().fireChannelRead(Unpooled.EMPTY_BUFFER);
+      channel.writeAndFlush(new UascServiceResponse(response(0).getResponseMessage(), 1));
+      channel.writeAndFlush(new UascServiceResponse(response(40_000).getResponseMessage(), 2));
+      channel.writeAndFlush(new UascServiceResponse(response(0).getResponseMessage(), 3));
+
+      outboundBuffer.setUserDefinedWritability(1, true);
+      channel.runPendingTasks();
+      channel.pipeline().fireChannelReadComplete();
+
+      var requestIds = new ArrayList<Long>();
+      var chunks = new ArrayList<ByteBuf>();
+      ByteBuf chunk;
+      while ((chunk = channel.readOutbound()) != null) {
+        chunks.add(chunk);
+        if (chunk.getByte(3) == 'F') {
+          // The decoder rejects a chunk whose sequence number is out of order.
+          var decoded = decoder.decodeSymmetric(fixture.client, List.copyOf(chunks));
+          decoded.getMessage().release();
+          requestIds.add(decoded.getRequestId());
+          chunks.clear();
+        }
+      }
+      assertEquals(List.of(1L, 2L, 3L), requestIds);
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
 
   // A peer may advertise unlimited message size but limit the number of chunks. The fallback
   // ServiceFault must use the next sequence number the peer expects, including its AEAD nonce.
@@ -584,6 +1030,25 @@ class UascChunkRecoveryTest {
     }
   }
 
+  /** Stands in for a socket: takes data only while accepting, and counts the reads asked of it. */
+  private static class Socket extends ChannelOutboundHandlerAdapter {
+    boolean accepting = false;
+    int reads = 0;
+
+    @Override
+    public void flush(ChannelHandlerContext ctx) {
+      if (accepting) {
+        ctx.flush();
+      }
+    }
+
+    @Override
+    public void read(ChannelHandlerContext ctx) {
+      reads++;
+      ctx.read();
+    }
+  }
+
   private static UascServiceResponse response(int textLength) {
     return new UascServiceResponse(
         new ServiceFault(
@@ -853,19 +1318,22 @@ class UascChunkRecoveryTest {
 
     EmbeddedChannel symmetricChannel(
         ChunkEncoder encoder, ChunkDecoder decoder, ChannelParameters parameters) {
-      var channel =
-          new EmbeddedChannel(
-              new UascServerSymmetricHandler(
-                  CONFIG,
-                  application(),
-                  TransportProfile.TCP_UASC_UABINARY,
-                  parameters,
-                  encoder,
-                  decoder,
-                  server,
-                  new SecurityTokenDeadlines()));
+      var channel = new EmbeddedChannel(symmetricHandler(encoder, decoder, parameters));
       channel.pipeline().remove(UascServiceRequestHandler.class);
       return channel;
+    }
+
+    UascServerSymmetricHandler symmetricHandler(
+        ChunkEncoder encoder, ChunkDecoder decoder, ChannelParameters parameters) {
+      return new UascServerSymmetricHandler(
+          CONFIG,
+          application(),
+          TransportProfile.TCP_UASC_UABINARY,
+          parameters,
+          encoder,
+          decoder,
+          server,
+          new SecurityTokenDeadlines());
     }
 
     ByteBuf asymmetricChunk(char type, int sequence, byte[] body) throws Exception {
