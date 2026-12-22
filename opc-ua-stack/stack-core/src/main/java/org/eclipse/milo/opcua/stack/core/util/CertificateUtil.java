@@ -519,7 +519,10 @@ public class CertificateUtil {
         if (value != null) {
           entries.add(new SubjectAltNameEntry(generalName, value));
         }
-      } catch (IllegalArgumentException | IllegalStateException e) {
+      } catch (RuntimeException e) {
+        // Bouncy Castle does not limit itself to IllegalArgumentException and IllegalStateException
+        // here: an ediPartyName with a nameAssigner and no partyName throws
+        // ArrayIndexOutOfBoundsException.
         LOGGER.debug("Skipping malformed SubjectAlternativeName entry", e);
       }
     }
