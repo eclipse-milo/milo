@@ -32,10 +32,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.stream.IntStream;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -118,7 +120,9 @@ class SubscriptionManagerOperationLimitTest {
     when(server.getAccessController()).thenReturn(accessController);
     when(server.getAddressSpaceManager()).thenReturn(addressSpaceManager);
 
-    manager = new SubscriptionManager(session, server);
+    manager =
+        new SubscriptionManager(
+            session, server, new SubscriptionListener() {}, new DataItemListener() {});
 
     Subscription subscription = mock(Subscription.class);
     when(subscription.getId()).thenReturn(SUBSCRIPTION_ID);

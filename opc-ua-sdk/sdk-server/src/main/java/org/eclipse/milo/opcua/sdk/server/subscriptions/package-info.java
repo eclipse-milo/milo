@@ -22,6 +22,10 @@
  * Bad_NothingToDo} for that Subscription, leaving the Session's Publish requests alone (Part 4
  * §5.14.7.4 and §5.14.1.2, row 22).
  *
+ * <p>Each manager reports Subscription and data item changes to listeners registered on {@link
+ * org.eclipse.milo.opcua.sdk.server.OpcUaServer}. The transfer service reports transferred data
+ * items to the same listeners once the items carry their new Session and read access results.
+ *
  * <h2>Data flow</h2>
  *
  * <p>CreateMonitoredItems reads the attributes it needs from the {@link

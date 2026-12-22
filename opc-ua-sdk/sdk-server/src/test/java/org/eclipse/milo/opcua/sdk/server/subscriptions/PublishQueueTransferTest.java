@@ -34,9 +34,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.identity.DefaultUsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingTestItems;
@@ -69,6 +71,8 @@ class PublishQueueTransferTest {
 
   private final Queue<Runnable> deliveries = new ArrayDeque<>();
   private final OpcUaServer server = mock(OpcUaServer.class, RETURNS_DEEP_STUBS);
+  private final SubscriptionListener subscriptionListener = mock(SubscriptionListener.class);
+  private final DataItemListener dataItemListener = new DataItemListener() {};
   private final ServiceRequestContext context =
       mock(ServiceRequestContext.class, RETURNS_DEEP_STUBS);
   private final Session previous = mock(Session.class, RETURNS_DEEP_STUBS);
@@ -89,7 +93,8 @@ class PublishQueueTransferTest {
 
     for (Session session : List.of(previous, current)) {
       when(session.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
-      var manager = new SubscriptionManager(session, server);
+      var manager =
+          new SubscriptionManager(session, server, subscriptionListener, dataItemListener);
       when(session.getSubscriptionManager()).thenReturn(manager);
     }
 
@@ -490,7 +495,7 @@ class PublishQueueTransferTest {
               }
               return null;
             })
-        .when(server.getSubscriptionListener())
+        .when(subscriptionListener)
         .onSubscriptionDeleted(any());
 
     // Waiting on first itself can run its callback on the thread that must start the transfer.
@@ -570,7 +575,7 @@ class PublishQueueTransferTest {
               }
               return null;
             })
-        .when(server.getSubscriptionListener())
+        .when(subscriptionListener)
         .onSubscriptionDeleted(any());
 
     transfer();
@@ -653,7 +658,8 @@ class PublishQueueTransferTest {
         new TransferSubscriptionsRequest(header(10), new UInteger[] {subscription.getId()}, false);
     try {
       TransferSubscriptionsResponse response =
-          new DefaultSubscriptionServiceSet(server).onTransferSubscriptions(context, request);
+          new DefaultSubscriptionServiceSet(server, dataItemListener)
+              .onTransferSubscriptions(context, request);
       return requireNonNull(response.getResults())[0].getStatusCode();
     } catch (UaException e) {
       throw new AssertionError(e);

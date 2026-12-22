@@ -77,6 +77,13 @@
  * monitor. Application managers that use the default batch and cleanup primitives need a single
  * writer.
  *
+ * <h2>Subscription and data item listeners</h2>
+ *
+ * <p>Register {@link org.eclipse.milo.opcua.sdk.server.SubscriptionListener}s and {@link
+ * org.eclipse.milo.opcua.sdk.server.DataItemListener}s on the server. A Subscription can move
+ * between Sessions or outlive its Session. Each Session's manager and the transfer service share
+ * the server's dispatchers, so adding or removing a listener also affects existing Sessions.
+ *
  * <h2>Monitored-item sampling</h2>
  *
  * <p>{@link org.eclipse.milo.opcua.sdk.server.ManagedAddressSpace} revises sampling intervals for

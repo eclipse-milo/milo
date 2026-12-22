@@ -88,6 +88,7 @@ class DefaultSubscriptionServiceSetTransferTest {
   private final Map<UInteger, BaseMonitoredItem<?>> monitoredItems = new LinkedHashMap<>();
 
   private final OpcUaServer server = mock(OpcUaServer.class);
+  private final DataItemListener listener = mock(DataItemListener.class);
   private final AccessControlManager accessControlManager = mock(AccessControlManager.class);
   private final AccessController accessController = mock(AccessController.class);
   private final AddressSpaceManager addressSpaceManager = mock(AddressSpaceManager.class);
@@ -113,7 +114,6 @@ class DefaultSubscriptionServiceSetTransferTest {
 
     when(server.getSessionManager()).thenReturn(sessionManager);
     when(server.getAddressSpaceManager()).thenReturn(addressSpaceManager);
-    when(server.getDataItemListener()).thenReturn(new DataItemListener() {});
     when(server.getSubscriptions()).thenReturn(Map.of(SUBSCRIPTION_ID, subscription));
 
     for (Session session : List.of(newSession, oldSession)) {
@@ -130,7 +130,7 @@ class DefaultSubscriptionServiceSetTransferTest {
     when(subscription.getSubscriptionDiagnostics())
         .thenReturn(mock(SubscriptionDiagnostics.class, RETURNS_DEEP_STUBS));
 
-    serviceSet = new DefaultSubscriptionServiceSet(server);
+    serviceSet = new DefaultSubscriptionServiceSet(server, listener);
   }
 
   /**
@@ -179,9 +179,6 @@ class DefaultSubscriptionServiceSetTransferTest {
     MonitoredDataItem dataItem = dataItem(uint(1));
     monitoredItems.put(dataItem.getId(), dataItem);
     monitoredItems.put(uint(2), eventItem(uint(2)));
-
-    DataItemListener listener = mock(DataItemListener.class);
-    when(server.getDataItemListener()).thenReturn(listener);
 
     serviceSet.onTransferSubscriptions(context, transferRequest());
 
@@ -815,7 +812,7 @@ class DefaultSubscriptionServiceSetTransferTest {
         new StatusCode(StatusCodes.Bad_UserAccessDenied),
         requireNonNull(response.getResults())[0].getStatusCode());
     verify(addressSpaceManager, never()).onDataItemsTransferred(anyList());
-    verify(server, never()).getDataItemListener();
+    verify(listener, never()).onDataItemsTransferred(anyList(), any(), any());
     verify(accessControlManager, never()).invalidateReadAccess(any(ReadAccessScope.class));
   }
 

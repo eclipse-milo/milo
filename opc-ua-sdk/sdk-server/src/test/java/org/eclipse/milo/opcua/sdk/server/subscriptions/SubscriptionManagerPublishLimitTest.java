@@ -26,10 +26,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.SecureChannel;
@@ -127,7 +129,9 @@ class SubscriptionManagerPublishLimitTest {
     OpcUaServer server = mock(OpcUaServer.class);
     when(server.getConfig()).thenReturn(config);
 
-    var manager = new SubscriptionManager(mock(Session.class), server);
+    var manager =
+        new SubscriptionManager(
+            mock(Session.class), server, new SubscriptionListener() {}, new DataItemListener() {});
 
     for (int i = 1; i <= subscriptionCount; i++) {
       subscriptions(manager).put(uint(i), mock(Subscription.class));

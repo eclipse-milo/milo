@@ -56,9 +56,11 @@ import java.util.function.Consumer;
 import java.util.stream.LongStream;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedDataItemParameters;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedEventItemParameters;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.identity.DefaultUsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
@@ -149,6 +151,8 @@ class SubscriptionDeletionRaceTest {
   private static final StatusCode SESSION_CLOSED = new StatusCode(StatusCodes.Bad_SessionClosed);
 
   private final OpcUaServer server = mock(OpcUaServer.class, RETURNS_DEEP_STUBS);
+  private final SubscriptionListener subscriptionListener = mock(SubscriptionListener.class);
+  private final DataItemListener dataItemListener = mock(DataItemListener.class);
   private final ServiceRequestContext context =
       mock(ServiceRequestContext.class, RETURNS_DEEP_STUBS);
   private final Session source = mock(Session.class, RETURNS_DEEP_STUBS);
@@ -235,9 +239,7 @@ class SubscriptionDeletionRaceTest {
     // Both threads of a test call the server mock. Mockito makes a deep stub on its first use,
     // which two threads must not do at once, so every stub that both can reach is made here.
     server.getAddressSpaceManager();
-    server.getDataItemListener();
     server.getAccessControlManager();
-    server.getSubscriptionListener();
     server.getEventNotifier();
     server.getScheduledExecutorService();
     server.getDiagnosticsSummary().getCumulatedSubscriptionCount();
@@ -245,7 +247,7 @@ class SubscriptionDeletionRaceTest {
     // The transfer tells the old Session of the move under the Subscription's lock, after its
     // checks and before it takes the Subscription from this manager.
     var sourceManager =
-        new SubscriptionManager(source, server) {
+        new SubscriptionManager(source, server, subscriptionListener, dataItemListener) {
           @Override
           public void sendStatusChangeNotification(Subscription subscription, StatusCode status) {
             runOnce(onTransferCommit);
@@ -253,7 +255,8 @@ class SubscriptionDeletionRaceTest {
             super.sendStatusChangeNotification(subscription, status);
           }
         };
-    var destinationManager = new SubscriptionManager(destination, server);
+    var destinationManager =
+        new SubscriptionManager(destination, server, subscriptionListener, dataItemListener);
     when(source.getSubscriptionManager()).thenReturn(sourceManager);
     when(destination.getSubscriptionManager()).thenReturn(destinationManager);
 
@@ -560,8 +563,8 @@ class SubscriptionDeletionRaceTest {
         transfers,
         "a Publish callback found a Subscription that the close had yet to delete");
     assertTrue(registry.isEmpty(), "a Subscription of the closed Session is on the server");
-    verify(server.getSubscriptionListener()).onSubscriptionDeleted(subscription);
-    verify(server.getSubscriptionListener()).onSubscriptionDeleted(other);
+    verify(subscriptionListener).onSubscriptionDeleted(subscription);
+    verify(subscriptionListener).onSubscriptionDeleted(other);
     assertDeleted();
 
     var reported = new HashSet<Throwable>(List.of(failure.getSuppressed()));
@@ -688,7 +691,7 @@ class SubscriptionDeletionRaceTest {
     assertEquals(0, monitoredItemCount.get(), "the deleted Subscription's item still counts");
     assertEquals(List.of(false), lockHeldAtDeletion, "expected one deletion outside the lock");
     verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
-    verify(server.getDataItemListener(), never()).onDataItemsTransferred(any(), any(), eq(third));
+    verify(dataItemListener, never()).onDataItemsTransferred(any(), any(), eq(third));
   }
 
   // The setter runs in the middle of the move, under the Subscription's lock, and an application
@@ -731,7 +734,7 @@ class SubscriptionDeletionRaceTest {
     assertNull(destination.getSubscriptionManager().getSubscription(ID));
     assertEquals(0, monitoredItemCount.get(), "the deleted Subscription's item still counts");
     verify(server.getAddressSpaceManager()).onDataItemsDeleted(any());
-    verify(server.getDataItemListener(), never()).onDataItemsTransferred(any(), any(), eq(third));
+    verify(dataItemListener, never()).onDataItemsTransferred(any(), any(), eq(third));
   }
 
   // A transfer whose arrival is deleted inside the move has still happened: the old Session was
@@ -812,9 +815,7 @@ class SubscriptionDeletionRaceTest {
         () ->
             verify(server.getAccessController(), times(1))
                 .checkReadAccess(eq(destination), anyList()),
-        () ->
-            verify(server.getDataItemListener(), never())
-                .onDataItemsTransferred(any(), any(), any()),
+        () -> verify(dataItemListener, never()).onDataItemsTransferred(any(), any(), any()),
         () -> verify(server.getAddressSpaceManager(), never()).onDataItemsTransferred(any()),
         () -> verify(server.getAddressSpaceManager()).onDataItemsDeleted(any()));
   }
@@ -847,7 +848,7 @@ class SubscriptionDeletionRaceTest {
         "the detached Subscription's kept message was not listed as available");
     assertSame(destination, item.getSession(), "the detached Subscription's item was left behind");
     assertEquals(1, SamplingTestItems.drain(item).size(), "the initial value was not queued");
-    verify(server.getDataItemListener()).onDataItemsTransferred(any(), eq(source), eq(destination));
+    verify(dataItemListener).onDataItemsTransferred(any(), eq(source), eq(destination));
     verify(server.getAddressSpaceManager()).onDataItemsTransferred(any());
     verify(server.getAddressSpaceManager(), never()).onDataItemsDeleted(any());
     assertEquals(1, monitoredItemCount.get());
@@ -1460,7 +1461,8 @@ class SubscriptionDeletionRaceTest {
   private StatusCode transfer() throws Exception {
     var request = new TransferSubscriptionsRequest(header(), new UInteger[] {ID}, false);
     var response =
-        new DefaultSubscriptionServiceSet(server).onTransferSubscriptions(context, request);
+        new DefaultSubscriptionServiceSet(server, dataItemListener)
+            .onTransferSubscriptions(context, request);
 
     return requireNonNull(response.getResults())[0].getStatusCode();
   }
@@ -1476,7 +1478,8 @@ class SubscriptionDeletionRaceTest {
 
     try {
       var response =
-          new DefaultSubscriptionServiceSet(server).onTransferSubscriptions(context, request);
+          new DefaultSubscriptionServiceSet(server, dataItemListener)
+              .onTransferSubscriptions(context, request);
 
       return requireNonNull(response.getResults())[0];
     } catch (UaException e) {
@@ -1500,7 +1503,8 @@ class SubscriptionDeletionRaceTest {
 
     try {
       var response =
-          new DefaultSubscriptionServiceSet(server).onTransferSubscriptions(context, request);
+          new DefaultSubscriptionServiceSet(server, dataItemListener)
+              .onTransferSubscriptions(context, request);
 
       return requireNonNull(response.getResults())[0].getStatusCode();
     } catch (UaException e) {
@@ -1515,7 +1519,8 @@ class SubscriptionDeletionRaceTest {
    */
   private ServiceRequestContext contextOfAThirdSession() throws UaException {
     Session third = mock(Session.class, RETURNS_DEEP_STUBS);
-    var thirdManager = new SubscriptionManager(third, server);
+    var thirdManager =
+        new SubscriptionManager(third, server, subscriptionListener, dataItemListener);
     when(third.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
     when(third.getSubscriptionManager()).thenReturn(thirdManager);
 
@@ -1585,7 +1590,7 @@ class SubscriptionDeletionRaceTest {
               lockHeldAtDeletion.add(Thread.holdsLock(subscription));
               return null;
             })
-        .when(server.getSubscriptionListener())
+        .when(subscriptionListener)
         .onSubscriptionDeleted(subscription);
 
     return lockHeldAtDeletion;

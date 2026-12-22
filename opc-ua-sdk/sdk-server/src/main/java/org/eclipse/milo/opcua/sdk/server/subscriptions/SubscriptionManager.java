@@ -38,8 +38,10 @@ import org.eclipse.milo.opcua.sdk.core.util.GroupMapCollate;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.ReadContext;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedDataItemParameters;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedEventItemParameters;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.events.internal.SessionFilterContext;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
@@ -140,6 +142,8 @@ public class SubscriptionManager {
   private final PublishQueue publishQueue;
   private final Session session;
   private final OpcUaServer server;
+  private final SubscriptionListener subscriptionListener;
+  private final DataItemListener dataItemListener;
 
   /**
    * Guards {@link #closed}, {@link #deleteOnClose} and {@link #arriving}, and every addition to
@@ -169,9 +173,16 @@ public class SubscriptionManager {
    */
   private final Map<UInteger, Subscription> arriving = new HashMap<>();
 
-  public SubscriptionManager(Session session, OpcUaServer server) {
+  public SubscriptionManager(
+      Session session,
+      OpcUaServer server,
+      SubscriptionListener subscriptionListener,
+      DataItemListener dataItemListener) {
+
     this.session = session;
     this.server = server;
+    this.subscriptionListener = subscriptionListener;
+    this.dataItemListener = dataItemListener;
 
     publishQueue =
         new PublishQueue(
@@ -455,7 +466,7 @@ public class SubscriptionManager {
 
       server.getSubscriptions().put(subscriptionId, subscription);
       server.getDiagnosticsSummary().getCumulatedSubscriptionCount().increment();
-      server.getSubscriptionListener().onSubscriptionCreated(subscription);
+      subscriptionListener.onSubscriptionCreated(subscription);
 
       setClosingStateListener(subscription);
 
@@ -521,7 +532,7 @@ public class SubscriptionManager {
       if (subscription != null && deletion != null) {
         List<BaseMonitoredItem<?>> deletedItems = deletion.items();
 
-        server.getSubscriptionListener().onSubscriptionDeleted(subscription);
+        subscriptionListener.onSubscriptionDeleted(subscription);
 
         publishQueue.removeSubscription(subscriptionId, subscription);
 
@@ -890,7 +901,7 @@ public class SubscriptionManager {
         monitoredItems,
         dataItems -> {
           try {
-            server.getDataItemListener().onDataItemsCreated(dataItems);
+            dataItemListener.onDataItemsCreated(dataItems);
             server.getAddressSpaceManager().onDataItemsCreated(dataItems);
           } finally {
             reportDataItemDeletions(subscription, dataItems);
@@ -1919,7 +1930,7 @@ public class SubscriptionManager {
         modified.stream().filter(DataItem.class::isInstance).map(DataItem.class::cast).toList();
 
     if (!modifiedDataItems.isEmpty()) {
-      server.getDataItemListener().onMonitoringModeChanged(modifiedDataItems);
+      dataItemListener.onMonitoringModeChanged(modifiedDataItems);
     }
 
     server.getAddressSpaceManager().onMonitoringModeChanged(modified);
@@ -2237,7 +2248,7 @@ public class SubscriptionManager {
    * a Session that lists the Subscription is the caller's to release.
    */
   private void reportDeleted(Subscription subscription, List<BaseMonitoredItem<?>> deletedItems) {
-    server.getSubscriptionListener().onSubscriptionDeleted(subscription);
+    subscriptionListener.onSubscriptionDeleted(subscription);
 
     /*
      * Notify AddressSpaces the items for this subscription are deleted.
@@ -2372,10 +2383,10 @@ public class SubscriptionManager {
     // The move is complete before anything outside this class hears of it. A listener sees the
     // Subscription leave the old Session before it joins this one.
     if (released != null) {
-      server.getSubscriptionListener().onSubscriptionDeleted(subscription);
+      subscriptionListener.onSubscriptionDeleted(subscription);
     }
 
-    server.getSubscriptionListener().onSubscriptionCreated(subscription);
+    subscriptionListener.onSubscriptionCreated(subscription);
 
     return true;
   }
@@ -2515,7 +2526,7 @@ public class SubscriptionManager {
       monitoredItemCount.addAndGet(itemCount);
     }
 
-    server.getSubscriptionListener().onSubscriptionCreated(subscription);
+    subscriptionListener.onSubscriptionCreated(subscription);
 
     setClosingStateListener(subscription);
   }
@@ -2531,7 +2542,7 @@ public class SubscriptionManager {
     Subscription subscription = release(subscriptionId);
 
     if (subscription != null) {
-      server.getSubscriptionListener().onSubscriptionDeleted(subscription);
+      subscriptionListener.onSubscriptionDeleted(subscription);
     }
 
     return subscription;
@@ -2595,7 +2606,7 @@ public class SubscriptionManager {
 
         server.getSubscriptions().remove(s.getId());
         Subscription.afterPublishing(s, sendResponses);
-        server.getSubscriptionListener().onSubscriptionDeleted(s);
+        subscriptionListener.onSubscriptionDeleted(s);
 
         /*
          * Notify AddressSpaces the items for this subscription are deleted.
@@ -2648,7 +2659,7 @@ public class SubscriptionManager {
     byMonitoredItemType(
         items,
         dataItems -> {
-          server.getDataItemListener().onDataItemsDeleted(dataItems);
+          dataItemListener.onDataItemsDeleted(dataItems);
           reportDataItemDeletions(subscription, dataItems);
         },
         eventItems -> reportEventItemDeletions(subscription, eventItems));

@@ -13,8 +13,8 @@ package org.eclipse.milo.opcua.sdk.test;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
+import org.eclipse.milo.opcua.sdk.server.ServiceSets;
 import org.eclipse.milo.opcua.sdk.server.servicesets.SubscriptionServiceSet;
-import org.eclipse.milo.opcua.sdk.server.servicesets.impl.DefaultSubscriptionServiceSet;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionResponse;
@@ -48,7 +48,7 @@ public class DelegatingSubscriptionServiceSet implements SubscriptionServiceSet 
   private final SubscriptionServiceSet delegate;
 
   public DelegatingSubscriptionServiceSet(OpcUaServer server) {
-    this(new DefaultSubscriptionServiceSet(server));
+    this(new ServiceSets() {}.createSubscriptionServiceSet(server));
   }
 
   public DelegatingSubscriptionServiceSet(SubscriptionServiceSet delegate) {

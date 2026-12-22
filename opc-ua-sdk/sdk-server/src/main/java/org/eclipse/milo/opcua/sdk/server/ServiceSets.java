@@ -79,7 +79,7 @@ public interface ServiceSets {
   }
 
   default SubscriptionServiceSet createSubscriptionServiceSet(OpcUaServer server) {
-    return new DefaultSubscriptionServiceSet(server);
+    return new DefaultSubscriptionServiceSet(server, server.getDataItemListener());
   }
 
   default ViewServiceSet createViewServiceSet(OpcUaServer server) {

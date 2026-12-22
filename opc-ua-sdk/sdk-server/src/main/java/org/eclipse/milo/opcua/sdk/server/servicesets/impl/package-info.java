@@ -32,6 +32,10 @@
  * the transfer status and any remaining faults before the move. Their callbacks can start another
  * transfer, so the service releases the Subscription lock before sending them.
  *
+ * <p>The default {@link org.eclipse.milo.opcua.sdk.server.ServiceSets#createSubscriptionServiceSet}
+ * supplies the server's data item dispatcher. A service that wraps the default implementation
+ * should use this factory so registered listeners still hear about transfers.
+ *
  * <p>The read access check calls the AccessController, so it runs outside the Subscription's lock.
  * Meanwhile the Subscription can expire, be deleted, be moved by another transfer, or gain items.
  * Under the lock, before anything moves, the service verifies that the Subscription is still on the

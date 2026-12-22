@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
@@ -72,9 +73,11 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
   private static final int MAX_READ_ACCESS_CHECKS = 3;
 
   private final OpcUaServer server;
+  private final DataItemListener dataItemListener;
 
-  public DefaultSubscriptionServiceSet(OpcUaServer server) {
+  public DefaultSubscriptionServiceSet(OpcUaServer server, DataItemListener dataItemListener) {
     this.server = server;
+    this.dataItemListener = dataItemListener;
   }
 
   @Override
@@ -494,9 +497,7 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
           .getAccessControlManager()
           .invalidateReadAccess(ReadAccessScope.nodes(transferredNodeIds).forSession(session));
 
-      server
-          .getDataItemListener()
-          .onDataItemsTransferred(transferredDataItems, otherSession, session);
+      dataItemListener.onDataItemsTransferred(transferredDataItems, otherSession, session);
 
       try {
         server.getAddressSpaceManager().onDataItemsTransferred(transferredDataItems);

@@ -782,17 +782,7 @@ public class OpcUaServer extends AbstractServiceHandler {
     dataItemListeners.remove(listener);
   }
 
-  /**
-   * Get the {@link DataItemListener} the SDK's service implementations notify about data
-   * MonitoredItems.
-   *
-   * <p>It forwards each notification to every listener added with {@link #addDataItemListener},
-   * catching and logging anything a listener throws. This is for the SDK's own use; application
-   * code registers with {@link #addDataItemListener} rather than calling it.
-   *
-   * @return the {@link DataItemListener} that notifies the registered listeners.
-   */
-  public DataItemListener getDataItemListener() {
+  DataItemListener getDataItemListener() {
     return dataItemListener;
   }
 
@@ -814,16 +804,7 @@ public class OpcUaServer extends AbstractServiceHandler {
     subscriptionListeners.remove(listener);
   }
 
-  /**
-   * Get the {@link SubscriptionListener} the SDK notifies about Subscriptions.
-   *
-   * <p>It forwards each notification to every listener added with {@link #addSubscriptionListener},
-   * catching and logging anything a listener throws. This is for the SDK's own use; application
-   * code registers with {@link #addSubscriptionListener} rather than calling it.
-   *
-   * @return the {@link SubscriptionListener} that notifies the registered listeners.
-   */
-  public SubscriptionListener getSubscriptionListener() {
+  SubscriptionListener getSubscriptionListener() {
     return subscriptionListener;
   }
 

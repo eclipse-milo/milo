@@ -29,9 +29,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.identity.DefaultUsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
@@ -64,6 +66,7 @@ class SubscriptionTransferValidationTest {
   private static final UInteger ID = uint(1);
 
   private final OpcUaServer server = mock(OpcUaServer.class, RETURNS_DEEP_STUBS);
+  private final DataItemListener dataItemListener = new DataItemListener() {};
   private final ServiceRequestContext context =
       mock(ServiceRequestContext.class, RETURNS_DEEP_STUBS);
   private final Session source = mock(Session.class, RETURNS_DEEP_STUBS);
@@ -90,7 +93,8 @@ class SubscriptionTransferValidationTest {
 
     for (Session session : List.of(source, destination)) {
       when(session.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
-      var manager = new SubscriptionManager(session, server);
+      var manager =
+          new SubscriptionManager(session, server, new SubscriptionListener() {}, dataItemListener);
       when(session.getSubscriptionManager()).thenReturn(manager);
     }
 
@@ -192,7 +196,8 @@ class SubscriptionTransferValidationTest {
   private StatusCode transfer() throws Exception {
     var request = new TransferSubscriptionsRequest(header(), new UInteger[] {ID}, true);
     var response =
-        new DefaultSubscriptionServiceSet(server).onTransferSubscriptions(context, request);
+        new DefaultSubscriptionServiceSet(server, dataItemListener)
+            .onTransferSubscriptions(context, request);
 
     return requireNonNull(response.getResults())[0].getStatusCode();
   }

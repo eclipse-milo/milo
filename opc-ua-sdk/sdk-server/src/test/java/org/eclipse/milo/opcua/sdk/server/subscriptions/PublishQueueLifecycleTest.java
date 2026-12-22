@@ -34,9 +34,11 @@ import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingTestItems;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -80,7 +82,9 @@ class PublishQueueLifecycleTest {
         .when(server.getConfig().getExecutor())
         .execute(any());
 
-    manager = new SubscriptionManager(mock(Session.class), server);
+    manager =
+        new SubscriptionManager(
+            mock(Session.class), server, new SubscriptionListener() {}, new DataItemListener() {});
     subscription = addSubscription(1, 0, () -> onClosing.run());
   }
 

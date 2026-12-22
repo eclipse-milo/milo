@@ -34,6 +34,7 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
@@ -112,11 +113,12 @@ class SubscriptionManagerQuotaTest {
     when(server.getConfig()).thenReturn(config);
     when(server.getAccessController()).thenReturn(accessController);
     when(server.getAddressSpaceManager()).thenReturn(addressSpaceManager);
-    when(server.getDataItemListener()).thenReturn(new DataItemListener() {});
     when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getMonitoredItemCount()).thenReturn(globalMonitoredItemCount);
 
-    manager = new SubscriptionManager(session, server);
+    manager =
+        new SubscriptionManager(
+            session, server, new SubscriptionListener() {}, new DataItemListener() {});
 
     Subscription subscription = mock(Subscription.class);
     when(subscription.getId()).thenReturn(SUBSCRIPTION_ID);

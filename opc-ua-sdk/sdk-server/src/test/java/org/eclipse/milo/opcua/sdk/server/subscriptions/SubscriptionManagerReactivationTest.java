@@ -24,9 +24,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -92,7 +94,8 @@ class SubscriptionManagerReactivationTest {
     OpcUaServer server = mock(OpcUaServer.class);
     when(server.getConfig()).thenReturn(config);
 
-    return new SubscriptionManager(session, server);
+    return new SubscriptionManager(
+        session, server, new SubscriptionListener() {}, new DataItemListener() {});
   }
 
   private static ServiceRequestContext requestContext(long secureChannelId) {
