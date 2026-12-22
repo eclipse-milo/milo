@@ -122,9 +122,10 @@ answer for the Session as it was never replaces theirs.
 A custom policy returns whatever map it likes, and the group applies it.
 
 The cache is server-wide, has no time-to-live, and keeps grants and denials alike until
-`AccessControlManager.invalidateReadAccess(scope)` drops them or the Session closes. Invalidation
-bumps a generation under the cache's write lock, the Session's own for a scope that names one and
-a shared one otherwise. A lookup uses its hits and stores its answers only if neither generation
+`AccessControlManager.invalidateReadAccess(scope)` drops them or the Session closes. It does not
+keep a denial that says the check could not be made (`AccessResult.isReadCheckFailure()`), so the
+next cycle checks that item again. Invalidation bumps a generation under the cache's write lock,
+the Session's own for a scope that names one and a shared one otherwise. A lookup uses its hits and stores its answers only if neither generation
 it read before starting has moved, and otherwise looks up again, up to three times, before using
 the last answers uncached; an invalidation of another Session does not disturb it. After dropping entries the server tells every
 `ReadAccessListener` on the calling thread. The SDK invalidates for identity and endpoint
@@ -186,6 +187,15 @@ A fault is not an access decision. Turning an exception or an unknown Node into 
 blank every subscription whenever a filter or the AddressSpace had a transient problem; turning
 it into an allowance would leak. Keeping the last result makes a broken refresher stale, never
 leaky, and lets Read keep reporting `Bad_NodeIdUnknown` for a Node that has gone.
+
+The controller itself can also find that it cannot decide, because the attributes it decides from
+cannot be read. It then denies with the status of that read, and the item enforces the denial: the
+last result may be an answer for another user. Such a denial is temporary
+(`AccessResult.isReadCheckFailure()`). A framework item is checked again on its next cycle. An
+item that its AddressSpace samples itself has no next check, so the `SubscriptionManager` checks
+it again every second after an ActivateSession or a TransferSubscriptions left it with such a
+denial. The item keeps the last value it was given meanwhile and reports it when a check allows it,
+because a source that reports only changes would not give it again.
 
 ### Per-cycle by default, cached by choice
 

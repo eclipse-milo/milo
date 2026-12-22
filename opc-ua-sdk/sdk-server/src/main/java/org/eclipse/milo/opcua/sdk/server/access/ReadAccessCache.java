@@ -43,7 +43,9 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
  *
  * <p>The key holds the Session object, not the user it represents, so a Subscription transferred to
  * another Session, or a user who reconnects, starts from a miss. {@link AccessResult#NODE_UNKNOWN}
- * is no decision and is never stored. All methods are safe to call from any thread.
+ * is no decision and is never stored, and neither is a denial that {@linkplain
+ * AccessResult#isReadCheckFailure() says the check could not be made}. All methods are safe to call
+ * from any thread.
  */
 public final class ReadAccessCache {
 
@@ -101,9 +103,10 @@ public final class ReadAccessCache {
    * #MAX_CHECK_ATTEMPTS} times in all; if invalidations keep arriving, the last answers are
    * returned without being stored, which leaves them no staler than a check made one cycle earlier.
    * An invalidation of another Session's answers does not count. Nothing is stored for a Session
-   * that has closed or for an answer that is not a decision ({@link AccessResult#NODE_UNKNOWN});
-   * those are answered again on the next call. If the check throws, nothing is stored and the
-   * exception propagates.
+   * that has closed, for an answer that is not a decision ({@link AccessResult#NODE_UNKNOWN}), or
+   * for a denial that {@linkplain AccessResult#isReadCheckFailure() says the check could not be
+   * made}; those are answered again on the next call. If the check throws, nothing is stored and
+   * the exception propagates.
    *
    * @param session the Session to decide for.
    * @param readValueIds the Nodes and Attributes to decide for.
@@ -175,7 +178,7 @@ public final class ReadAccessCache {
           entries.computeIfAbsent(session, s -> new ConcurrentHashMap<>());
 
       checked.forEach((readValueId, result) -> {
-        if (result.isDecision()) {
+        if (result.isDecision() && !result.isReadCheckFailure()) {
           target.put(key(readValueId), result);
         }
       });

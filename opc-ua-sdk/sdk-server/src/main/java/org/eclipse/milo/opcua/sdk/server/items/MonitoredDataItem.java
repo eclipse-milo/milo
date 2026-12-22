@@ -87,6 +87,13 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
   private boolean nodeUnknown = false;
 
   /**
+   * The last value this item was given while it enforced a denial that says the check could not be
+   * made. A source that reports only changes does not give it again, so it is reported when a check
+   * allows it. It belongs to the queue's user, like the queued values. Guarded by this.
+   */
+  private @Nullable DataValue withheldValue;
+
+  /**
    * Counts this item's moves to another Session, so that a check from before a move never matches
    * the item after it, even when the item moves back to a Session it was on. Written under this
    * item's lock, together with the Session.
@@ -228,6 +235,10 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
    * <p>A denial is also queued by the first call after monitoring resumes from {@link
    * MonitoringMode#Disabled}, since nothing has been reported since. Once access is allowed again,
    * the denial is no longer the last value for {@link #maybeSendLastValue()}.
+   *
+   * <p>If the denial {@linkplain AccessResult#isReadCheckFailure() said the check could not be
+   * made}, the last value the item was given meanwhile is reported once access is allowed. A value
+   * given under any other denial is dropped.
    */
   @Override
   public synchronized void setReadAccessResult(AccessResult accessResult) {
@@ -239,7 +250,7 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
         nodeUnknown = true;
 
         if (unreported && getMonitoringMode() != MonitoringMode.Disabled) {
-          setValue(new DataValue(NODE_ID_UNKNOWN));
+          reportWithheld(NODE_ID_UNKNOWN);
         }
       }
       return;
@@ -261,10 +272,21 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
       boolean unreported = lastValue == null || wasNodeUnknown;
       if ((!denied.equals(previous) || unreported)
           && getMonitoringMode() != MonitoringMode.Disabled) {
-        setValue(new DataValue(denied.statusCode()));
+        reportWithheld(denied.statusCode());
+      }
+
+      if (!denied.isReadCheckFailure()) {
+        withheldValue = null;
       }
     } else if (previous instanceof AccessResult.Denied) {
       lastValue = null;
+
+      DataValue withheld = withheldValue;
+      withheldValue = null;
+
+      if (withheld != null) {
+        setValue(withheld);
+      }
     }
   }
 
@@ -385,7 +407,7 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
 
     // Anything the item has reported since it was seeded has left a last value.
     if (readAccessResult instanceof AccessResult.Denied denied && lastValue == null) {
-      setValue(new DataValue(denied.statusCode()));
+      reportWithheld(denied.statusCode());
     }
 
     return true;
@@ -515,6 +537,7 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
     if (discarded) {
       queue.clear();
       lastValue = null;
+      withheldValue = null;
     }
 
     AccessResult.Denied fallback = provisionalDenial;
@@ -542,7 +565,7 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
       // item reports from here on, in place of this report and of every sample after it.
       nodeUnknown = false;
 
-      setValue(new DataValue(denied.statusCode()));
+      reportWithheld(denied.statusCode());
     }
 
     if (accessResult != null) {
@@ -889,6 +912,9 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
     }
 
     if (readAccessResult instanceof AccessResult.Denied denied) {
+      if (denied.isReadCheckFailure()) {
+        withheldValue = value;
+      }
       value = new DataValue(nodeUnknown ? NODE_ID_UNKNOWN : denied.statusCode());
     }
 
@@ -903,6 +929,20 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
       if (triggeredItems != null) {
         triggeredItems.values().forEach(item -> item.triggered = true);
       }
+    }
+  }
+
+  /**
+   * Report why this item withholds its values. The report goes through {@link
+   * #setValue(DataValue)}, like every other, but it is not a value the source gave the item, so it
+   * does not become the {@link #withheldValue}. Call under this item's lock.
+   */
+  private void reportWithheld(StatusCode reason) {
+    DataValue withheld = withheldValue;
+    try {
+      setValue(new DataValue(reason));
+    } finally {
+      withheldValue = withheld;
     }
   }
 
@@ -947,10 +987,13 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
 
   @Override
   public synchronized void setQuality(StatusCode quality) {
-    if (lastValue == null) {
+    // While a value is withheld, the last value is the status reported in its place.
+    DataValue current = withheldValue != null ? withheldValue : lastValue;
+
+    if (current == null) {
       setValue(new DataValue(Variant.NULL_VALUE, quality, DateTime.now(), DateTime.now()));
     } else {
-      DataValue value = new DataValue(lastValue.value(), quality, DateTime.now(), DateTime.now());
+      DataValue value = new DataValue(current.value(), quality, DateTime.now(), DateTime.now());
 
       setValue(value);
     }
@@ -967,6 +1010,7 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
       // Nothing has been reported since; the first refresh after resuming reports the current
       // denial, if there is one, rather than a result cached while Disabled.
       lastValue = null;
+      withheldValue = null;
     }
 
     super.setMonitoringMode(monitoringMode);
