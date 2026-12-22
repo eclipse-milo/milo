@@ -37,24 +37,19 @@ import org.slf4j.LoggerFactory;
  * <p>A slow executor doesn't hold up other callers, because a batch is dispatched without the
  * queue's lock.
  *
- * <p>If the executor runs tasks on the calling thread, a task or callback must not wait for a task
- * it submits. That task starts only after it returns, unless {@code maxConcurrentTasks} allows
- * another one at the same time.
+ * <p>A direct executor can run a task before the submitting call returns. Tasks submitted from
+ * inside a task still obey the concurrency limit. A task must never wait for work that needs its
+ * own place in the queue.
  *
- * <p>If the executor throws during dispatch, that batch runs on one of Milo's fallback threads,
- * described by {@link RejectedExecutionFallback}, and the next batch goes to the executor again. A
- * rejected task never runs inside the call that submitted it.
+ * <p>If dispatch throws, the queue offers the batch to {@link RejectedExecutionFallback}. Only one
+ * thread can start it, even if the executor both took the batch and threw. If neither takes it, a
+ * worker dispatching its next batch can continue on its own thread. The queue never runs a batch on
+ * a submitting thread as a fallback.
  *
- * <p>A fallback thread can fail to start too, for example when the JVM can't create another thread.
- * A worker thread that was dispatching the next batch then runs that batch itself. A call to {@link
- * #execute} or {@link #resume} that was dispatching one throws what the fallback failed with, even
- * if the task it submitted has already run. {@link #submit} logs it and returns the callback, and a
- * call whose own task the queue refused logs it too.
- *
- * <p>Tasks that haven't run then stay queued, including any that other calls submitted meanwhile,
- * and even if that exceeds the maximum queue size. A caller must not submit its task again. They
- * run when a worker that is still running reaches them, or when a later call to one of those
- * methods gets a thread.
+ * <p>If a caller can't dispatch a batch, the queue retains its tasks for another worker or a later
+ * call to {@link #execute}, {@link #submit} or {@link #resume}. Returning the first task to a queue
+ * that filled during dispatch can temporarily put it over its size limit. Don't resubmit an
+ * accepted task, even if dispatch threw. See {@link #shutdown} for tasks left at shutdown.
  */
 public final class TaskQueue {
 
@@ -79,12 +74,7 @@ public final class TaskQueue {
   private int pending = 0;
   private boolean paused = false;
   private boolean shutdown = false;
-
-  // Guarded by queueLock. The completions no thread has taken. The next thread that is done with
-  // its worker delivers them. A callback can wait for a later task of this queue, so none of them
-  // runs on a thread that a worker still depends on. It can also wait for the callback of a later
-  // task, so the newest comes first.
-  private @Nullable Completion undelivered;
+  private long submissionOrder;
 
   private final Executor executor;
   private final int maxConcurrentTasks;
@@ -159,8 +149,9 @@ public final class TaskQueue {
   /**
    * Queue a {@link Task} to be executed.
    *
-   * <p>If no thread can take the next batch, this throws and {@code task} stays queued, as
-   * described by {@link TaskQueue}. Don't submit it again.
+   * <p>After accepting the task, this call propagates a dispatch failure if neither the executor
+   * nor the fallback can take a batch. That may be a later batch, after {@code task} already ran.
+   * Don't submit it again. A refused call can also restart earlier work and still returns false.
    *
    * @param task the {@link Task} to be executed.
    * @return {@code true} if {@code task} was queued for execution, or {@code false} if it was not
@@ -185,11 +176,19 @@ public final class TaskQueue {
    * Queue a {@link Task} to be executed, returning a {@link CompletionStage} that will complete
    * when the task has been executed.
    *
-   * <p>The callback completes asynchronously, using the {@link TaskQueue}'s configured {@link
-   * Executor}, and does not block execution of any further queued tasks, unless that {@link
-   * Executor} runs it on the calling thread. If neither the {@link Executor} nor a fallback thread
-   * can take it, it completes later, on a thread that is done with running tasks of this queue or
-   * that shuts it down.
+   * <p>The stage completes normally on success and exceptionally with the task's failure otherwise.
+   * A dispatch failure after acceptance does not prevent this call from returning the stage.
+   *
+   * <p>The worker dispatches completion separately to the configured executor. If both the executor
+   * and the fallback refuse it, the worker keeps the result across batches and retries dispatch
+   * after giving up its place in the queue. A continuously busy worker can delay this retry
+   * indefinitely. If dispatch fails again, the releasing thread completes the stage outside the
+   * queue lock. A synchronous dependent action can then block that thread and delay other
+   * completions.
+   *
+   * <p>Avoid blocking dependencies within this queue. In particular, an executor that runs or waits
+   * for a callback before returning from {@link Executor#execute} can hold up the worker itself. A
+   * task that waits for an earlier stage can also prevent the worker from reaching its retry.
    *
    * @param task the {@link Task} to be executed.
    * @return a {@link CompletionStage} that will complete when {@code task} has been executed, or
@@ -228,8 +227,10 @@ public final class TaskQueue {
    *
    * <p>A task must not await quiescence of the queue it runs on, because it would wait for itself.
    *
-   * <p>A task that is being dispatched counts as executing. If no thread takes it, it never runs,
-   * and it is in the returned List only when this method awaited it.
+   * <p>Quiescence covers workers, including batches being dispatched. It does not wait for
+   * completion of their stages. Use {@code shutdown(true)} to collect a task whose dispatch may
+   * still fail. If dispatch fails after {@code shutdown(false)} returns, the task stays queued and
+   * cannot run. Stages of tasks that never run remain incomplete.
    *
    * @param awaitQuiescence {@code true} if this method should block awaiting completion of any
    *     currently-executing tasks.
@@ -237,9 +238,6 @@ public final class TaskQueue {
    * @throws InterruptedException if the current Thread is interrupted while waiting.
    */
   public List<Task> shutdown(boolean awaitQuiescence) throws InterruptedException {
-    List<Task> tasks;
-    boolean idle;
-
     synchronized (queueLock) {
       if (shutdown) {
         return List.of();
@@ -251,16 +249,8 @@ public final class TaskQueue {
         queueLock.wait();
       }
 
-      tasks = taskQueue.drain();
-      idle = pending == 0;
+      return taskQueue.drain();
     }
-
-    if (idle) {
-      // No worker is left to do this.
-      deliverRemaining();
-    }
-
-    return tasks;
   }
 
   public boolean isShutdown() {
@@ -317,6 +307,9 @@ public final class TaskQueue {
     synchronized (queueLock) {
       queued = candidate != null && !shutdown && taskQueue.size() < maxQueueSize;
       if (queued) {
+        if (completion != null) {
+          completion.order = submissionOrder++;
+        }
         taskQueue.add(candidate, first);
       }
 
@@ -332,8 +325,9 @@ public final class TaskQueue {
       pending++;
     }
 
+    boolean released;
     try {
-      worker.dispatch();
+      released = worker.dispatch();
     } catch (Throwable t) {
       // No thread took the worker, and this one must not run it. Give the reservation back, so a
       // later call can reserve a worker for the tasks still queued. Returning the task calls no
@@ -350,10 +344,7 @@ public final class TaskQueue {
         }
       }
 
-      if (isShutdown()) {
-        // Otherwise the next worker delivers them, but none will start any more.
-        deliverRemaining();
-      }
+      worker.deliverRemaining();
 
       if (task == null || (queued && completion == null)) {
         throw t;
@@ -362,6 +353,11 @@ public final class TaskQueue {
       // The caller needs what this returns: that its task was refused, or the callback that tells
       // it when the task has run.
       warn("No thread could take the next batch. Its tasks stay queued.", t);
+      return queued;
+    }
+
+    if (released) {
+      worker.deliverRemaining();
     }
 
     return queued;
@@ -377,26 +373,6 @@ public final class TaskQueue {
     } catch (Throwable t) {
       // Not only a rejection: a thread pool that can't start a thread throws an Error.
       fallback.accept(work, t);
-    }
-  }
-
-  /** Offer the undelivered completions once more, and run those still not taken. */
-  private void deliverRemaining() {
-    while (true) {
-      Completion completion;
-      synchronized (queueLock) {
-        completion = undelivered;
-        if (completion == null) {
-          return;
-        }
-        undelivered = completion.following;
-      }
-
-      try {
-        handOver(completion);
-      } catch (Throwable t) {
-        completion.run();
-      }
     }
   }
 
@@ -432,12 +408,16 @@ public final class TaskQueue {
     // another thread. Such a turn leaves the next dispatch to that call instead of dispatching from
     // inside it, so a direct executor doesn't recurse once per batch. The dispatching thread runs
     // a batch only when the executor runs that turn inline; otherwise it only hands turns over.
-    private boolean dispatching;
+    private @Nullable Thread dispatcher;
     private boolean dispatchAgain;
 
     // Guarded by queueLock. The task the next batch starts with, which has already left the queue,
     // or null if that batch chooses its first task when it starts.
     private @Nullable QueuedTask next;
+
+    // Owned by the reservation across every handoff. Only the thread that sees this worker
+    // release its reservation may retry these completions.
+    private @Nullable Completion undelivered;
 
     /**
      * Hand the next turn to the executor, and again for each turn that finishes meanwhile.
@@ -445,12 +425,15 @@ public final class TaskQueue {
      * <p>Once this returns, the reservation belongs to a turn, or has been given back. If this
      * throws, no thread took the last turn, none can start it any more, and the reservation is
      * still the caller's.
+     *
+     * @return true if the worker released its reservation during dispatch and left its completions
+     *     to this thread.
      */
-    void dispatch() {
+    boolean dispatch() {
       while (true) {
         var turn = new Turn();
         synchronized (queueLock) {
-          dispatching = true;
+          dispatcher = Thread.currentThread();
           dispatchAgain = false;
         }
 
@@ -464,17 +447,31 @@ public final class TaskQueue {
           synchronized (queueLock) {
             if (!turn.claimed) {
               turn.claimed = true;
-              dispatching = false;
+              dispatcher = null;
               throw t;
             }
           }
         }
 
         synchronized (queueLock) {
-          dispatching = false;
+          dispatcher = null;
           if (!dispatchAgain) {
-            return;
+            return turn.deliverOnReturn;
           }
+        }
+      }
+    }
+
+    /** Retry after release. Only the completion of a task that already ran can run inline here. */
+    void deliverRemaining() {
+      while (undelivered != null) {
+        Completion completion = undelivered;
+        undelivered = completion.following;
+        completion.following = null;
+        try {
+          handOver(completion::complete);
+        } catch (Throwable t) {
+          completion.complete();
         }
       }
     }
@@ -488,16 +485,22 @@ public final class TaskQueue {
       // nothing later.
       private boolean claimed;
 
+      // Only the dispatching thread uses this. Let an inline dispatch unwind before retrying
+      // completions, even if the executor left too little stack to finish the turn normally.
+      private boolean deliverOnReturn;
+
       @Override
       public void run() {
+        boolean inline;
         synchronized (queueLock) {
           if (claimed) {
             return;
           }
+          inline = dispatcher == Thread.currentThread();
           claimed = true;
         }
 
-        boolean finished;
+        boolean finished = false;
         try {
           finished = runBatches();
         } catch (Throwable t) {
@@ -515,32 +518,31 @@ public final class TaskQueue {
               queueLock.notifyAll();
             }
           }
+          finished = true;
           throw t;
-        }
-
-        if (finished) {
-          deliverRemaining();
+        } finally {
+          if (finished) {
+            if (inline) {
+              deliverOnReturn = true;
+            } else {
+              deliverRemaining();
+            }
+          }
         }
       }
 
-      /**
-       * Run one batch, then hand the next one over if tasks remain.
-       *
-       * @return {@code true} if the worker no longer depends on this thread. It still does when the
-       *     next batch is left to the dispatching thread, which can be waiting for this one.
-       */
+      /** Return true only on release. A handoff leaves the reservation with the next turn. */
       private boolean runBatches() {
         while (runBatch()) {
           synchronized (queueLock) {
-            if (dispatching) {
+            if (dispatcher != null) {
               dispatchAgain = true;
               return false;
             }
           }
 
           try {
-            dispatch();
-            return true;
+            return dispatch();
           } catch (Throwable t) {
             // This thread was given to the worker, so unlike a submitting thread it can go on.
             warn("No other thread could take the next batch. Running it on this one.", t);
@@ -577,9 +579,23 @@ public final class TaskQueue {
             try {
               handOver(completion);
             } catch (Throwable t) {
-              synchronized (queueLock) {
-                completion.following = undelivered;
+              // An executor may keep a copy even after throwing. Disarm that copy before the
+              // next task runs. Even a method call here can fail after a stack overflow.
+              completion.deferred = true;
+
+              // A callback can depend on a later submission, even one that ran first by
+              // priority. Retry newest submissions first, without allocating on this path.
+              Completion previous = null;
+              Completion current = undelivered;
+              while (current != null && current.order > completion.order) {
+                previous = current;
+                current = current.following;
+              }
+              completion.following = current;
+              if (previous == null) {
                 undelivered = completion;
+              } else {
+                previous.following = completion;
               }
             }
           }
@@ -638,7 +654,11 @@ public final class TaskQueue {
     // What the task failed with. Set before this is handed to another thread.
     private @Nullable Throwable failure;
 
-    // Links the completions in TaskQueue.undelivered.
+    // A failed dispatch invalidates copies the executor might still run.
+    private volatile boolean deferred;
+
+    // Links the completions in Worker.undelivered by submission order.
+    private long order;
     private @Nullable Completion following;
 
     private Completion(CompletableFuture<Unit> callback) {
@@ -647,6 +667,12 @@ public final class TaskQueue {
 
     @Override
     public void run() {
+      if (!deferred) {
+        complete();
+      }
+    }
+
+    private void complete() {
       if (failure == null) {
         callback.complete(Unit.VALUE);
       } else {

@@ -598,30 +598,65 @@ class TaskQueueTest {
     assertNotNull(callback);
     var secondTask = new TestTask();
     var thirdTask = new TestTask();
-    taskQueue.execute(secondTask);
+    taskQueue.execute(() -> {
+      secondTask.execute();
+      failing.set(false);
+    });
     taskQueue.execute(thirdTask);
     var outcome = callback.thenRun(thirdTask::awaitExecution).toCompletableFuture();
 
-    // The first two tasks run. No thread takes the callback, and none takes the third task.
-    assertThrows(Error.class, taskQueue::resume);
-    secondTask.awaitExecution();
-    assertFalse(outcome.isDone());
-
-    failing.set(false);
     taskQueue.resume();
+    secondTask.awaitExecution();
     outcome.get(5, TimeUnit.SECONDS);
   }
 
-  // Callbacks no thread took wait for the next worker. After a shutdown there is none, and they
-  // have to complete all the same, even if the shutdown comes while a worker is being dispatched
-  // in vain. The newest completes first, because a callback can wait for the callback of a later
-  // task.
+  // On a single-thread executor the next batch can't start until the first returns. Even a copy
+  // of the rejected completion retained by the executor must wait for the worker to finish.
+  @Test
+  void handingOffABatchDoesNotReleaseTheWorker() {
+    var work = new ArrayDeque<Runnable>();
+    var calls = new AtomicInteger();
+    var taskQueue =
+        new TaskQueue(
+            command -> {
+              work.add(command);
+              if (calls.incrementAndGet() == 2) {
+                throw new Error("queued before thread creation failed");
+              }
+            },
+            1,
+            10,
+            5,
+            true,
+            TaskQueueTest::failToHandOff);
+
+    var first = taskQueue.submit(new TestTask()).toCompletableFuture();
+    taskQueue.execute(new TestTask());
+    var third = new TestTask();
+    taskQueue.execute(third);
+
+    work.remove().run(); // First batch.
+    work.remove().run(); // Copy retained by the executor.
+    assertFalse(first.isDone());
+    assertEquals(1, taskQueue.getPending());
+    assertEquals(1, work.size());
+
+    work.remove().run();
+    assertEquals(2, third.seq);
+    assertEquals(0, taskQueue.getPending());
+    assertFalse(first.isDone(), "the executor recovered and took the retry");
+    work.remove().run();
+    assertTrue(first.isDone());
+  }
+
+  // A dispatch that fails after an inline batch must release the worker and deliver its results
+  // even if no one ever calls the queue again. A later submission can run first by priority.
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void callbacksNoThreadTookCompleteOnShutdown(boolean duringDispatch) throws Exception {
-    var taskQueue = new AtomicReference<TaskQueue>();
+  void failedDispatchDeliversCompletedTasksWithOrWithoutShutdown(boolean duringDispatch) {
+    var queue = new AtomicReference<TaskQueue>();
     var calls = new AtomicInteger();
-    taskQueue.set(
+    var taskQueue =
         new TaskQueue(
             command -> {
               int call = calls.getAndIncrement();
@@ -629,34 +664,66 @@ class TaskQueueTest {
                 command.run();
                 return;
               }
-              // Calls 1 and 2 are for the callbacks, and call 3 is for the next batch.
               if (call == 3 && duringDispatch) {
-                assertDoesNotThrow(() -> taskQueue.get().shutdown(false));
+                assertDoesNotThrow(() -> queue.get().shutdown(false));
               }
               throw new Error("unable to create native thread");
             },
             1,
-            Integer.MAX_VALUE,
+            10,
             5,
             true,
-            TaskQueueTest::failToHandOff));
+            TaskQueueTest::failToHandOff);
+    queue.set(taskQueue);
 
-    taskQueue.get().pause();
-    var first = taskQueue.get().submit(new TestTask());
-    var second = taskQueue.get().submit(new TestTask());
-    assertNotNull(first);
-    assertNotNull(second);
-    taskQueue.get().execute(new TestTask());
-    var secondWasDone = first.thenApply(unit -> second.toCompletableFuture().isDone());
+    taskQueue.pause();
+    var failure = new IllegalStateException();
+    var first = taskQueue.submit(new TestTask()).toCompletableFuture();
+    var criticalTask =
+        critical(() -> {
+          throw failure;
+        });
+    var second = taskQueue.submit(criticalTask).toCompletableFuture();
+    var third = new TestTask();
+    taskQueue.execute(third);
+    var outcome =
+        first.thenRun(() -> {
+          assertEquals(0, taskQueue.getPending());
+          assertTrue(second.isDone());
+          assertSame(failure, assertThrows(CompletionException.class, second::join).getCause());
+        });
 
-    assertThrows(Error.class, () -> taskQueue.get().resume());
-    if (!duringDispatch) {
-      assertFalse(first.toCompletableFuture().isDone());
-      taskQueue.get().shutdown(false);
-    }
+    assertThrows(Error.class, taskQueue::resume);
+    assertEquals(duringDispatch, taskQueue.isShutdown());
+    assertEquals(-1, third.seq);
+    assertTrue(outcome.isDone());
+    outcome.join();
+  }
 
-    assertTrue(first.toCompletableFuture().isDone());
-    assertTrue(secondWasDone.toCompletableFuture().getNow(false));
+  // A nested worker used to complete the outer worker's future before the second task returned.
+  @Test
+  void nestedWorkerCannotDeliverAnotherWorkersCompletion() {
+    var calls = new AtomicInteger();
+    var taskQueue =
+        new TaskQueue(
+            command -> {
+              if (calls.getAndIncrement() == 1) {
+                throw new Error("no callback thread");
+              }
+              command.run();
+            },
+            2,
+            10,
+            5,
+            true,
+            TaskQueueTest::failToHandOff);
+
+    taskQueue.pause();
+    var first = taskQueue.submit(new TestTask()).toCompletableFuture();
+    var second = taskQueue.submit(() -> taskQueue.execute(new TestTask())).toCompletableFuture();
+    var outcome = first.thenApply(unit -> second.isDone());
+    taskQueue.resume();
+    assertTrue(outcome.getNow(false));
   }
 
   // A full or closed queue used to invoke application code just to refuse a task. A reentrant
