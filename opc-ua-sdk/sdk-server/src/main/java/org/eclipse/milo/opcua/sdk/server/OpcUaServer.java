@@ -1294,10 +1294,65 @@ public class OpcUaServer extends AbstractServiceHandler {
         }
       }
 
-      return Optional.of(new ResolvedCertificate(endpoint, certificateIdentity, certificate));
+      return Optional.of(
+          new ResolvedCertificate(
+              withoutUnavailableTokenPolicies(endpoint), certificateIdentity, certificate));
     } catch (UaException | EndpointResolutionException e) {
       logOmittedEndpoint(endpoint, e.getMessage());
       return Optional.empty();
+    }
+  }
+
+  /**
+   * Leave out the user token policies whose security policy no provider can run, so that a client
+   * does not choose one and then fail to activate its session.
+   *
+   * @throws EndpointResolutionException if none remain. An endpoint without user token policies
+   *     would not tell clients that they cannot log in.
+   */
+  private EndpointConfig withoutUnavailableTokenPolicies(EndpointConfig endpoint)
+      throws EndpointResolutionException {
+
+    List<UserTokenPolicy> configured = endpoint.getTokenPolicies();
+    List<UserTokenPolicy> available =
+        configured.stream().filter(policy -> isTokenPolicyAvailable(endpoint, policy)).toList();
+
+    if (available.isEmpty()) {
+      throw new EndpointResolutionException("no user token policy is available");
+    }
+
+    return available.size() == configured.size() ? endpoint : endpoint.withTokenPolicies(available);
+  }
+
+  private boolean isTokenPolicyAvailable(EndpointConfig endpoint, UserTokenPolicy tokenPolicy) {
+    if (tokenPolicy.getTokenType() == UserTokenType.Anonymous) {
+      return true;
+    }
+
+    String securityPolicyUri = endpoint.getEffectiveTokenSecurityPolicyUri(tokenPolicy);
+    SecurityPolicy securityPolicy;
+
+    try {
+      securityPolicy = SecurityPolicy.fromUri(securityPolicyUri);
+    } catch (UaException e) {
+      // Milo does not know this policy, so it cannot tell. The application configured it.
+      return true;
+    }
+
+    try {
+      securityProviderResolver.resolve(SecurityPolicyProfiles.get(securityPolicy));
+
+      return true;
+    } catch (UaException e) {
+      logger.warn(
+          "Omitting user token policy from endpoint advertisement: endpointUrl={}, policyId={},"
+              + " securityPolicyUri={}, reason={}",
+          endpoint.getEndpointUrl(),
+          tokenPolicy.getPolicyId(),
+          securityPolicyUri,
+          e.getMessage());
+
+      return false;
     }
   }
 

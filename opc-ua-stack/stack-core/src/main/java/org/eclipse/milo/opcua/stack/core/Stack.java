@@ -356,9 +356,10 @@ public final class Stack {
    * Stack-wide choice of the JCA providers that run the ECC and RSA_DH security policies.
    *
    * <p>The stack uses the JDK's providers for these policies, and Bouncy Castle for those that the
-   * JDK cannot run, such as the Brainpool policies. The JDK's providers are all those registered
-   * with the JVM, in their order, except the one named {@code BC}. To use Bouncy Castle first, set
-   * the system property at JVM startup:
+   * JDK cannot run, such as the Brainpool policies. Bouncy Castle comes with the module {@code
+   * milo-bouncycastle}. The JDK's providers are all those registered with the JVM, in their order,
+   * except the one named {@code BC}. To use Bouncy Castle first, set the system property at JVM
+   * startup:
    *
    * <pre>{@code
    * java -Dmilo.stack.security.preferBouncyCastle=true -jar server.jar
@@ -389,7 +390,7 @@ public final class Stack {
 
     /**
      * Whether to use Bouncy Castle for every ECC and RSA_DH security policy that it can run, and
-     * the JDK's providers for the rest.
+     * the JDK's providers for the rest. Without {@code milo-bouncycastle}, that is all of them.
      *
      * <p>Set with {@value #PREFER_BOUNCY_CASTLE_PROPERTY}, which accepts {@code true} or {@code
      * false}, ignoring case. Defaults to {@code false}.

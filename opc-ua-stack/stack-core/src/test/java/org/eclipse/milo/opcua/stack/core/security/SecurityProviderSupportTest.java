@@ -27,7 +27,7 @@ public class SecurityProviderSupportTest {
   // operation falls through to the fallback. The fallback must be a single shared instance rather
   // than a fully-populated BouncyCastleProvider constructed per call.
   @Test
-  public void testFallbackBouncyCastleProviderIsSharedAcrossCalls() {
+  public void testFallbackBouncyCastleProviderIsSharedAcrossCalls() throws Exception {
     Provider removed = Security.getProvider("BC");
     if (removed != null) {
       Security.removeProvider("BC");
@@ -48,7 +48,7 @@ public class SecurityProviderSupportTest {
   // When BC is registered with java.security.Security the registered instance must win, so a
   // deployment that intentionally installs Bouncy Castle still gets the provider it configured.
   @Test
-  public void testRegisteredBouncyCastleProviderTakesPrecedenceOverFallback() {
+  public void testRegisteredBouncyCastleProviderTakesPrecedenceOverFallback() throws Exception {
     Provider previous = Security.getProvider("BC");
     if (previous != null) {
       Security.removeProvider("BC");

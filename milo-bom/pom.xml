@@ -74,6 +74,12 @@
 
       <dependency>
         <groupId>org.eclipse.milo</groupId>
+        <artifactId>milo-bouncycastle</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+
+      <dependency>
+        <groupId>org.eclipse.milo</groupId>
         <artifactId>milo-encoding-json</artifactId>
         <version>${project.version}</version>
       </dependency>

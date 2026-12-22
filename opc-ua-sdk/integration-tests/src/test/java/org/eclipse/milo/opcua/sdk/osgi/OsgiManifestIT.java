@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.sdk.osgi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.io.IOException;
@@ -28,6 +29,7 @@ import java.util.TreeSet;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -56,7 +58,31 @@ class OsgiManifestIT {
   @MethodSource("bundles")
   void doesNotUseGuava(MiloBundle bundle) {
     assertEquals(Set.of(), bundle.classesThatUseGuava(), bundle.symbolicName() + " uses Guava");
-    assertFalse(bundle.imports().contains("com.google.common"), "Guava is in Import-Package");
+
+    List<String> guavaImports =
+        bundle.importedPackages().stream().filter(p -> p.contains("com.google.common")).toList();
+    assertEquals(List.of(), guavaImports, bundle.symbolicName() + " imports Guava");
+  }
+
+  // An application without milo-bouncycastle has no Bouncy Castle bundles. A mandatory import would
+  // keep milo-stack-core, and with it every other Milo bundle, from resolving.
+  @Test
+  void stackCoreResolvesWithoutBouncyCastle() throws IOException {
+    MiloBundle stackCore =
+        bundles().stream()
+            .filter(b -> b.symbolicName().equals("org.eclipse.milo.stack-core"))
+            .findFirst()
+            .orElseThrow();
+
+    List<String> bouncyCastleImports =
+        stackCore.importedPackages().stream()
+            .filter(p -> p.startsWith("org.bouncycastle."))
+            .toList();
+
+    assertFalse(bouncyCastleImports.isEmpty(), "expected imports of Bouncy Castle packages");
+    assertTrue(
+        stackCore.optionalImportedPackages().containsAll(bouncyCastleImports),
+        "not all optional: " + bouncyCastleImports);
   }
 
   private static List<MiloBundle> findMiloBundles() throws IOException {
@@ -82,7 +108,11 @@ class OsgiManifestIT {
     return found;
   }
 
-  record MiloBundle(String symbolicName, String imports, Set<String> classesThatUseGuava) {
+  record MiloBundle(
+      String symbolicName,
+      Set<String> importedPackages,
+      Set<String> optionalImportedPackages,
+      Set<String> classesThatUseGuava) {
 
     static MiloBundle read(String symbolicName, JarFile jar, Manifest manifest) {
       var classesThatUseGuava = new TreeSet<String>();
@@ -99,8 +129,12 @@ class OsgiManifestIT {
         }
       }
 
-      String imports = manifest.getMainAttributes().getValue("Import-Package");
-      return new MiloBundle(symbolicName, imports == null ? "" : imports, classesThatUseGuava);
+      List<String> imports = clauses(manifest.getMainAttributes().getValue("Import-Package"));
+      List<String> optionalImports =
+          imports.stream().filter(clause -> clause.contains(";resolution:=optional")).toList();
+
+      return new MiloBundle(
+          symbolicName, packageNames(imports), packageNames(optionalImports), classesThatUseGuava);
     }
 
     @Override
@@ -114,6 +148,52 @@ class OsgiManifestIT {
       } catch (IOException e) {
         throw new UncheckedIOException(e);
       }
+    }
+
+    /**
+     * Splits an Import-Package header into its clauses, which are separated by commas outside
+     * quoted values.
+     */
+    private static List<String> clauses(String header) {
+      var clauses = new ArrayList<String>();
+      if (header == null) {
+        return clauses;
+      }
+
+      var clause = new StringBuilder();
+      boolean quoted = false;
+      for (char c : (header + ",").toCharArray()) {
+        if (c == '"') {
+          quoted = !quoted;
+        }
+        if (c == ',' && !quoted) {
+          clauses.add(clause.toString());
+          clause.setLength(0);
+        } else {
+          clause.append(c);
+        }
+      }
+
+      return clauses;
+    }
+
+    /**
+     * Returns the package names in {@code clauses}. Within a clause, they come before the first
+     * attribute or directive, separated by semicolons.
+     */
+    private static Set<String> packageNames(List<String> clauses) {
+      var names = new TreeSet<String>();
+
+      for (String clause : clauses) {
+        for (String part : clause.split(";")) {
+          if (part.contains("=")) {
+            break;
+          }
+          names.add(part.trim());
+        }
+      }
+
+      return names;
     }
   }
 }

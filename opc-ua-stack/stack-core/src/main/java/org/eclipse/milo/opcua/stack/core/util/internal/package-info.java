@@ -12,10 +12,12 @@
  * Building blocks for keys and certificates that several stack-core packages share. None of this is
  * API: the package is not exported from the OSGi bundle, and its types can change in any release.
  *
- * <p>{@link org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle} is the only class in
- * stack-core that creates a Bouncy Castle provider. The security policies, self-signed certificates
- * and certificate validation all take the provider from there. Do the same instead of creating
- * another one.
+ * <p>Bouncy Castle is optional: an application gets it with the module {@code milo-bouncycastle}.
+ * {@link org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle} is the only class in
+ * stack-core that refers to Bouncy Castle's classes. The security policies, self-signed
+ * certificates and certificate validation all take the provider from there, and each decides what
+ * to do if there is none. Do the same. A reference anywhere else can keep a class from loading in
+ * an application without the module.
  *
  * <p>The JDK has no Brainpool curves, so certificate validation needs Bouncy Castle to check a
  * signature made with such a key. {@link

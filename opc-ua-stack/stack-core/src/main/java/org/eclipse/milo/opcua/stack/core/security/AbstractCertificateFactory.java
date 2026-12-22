@@ -540,7 +540,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    * Create a new PKCS10 certificate signing request for a {@link
    * NodeIds#EccBrainpoolP256r1ApplicationCertificateType} type certificate.
    *
-   * <p>The JDK cannot sign with a Brainpool key, so this needs Bouncy Castle.
+   * <p>The JDK cannot sign with a Brainpool key, so this needs {@code milo-bouncycastle}.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
    * @param subjectName the {@link X500Principal} to request.
@@ -566,7 +566,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    * Create a new PKCS10 certificate signing request for a {@link
    * NodeIds#EccBrainpoolP384r1ApplicationCertificateType} type certificate.
    *
-   * <p>The JDK cannot sign with a Brainpool key, so this needs Bouncy Castle.
+   * <p>The JDK cannot sign with a Brainpool key, so this needs {@code milo-bouncycastle}.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
    * @param subjectName the {@link X500Principal} to request.

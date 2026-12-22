@@ -252,8 +252,8 @@ public class CertificateValidationUtil {
               approvals,
               null);
     } catch (UaException e) {
-      // Only a failure of the path builder itself can be explained by a missing issuer or by the
-      // end-entity certificate's validity period.
+      // Only a failure of the path builder itself can be explained by a missing issuer, by the
+      // end-entity certificate's validity period or by a missing Bouncy Castle.
       if (e.getStatusCode().value() == StatusCodes.Bad_SecurityChecksFailed) {
         X509Certificate withMissingIssuer =
             findCertificateWithMissingIssuer(
@@ -273,6 +273,13 @@ public class CertificateValidationUtil {
               StatusCodes.Bad_CertificateTimeInvalid,
               validityPeriodMessage(certificateChain.get(0)),
               e.getCause());
+        }
+
+        X509Certificate unverifiable =
+            findUnverifiableIssuer(certificateChain, trustedCertificates, issuerCertificates);
+
+        if (unverifiable != null) {
+          throw needsBouncyCastle(unverifiable, e.getCause());
         }
       }
 
@@ -544,53 +551,66 @@ public class CertificateValidationUtil {
       Collection<X509Certificate> trustedCertificates,
       Collection<X509Certificate> issuerCertificates) {
 
-    var available = new LinkedHashSet<X509Certificate>(certificateChain);
-    available.addAll(trustedCertificates);
-    available.addAll(issuerCertificates);
-
-    var candidates = new IssuerCandidates(available);
-
-    // The presented chain comes from the peer. Each certificate is queued at most once and each
-    // group of candidates is expanded at most once, so the search ends, and its cost grows
-    // linearly with the number of available certificates.
-    Set<X509Certificate> visited = new HashSet<>();
-    Set<List<X509Certificate>> expanded = Collections.newSetFromMap(new IdentityHashMap<>());
-    Deque<X509Certificate> pending = new ArrayDeque<>();
-
-    X509Certificate endEntity = certificateChain.get(0);
-    visited.add(endEntity);
-    pending.add(endEntity);
+    var candidates =
+        new IssuerCandidates(certificateChain, trustedCertificates, issuerCertificates);
 
     X509Certificate firstWithMissingIssuer = null;
 
-    while (!pending.isEmpty()) {
-      X509Certificate certificate = pending.remove();
-
+    for (X509Certificate certificate : candidates.reachableFrom(certificateChain.get(0))) {
       if (isRoot(certificate)) {
         return null;
       }
 
-      List<List<X509Certificate>> issuerGroups = candidates.issuersOf(certificate);
-
-      if (issuerGroups.isEmpty()) {
-        if (firstWithMissingIssuer == null) {
-          firstWithMissingIssuer = certificate;
-        }
-        continue;
-      }
-
-      for (List<X509Certificate> group : issuerGroups) {
-        if (expanded.add(group)) {
-          for (X509Certificate issuer : group) {
-            if (visited.add(issuer)) {
-              pending.add(issuer);
-            }
-          }
-        }
+      if (firstWithMissingIssuer == null && candidates.issuersOf(certificate).isEmpty()) {
+        firstWithMissingIssuer = certificate;
       }
     }
 
     return firstWithMissingIssuer;
+  }
+
+  /**
+   * Finds a certificate whose key may have to verify a signature in the path but cannot, because it
+   * is on a Brainpool curve and there is no Bouncy Castle.
+   *
+   * <p>The key of the end-entity certificate verifies nothing in the path unless the certificate is
+   * self-signed.
+   *
+   * @return that certificate, or {@code null} if there is none or if there is Bouncy Castle.
+   */
+  private static @Nullable X509Certificate findUnverifiableIssuer(
+      List<X509Certificate> certificateChain,
+      Collection<X509Certificate> trustedCertificates,
+      Collection<X509Certificate> issuerCertificates) {
+
+    if (BouncyCastle.findProvider().isPresent()) {
+      return null;
+    }
+
+    var candidates =
+        new IssuerCandidates(certificateChain, trustedCertificates, issuerCertificates);
+
+    X509Certificate endEntity = certificateChain.get(0);
+
+    return candidates.reachableFrom(endEntity).stream()
+        .filter(c -> !c.equals(endEntity) || isSelfIssued(c))
+        .filter(CertificateValidationUtil::usesUnsupportedCurve)
+        .findFirst()
+        .orElse(null);
+  }
+
+  private static UaException needsBouncyCastle(
+      X509Certificate certificate, @Nullable Throwable cause) {
+    return new UaException(
+        StatusCodes.Bad_SecurityChecksFailed,
+        "certificate '%s' has a Brainpool key, which needs org.eclipse.milo:milo-bouncycastle"
+            .formatted(certificate.getSubjectX500Principal().getName()),
+        cause);
+  }
+
+  /** Returns whether the subject and the issuer of {@code certificate} have the same name. */
+  private static boolean isSelfIssued(X509Certificate certificate) {
+    return certificate.getSubjectX500Principal().equals(certificate.getIssuerX500Principal());
   }
 
   /**
@@ -603,7 +623,7 @@ public class CertificateValidationUtil {
    * at all counts as a root.
    */
   private static boolean isRoot(X509Certificate certificate) {
-    if (!certificate.getSubjectX500Principal().equals(certificate.getIssuerX500Principal())) {
+    if (!isSelfIssued(certificate)) {
       return false;
     }
 
@@ -627,7 +647,8 @@ public class CertificateValidationUtil {
    * default providers and Bouncy Castle, which shows that another key signed it.
    *
    * <p>Returns {@code false} when the signature cannot be checked at all, such as for an algorithm
-   * no provider supports, because that shows nothing about the signer.
+   * no provider supports or for a Brainpool key without Bouncy Castle, because that shows nothing
+   * about the signer.
    */
   private static boolean isSignedByAnotherKey(X509Certificate certificate) {
     try {
@@ -638,7 +659,13 @@ public class CertificateValidationUtil {
       } catch (SignatureException | InvalidKeyException e) {
         // The default providers cannot verify some curves, such as Brainpool, so Bouncy Castle
         // makes the final check.
-        certificate.verify(key, BouncyCastle.provider());
+        Optional<Provider> bouncyCastle = BouncyCastle.findProvider();
+
+        if (bouncyCastle.isEmpty()) {
+          return !BrainpoolCurves.contains(key);
+        }
+
+        certificate.verify(key, bouncyCastle.get());
       }
 
       return false;
@@ -707,7 +734,15 @@ public class CertificateValidationUtil {
 
     private final Map<SubjectKey, List<X509Certificate>> byKeyIdentifier = new HashMap<>();
 
-    IssuerCandidates(Collection<X509Certificate> certificates) {
+    IssuerCandidates(
+        Collection<X509Certificate> certificateChain,
+        Collection<X509Certificate> trustedCertificates,
+        Collection<X509Certificate> issuerCertificates) {
+
+      var certificates = new LinkedHashSet<X509Certificate>(certificateChain);
+      certificates.addAll(trustedCertificates);
+      certificates.addAll(issuerCertificates);
+
       for (X509Certificate certificate : certificates) {
         X500Principal subject = certificate.getSubjectX500Principal();
         String keyIdentifier = subjectKeyIdentifier(certificate);
@@ -742,6 +777,37 @@ public class CertificateValidationUtil {
             .filter(Objects::nonNull)
             .toList();
       }
+    }
+
+    /**
+     * Returns {@code certificate} and every certificate that may be on a path from it to a root,
+     * nearest first.
+     *
+     * <p>The presented chain comes from the peer. Each certificate is queued at most once and each
+     * group of candidates is expanded at most once, so the search ends, and its cost grows linearly
+     * with the number of available certificates.
+     */
+    Set<X509Certificate> reachableFrom(X509Certificate certificate) {
+      Set<X509Certificate> reachable = new LinkedHashSet<>();
+      Set<List<X509Certificate>> expanded = Collections.newSetFromMap(new IdentityHashMap<>());
+      Deque<X509Certificate> pending = new ArrayDeque<>();
+
+      reachable.add(certificate);
+      pending.add(certificate);
+
+      while (!pending.isEmpty()) {
+        for (List<X509Certificate> group : issuersOf(pending.remove())) {
+          if (expanded.add(group)) {
+            for (X509Certificate issuer : group) {
+              if (reachable.add(issuer)) {
+                pending.add(issuer);
+              }
+            }
+          }
+        }
+      }
+
+      return reachable;
     }
 
     private record SubjectKey(X500Principal subject, String keyIdentifier) {}
@@ -1049,7 +1115,7 @@ public class CertificateValidationUtil {
       // Use the same provider routing as path validation so unsupported SunEC curves do not
       // cause a valid CRL to be discarded before the revocation checker sees it.
       if (usesUnsupportedCurve(issuer)) {
-        crl.verify(issuer.getPublicKey(), BouncyCastle.provider());
+        crl.verify(issuer.getPublicKey(), BouncyCastle.requireProvider());
       } else {
         crl.verify(issuer.getPublicKey());
       }
@@ -1277,9 +1343,14 @@ public class CertificateValidationUtil {
       // built-in providers cannot handle (e.g. Brainpool on SunEC, which throws SignatureException
       // "Curve not supported"), so retry with the resolved Bouncy Castle provider before concluding
       // the certificate is not self-signed. A genuine signature/key mismatch fails under BC too,
-      // and is reported as "not self-signed".
+      // and is reported as "not self-signed". So is every failure if there is no Bouncy Castle.
+      Optional<Provider> bouncyCastle = BouncyCastle.findProvider();
+      if (bouncyCastle.isEmpty()) {
+        return false;
+      }
+
       try {
-        cert.verify(key, BouncyCastle.provider());
+        cert.verify(key, bouncyCastle.get());
         return true;
       } catch (SignatureException | InvalidKeyException | NoSuchAlgorithmException bcException) {
         // Invalid signature or key under both providers: not self-signed.
@@ -1450,9 +1521,8 @@ public class CertificateValidationUtil {
     }
 
     if (keyCertSignRequiredForSelfSigned(securityPolicyProfile)) {
-      if (!keyCertSign && certificateIsSelfSigned(certificate)) {
-        throw new UaException(
-            StatusCodes.Bad_CertificateUseNotAllowed, "required KeyUsage 'keyCertSign' not found");
+      if (!keyCertSign) {
+        checkNotSelfSignedWithoutKeyCertSign(certificate);
       }
 
       return;
@@ -1479,9 +1549,28 @@ public class CertificateValidationUtil {
           "required KeyUsage 'dataEncipherment' not found");
     }
 
-    if (!keyCertSign && certificateIsSelfSigned(certificate)) {
+    if (!keyCertSign) {
+      checkNotSelfSignedWithoutKeyCertSign(certificate);
+    }
+  }
+
+  /**
+   * Refuses {@code certificate}, which does not permit keyCertSign, if it is self-signed. It is
+   * also refused if it may be self-signed and only Bouncy Castle, which is missing, can tell.
+   */
+  private static void checkNotSelfSignedWithoutKeyCertSign(X509Certificate certificate)
+      throws UaException {
+
+    if (certificateIsSelfSigned(certificate)) {
       throw new UaException(
           StatusCodes.Bad_CertificateUseNotAllowed, "required KeyUsage 'keyCertSign' not found");
+    }
+
+    if (isSelfIssued(certificate)
+        && usesUnsupportedCurve(certificate)
+        && BouncyCastle.findProvider().isEmpty()) {
+
+      throw needsBouncyCastle(certificate, null);
     }
   }
 
@@ -1656,8 +1745,8 @@ public class CertificateValidationUtil {
    * not supported"). When a Brainpool certificate is present, the resolved Bouncy Castle provider
    * is registered (append-only, lowest precedence) so it can be selected by name as the PKIX
    * signature provider; this leaves provider selection for every other algorithm unchanged. For
-   * non-Brainpool material no signature provider is set, so the default JCA behavior is fully
-   * preserved.
+   * non-Brainpool material, and without Bouncy Castle, no signature provider is set, so the default
+   * JCA behavior is fully preserved.
    *
    * @param parameters the {@link PKIXParameters} (or {@link PKIXBuilderParameters}) to configure.
    * @param certificateGroups the certificate collections that make up the path and trust material.
@@ -1671,11 +1760,14 @@ public class CertificateValidationUtil {
             .flatMap(Collection::stream)
             .anyMatch(CertificateValidationUtil::usesUnsupportedCurve);
 
-    if (!needsBouncyCastle) {
+    Optional<Provider> bouncyCastle =
+        needsBouncyCastle ? BouncyCastle.findProvider() : Optional.empty();
+
+    if (bouncyCastle.isEmpty()) {
       return;
     }
 
-    Provider provider = BouncyCastle.provider();
+    Provider provider = bouncyCastle.get();
 
     // PKIXParameters resolves the signature provider by name, so the resolved instance must be a
     // registered provider. Register it append-only (lowest precedence) when absent; this is
