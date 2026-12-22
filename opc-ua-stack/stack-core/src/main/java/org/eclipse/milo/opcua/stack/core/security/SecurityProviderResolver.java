@@ -34,8 +34,11 @@ import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.AuthAxis;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.ChunkProtectionAxis;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile.KeyAgreementAxis;
+import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Resolves the provider profile that can satisfy a security policy.
@@ -57,6 +60,8 @@ import org.jspecify.annotations.Nullable;
 @NullMarked
 public final class SecurityProviderResolver {
 
+  private static final Logger LOGGER = LoggerFactory.getLogger(SecurityProviderResolver.class);
+
   private static final String BC_PROVIDER_NAME = "BC";
 
   private final List<ProviderProfile> providerProfiles;
@@ -75,6 +80,12 @@ public final class SecurityProviderResolver {
    */
   public static SecurityProviderResolver create() {
     if (Stack.SecurityProviders.PREFER_BOUNCY_CASTLE) {
+      if (BouncyCastle.findProvider().isEmpty()) {
+        LOGGER.warn(
+            "{} has no effect without Bouncy Castle; add org.eclipse.milo:milo-bouncycastle",
+            Stack.SecurityProviders.PREFER_BOUNCY_CASTLE_PROPERTY);
+      }
+
       return withProviderProfiles(List.of(ProviderProfile.BOUNCY_CASTLE, ProviderProfile.JDK));
     } else {
       return withProviderProfiles(List.of(ProviderProfile.JDK, ProviderProfile.BOUNCY_CASTLE));

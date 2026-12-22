@@ -119,6 +119,21 @@ public class EndpointConfig {
         : securityPolicyUri;
   }
 
+  /** Returns a copy of this configuration with {@code tokenPolicies} in place of its own. */
+  EndpointConfig withTokenPolicies(List<UserTokenPolicy> tokenPolicies) {
+    return new EndpointConfig(
+        transportProfile,
+        bindAddress,
+        bindPort,
+        hostname,
+        path,
+        certificateSupplier,
+        endpointCertificateConfig,
+        securityPolicy,
+        securityMode,
+        tokenPolicies);
+  }
+
   private void validateTokenPolicies() {
     for (UserTokenPolicy tokenPolicy : tokenPolicies) {
       if (tokenPolicy.getTokenType() == UserTokenType.Certificate

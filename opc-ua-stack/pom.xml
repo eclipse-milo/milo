@@ -26,6 +26,7 @@
   <packaging>pom</packaging>
 
   <modules>
+    <module>bouncycastle</module>
     <module>encoding-json</module>
     <module>encoding-xml</module>
     <module>stack-core</module>

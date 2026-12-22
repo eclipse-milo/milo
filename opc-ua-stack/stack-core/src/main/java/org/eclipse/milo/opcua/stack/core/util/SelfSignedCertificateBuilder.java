@@ -34,7 +34,7 @@ import org.slf4j.LoggerFactory;
  * #forEccApplicationCertificate(KeyPair)} when the certificate will be stored as a local
  * application identity and matched against OPC UA certificate type and security policy profile
  * rules. The direct constructors are available for legacy callers and for tests or tooling that
- * need a custom {@link SelfSignedCertificateGenerator}.
+ * need a custom {@link CertificateGenerator}.
  *
  * <p>Builder instances are mutable and intended for single-threaded setup followed by {@link
  * #build()}. Calling {@code build()} creates a new certificate using the current system date as the
@@ -87,7 +87,7 @@ public class SelfSignedCertificateBuilder {
   private String signatureAlgorithm;
 
   private final KeyPair keyPair;
-  private final SelfSignedCertificateGenerator generator;
+  private final CertificateGenerator generator;
 
   /**
    * Create a builder using the default application-certificate generator.
@@ -108,15 +108,15 @@ public class SelfSignedCertificateBuilder {
    * Create a builder with a caller-supplied certificate generator.
    *
    * <p>Use this constructor when tests, migration tooling, or custom certificate profiles need to
-   * control the X.509 extensions emitted by {@link SelfSignedCertificateGenerator}. The builder
-   * still owns the subject fields, subject alternative names, validity period, and signature
-   * algorithm passed to the generator.
+   * control the X.509 extensions emitted by the {@link CertificateGenerator}. The builder still
+   * owns the subject fields, subject alternative names, validity period, and signature algorithm
+   * passed to the generator.
    *
    * @param keyPair the key pair whose public key is placed in the certificate and whose private key
    *     signs it.
    * @param generator the generator that writes the X.509 certificate extensions.
    */
-  public SelfSignedCertificateBuilder(KeyPair keyPair, SelfSignedCertificateGenerator generator) {
+  public SelfSignedCertificateBuilder(KeyPair keyPair, CertificateGenerator generator) {
     this.keyPair = keyPair;
     this.generator = generator;
 

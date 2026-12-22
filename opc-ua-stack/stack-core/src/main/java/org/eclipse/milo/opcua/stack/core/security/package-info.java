@@ -25,8 +25,7 @@
  * <p>Legacy RSA policies, including {@code Aes256_Sha256_RsaPss}, work with the built-in JDK 17
  * providers without registering Bouncy Castle. {@link
  * org.eclipse.milo.opcua.stack.core.security.SecurityAlgorithm} supplies explicit PSS and OAEP
- * parameters so configured JCA providers produce the same wire format. Bouncy Castle libraries
- * remain in use for certificate utilities and enhanced policies that need them.
+ * parameters so configured JCA providers produce the same wire format.
  *
  * <h2>Current enhanced profile families</h2>
  *
@@ -43,7 +42,9 @@
  *
  * <p>These profiles run on the JDK's providers. Bouncy Castle runs the Brainpool profiles, because
  * the JDK has no Brainpool curves, and any other profile that the JDK cannot run. {@link
- * org.eclipse.milo.opcua.stack.core.Stack.SecurityProviders} puts Bouncy Castle first instead.
+ * org.eclipse.milo.opcua.stack.core.Stack.SecurityProviders} puts Bouncy Castle first instead. Both
+ * need the module {@code milo-bouncycastle}. Without it, a server does not advertise its Brainpool
+ * endpoints and a client cannot connect to one.
  *
  * <h2>Supported ECC policy URIs</h2>
  *

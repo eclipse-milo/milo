@@ -27,30 +27,20 @@ import java.util.Date;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x500.X500NameBuilder;
-import org.bouncycastle.asn1.x500.style.BCStyle;
-import org.bouncycastle.asn1.x509.BasicConstraints;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.GeneralName;
-import org.bouncycastle.asn1.x509.GeneralNames;
-import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
-import org.bouncycastle.cert.CertIOException;
-import org.bouncycastle.cert.X509CertificateHolder;
-import org.bouncycastle.cert.X509v3CertificateBuilder;
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
-import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
-import org.bouncycastle.operator.ContentSigner;
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder;
 import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder.NameAttribute;
 import org.jspecify.annotations.Nullable;
 
-public class SelfSignedCertificateGenerator {
+/**
+ * Generates key pairs, and self-signed certificates with the extensions that OPC UA asks for.
+ *
+ * <p>The extensions are fixed. To change them, extend {@code BouncyCastleCertificateGenerator} from
+ * the module {@code milo-bouncycastle}.
+ */
+public final class SelfSignedCertificateGenerator implements CertificateGenerator {
 
   private final Set<CertificateKeyUsage> keyUsage;
   private final List<String> extendedKeyUsage;
@@ -137,26 +127,26 @@ public class SelfSignedCertificateGenerator {
   }
 
   /**
-   * Generate a Brainpool P-256r1 EC {@link KeyPair}.
+   * Generate a Brainpool P-256r1 EC {@link KeyPair}, which needs {@code milo-bouncycastle}.
    *
    * @return a Brainpool P-256r1 {@link KeyPair}.
-   * @throws GeneralSecurityException if no provider supports Brainpool P-256r1 generation.
+   * @throws GeneralSecurityException if Bouncy Castle is not on the class path.
    */
   public static KeyPair generateBrainpoolP256r1KeyPair() throws GeneralSecurityException {
-    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", BouncyCastle.provider());
+    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", BouncyCastle.requireProvider());
     generator.initialize(new ECGenParameterSpec("brainpoolP256r1"), new SecureRandom());
 
     return generator.generateKeyPair();
   }
 
   /**
-   * Generate a Brainpool P-384r1 EC {@link KeyPair}.
+   * Generate a Brainpool P-384r1 EC {@link KeyPair}, which needs {@code milo-bouncycastle}.
    *
    * @return a Brainpool P-384r1 {@link KeyPair}.
-   * @throws GeneralSecurityException if no provider supports Brainpool P-384r1 generation.
+   * @throws GeneralSecurityException if Bouncy Castle is not on the class path.
    */
   public static KeyPair generateBrainpoolP384r1KeyPair() throws GeneralSecurityException {
-    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", BouncyCastle.provider());
+    KeyPairGenerator generator = KeyPairGenerator.getInstance("EC", BouncyCastle.requireProvider());
     generator.initialize(new ECGenParameterSpec("brainpoolP384r1"), new SecureRandom());
 
     return generator.generateKeyPair();
@@ -209,6 +199,13 @@ public class SelfSignedCertificateGenerator {
     return new SelfSignedCertificateGenerator(Set.of(), List.of());
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * @throws NoSuchAlgorithmException if {@code signatureAlgorithm} is not one that Milo can name in
+   *     a certificate: RSA (PKCS #1) with SHA-1 or SHA-2, ECDSA with SHA-2, Ed25519 and Ed448.
+   */
+  @Override
   public X509Certificate generateSelfSigned(
       KeyPair keyPair,
       Date notBefore,
@@ -225,24 +222,12 @@ public class SelfSignedCertificateGenerator {
       String signatureAlgorithm)
       throws Exception {
 
-    // Only Bouncy Castle's certificate builder can run a subclass's add methods.
-    boolean isSubclass = getClass() != SelfSignedCertificateGenerator.class;
-
-    if (isSubclass || !X509Encoder.supportsSignatureAlgorithm(signatureAlgorithm)) {
-      return generateWithBouncyCastle(
-          keyPair,
-          notBefore,
-          notAfter,
-          commonName,
-          organization,
-          organizationalUnit,
-          localityName,
-          stateName,
-          countryCode,
-          applicationUri,
-          dnsNames,
-          ipAddresses,
-          signatureAlgorithm);
+    if (!X509Encoder.supportsSignatureAlgorithm(signatureAlgorithm)) {
+      throw new NoSuchAlgorithmException(
+          "unsupported signature algorithm: "
+              + signatureAlgorithm
+              + "; BouncyCastleCertificateGenerator from org.eclipse.milo:milo-bouncycastle"
+              + " supports more");
     }
 
     // Common Name and Organization are required attributes.
@@ -299,156 +284,5 @@ public class SelfSignedCertificateGenerator {
     if (value != null && !value.isEmpty()) {
       name.put(attribute, value);
     }
-  }
-
-  private X509Certificate generateWithBouncyCastle(
-      KeyPair keyPair,
-      Date notBefore,
-      Date notAfter,
-      String commonName,
-      String organization,
-      @Nullable String organizationalUnit,
-      @Nullable String localityName,
-      @Nullable String stateName,
-      @Nullable String countryCode,
-      @Nullable String applicationUri,
-      List<String> dnsNames,
-      List<String> ipAddresses,
-      String signatureAlgorithm)
-      throws Exception {
-
-    X500NameBuilder nameBuilder = new X500NameBuilder();
-
-    // Common Name and Organization are required attributes.
-    nameBuilder.addRDN(BCStyle.CN, requireNonNullElse(commonName, "not configured"));
-    nameBuilder.addRDN(BCStyle.O, requireNonNullElse(organization, "not configured"));
-
-    // Optional attributes; only add if non-null and non-empty.
-
-    if (organizationalUnit != null && !organizationalUnit.isEmpty()) {
-      nameBuilder.addRDN(BCStyle.OU, organizationalUnit);
-    }
-    if (localityName != null && !localityName.isEmpty()) {
-      nameBuilder.addRDN(BCStyle.L, localityName);
-    }
-    if (stateName != null && !stateName.isEmpty()) {
-      nameBuilder.addRDN(BCStyle.ST, stateName);
-    }
-    if (countryCode != null && !countryCode.isEmpty()) {
-      nameBuilder.addRDN(BCStyle.C, countryCode);
-    }
-
-    X500Name name = nameBuilder.build();
-
-    // Using the current timestamp as the certificate serial number
-    BigInteger certSerialNumber = new BigInteger(Long.toString(System.currentTimeMillis()));
-
-    SubjectPublicKeyInfo subjectPublicKeyInfo =
-        SubjectPublicKeyInfo.getInstance(keyPair.getPublic().getEncoded());
-
-    X509v3CertificateBuilder certificateBuilder =
-        new X509v3CertificateBuilder(
-            name,
-            certSerialNumber,
-            notBefore,
-            notAfter,
-            Locale.ENGLISH,
-            name,
-            subjectPublicKeyInfo);
-
-    BasicConstraints basicConstraints = new BasicConstraints(false);
-
-    // Authority Key Identifier
-    addAuthorityKeyIdentifier(certificateBuilder, keyPair);
-
-    // Basic Constraints
-    addBasicConstraints(certificateBuilder, basicConstraints);
-
-    // Key Usage
-    addKeyUsage(certificateBuilder);
-
-    // Extended Key Usage
-    addExtendedKeyUsage(certificateBuilder);
-
-    // Subject Alternative Name
-    addSubjectAlternativeNames(certificateBuilder, keyPair, applicationUri, dnsNames, ipAddresses);
-
-    ContentSigner contentSigner =
-        new JcaContentSignerBuilder(signatureAlgorithm)
-            .setProvider(BouncyCastle.provider())
-            .build(keyPair.getPrivate());
-
-    X509CertificateHolder certificateHolder = certificateBuilder.build(contentSigner);
-
-    return new JcaX509CertificateConverter().getCertificate(certificateHolder);
-  }
-
-  protected void addSubjectAlternativeNames(
-      X509v3CertificateBuilder certificateBuilder,
-      KeyPair keyPair,
-      @Nullable String applicationUri,
-      List<String> dnsNames,
-      List<String> ipAddresses)
-      throws CertIOException, NoSuchAlgorithmException {
-
-    List<GeneralName> generalNames = new ArrayList<>();
-
-    if (applicationUri != null && !applicationUri.isBlank()) {
-      generalNames.add(new GeneralName(GeneralName.uniformResourceIdentifier, applicationUri));
-    }
-
-    dnsNames.stream()
-        .distinct()
-        .map(s -> new GeneralName(GeneralName.dNSName, s))
-        .forEach(generalNames::add);
-
-    ipAddresses.stream()
-        .distinct()
-        .map(s -> new GeneralName(GeneralName.iPAddress, s))
-        .forEach(generalNames::add);
-
-    if (!generalNames.isEmpty()) {
-      certificateBuilder.addExtension(
-          Extension.subjectAlternativeName,
-          false,
-          new GeneralNames(generalNames.toArray(new GeneralName[] {})));
-    }
-
-    // Subject Key Identifier
-    certificateBuilder.addExtension(
-        Extension.subjectKeyIdentifier,
-        false,
-        new JcaX509ExtensionUtils().createSubjectKeyIdentifier(keyPair.getPublic()));
-  }
-
-  protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder)
-      throws CertIOException {
-    if (!extendedKeyUsage.isEmpty()) {
-      certificateBuilder.addExtension(
-          Extension.getInstance(X509Encoder.extendedKeyUsage(extendedKeyUsage)));
-    }
-  }
-
-  protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
-    if (!keyUsage.isEmpty()) {
-      certificateBuilder.addExtension(Extension.getInstance(X509Encoder.keyUsage(false, keyUsage)));
-    }
-  }
-
-  protected void addBasicConstraints(
-      X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
-      throws CertIOException {
-
-    certificateBuilder.addExtension(Extension.basicConstraints, false, basicConstraints);
-  }
-
-  protected void addAuthorityKeyIdentifier(
-      X509v3CertificateBuilder certificateBuilder, KeyPair keyPair)
-      throws CertIOException, NoSuchAlgorithmException {
-
-    certificateBuilder.addExtension(
-        Extension.authorityKeyIdentifier,
-        false,
-        new JcaX509ExtensionUtils().createAuthorityKeyIdentifier(keyPair.getPublic()));
   }
 }

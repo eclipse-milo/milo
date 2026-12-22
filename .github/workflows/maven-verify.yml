@@ -20,6 +20,9 @@ jobs:
         include:
           - os: ubuntu-latest
             maven_args: ""
+          - os: ubuntu-latest
+            # Once more as an application without milo-bouncycastle.
+            maven_args: "-Pwithout-bouncy-castle"
           - os: windows-latest
             # The google-java-format workflow verifies formatting. Spotless skips it on JDK 17.
             maven_args: "-Dspotless.check.skip=true"

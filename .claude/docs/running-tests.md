@@ -68,3 +68,15 @@ against stale (previously compiled) code.
 ```bash
 mise exec -- mvn -q clean verify
 ```
+
+## Run Without Bouncy Castle
+
+Bouncy Castle is optional for applications, so CI runs the suite a second time without it:
+
+```bash
+mise exec -- mvn -q -Pwithout-bouncy-castle clean verify
+```
+
+Give a test that needs Bouncy Castle the tag `bouncy-castle`. If the class has Bouncy Castle types
+in its fields or method signatures, JUnit cannot load it at all in this run. Add such a class to the
+list in the profile, in the root `pom.xml`.

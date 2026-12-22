@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.server.servicesets.impl.DefaultDiscoveryServiceSet;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.security.CertificateGroup;
@@ -62,6 +63,7 @@ import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -622,6 +624,46 @@ public class EndpointConfigTest {
                 ed448Cert));
 
     assertEndpointsAdvertised(expectations, nistP256Cert, nistP384Cert, ed25519Cert, ed448Cert);
+  }
+
+  // A client that chooses a user token policy the server cannot run fails to activate its session.
+  // If no policy remains, the whole endpoint must go: an empty list does not tell the client that.
+  // Only the Maven profile "without-bouncy-castle" runs this test.
+  @Test
+  @EnabledIfSystemProperty(named = "milo.test.withoutBouncyCastle", matches = "true")
+  public void userTokenPolicyThatNeedsBouncyCastleIsOmitted() throws Exception {
+    UserTokenPolicy brainpoolPolicy =
+        new UserTokenPolicy(
+            "username",
+            UserTokenType.UserName,
+            null,
+            null,
+            SecurityPolicy.ECC_brainpoolP256r1_AesGcm.getUri());
+    EndpointConfig withAnonymous =
+        EndpointConfig.newBuilder()
+            .setPath("/with-anonymous")
+            .addTokenPolicies(EndpointConfig.Builder.USER_TOKEN_POLICY_ANONYMOUS, brainpoolPolicy)
+            .build();
+    EndpointConfig brainpoolOnly =
+        EndpointConfig.newBuilder()
+            .setPath("/brainpool-only")
+            .addTokenPolicy(brainpoolPolicy)
+            .build();
+
+    List<EndpointDescription> descriptions =
+        server(Set.of(withAnonymous, brainpoolOnly), manager())
+            .getApplicationContext()
+            .getEndpointDescriptions();
+
+    assertEquals(1, descriptions.size());
+    assertEquals(withAnonymous.getEndpointUrl(), descriptions.get(0).getEndpointUrl());
+
+    List<UserTokenType> tokenTypes =
+        Stream.of(descriptions.get(0).getUserIdentityTokens())
+            .map(UserTokenPolicy::getTokenType)
+            .toList();
+
+    assertEquals(List.of(UserTokenType.Anonymous), tokenTypes);
   }
 
   // The Brainpool policies follow the same rules, but only Bouncy Castle can run them.

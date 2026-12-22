@@ -37,6 +37,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
@@ -340,10 +341,20 @@ public final class X509Encoder {
     } catch (GeneralSecurityException | RuntimeException e) {
       // The JDK cannot sign with every key, for example not with one on a Brainpool curve.
       try {
-        Signature signature = Signature.getInstance(signatureAlgorithm, BouncyCastle.provider());
+        Signature signature =
+            Signature.getInstance(signatureAlgorithm, BouncyCastle.requireProvider());
 
         return sign(content, privateKey, signature);
       } catch (GeneralSecurityException | RuntimeException bouncyCastleFailure) {
+        // Without Bouncy Castle, that is all a Brainpool key lacks. Any other key has a problem of
+        // its own, and the first exception says which.
+        if (bouncyCastleFailure instanceof NoSuchProviderException
+            && BrainpoolCurves.contains(privateKey)) {
+
+          bouncyCastleFailure.addSuppressed(e);
+          throw bouncyCastleFailure;
+        }
+
         e.addSuppressed(bouncyCastleFailure);
         throw e;
       }

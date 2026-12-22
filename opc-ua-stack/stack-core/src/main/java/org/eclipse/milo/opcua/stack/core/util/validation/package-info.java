@@ -131,7 +131,10 @@
  * only for certificates in a trusted path.
  *
  * <p>Signature verification uses Bouncy Castle for Brainpool keys that the default JCA providers
- * cannot handle. CRL selection and path validation must use compatible providers so a provider
- * limitation cannot discard revocation information.
+ * cannot handle. Without Bouncy Castle, a signature that such a key has to verify counts as
+ * unverified, so the path is refused, and the error names the module that is missing. A certificate
+ * with such a key is still accepted if its issuer has a key that the JDK supports. CRL selection
+ * and path validation must use compatible providers so a provider limitation cannot discard
+ * revocation information.
  */
 package org.eclipse.milo.opcua.stack.core.util.validation;

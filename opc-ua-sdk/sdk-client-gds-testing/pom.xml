@@ -39,6 +39,11 @@
       <artifactId>milo-sdk-server</artifactId>
       <version>${project.version}</version>
     </dependency>
+    <dependency>
+      <groupId>org.eclipse.milo</groupId>
+      <artifactId>milo-bouncycastle</artifactId>
+      <version>${project.version}</version>
+    </dependency>
   </dependencies>
 
   <build>

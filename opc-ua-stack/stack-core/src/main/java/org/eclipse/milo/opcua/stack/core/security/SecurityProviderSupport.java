@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.core.security;
 
 import java.security.GeneralSecurityException;
 import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
 import java.security.Provider;
 import java.security.Security;
 import javax.crypto.Mac;
@@ -73,8 +74,8 @@ final class SecurityProviderSupport {
         });
   }
 
-  static Provider bouncyCastleProvider() {
-    return BouncyCastle.provider();
+  static Provider bouncyCastleProvider() throws NoSuchProviderException {
+    return BouncyCastle.requireProvider();
   }
 
   private static <T> T withJdkProvider(String operationName, ProviderOperation<T> operation)
