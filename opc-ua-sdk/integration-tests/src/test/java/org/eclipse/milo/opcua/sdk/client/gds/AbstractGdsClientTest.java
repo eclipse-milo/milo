@@ -11,7 +11,7 @@
 package org.eclipse.milo.opcua.sdk.client.gds;
 
 import java.security.KeyPair;
-import java.util.List;
+import javax.security.auth.x500.X500Principal;
 import org.eclipse.milo.opcua.sdk.client.gds.testing.FakeGdsNamespace;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.sdk.test.TestServer;
@@ -21,7 +21,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
-import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
+import org.eclipse.milo.opcua.stack.core.util.CertificateSigningRequestBuilder;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,14 +75,8 @@ public abstract class AbstractGdsClientTest extends AbstractClientServerTest {
   }
 
   protected static ByteString csr(KeyPair keyPair, String applicationUri) throws Exception {
-    return ByteString.of(
-        CertificateUtil.generateCsr(
-                keyPair,
-                "CN=Milo GDS Test Client",
-                applicationUri,
-                List.of(),
-                List.of(),
-                "SHA256withRSA")
-            .getEncoded());
+    var subject = new X500Principal("CN=Milo GDS Test Client");
+
+    return new CertificateSigningRequestBuilder(keyPair, subject, applicationUri).build();
   }
 }

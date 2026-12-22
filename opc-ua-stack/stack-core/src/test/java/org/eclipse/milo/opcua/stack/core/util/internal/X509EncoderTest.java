@@ -27,9 +27,12 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.security.auth.x500.X500Principal;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.util.CertificateKeyUsage;
+import org.eclipse.milo.opcua.stack.core.util.CertificateSigningRequestBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
-import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder.KeyUsage;
 import org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder.NameAttribute;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.Test;
@@ -65,6 +68,16 @@ class X509EncoderTest {
       w4Tc8sVLG0GrZaodTQE=
       """;
 
+  /** Made with the signing request builder of Bouncy Castle 1.87. */
+  private static final String SIGNING_REQUEST =
+      """
+      MIIBGDCBywIBADAhMRAwDgYDVQQKEwdFY2xpcHNlMQ0wCwYDVQQDEwRNaWxvMCowBQYDK2VwAyEA11qY
+      AYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURqgdzB1BgkqhkiG9w0BCQ4xaDBmMDEGA1UdEQQqMCiG
+      FXVybjplY2xpcHNlOm1pbG86dGVzdIIJbG9jYWxob3N0hwTAqAEKMA4GA1UdDwEB/wQEAwIGQDATBgNV
+      HSUEDDAKBggrBgEFBQcDAjAMBgNVHRMBAf8EAjAAMAUGAytlcANBAJLJ2lt+ZczCR71UwwAeP87bRySg
+      NJa9SVSuY5usdEonvKRA2ovTL86YIJXo+6KNzq/yKlHAe2WWyR4r8Dz4DAM=
+      """;
+
   // The JDK reads certificates that break the rules of DER and RFC 5280, so a test that only parses
   // one does not notice a mistake here, while a stricter peer may refuse the certificate. This one
   // has the values that have rules of their own: a time on each side of 2050, a serial number with
@@ -83,8 +96,11 @@ class X509EncoderTest {
     List<byte[]> extensions =
         List.of(
             X509Encoder.authorityKeyIdentifier(keyPair.getPublic()),
-            X509Encoder.basicConstraintsNotCa(),
-            X509Encoder.keyUsage(EnumSet.of(KeyUsage.DIGITAL_SIGNATURE, KeyUsage.KEY_CERT_SIGN)),
+            X509Encoder.basicConstraintsNotCa(false),
+            X509Encoder.keyUsage(
+                false,
+                EnumSet.of(
+                    CertificateKeyUsage.DIGITAL_SIGNATURE, CertificateKeyUsage.KEY_CERT_SIGN)),
             X509Encoder.extendedKeyUsage(List.of(X509Encoder.CLIENT_AUTH, X509Encoder.SERVER_AUTH)),
             X509Encoder.subjectAltName(
                 List.of(
@@ -119,6 +135,24 @@ class X509EncoderTest {
     String sha256WithRsa = "06092a864886f70d01010b";
     String nullValue = "0500";
     assertTrue(HexFormat.of().formatHex(certificate).contains(sha256WithRsa + nullValue));
+  }
+
+  // The JDK cannot read a signing request. Bouncy Castle reads one that breaks the rules of DER,
+  // while the GDS or CA that gets it may refuse it. The setters replace what the key asks for.
+  @Test
+  void encodesTheSameSigningRequestAsBouncyCastle() throws Exception {
+    ByteString request =
+        new CertificateSigningRequestBuilder(
+                keyPair(), new X500Principal("CN=Milo,O=Eclipse"), "urn:eclipse:milo:test")
+            .addDnsName("localhost")
+            .addIpAddress("192.168.1.10")
+            .setKeyUsage(EnumSet.of(CertificateKeyUsage.NON_REPUDIATION))
+            .setExtendedKeyUsage(List.of(X509Encoder.CLIENT_AUTH))
+            .build();
+
+    assertEquals(
+        SIGNING_REQUEST.replace("\n", ""),
+        Base64.getEncoder().encodeToString(request.bytesOrEmpty()));
   }
 
   private static KeyPair keyPair() throws Exception {

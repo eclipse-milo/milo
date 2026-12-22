@@ -14,12 +14,10 @@ import java.security.KeyPair;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.X509Certificate;
 import java.util.List;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.pkcs.PKCS10CertificationRequest;
+import javax.security.auth.x500.X500Principal;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
-import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 
 /**
@@ -59,7 +57,7 @@ public abstract class RsaSha256CertificateFactory implements CertificateFactory 
   public ByteString createSigningRequest(
       NodeId certificateTypeId,
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
@@ -99,7 +97,7 @@ public abstract class RsaSha256CertificateFactory implements CertificateFactory 
    * NodeIds#RsaSha256ApplicationCertificateType} type certificate.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -108,16 +106,13 @@ public abstract class RsaSha256CertificateFactory implements CertificateFactory 
    */
   protected ByteString createRsaSha256SigningRequest(
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
       throws Exception {
 
-    PKCS10CertificationRequest csr =
-        CertificateUtil.generateCsr(
-            keyPair, subjectName, sanUri, dnsNames, ipAddresses, "SHA256withRSA");
-
-    return ByteString.of(csr.getEncoded());
+    return AbstractCertificateFactory.buildSigningRequest(
+        keyPair, subjectName, sanUri, dnsNames, ipAddresses, "SHA256withRSA");
   }
 }

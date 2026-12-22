@@ -23,9 +23,10 @@
  * provider made them.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder} builds and signs Milo's
- * self-signed certificates, because the JDK can parse and check certificates but has no public API
- * to make one. It stands on {@code DerWriter}, which knows only the ASN.1 types that a certificate
- * needs. Bouncy Castle still computes the key identifier, and signs if the JDK cannot use the key.
+ * self-signed certificates and its signing requests, because the JDK can parse and check
+ * certificates but has no public API to make either. It stands on {@code DerWriter}, which knows
+ * only the ASN.1 types that the two need. Bouncy Castle still computes the key identifier, and
+ * signs if the JDK cannot use the key.
  */
 @NullMarked
 package org.eclipse.milo.opcua.stack.core.util.internal;

@@ -23,7 +23,8 @@ import java.util.Locale;
 import org.jspecify.annotations.NullMarked;
 
 /**
- * Writes the few ASN.1 types that a certificate consists of, in DER (ITU-T X.690).
+ * Writes the few ASN.1 types that certificates and signing requests consist of, in DER (ITU-T
+ * X.690).
  *
  * <p>Every method returns one complete element: its tag, its length and its content. Elements nest
  * by passing them to another method, for example to {@link #sequence}.
@@ -46,6 +47,10 @@ final class DerWriter {
   /** Writes a SET of one element. A larger SET would have to be sorted, and no caller needs one. */
   static byte[] set(byte[] element) {
     return element(0x31, element);
+  }
+
+  static byte[] bool(boolean value) {
+    return element(0x01, new byte[] {(byte) (value ? 0xFF : 0x00)});
   }
 
   static byte[] integer(BigInteger value) {
@@ -85,16 +90,23 @@ final class DerWriter {
    * Writes an OBJECT IDENTIFIER.
    *
    * @param oid the identifier in dotted form, such as {@code 2.5.4.3}.
+   * @throws IllegalArgumentException if {@code oid} is not an object identifier.
    */
   static byte[] objectIdentifier(String oid) {
-    String[] arcs = oid.split("\\.");
+    // The first two arcs share one number, so below 0 and 1 the second one ends at 39.
+    if (!oid.matches("([01]\\.[1-3]?\\d|2\\.(0|[1-9]\\d*))(\\.(0|[1-9]\\d*))*")) {
+      throw new IllegalArgumentException("not an object identifier: " + oid);
+    }
 
-    // The first two arcs share one number.
+    String[] arcs = oid.split("\\.");
+    BigInteger firstArc = new BigInteger(arcs[0]);
+    BigInteger secondArc = new BigInteger(arcs[1]);
+
     var content = new ByteArrayOutputStream();
-    writeArc(content, Integer.parseInt(arcs[0]) * 40 + Integer.parseInt(arcs[1]));
+    writeArc(content, firstArc.multiply(BigInteger.valueOf(40)).add(secondArc));
 
     for (int i = 2; i < arcs.length; i++) {
-      writeArc(content, Integer.parseInt(arcs[i]));
+      writeArc(content, new BigInteger(arcs[i]));
     }
 
     return element(0x06, content.toByteArray());
@@ -179,13 +191,13 @@ final class DerWriter {
   }
 
   /** Writes seven bits per byte, highest first. Every byte but the last has its top bit set. */
-  private static void writeArc(ByteArrayOutputStream out, int arc) {
-    for (int shift = 28; shift > 0; shift -= 7) {
-      if (arc >>> shift != 0) {
-        out.write(0x80 | (arc >>> shift & 0x7F));
-      }
+  private static void writeArc(ByteArrayOutputStream out, BigInteger arc) {
+    int byteCount = Math.max(1, (arc.bitLength() + 6) / 7);
+
+    for (int i = byteCount - 1; i > 0; i--) {
+      out.write(0x80 | (arc.shiftRight(7 * i).intValue() & 0x7F));
     }
 
-    out.write(arc & 0x7F);
+    out.write(arc.intValue() & 0x7F);
   }
 }

@@ -33,6 +33,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import javax.naming.ldap.Rdn;
+import javax.security.auth.x500.X500Principal;
 import org.bouncycastle.asn1.pkcs.Attribute;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -94,7 +96,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription
 import org.eclipse.milo.opcua.stack.core.types.structured.Argument;
 import org.eclipse.milo.opcua.stack.core.types.structured.ServerOnNetwork;
 import org.eclipse.milo.opcua.stack.core.types.structured.TrustListDataType;
-import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
+import org.eclipse.milo.opcua.stack.core.util.CertificateSigningRequestBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.jspecify.annotations.Nullable;
@@ -954,15 +956,14 @@ public class FakeGdsNamespace extends ManagedNamespaceWithLifecycle {
               certificate = sign(request.csr());
             } else {
               KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-              certificate =
-                  sign(
-                      CertificateUtil.generateCsr(
+              String commonName = Rdn.escapeValue(record.getApplicationUri());
+              ByteString csr =
+                  new CertificateSigningRequestBuilder(
                           keyPair,
-                          "CN=" + record.getApplicationUri(),
-                          record.getApplicationUri(),
-                          List.of(),
-                          List.of(),
-                          "SHA256withRSA"));
+                          new X500Principal("CN=" + commonName),
+                          record.getApplicationUri())
+                      .build();
+              certificate = sign(parseCsr(csr));
               privateKey = encodePrivateKey(request, keyPair.getPrivate(), certificate);
             }
 

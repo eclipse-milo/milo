@@ -15,17 +15,14 @@ import java.security.KeyPair;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.X509Certificate;
 import java.util.List;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x509.KeyUsage;
-import org.bouncycastle.pkcs.PKCS10CertificationRequest;
+import javax.security.auth.x500.X500Principal;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
-import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
+import org.eclipse.milo.opcua.stack.core.util.CertificateSigningRequestBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
-import org.eclipse.milo.opcua.stack.core.util.internal.BouncyCastle;
 
 /**
  * Base {@link CertificateFactory} for Milo-managed application certificate types.
@@ -176,13 +173,13 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    * Create a PKCS10 certificate signing request for a Milo-managed application certificate type.
    *
    * <p>Known certificate type IDs are routed to the corresponding protected CSR helper. The CSR
-   * contains the requested subject, application URI, DNS names, IP addresses, and key-usage
-   * extension for the selected certificate type; issuing and storing the resulting certificate
-   * chain remains the caller's responsibility.
+   * contains the requested subject, application URI, DNS names, IP addresses, and the key usages
+   * that fit the key; issuing and storing the resulting certificate chain remains the caller's
+   * responsibility.
    *
    * @param certificateTypeId the {@link NodeId} identifying the certificate type.
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -195,7 +192,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
   public ByteString createSigningRequest(
       NodeId certificateTypeId,
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
@@ -472,7 +469,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    * NodeIds#RsaSha256ApplicationCertificateType} type certificate.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -481,17 +478,14 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    */
   protected ByteString createRsaSha256SigningRequest(
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
       throws Exception {
 
-    PKCS10CertificationRequest csr =
-        CertificateUtil.generateCsr(
-            keyPair, subjectName, sanUri, dnsNames, ipAddresses, "SHA256withRSA");
-
-    return ByteString.of(csr.getEncoded());
+    return buildSigningRequest(
+        keyPair, subjectName, sanUri, dnsNames, ipAddresses, "SHA256withRSA");
   }
 
   /**
@@ -499,7 +493,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    * NodeIds#EccNistP256ApplicationCertificateType} type certificate.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -508,24 +502,14 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    */
   protected ByteString createEccNistP256SigningRequest(
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
       throws Exception {
 
-    PKCS10CertificationRequest csr =
-        CertificateUtil.generateCsr(
-            keyPair,
-            subjectName,
-            sanUri,
-            dnsNames,
-            ipAddresses,
-            "SHA256withECDSA",
-            KeyUsage.digitalSignature,
-            null);
-
-    return ByteString.of(csr.getEncoded());
+    return buildSigningRequest(
+        keyPair, subjectName, sanUri, dnsNames, ipAddresses, "SHA256withECDSA");
   }
 
   /**
@@ -533,7 +517,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    * NodeIds#EccNistP384ApplicationCertificateType} type certificate.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -542,35 +526,24 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    */
   protected ByteString createEccNistP384SigningRequest(
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
       throws Exception {
 
-    PKCS10CertificationRequest csr =
-        CertificateUtil.generateCsr(
-            keyPair,
-            subjectName,
-            sanUri,
-            dnsNames,
-            ipAddresses,
-            "SHA384withECDSA",
-            KeyUsage.digitalSignature,
-            null);
-
-    return ByteString.of(csr.getEncoded());
+    return buildSigningRequest(
+        keyPair, subjectName, sanUri, dnsNames, ipAddresses, "SHA384withECDSA");
   }
 
   /**
    * Create a new PKCS10 certificate signing request for a {@link
    * NodeIds#EccBrainpoolP256r1ApplicationCertificateType} type certificate.
    *
-   * <p>The CSR signer uses Bouncy Castle explicitly because default JCA provider lookup may choose
-   * a provider that does not understand the Brainpool curve carried by {@code keyPair}.
+   * <p>The JDK cannot sign with a Brainpool key, so this needs Bouncy Castle.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -579,36 +552,24 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    */
   protected ByteString createEccBrainpoolP256r1SigningRequest(
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
       throws Exception {
 
-    PKCS10CertificationRequest csr =
-        CertificateUtil.generateCsr(
-            keyPair,
-            subjectName,
-            sanUri,
-            dnsNames,
-            ipAddresses,
-            "SHA256withECDSA",
-            KeyUsage.digitalSignature,
-            null,
-            BouncyCastle.provider());
-
-    return ByteString.of(csr.getEncoded());
+    return buildSigningRequest(
+        keyPair, subjectName, sanUri, dnsNames, ipAddresses, "SHA256withECDSA");
   }
 
   /**
    * Create a new PKCS10 certificate signing request for a {@link
    * NodeIds#EccBrainpoolP384r1ApplicationCertificateType} type certificate.
    *
-   * <p>The CSR signer uses Bouncy Castle explicitly because default JCA provider lookup may choose
-   * a provider that does not understand the Brainpool curve carried by {@code keyPair}.
+   * <p>The JDK cannot sign with a Brainpool key, so this needs Bouncy Castle.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -617,25 +578,14 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    */
   protected ByteString createEccBrainpoolP384r1SigningRequest(
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
       throws Exception {
 
-    PKCS10CertificationRequest csr =
-        CertificateUtil.generateCsr(
-            keyPair,
-            subjectName,
-            sanUri,
-            dnsNames,
-            ipAddresses,
-            "SHA384withECDSA",
-            KeyUsage.digitalSignature,
-            null,
-            BouncyCastle.provider());
-
-    return ByteString.of(csr.getEncoded());
+    return buildSigningRequest(
+        keyPair, subjectName, sanUri, dnsNames, ipAddresses, "SHA384withECDSA");
   }
 
   /**
@@ -643,7 +593,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    * NodeIds#EccCurve25519ApplicationCertificateType} type certificate.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -652,24 +602,13 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    */
   protected ByteString createEccCurve25519SigningRequest(
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
       throws Exception {
 
-    PKCS10CertificationRequest csr =
-        CertificateUtil.generateCsr(
-            keyPair,
-            subjectName,
-            sanUri,
-            dnsNames,
-            ipAddresses,
-            "Ed25519",
-            KeyUsage.digitalSignature,
-            null);
-
-    return ByteString.of(csr.getEncoded());
+    return buildSigningRequest(keyPair, subjectName, sanUri, dnsNames, ipAddresses, "Ed25519");
   }
 
   /**
@@ -677,7 +616,7 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    * NodeIds#EccCurve448ApplicationCertificateType} type certificate.
    *
    * @param keyPair the {@link KeyPair} to use when creating the signing request.
-   * @param subjectName the {@link X500Name} to request.
+   * @param subjectName the {@link X500Principal} to request.
    * @param sanUri the URI to request in the Subject Alternative Name of the CSR.
    * @param dnsNames the DNS names to request in the Subject Alternative Name of the CSR.
    * @param ipAddresses the IP addresses to request in the Subject Alternative Name of the CSR.
@@ -686,23 +625,37 @@ public abstract class AbstractCertificateFactory implements CertificateFactory {
    */
   protected ByteString createEccCurve448SigningRequest(
       KeyPair keyPair,
-      X500Name subjectName,
+      X500Principal subjectName,
       String sanUri,
       List<String> dnsNames,
       List<String> ipAddresses)
       throws Exception {
 
-    PKCS10CertificationRequest csr =
-        CertificateUtil.generateCsr(
-            keyPair,
-            subjectName,
-            sanUri,
-            dnsNames,
-            ipAddresses,
-            "Ed448",
-            KeyUsage.digitalSignature,
-            null);
+    return buildSigningRequest(keyPair, subjectName, sanUri, dnsNames, ipAddresses, "Ed448");
+  }
 
-    return ByteString.of(csr.getEncoded());
+  /**
+   * Builds a request whose key usages follow from the key.
+   *
+   * <p>The signature algorithm belongs to the certificate type instead. It keeps a key of another
+   * kind, such as an RSA key for an ECC certificate, from ending up in the request.
+   */
+  static ByteString buildSigningRequest(
+      KeyPair keyPair,
+      X500Principal subjectName,
+      String sanUri,
+      List<String> dnsNames,
+      List<String> ipAddresses,
+      String signatureAlgorithm)
+      throws GeneralSecurityException {
+
+    var builder =
+        new CertificateSigningRequestBuilder(keyPair, subjectName, sanUri)
+            .setSignatureAlgorithm(signatureAlgorithm);
+
+    dnsNames.forEach(builder::addDnsName);
+    ipAddresses.forEach(builder::addIpAddress);
+
+    return builder.build();
   }
 }

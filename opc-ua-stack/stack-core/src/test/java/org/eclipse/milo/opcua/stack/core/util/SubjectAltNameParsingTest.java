@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
+import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -64,6 +65,7 @@ import org.eclipse.milo.opcua.stack.core.security.DefaultClientCertificateValida
 import org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator;
 import org.eclipse.milo.opcua.stack.core.security.MemoryCertificateQuarantine;
 import org.eclipse.milo.opcua.stack.core.security.MemoryTrustListManager;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.util.validation.CertificateValidationUtil;
 import org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck;
 import org.jspecify.annotations.NullMarked;
@@ -299,7 +301,7 @@ class SubjectAltNameParsingTest {
     assertEquals(List.of(), CertificateUtil.getSanDnsNames(certificate));
     assertEquals(List.of(), CertificateUtil.getSanIpAddresses(certificate));
 
-    PKCS10CertificationRequest csr = CertificateUtil.generateCsr(keyPair, certificate);
+    ByteString csr = CertificateUtil.generateCsr(keyPair, certificate);
     assertNull(csrSubjectAltNames(csr), "CSR should omit empty subjectAltName extension");
   }
 
@@ -736,7 +738,11 @@ class SubjectAltNameParsingTest {
     return GeneralNames.fromExtensions(extensions, Extension.subjectAlternativeName);
   }
 
-  private static @Nullable GeneralNames csrSubjectAltNames(PKCS10CertificationRequest csr) {
+  private static @Nullable GeneralNames csrSubjectAltNames(ByteString encodedCsr)
+      throws IOException {
+
+    var csr = new PKCS10CertificationRequest(encodedCsr.bytesOrEmpty());
+
     Attribute[] attributes = csr.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest);
     if (attributes.length == 0) {
       return null;
