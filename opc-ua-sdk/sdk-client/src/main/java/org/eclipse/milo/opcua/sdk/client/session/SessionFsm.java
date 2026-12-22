@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.client.session;
 
 import com.digitalpetri.fsm.Fsm;
 import com.digitalpetri.fsm.FsmContext;
-import com.google.common.util.concurrent.MoreExecutors;
 import io.netty.channel.Channel;
 import java.util.List;
 import java.util.Objects;
@@ -27,8 +26,8 @@ import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.OpcUaSession;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
+import org.eclipse.milo.opcua.sdk.client.internal.SerialExecutor;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionResponse;
-import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.jspecify.annotations.Nullable;
@@ -356,7 +355,7 @@ public class SessionFsm {
     final Executor executor;
 
     private SessionActivityListeners(Executor delegate) {
-      executor = MoreExecutors.newSequentialExecutor(RejectedExecutionFallback.wrap(delegate));
+      executor = new SerialExecutor(delegate);
     }
 
     final List<SessionActivityListener> sessionActivityListeners = new CopyOnWriteArrayList<>();
