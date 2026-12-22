@@ -26,7 +26,7 @@ import java.util.function.LongSupplier;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
-import org.eclipse.milo.opcua.stack.core.util.ExecutionQueue;
+import org.eclipse.milo.opcua.stack.core.util.TaskQueue;
 import org.eclipse.milo.opcua.stack.transport.client.SecureChannelHandshakeException;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -49,7 +49,7 @@ final class EndpointRefresh {
 
   private final @Nullable EndpointResolver resolver;
   private final LongSupplier nanoTime;
-  private final ExecutionQueue notificationQueue;
+  private final TaskQueue notificationQueue;
   private final List<EndpointRefreshListener> listeners = new CopyOnWriteArrayList<>();
   private final ArrayDeque<Runnable> pendingNotifications = new ArrayDeque<>();
   private volatile EndpointConfiguration current;
@@ -83,7 +83,7 @@ final class EndpointRefresh {
     current = Objects.requireNonNull(initial, "initial");
     this.resolver = resolver;
     this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
-    this.notificationQueue = new ExecutionQueue(Objects.requireNonNull(executor, "executor"));
+    this.notificationQueue = new TaskQueue(Objects.requireNonNull(executor, "executor"));
   }
 
   EndpointConfiguration current() {
@@ -196,7 +196,7 @@ final class EndpointRefresh {
         throw err;
       }
       if (shouldNotify) {
-        notificationQueue.submit(this::drainNotifications);
+        notificationQueue.execute(this::drainNotifications);
       }
       return;
     }
@@ -275,7 +275,7 @@ final class EndpointRefresh {
       }
     } finally {
       if (shouldNotify) {
-        notificationQueue.submit(this::drainNotifications);
+        notificationQueue.execute(this::drainNotifications);
       }
     }
   }
