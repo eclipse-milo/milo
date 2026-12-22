@@ -246,9 +246,10 @@ was.
 ### A listener, not an EventBus subscriber
 
 Invalidations are announced through `ReadAccessListener` rather than an event on the internal
-EventBus. The EventBus is Guava's, relocated in the published jars; a subscriber compiled against
-unrelocated Guava registers without error and is never called. A small typed listener has no
-such failure mode and puts no third-party type in the public API.
+EventBus that the server had until 1.3. That EventBus was Guava's, relocated in the published jars;
+a subscriber compiled against unrelocated Guava registered without error and was never called. A
+small typed listener has no such failure mode and puts no third-party type in the public API.
+`SubscriptionListener` replaced the EventBus for the same reason.
 
 ### Not in scope
 

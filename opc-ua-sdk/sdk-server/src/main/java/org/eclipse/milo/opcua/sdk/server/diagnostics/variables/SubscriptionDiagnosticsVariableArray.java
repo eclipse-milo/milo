@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.server.diagnostics.variables;
 
 import static org.eclipse.milo.opcua.sdk.server.diagnostics.variables.Util.diagnosticValueFilter;
 
-import com.google.common.eventbus.Subscribe;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -24,6 +23,7 @@ import org.eclipse.milo.opcua.sdk.core.ValueRank;
 import org.eclipse.milo.opcua.sdk.server.AbstractLifecycle;
 import org.eclipse.milo.opcua.sdk.server.NodeManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
+import org.eclipse.milo.opcua.sdk.server.SubscriptionListener;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ServerDiagnosticsTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.variables.PropertyTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.variables.SubscriptionDiagnosticsArrayTypeNode;
@@ -32,8 +32,6 @@ import org.eclipse.milo.opcua.sdk.server.nodes.AttributeObserver;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.InstantiationRequest;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
-import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionCreatedEvent;
-import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionDeletedEvent;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -59,7 +57,7 @@ public abstract class SubscriptionDiagnosticsVariableArray extends AbstractLifec
   private final AtomicBoolean diagnosticsEnabled = new AtomicBoolean(false);
 
   private AttributeObserver attributeObserver;
-  private EventSubscriber eventSubscriber;
+  private SubscriptionListener subscriptionListener;
 
   private final List<SubscriptionDiagnosticsVariable> subscriptionDiagnosticsVariables =
       Collections.synchronizedList(new ArrayList<>());
@@ -121,9 +119,9 @@ public abstract class SubscriptionDiagnosticsVariableArray extends AbstractLifec
               if (!previous && current) {
                 startTrackingSubscriptions();
               } else if (previous && !current) {
-                if (eventSubscriber != null) {
-                  server.getInternalEventBus().unregister(eventSubscriber);
-                  eventSubscriber = null;
+                if (subscriptionListener != null) {
+                  server.removeSubscriptionListener(subscriptionListener);
+                  subscriptionListener = null;
                 }
 
                 removeAllSubscriptionDiagnosticsNodes();
@@ -158,9 +156,9 @@ public abstract class SubscriptionDiagnosticsVariableArray extends AbstractLifec
       attributeObserver = null;
     }
 
-    if (eventSubscriber != null) {
-      server.getInternalEventBus().unregister(eventSubscriber);
-      eventSubscriber = null;
+    if (subscriptionListener != null) {
+      server.removeSubscriptionListener(subscriptionListener);
+      subscriptionListener = null;
     }
 
     removeAllSubscriptionDiagnosticsNodes();
@@ -179,8 +177,9 @@ public abstract class SubscriptionDiagnosticsVariableArray extends AbstractLifec
    */
   private void startTrackingSubscriptions() {
     synchronized (enabledFlagNode) {
-      if (eventSubscriber == null) {
-        server.getInternalEventBus().register(eventSubscriber = new EventSubscriber());
+      if (subscriptionListener == null) {
+        subscriptionListener = new TrackingListener();
+        server.addSubscriptionListener(subscriptionListener);
       }
 
       getSubscriptions().forEach(this::createSubscriptionDiagnosticsNode);
@@ -269,24 +268,23 @@ public abstract class SubscriptionDiagnosticsVariableArray extends AbstractLifec
     }
   }
 
-  private class EventSubscriber {
+  private class TrackingListener implements SubscriptionListener {
 
-    @Subscribe
-    public void onSubscriptionCreated(SubscriptionCreatedEvent event) {
+    @Override
+    public void onSubscriptionCreated(Subscription subscription) {
       synchronized (enabledFlagNode) {
         // Unregistration happens under this monitor too, so an event dispatched just before a
         // disable must not add an element to the now-disabled array.
         if (diagnosticsEnabled.get()
-            && getSubscriptions().stream()
-                .anyMatch(s -> s.getId().equals(event.getSubscription().getId()))) {
-          createSubscriptionDiagnosticsNode(event.getSubscription());
+            && getSubscriptions().stream().anyMatch(s -> s.getId().equals(subscription.getId()))) {
+          createSubscriptionDiagnosticsNode(subscription);
         }
       }
     }
 
-    @Subscribe
-    public void onSubscriptionDeleted(SubscriptionDeletedEvent event) {
-      removeSubscriptionDiagnosticsNode(event.getSubscription().getId());
+    @Override
+    public void onSubscriptionDeleted(Subscription subscription) {
+      removeSubscriptionDiagnosticsNode(subscription.getId());
     }
   }
 }

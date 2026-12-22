@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
@@ -109,7 +108,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.ArgumentMatcher;
 
 /**
  * A Session deleting its Subscriptions while another request moves one or makes one.
@@ -239,7 +237,7 @@ class SubscriptionDeletionRaceTest {
     server.getAddressSpaceManager();
     server.getDataItemListener();
     server.getAccessControlManager();
-    server.getInternalEventBus();
+    server.getSubscriptionListener();
     server.getEventNotifier();
     server.getScheduledExecutorService();
     server.getDiagnosticsSummary().getCumulatedSubscriptionCount();
@@ -562,8 +560,8 @@ class SubscriptionDeletionRaceTest {
         transfers,
         "a Publish callback found a Subscription that the close had yet to delete");
     assertTrue(registry.isEmpty(), "a Subscription of the closed Session is on the server");
-    verify(server.getInternalEventBus()).post(argThat(deletionOf(subscription)));
-    verify(server.getInternalEventBus()).post(argThat(deletionOf(other)));
+    verify(server.getSubscriptionListener()).onSubscriptionDeleted(subscription);
+    verify(server.getSubscriptionListener()).onSubscriptionDeleted(other);
     assertDeleted();
 
     var reported = new HashSet<Throwable>(List.of(failure.getSuppressed()));
@@ -1587,8 +1585,8 @@ class SubscriptionDeletionRaceTest {
               lockHeldAtDeletion.add(Thread.holdsLock(subscription));
               return null;
             })
-        .when(server.getInternalEventBus())
-        .post(argThat(deletionOf(subscription)));
+        .when(server.getSubscriptionListener())
+        .onSubscriptionDeleted(subscription);
 
     return lockHeldAtDeletion;
   }
@@ -1609,13 +1607,6 @@ class SubscriptionDeletionRaceTest {
     return destination
         .getSubscriptionManager()
         .publish(context, new PublishRequest(header(), null));
-  }
-
-  /** Matches the event that reports the deletion of {@code subscription}. */
-  private static ArgumentMatcher<Object> deletionOf(Subscription subscription) {
-    return event ->
-        event instanceof SubscriptionDeletedEvent deleted
-            && deleted.getSubscription() == subscription;
   }
 
   /** CreateSubscription on the new Session. */

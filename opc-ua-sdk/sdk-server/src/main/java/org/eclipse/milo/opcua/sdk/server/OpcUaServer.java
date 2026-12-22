@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.server;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 
-import com.google.common.eventbus.EventBus;
 import java.net.InetSocketAddress;
 import java.security.KeyPair;
 import java.security.cert.CertificateEncodingException;
@@ -167,6 +166,9 @@ public class OpcUaServer extends AbstractServiceHandler {
   private final List<DataItemListener> dataItemListeners = new CopyOnWriteArrayList<>();
   private final DataItemListener dataItemListener = new DataItemListenerDispatcher();
 
+  private final List<SubscriptionListener> subscriptionListeners = new CopyOnWriteArrayList<>();
+  private final SubscriptionListener subscriptionListener = new SubscriptionListenerDispatcher();
+
   private final EncodingManager encodingManager = DefaultEncodingManager.createAndInitialize();
 
   private final ObjectTypeManager objectTypeManager = new ObjectTypeManager();
@@ -227,7 +229,6 @@ public class OpcUaServer extends AbstractServiceHandler {
   private @Nullable CompletableFuture<OpcUaServer> startupCompletion;
   private @Nullable CompletableFuture<OpcUaServer> shutdownFuture;
 
-  private final EventBus eventBus = new EventBus("server");
   private final EventFactory eventFactory = new EventFactory(this);
   private final EventInstantiator eventInstantiator = new EventInstantiator(this);
   private final EventNotifier eventNotifier = new ServerEventNotifier(this);
@@ -795,6 +796,37 @@ public class OpcUaServer extends AbstractServiceHandler {
     return dataItemListener;
   }
 
+  /**
+   * Add a {@link SubscriptionListener} to be notified about every Subscription on this server.
+   *
+   * @param listener the {@link SubscriptionListener} to add.
+   */
+  public void addSubscriptionListener(SubscriptionListener listener) {
+    subscriptionListeners.add(listener);
+  }
+
+  /**
+   * Remove a previously added {@link SubscriptionListener}.
+   *
+   * @param listener the {@link SubscriptionListener} to remove.
+   */
+  public void removeSubscriptionListener(SubscriptionListener listener) {
+    subscriptionListeners.remove(listener);
+  }
+
+  /**
+   * Get the {@link SubscriptionListener} the SDK notifies about Subscriptions.
+   *
+   * <p>It forwards each notification to every listener added with {@link #addSubscriptionListener},
+   * catching and logging anything a listener throws. This is for the SDK's own use; application
+   * code registers with {@link #addSubscriptionListener} rather than calling it.
+   *
+   * @return the {@link SubscriptionListener} that notifies the registered listeners.
+   */
+  public SubscriptionListener getSubscriptionListener() {
+    return subscriptionListener;
+  }
+
   public OpcUaNamespace getOpcUaNamespace() {
     return opcUaNamespace;
   }
@@ -910,19 +942,6 @@ public class OpcUaServer extends AbstractServiceHandler {
 
   public ServerDiagnosticsSummary getDiagnosticsSummary() {
     return diagnosticsSummary;
-  }
-
-  /**
-   * Get an internal EventBus used to decouple communication between internal components of the
-   * Server implementation.
-   *
-   * <p>This EventBus is not intended for use by user implementations.
-   *
-   * @return an internal EventBus used to decouple communication between internal components of the
-   *     Server implementation.
-   */
-  public EventBus getInternalEventBus() {
-    return eventBus;
   }
 
   /**
@@ -1998,6 +2017,30 @@ public class OpcUaServer extends AbstractServiceHandler {
           notification.accept(listener);
         } catch (Throwable t) {
           logger.error("Uncaught Throwable in DataItemListener.{}", callback, t);
+        }
+      }
+    }
+  }
+
+  /** Forwards each Subscription notification to every registered listener. */
+  private class SubscriptionListenerDispatcher implements SubscriptionListener {
+
+    @Override
+    public void onSubscriptionCreated(Subscription subscription) {
+      notify("onSubscriptionCreated", listener -> listener.onSubscriptionCreated(subscription));
+    }
+
+    @Override
+    public void onSubscriptionDeleted(Subscription subscription) {
+      notify("onSubscriptionDeleted", listener -> listener.onSubscriptionDeleted(subscription));
+    }
+
+    private void notify(String callback, Consumer<SubscriptionListener> notification) {
+      for (SubscriptionListener listener : subscriptionListeners) {
+        try {
+          notification.accept(listener);
+        } catch (Throwable t) {
+          logger.error("Uncaught Throwable in SubscriptionListener.{}", callback, t);
         }
       }
     }
