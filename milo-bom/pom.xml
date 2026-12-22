@@ -84,11 +84,6 @@
       </dependency>
       <dependency>
         <groupId>org.eclipse.milo</groupId>
-        <artifactId>milo-guava-dependencies</artifactId>
-        <version>${project.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.eclipse.milo</groupId>
         <artifactId>milo-stack-core</artifactId>
         <version>${project.version}</version>
       </dependency>

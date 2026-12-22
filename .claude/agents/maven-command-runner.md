@@ -129,7 +129,7 @@ These are the `<goals>` for call 2.
 | Full build with tests | `clean verify`                                                                            |
 | Full stack trace      | add `-e`                                                                                  |
 
-Modules depend on the shaded Guava module, so a single-module build needs `-am`. With `-am`, `-Dsurefire.failIfNoSpecifiedTests=false` keeps upstream modules without a matching test from failing the build.
+Modules depend on each other, so a single-module build needs `-am`, or it uses the installed snapshots of the others. With `-am`, `-Dsurefire.failIfNoSpecifiedTests=false` keeps upstream modules without a matching test from failing the build.
 
 ## Failure Analysis
 
