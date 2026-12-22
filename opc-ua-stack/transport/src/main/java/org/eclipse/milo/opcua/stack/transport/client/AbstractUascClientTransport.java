@@ -52,6 +52,7 @@ public abstract class AbstractUascClientTransport
   // See the package documentation for the channel and request lifecycle this bookkeeping supports.
   private final Map<Long, PendingRequest> pendingRequests = new ConcurrentHashMap<>();
 
+  // Subclasses can use this field, so it keeps its type while ExecutionQueue is deprecated.
   protected final ExecutionQueue publishResponseQueue;
 
   protected final OpcClientTransportConfig config;

@@ -28,7 +28,13 @@ import java.util.function.BiConsumer;
  * executor fails to accept one. Unlike there, a task stays queued until a worker starts it, so
  * {@link #pause} holds back a task whose worker hasn't started, and {@link #submitToHead} gets
  * ahead of it.
+ *
+ * @deprecated use {@link TaskQueue}, with {@link TaskQueue#execute} in place of {@link #submit}. A
+ *     task with {@link TaskQueue.TaskPriority#CRITICAL} gets ahead of others as with {@link
+ *     #submitToHead}, but critical tasks run in the order submitted. See {@code
+ *     docs/releases/1.3.0.md}.
  */
+@Deprecated(since = "1.3.0")
 public class ExecutionQueue {
 
   private final TaskQueue taskQueue;
