@@ -21,6 +21,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.Provider;
+import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.cert.CertificateEncodingException;
@@ -683,7 +684,9 @@ public final class EccEncryptedSecret {
 
     try {
       return cipher.doFinal(encryptedPayload);
-    } catch (GeneralSecurityException e) {
+    } catch (GeneralSecurityException | ProviderException e) {
+      // On Java 17 the JDK's AES-GCM throws ProviderException, not AEADBadTagException, for a
+      // payload shorter than the authentication tag.
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
     }
   }

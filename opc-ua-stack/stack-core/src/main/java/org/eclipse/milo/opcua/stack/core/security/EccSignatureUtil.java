@@ -14,9 +14,12 @@ import static java.util.Objects.requireNonNull;
 
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
+import java.security.Key;
+import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.interfaces.EdECKey;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.security.SecurityProviderResolver.ProviderProfile;
@@ -356,7 +359,7 @@ public final class EccSignatureUtil {
               transformation,
               provider -> Signature.getInstance(transformation, provider));
 
-      signature.initSign(privateKey);
+      signature.initSign((PrivateKey) toUsableKey(signature, privateKey));
 
       update(signature, buffers);
 
@@ -392,7 +395,7 @@ public final class EccSignatureUtil {
               transformation,
               provider -> Signature.getInstance(transformation, provider));
 
-      signature.initVerify(publicKey);
+      signature.initVerify((PublicKey) toUsableKey(signature, publicKey));
 
       update(signature, buffers);
 
@@ -402,6 +405,30 @@ public final class EccSignatureUtil {
     } catch (GeneralSecurityException e) {
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
     }
+  }
+
+  /**
+   * Returns {@code key} in a form that {@code signature} accepts.
+   *
+   * <p>SunEC's EdDSA signatures refuse a key that does not implement {@link EdECKey}, although its
+   * ECDSA signatures convert keys from other providers. Bouncy Castle's EdDSA keys implement the
+   * interface only when its jar is loaded as a multi-release jar, which is often not the case after
+   * shading.
+   *
+   * <p>Other providers get the key as it is. They may accept keys of their own that have no encoded
+   * form, such as those of a hardware module.
+   */
+  private static Key toUsableKey(Signature signature, Key key) throws GeneralSecurityException {
+    boolean sunEdDsa =
+        signature.getProvider().getName().equals("SunEC")
+            && signature.getAlgorithm().startsWith("Ed");
+
+    if (!sunEdDsa || key instanceof EdECKey || key.getEncoded() == null) {
+      return key;
+    }
+
+    return KeyFactory.getInstance(signature.getAlgorithm(), signature.getProvider())
+        .translateKey(key);
   }
 
   private static String ecdsaTransformation(ProviderProfile providerProfile, String digestName) {
