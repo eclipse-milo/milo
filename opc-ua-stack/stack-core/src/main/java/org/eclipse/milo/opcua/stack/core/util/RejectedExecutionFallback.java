@@ -43,9 +43,9 @@ import org.slf4j.LoggerFactory;
  *
  * <p>The fallback threads never reject. Rejection changes only the thread that runs work; it does
  * not change whether, or in what order, that work runs, and a task runs once even when an executor
- * both takes it and reports a rejection. A queue that runs its tasks in order, such as an {@link
- * ExecutionQueue}, keeps one worker at a time on them wherever that worker runs. Each rejected task
- * has a fallback thread to itself while it runs, so a callback that blocks there holds up no other
+ * both takes it and reports a rejection. A queue that runs its tasks in order, such as a {@link
+ * TaskQueue}, keeps one worker at a time on them wherever that worker runs. Each rejected task has
+ * a fallback thread to itself while it runs, so a callback that blocks there holds up no other
  * work, even when it waits for another of Milo's results. The number of fallback threads grows with
  * the rejected work running at once.
  */
