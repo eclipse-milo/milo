@@ -338,11 +338,17 @@ class SubjectAltNameParsingTest {
   // Each GeneralName in the SAN sequence must be decoded independently so an unknown ASN.1 tag or
   // malformed directoryName (which can throw IllegalArgumentException or IllegalStateException in
   // Bouncy Castle) skips only that entry and never hides valid sibling DNS, IP, or URI names.
+  //
+  // An ediPartyName with a nameAssigner but no partyName, which RFC 5280 §4.2.1.6 requires, makes
+  // Bouncy Castle throw ArrayIndexOutOfBoundsException. That exception used to escape the readers.
   @Test
-  void unknownTagAndMalformedDirectoryNameDoNotHideSiblingSubjectAltNames() throws Exception {
+  void unknownTagAndMalformedNamesDoNotHideSiblingSubjectAltNames() throws Exception {
+    var nameAssigner = new DERTaggedObject(true, 0, new DERUTF8String("assigner"));
+
     var sanSequence =
         new DERSequence(
             new ASN1Encodable[] {
+              new DERTaggedObject(false, GeneralName.ediPartyName, new DERSequence(nameAssigner)),
               new DERTaggedObject(false, 9, new DEROctetString(new byte[] {1, 2, 3})),
               new DERTaggedObject(
                   true, GeneralName.directoryName, new DEROctetString(new byte[] {4, 5, 6})),
