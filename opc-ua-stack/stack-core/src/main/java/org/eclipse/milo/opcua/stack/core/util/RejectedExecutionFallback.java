@@ -33,7 +33,7 @@ import org.slf4j.LoggerFactory;
  * response on its channels. It hands the work to its fallback threads, {@code
  * milo-rejected-execution-fallback-N}: daemon threads made as rejected work needs them, each ended
  * after a minute without work. The first hand-off in a JVM is logged at WARN, and each later one at
- * DEBUG.
+ * DEBUG, or at WARN when the executor threw an {@link Error}.
  *
  * <p>A new fallback thread has no inheritable thread-locals from the thread that made it, and
  * Milo's class loader as its context class loader. Fallback threads are reused for later rejected
@@ -101,10 +101,11 @@ public final class RejectedExecutionFallback {
    * Run {@code task} on a fallback thread.
    *
    * @param task the task the application's executor refused.
-   * @param cause the exception the application's executor refused it with.
+   * @param cause what the application's executor threw when it refused it.
    */
-  static void handOff(Runnable task, RuntimeException cause) {
-    if (FIRST_HAND_OFF.compareAndSet(true, false)) {
+  static void handOff(Runnable task, Throwable cause) {
+    // An Error is always worth a WARN: the caller doesn't see it once the task is handed off.
+    if (FIRST_HAND_OFF.compareAndSet(true, false) || cause instanceof Error) {
       LOGGER.warn(
           "An executor rejected a task. Rejected tasks run on {}N threads until it accepts them"
               + " again.",

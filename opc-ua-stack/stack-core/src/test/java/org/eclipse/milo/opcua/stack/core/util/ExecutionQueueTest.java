@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.core.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayDeque;
@@ -240,6 +241,145 @@ public class ExecutionQueueTest {
     }
   }
 
+  // A thread pool that can't start a thread throws an OutOfMemoryError, not a rejection. That used
+  // to reach the submitting thread and keep the worker's reservation, and the queue never ran
+  // another task. This throws a plain Error, because JUnit aborts the whole run when an
+  // OutOfMemoryError reaches it.
+  @Test
+  void executorErrorDoesNotStopTheQueue() throws Exception {
+    AtomicInteger dispatches = new AtomicInteger();
+    ExecutionQueue queue =
+        new ExecutionQueue(task -> {
+          if (dispatches.getAndIncrement() == 0) {
+            throw new Error("unable to create native thread");
+          }
+          executor.execute(task);
+        });
+    List<Integer> completed = new CopyOnWriteArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      int n = i;
+      queue.submit(() -> completed.add(n));
+    }
+    drain(queue);
+    assertEquals(List.of(0, 1, 2, 3), completed);
+  }
+
+  // When a fallback thread can't start either, submit() throws and its task stays queued. The
+  // executor here also keeps the worker it failed to start, as a ThreadPoolExecutor can. Running
+  // that worker later must neither run tasks nor give the reservation back a second time, or two
+  // tasks would run at once.
+  @Test
+  void workerNoThreadTookIsGivenUpOnce() throws Exception {
+    List<Runnable> kept = new CopyOnWriteArrayList<>();
+    AtomicBoolean failing = new AtomicBoolean(true);
+    ExecutionQueue queue =
+        new ExecutionQueue(
+            task -> {
+              if (failing.get()) {
+                kept.add(task);
+                throw new Error("unable to create native thread");
+              }
+              executor.execute(task);
+            },
+            1,
+            ExecutionQueueTest::failToHandOff);
+
+    List<Integer> completed = new CopyOnWriteArrayList<>();
+    CountDownLatch firstStarted = new CountDownLatch(1);
+    CountDownLatch releaseFirst = new CountDownLatch(1);
+    try {
+      assertThrows(
+          HandOffError.class,
+          () ->
+              queue.submit(() -> {
+                firstStarted.countDown();
+                await(releaseFirst);
+                completed.add(1);
+              }));
+
+      failing.set(false);
+      queue.submit(() -> completed.add(2));
+      assertTrue(firstStarted.await(5, TimeUnit.SECONDS), "the queued task must run");
+
+      // Had the kept worker given the reservation back again, task 3 would start a second worker
+      // while the first task is still running.
+      failing.set(true);
+      kept.get(0).run();
+      queue.submit(() -> completed.add(3));
+      assertEquals(1, kept.size(), "a second worker must not start");
+      assertEquals(List.of(), completed);
+      failing.set(false);
+    } finally {
+      releaseFirst.countDown();
+    }
+
+    drain(queue);
+    assertEquals(List.of(1, 2, 3), completed);
+  }
+
+  // The executor and the fallback can both fail after a thread has started the worker. The worker
+  // has the reservation then. If the submitting thread gave it back, a second worker would start
+  // while the first is still running.
+  @Test
+  void workerThatStartedKeepsItsReservation() throws Exception {
+    AtomicInteger dispatches = new AtomicInteger();
+    CountDownLatch firstStarted = new CountDownLatch(1);
+    CountDownLatch releaseFirst = new CountDownLatch(1);
+    ExecutionQueue queue =
+        new ExecutionQueue(
+            task -> {
+              executor.execute(task);
+              if (dispatches.getAndIncrement() == 0) {
+                await(firstStarted);
+                throw new Error("failed after the worker started");
+              }
+            },
+            1,
+            ExecutionQueueTest::failToHandOff);
+
+    List<Integer> completed = new CopyOnWriteArrayList<>();
+    try {
+      queue.submit(() -> {
+        firstStarted.countDown();
+        await(releaseFirst);
+        completed.add(1);
+      });
+      queue.submit(() -> completed.add(2));
+      assertEquals(1, dispatches.get(), "a second worker must not start");
+    } finally {
+      releaseFirst.countDown();
+    }
+
+    drain(queue);
+    assertEquals(List.of(1, 2), completed);
+  }
+
+  // A worker that can't hand its next batch to any thread still has the one it is running on. If it
+  // stopped there, the tasks behind it would wait for a submission that may never come. Logging the
+  // failure can fail too, as on a full heap, and that must not stop the worker either.
+  @Test
+  void workerKeepsItsThreadWhenNoOtherTakesTheNextBatch() {
+    AtomicReference<Runnable> worker = new AtomicReference<>();
+    ExecutionQueue queue =
+        new ExecutionQueue(
+            task -> {
+              if (!worker.compareAndSet(null, task)) {
+                throw new Error("unable to create native thread");
+              }
+            },
+            1,
+            ExecutionQueueTest::failToHandOff);
+    List<Integer> completed = new ArrayList<>();
+    for (int i = 0; i < 7; i++) {
+      int n = i;
+      queue.submit(() -> completed.add(n));
+    }
+
+    worker.get().run();
+
+    assertEquals(List.of(0, 1, 2, 3, 4, 5, 6), completed);
+  }
+
   // Direct executors and nested submissions must not recurse once per queued task.
   @Test
   void reentrantSubmissionWithDirectExecutorDrainsWithoutRecursion() {
@@ -340,6 +480,29 @@ public class ExecutionQueueTest {
 
     assertTrue(latch.await(30, TimeUnit.SECONDS));
     assertEquals(10_000, count.get());
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      assertTrue(latch.await(5, TimeUnit.SECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(e);
+    }
+  }
+
+  /** A fallback that can't take a batch, as when the JVM can't create another thread. */
+  private static void failToHandOff(Runnable batch, Throwable cause) {
+    throw new HandOffError();
+  }
+
+  /** What the fallback fails with. A logger that prints it fails too. */
+  private static final class HandOffError extends Error {
+
+    @Override
+    public String toString() {
+      throw new IllegalStateException("can't print this");
+    }
   }
 
   /** Wait until every task submitted to {@code queue} before this call has run. */

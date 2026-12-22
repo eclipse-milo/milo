@@ -25,10 +25,12 @@
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.util.ExecutionQueue} serializes callbacks by default
  * and can permit an explicit number of concurrent workers. It retains queued tasks when executor
- * dispatch throws a runtime exception by moving the worker to Milo's fallback threads. Pausing
- * stops new task execution after currently running callbacks finish; resuming makes queued tasks
- * eligible again. Callbacks run outside the queue lock. Workers submit a continuation between small
- * batches; scheduling among executor users depends on the supplied executor.
+ * dispatch throws by moving the worker to Milo's fallback threads. If no fallback thread can start
+ * either, a worker goes on with the thread it has, and a submission that was dispatching a worker
+ * throws and leaves the tasks queued. Pausing stops new task execution after currently running
+ * callbacks finish; resuming makes queued tasks eligible again. Callbacks run outside the queue
+ * lock. Workers submit a continuation between small batches; scheduling among executor users
+ * depends on the supplied executor.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback} is where every task
  * an application's executor rejects goes: daemon threads, made as rejected work needs them, that
