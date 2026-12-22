@@ -27,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.nodes.Node;
 import org.eclipse.milo.opcua.sdk.server.NodeManager.CommitResult;
@@ -105,6 +106,51 @@ public class NodeManagerPrimitivesTest {
       assertTrue(thirdParty.addNodeIfAbsent(original));
       assertFalse(thirdParty.addNodeIfAbsent(node(new NodeId(1, "a"))));
       assertSame(original, thirdParty.get(new NodeId(1, "a")));
+    }
+  }
+
+  /**
+   * UaNode.addReference also adds the inverse, so two Nodes that each add the Reference between
+   * them add it twice. Loading namespace 0 does this.
+   */
+  @Nested
+  class RepeatedReferences {
+
+    private final AbstractNodeManager<Node> manager = new AbstractNodeManager<>();
+
+    private final NodeId source = new NodeId(1, "source");
+
+    // One of the two Nodes can remove its Reference, and the other's must stay.
+    @Test
+    void removingAReferenceTakesAwayOneOccurrence() {
+      Reference reference = reference(source, new NodeId(1, "target"));
+
+      manager.addReference(reference);
+      manager.addReference(reference);
+      assertEquals(List.of(reference, reference), manager.getReferences(source));
+
+      manager.removeReference(reference);
+      assertEquals(List.of(reference), manager.getReferences(source));
+
+      manager.removeReference(reference);
+      assertEquals(List.of(), manager.getReferences(source));
+    }
+
+    // Browse returns References in this order, so clients list Nodes in the order they were added.
+    @Test
+    void referencesKeepTheOrderTheyWereFirstAddedIn() {
+      List<Reference> references =
+          IntStream.range(0, 100)
+              .mapToObj(i -> reference(source, new NodeId(1, "target" + i)))
+              .toList();
+
+      references.forEach(manager::addReference);
+      manager.addReference(references.get(1));
+
+      var expected = new ArrayList<>(references);
+      expected.add(1, references.get(1));
+
+      assertEquals(expected, manager.getReferences(source));
     }
   }
 

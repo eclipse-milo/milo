@@ -15,8 +15,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -297,6 +299,30 @@ public class TypeModelCacheTest {
       assertEquals(typeId, typeNode.getNodeId(), "precondition: same NodeId as the failed lookup");
 
       assertEquals(typeId, cache.getOrCompile(typeId).typeDefinitionId());
+    }
+
+    /**
+     * Compiling reads from the application's NodeManagers, and one that creates its nodes on demand
+     * can ask for the type being compiled. That must fail. A thread that waits for its own
+     * compilation never ends, and neither does any other thread that needs the type.
+     */
+    @Test
+    void compilationThatNeedsItsOwnResultFails() {
+      NodeId typeId = fx.addObjectType("NeedsItself", NodeIds.BaseObjectType).getNodeId();
+
+      cache =
+          new TypeModelCache(() -> {
+            try {
+              cache.getOrCompile(typeId);
+            } catch (ModelCompilationException e) {
+              throw new AssertionError(e);
+            }
+            return fx.compiler();
+          });
+
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () -> assertThrows(IllegalStateException.class, () -> cache.getOrCompile(typeId)));
     }
   }
 }

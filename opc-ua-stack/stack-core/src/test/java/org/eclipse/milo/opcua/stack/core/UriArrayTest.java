@@ -14,6 +14,8 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.junit.jupiter.api.Test;
@@ -66,6 +68,26 @@ class UriArrayTest {
 
     array.set(1, "baz");
     assertEquals("baz", array.get(1));
+  }
+
+  // Indices are looked up by URI too, so a URI at two indices would lose one of them.
+  @Test
+  void setRejectsAUriPresentAtAnotherIndex() {
+    array.add("foo");
+    array.add("bar");
+
+    assertThrows(IllegalArgumentException.class, () -> array.set(1, "foo"));
+    assertArrayEquals(new String[] {"foo", "bar"}, array.toArray());
+  }
+
+  // Looking up a URI that was replaced must not find the index that now has another URI.
+  @Test
+  void setForgetsTheUriItReplaces() {
+    array.add("foo");
+    array.set(0, "bar");
+
+    assertNull(array.getIndex("foo"));
+    assertEquals(1, array.add("foo").intValue());
   }
 
   @Test
