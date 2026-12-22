@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.server;
 
-import com.google.common.collect.LinkedHashMultiset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -31,7 +30,11 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
 
   private final ConcurrentMap<NodeId, T> nodeMap = new ConcurrentHashMap<>();
-  private final ConcurrentMap<NodeId, LinkedHashMultiset<Reference>> referenceMap =
+
+  // The References of each source Node, in the order they were first added, and how often each is
+  // present. Repeats are normal: two linked Nodes that each add their side, as when namespace 0
+  // is loaded, add the Reference twice. Removing it takes away one of them.
+  private final ConcurrentMap<NodeId, Map<Reference, Integer>> referenceMap =
       new ConcurrentHashMap<>();
 
   // Bumped by every mutation under the instance monitor; read lock-free (volatile) by
@@ -45,15 +48,6 @@ public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
    */
   protected ConcurrentMap<NodeId, T> getNodeMap() {
     return nodeMap;
-  }
-
-  /**
-   * Get the backing {@link ConcurrentMap} holding this {@link NodeManager}'s References.
-   *
-   * @return the backing {@link ConcurrentMap} holding this {@link NodeManager}'s References.
-   */
-  public ConcurrentMap<NodeId, LinkedHashMultiset<Reference>> getReferenceMap() {
-    return referenceMap;
   }
 
   /**
@@ -144,11 +138,7 @@ public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
 
   @Override
   public synchronized void addReference(Reference reference) {
-    LinkedHashMultiset<Reference> references =
-        referenceMap.computeIfAbsent(
-            reference.getSourceNodeId(), nodeId -> LinkedHashMultiset.create());
-
-    references.add(reference);
+    addReferenceOccurrence(reference);
     generation++;
   }
 
@@ -174,34 +164,83 @@ public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
   }
 
   /**
+   * Add one occurrence of {@code reference}. Callers hold the lock. Does not bump the generation,
+   * so callers own that decision too.
+   *
+   * @param reference the {@link Reference} to add.
+   */
+  private void addReferenceOccurrence(Reference reference) {
+    // Most Nodes have only a few References, so start smaller than the default capacity.
+    Map<Reference, Integer> references =
+        referenceMap.computeIfAbsent(reference.getSourceNodeId(), nodeId -> new LinkedHashMap<>(4));
+
+    references.merge(reference, 1, Integer::sum);
+  }
+
+  /**
    * Remove one occurrence of {@code reference} from the reference map, dropping the source Node's
-   * multiset once it becomes empty. Does not bump the generation, so callers own that decision.
+   * entry once it becomes empty. Callers hold the lock. Does not bump the generation, so callers
+   * own that decision too.
    *
    * @param reference the {@link Reference} occurrence to remove.
    * @return {@code true} if an occurrence was removed.
    */
   private boolean removeReferenceOccurrence(Reference reference) {
-    LinkedHashMultiset<Reference> references = referenceMap.get(reference.getSourceNodeId());
-    if (references == null) {
+    Map<Reference, Integer> references = referenceMap.get(reference.getSourceNodeId());
+    Integer count = references != null ? references.get(reference) : null;
+
+    if (count == null) {
       return false;
     }
 
-    boolean removed = references.remove(reference);
+    if (count > 1) {
+      references.put(reference, count - 1);
+    } else {
+      references.remove(reference);
+    }
+
     if (references.isEmpty()) {
       referenceMap.remove(reference.getSourceNodeId());
     }
-    return removed;
+
+    return true;
+  }
+
+  /** Check for at least one occurrence of {@code reference}. Callers hold the lock. */
+  private boolean containsReference(Reference reference) {
+    Map<Reference, Integer> references = referenceMap.get(reference.getSourceNodeId());
+
+    return references != null && references.containsKey(reference);
+  }
+
+  /**
+   * Copy the References of a source Node, each as often as it is present.
+   *
+   * <p>Separate from {@link #getReferences(NodeId)} because {@link #findReferences(Predicate)}
+   * needs the stored References, not those of a subclass that overrides {@code getReferences}.
+   *
+   * @param nodeId the {@link NodeId} of the source Node.
+   * @return a copy of the References, in the order they were first added.
+   */
+  private synchronized List<Reference> copyReferences(NodeId nodeId) {
+    Map<Reference, Integer> references = referenceMap.get(nodeId);
+    if (references == null) {
+      return Collections.emptyList();
+    }
+
+    var copy = new ArrayList<Reference>(references.size());
+    references.forEach((reference, count) -> {
+      for (int i = 0; i < count; i++) {
+        copy.add(reference);
+      }
+    });
+
+    return copy;
   }
 
   @Override
-  public synchronized List<Reference> getReferences(NodeId nodeId) {
-    LinkedHashMultiset<Reference> references = referenceMap.get(nodeId);
-
-    if (references != null) {
-      return new ArrayList<>(references);
-    } else {
-      return Collections.emptyList();
-    }
+  public List<Reference> getReferences(NodeId nodeId) {
+    return copyReferences(nodeId);
   }
 
   @Override
@@ -220,13 +259,7 @@ public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
     var matches = new ArrayList<Reference>();
 
     for (NodeId sourceNodeId : referenceMap.keySet()) {
-      List<Reference> references;
-      synchronized (this) {
-        LinkedHashMultiset<Reference> stored = referenceMap.get(sourceNodeId);
-        references = stored != null ? new ArrayList<>(stored) : List.of();
-      }
-
-      for (Reference reference : references) {
+      for (Reference reference : copyReferences(sourceNodeId)) {
         if (filter.test(reference)) {
           matches.add(reference);
         }
@@ -284,12 +317,7 @@ public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
     // (or rolled-back) state can never also observe a still-current generation.
     boolean mutates =
         !batch.getNodeAdditions().isEmpty()
-            || batch.getReferenceAdditions().stream()
-                .anyMatch(reference -> {
-                  LinkedHashMultiset<Reference> references =
-                      referenceMap.get(reference.getSourceNodeId());
-                  return references == null || !references.contains(reference);
-                });
+            || !batch.getReferenceAdditions().stream().allMatch(this::containsReference);
     if (mutates) {
       generation++;
     }
@@ -304,11 +332,8 @@ public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
       }
       // Logical deduplication: only References not already present get a new occurrence.
       for (Reference reference : batch.getReferenceAdditions()) {
-        LinkedHashMultiset<Reference> references =
-            referenceMap.computeIfAbsent(
-                reference.getSourceNodeId(), nodeId -> LinkedHashMultiset.create());
-        if (!references.contains(reference)) {
-          references.add(reference);
+        if (!containsReference(reference)) {
+          addReferenceOccurrence(reference);
           addedReferences.add(reference);
         }
       }
