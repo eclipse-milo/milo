@@ -194,8 +194,8 @@ last result may be an answer for another user. Such a denial is temporary
 (`AccessResult.isReadCheckFailure()`). A framework item is checked again on its next cycle. An
 item that its AddressSpace samples itself has no next check, so the `SubscriptionManager` checks
 it again every second after an ActivateSession or a TransferSubscriptions left it with such a
-denial. The item keeps the last value it was given meanwhile and reports it when a check allows it,
-because a source that reports only changes would not give it again.
+denial. The item keeps the last value it was given, before the denial or since, and reports it when
+a check allows it, because a source that reports only changes would not give it again.
 
 ### Per-cycle by default, cached by choice
 

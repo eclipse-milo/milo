@@ -31,8 +31,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedDataItemParameters;
@@ -738,25 +740,67 @@ class SubscriptionManagerReadAccessTest {
     assertEquals(List.of(42), values(drain(item)));
   }
 
-  // The sampling framework checks its items itself, so its answer can arrive while this check of
-  // the same item is in flight. If this one began before the device was ready, its denial would
-  // discard the value the sampler has queued since.
+  // The value the client had when the check failed is the current one if the device comes back with
+  // the same value, and a source that reports only changes then has nothing to report. The denial
+  // had taken the value's place, so the client was left with the device's status.
+  @Test
+  void aValueReportedBeforeACheckFailedIsReportedAgainOnceItCanBeMade() throws Exception {
+    MonitoredDataItem item = createAllowedItem();
+    item.setValue(new DataValue(new Variant(42)));
+    drain(item);
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, new AccessResult.Denied(StatusCodes.Bad_OutOfService)))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
+    changeChannel();
+    manager.refreshReadAccess();
+    assertEquals(List.of(StatusCodes.Bad_OutOfService), statusCodes(drain(item)));
+
+    runScheduled();
+
+    assertEquals(List.of(42), values(drain(item)));
+  }
+
+  // The sampling framework checks its items itself, so its answer can land while the answer of
+  // this check, which began before the device was ready, is being applied. The denial discarded the
+  // value the sampler had just queued when the item was compared outside the lock it is updated
+  // under. The sampler here holds that lock until the other thread waits for it.
   @Test
   void aLateFailureToCheckAgainDoesNotDiscardWhatTheSamplerHasQueued() throws Exception {
     MonitoredDataItem item = createAllowedItem();
     var notReady = new AccessResult.Denied(StatusCodes.Bad_OutOfService);
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenReturn(Map.of(itemToMonitor, notReady))
-        .thenAnswer(invocation -> {
-          item.setReadAccessResult(AccessResult.ALLOWED);
-          item.setValue(new DataValue(new Variant(42)));
-          return Map.of(itemToMonitor, notReady);
-        });
+        .thenReturn(Map.of(itemToMonitor, notReady));
     changeChannel();
     manager.refreshReadAccess();
     drain(item);
 
-    runScheduled();
+    var checked = new CountDownLatch(1);
+    var samplerHasTheItem = new CountDownLatch(1);
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenAnswer(invocation -> {
+          checked.countDown();
+          assertTrue(samplerHasTheItem.await(10, TimeUnit.SECONDS));
+          return Map.of(itemToMonitor, notReady);
+        });
+
+    var retry = new Thread(this::runScheduled);
+    retry.start();
+    assertTrue(checked.await(10, TimeUnit.SECONDS));
+
+    synchronized (item) {
+      samplerHasTheItem.countDown();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (retry.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+        Thread.onSpinWait();
+      }
+      assertEquals(Thread.State.BLOCKED, retry.getState());
+
+      item.setReadAccessResult(AccessResult.ALLOWED);
+      item.setValue(new DataValue(new Variant(42)));
+    }
+
+    retry.join(TimeUnit.SECONDS.toMillis(10));
+    assertFalse(retry.isAlive());
 
     assertEquals(List.of(42), values(drain(item)));
   }

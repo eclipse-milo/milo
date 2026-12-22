@@ -87,9 +87,10 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
   private boolean nodeUnknown = false;
 
   /**
-   * The last value this item was given while it enforced a denial that says the check could not be
-   * made. A source that reports only changes does not give it again, so it is reported when a check
-   * allows it. It belongs to the queue's user, like the queued values. Guarded by this.
+   * The value to report once a check allows it, while this item enforces a denial that says the
+   * check could not be made: the last one it was given since, or else the last one it reported
+   * before the denial took its place. A source that reports only changes does not give it again. It
+   * belongs to the queue's user, like the queued values. Guarded by this.
    */
   private @Nullable DataValue withheldValue;
 
@@ -237,8 +238,9 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
    * the denial is no longer the last value for {@link #maybeSendLastValue()}.
    *
    * <p>If the denial {@linkplain AccessResult#isReadCheckFailure() said the check could not be
-   * made}, the last value the item was given meanwhile is reported once access is allowed. A value
-   * given under any other denial is dropped.
+   * made}, the last value the item was given since is reported once access is allowed, or the last
+   * value it reported before the denial if it was given none. A value given under any other denial
+   * is dropped.
    */
   @Override
   public synchronized void setReadAccessResult(AccessResult accessResult) {
@@ -266,6 +268,13 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
     readAccessResult = accessResult;
 
     if (accessResult instanceof AccessResult.Denied denied) {
+      if (!denied.isReadCheckFailure()) {
+        withheldValue = null;
+      } else if (previous.isAllowed()) {
+        // The denial takes the place of the last value, which may still be the current one.
+        withheldValue = lastValue;
+      }
+
       // Queue the denial when it is new, or when nothing has been reported since the item was
       // created, monitoring resumed, or its Node was reported unknown. Part 4 §7.23: a Disabled
       // item queues no Notifications.
@@ -273,10 +282,6 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
       if ((!denied.equals(previous) || unreported)
           && getMonitoringMode() != MonitoringMode.Disabled) {
         reportWithheld(denied.statusCode());
-      }
-
-      if (!denied.isReadCheckFailure()) {
-        withheldValue = null;
       }
     } else if (previous instanceof AccessResult.Denied) {
       lastValue = null;

@@ -349,21 +349,25 @@ public class SubscriptionManager {
       AccessResult result = results.get(item.getReadValueId());
 
       try {
-        if (retry && !item.getReadAccessResult().isReadCheckFailure()) {
-          // A sampler's answers take no place among these checks. This one may have begun
-          // first, and a denial from it would discard what the item has queued since.
-          continue;
-        }
+        // The lock a MonitoredDataItem applies its answers under, so that no sampler's answer
+        // lands between the comparison here and the update.
+        synchronized (item) {
+          if (retry && !item.getReadAccessResult().isReadCheckFailure()) {
+            // A sampler's answers take no place among these checks. This one may have begun
+            // first, and a denial from it would discard what the item has queued since.
+            continue;
+          }
 
-        if (item instanceof MonitoredDataItem dataItem) {
-          // MonitoredDataItem compares and applies under its own lock, so a later change's
-          // refresh, which bumps the epoch before it applies, either lands after this result or
-          // stops it, and so does the decision of a check that began after this one. The item
-          // decides what the queue it held back keeps.
-          dataItem.setReadAccessResultAfterSessionChange(
-              result, session, moves[i], accessEpoch, checks[i]);
-        } else if (result != null) {
-          item.setReadAccessResult(result, session, accessEpoch);
+          if (item instanceof MonitoredDataItem dataItem) {
+            // MonitoredDataItem compares and applies under its own lock, so a later change's
+            // refresh, which bumps the epoch before it applies, either lands after this result
+            // or stops it, and so does the decision of a check that began after this one. The
+            // item decides what the queue it held back keeps.
+            dataItem.setReadAccessResultAfterSessionChange(
+                result, session, moves[i], accessEpoch, checks[i]);
+          } else if (result != null) {
+            item.setReadAccessResult(result, session, accessEpoch);
+          }
         }
       } catch (Throwable t) {
         // The change has committed. A failure in one item must not leave the others waiting

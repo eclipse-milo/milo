@@ -49,12 +49,13 @@ public interface DataItem extends MonitoredItem {
    * the next value passed to {@link #setValue(DataValue)} is always reported.
    *
    * <p>A denial can also say that {@linkplain AccessResult#isReadCheckFailure() the check could not
-   * be made}, for example because a device is not ready. The last value passed to {@link
-   * #setValue(DataValue)} while the item enforces such a denial is reported once access is allowed,
-   * so a source that reports only changes does not have to report it again. The next value is then
-   * compared with that one, as after any value the item reports. If the item is left with such a
-   * denial when its Session's identity or endpoint changes, or when a TransferSubscriptions moves
-   * it, the SDK keeps checking it until a check can be made.
+   * be made}, for example because a device is not ready. Once access is allowed, the last value
+   * passed to {@link #setValue(DataValue)} since such a denial is reported, or the last value
+   * reported before it if there is none, so a source that reports only changes does not have to
+   * report it again. The next value is then compared with that one, as after any value the item
+   * reports. If the item is left with such a denial when its Session's identity or endpoint
+   * changes, or when a TransferSubscriptions moves it, the SDK keeps checking it until a check can
+   * be made.
    *
    * <p>The server must keep this result current, with the result of {@code
    * AccessController.checkReadAccess} for {@link #getSession()}, so that access rights that change
