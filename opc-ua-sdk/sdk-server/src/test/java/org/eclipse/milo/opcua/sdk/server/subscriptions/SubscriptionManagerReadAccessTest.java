@@ -19,17 +19,22 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.RevisedDataItemParameters;
@@ -92,6 +97,9 @@ class SubscriptionManagerReadAccessTest {
   private Runnable beforeItemsJoin = () -> {};
   private Runnable afterItemsJoin = () -> {};
 
+  // What the server has scheduled and not run yet.
+  private final ArrayDeque<Runnable> scheduled = new ArrayDeque<>();
+
   private final ReadValueId itemToMonitor =
       new ReadValueId(
           new NodeId(2, "variable"), AttributeId.Value.uid(), null, QualifiedName.NULL_VALUE);
@@ -101,7 +109,15 @@ class SubscriptionManagerReadAccessTest {
   @BeforeEach
   void setUp() throws Exception {
     OpcUaServerConfig config = mock(OpcUaServerConfig.class);
-    when(config.getExecutor()).thenReturn(mock(ExecutorService.class));
+    ExecutorService executor = mock(ExecutorService.class);
+    doAnswer(
+            invocation -> {
+              invocation.<Runnable>getArgument(0).run();
+              return null;
+            })
+        .when(executor)
+        .execute(any());
+    when(config.getExecutor()).thenReturn(executor);
     when(config.getLimits()).thenReturn(new OpcUaServerConfigLimits() {});
 
     when(server.getConfig()).thenReturn(config);
@@ -110,6 +126,14 @@ class SubscriptionManagerReadAccessTest {
     when(server.getDataItemListener()).thenReturn(new DataItemListener() {});
     when(server.getStaticEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getMonitoredItemCount()).thenReturn(new AtomicLong());
+
+    ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+    when(scheduler.schedule(any(Runnable.class), anyLong(), any()))
+        .thenAnswer(invocation -> {
+          scheduled.add(invocation.getArgument(0));
+          return null;
+        });
+    when(server.getScheduledExecutorService()).thenReturn(scheduler);
 
     when(session.getAccessEpoch()).thenAnswer(invocation -> sessionAccessEpoch.get());
     when(session.getUserEpoch()).thenAnswer(invocation -> sessionUserEpoch.get());
@@ -640,6 +664,153 @@ class SubscriptionManagerReadAccessTest {
 
     assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
     assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(drain(item)));
+  }
+
+  /**
+   * A client that reconnected while a device was not ready kept the device's status forever. The
+   * refresh for the new channel could not read the Node's AccessLevel, and the item enforced that
+   * failure as a denial after the device was back, because only the sampling framework checks an
+   * item again and this source samples its own. The source here reports only changes, so the value
+   * it reported while the item was denied is the only one it has to give.
+   */
+  @Test
+  void anItemWhoseCheckCouldNotReadTheNodeIsCheckedAgainUntilItCan() throws Exception {
+    MonitoredDataItem item = createAllowedItem();
+    var notReady = new AccessResult.Denied(StatusCodes.Bad_OutOfService);
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, notReady));
+    changeChannel();
+
+    manager.refreshReadAccess();
+    assertEquals(List.of(StatusCodes.Bad_OutOfService), statusCodes(drain(item)));
+
+    runScheduled();
+    assertTrue(drain(item).isEmpty(), "the status the client has is not sent again");
+
+    item.setValue(new DataValue(new Variant(42)));
+    assertTrue(drain(item).isEmpty(), "no value is sent before a check allows it");
+
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
+    runScheduled();
+
+    assertEquals(List.of(42), values(drain(item)));
+    assertTrue(scheduled.isEmpty(), "nothing is left to check again");
+  }
+
+  // A value held back while a check could not be made was reported for the user of that moment.
+  // When another user takes the Session over, a check that allows that user must not release it.
+  @Test
+  void aValueHeldBackForAUserIsNotReleasedToTheNext() throws Exception {
+    MonitoredDataItem item = createAllowedItem();
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, new AccessResult.Denied(StatusCodes.Bad_OutOfService)));
+    changeChannel();
+    manager.refreshReadAccess();
+    drain(item);
+    item.setValue(new DataValue(new Variant(42)));
+
+    changeUser();
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
+    manager.refreshReadAccess();
+
+    assertTrue(drain(item).isEmpty());
+  }
+
+  // An AddressSpace that reloads after a reconnect does not know the Node for a moment. A check
+  // that lands then must not lose the value held back, or a source that reports only changes
+  // leaves the client with Bad_NodeIdUnknown after the Node is back.
+  @Test
+  void aValueHeldBackSurvivesACheckThatDoesNotKnowTheNode() throws Exception {
+    MonitoredDataItem item = createAllowedItem();
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, new AccessResult.Denied(StatusCodes.Bad_OutOfService)))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.NODE_UNKNOWN))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
+    changeChannel();
+    manager.refreshReadAccess();
+    drain(item);
+    item.setValue(new DataValue(new Variant(42)));
+
+    runScheduled();
+    assertEquals(List.of(StatusCodes.Bad_NodeIdUnknown), statusCodes(drain(item)));
+
+    runScheduled();
+    assertEquals(List.of(42), values(drain(item)));
+  }
+
+  // The value the client had when the check failed is the current one if the device comes back with
+  // the same value, and a source that reports only changes then has nothing to report. The denial
+  // had taken the value's place, so the client was left with the device's status.
+  @Test
+  void aValueReportedBeforeACheckFailedIsReportedAgainOnceItCanBeMade() throws Exception {
+    MonitoredDataItem item = createAllowedItem();
+    item.setValue(new DataValue(new Variant(42)));
+    drain(item);
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, new AccessResult.Denied(StatusCodes.Bad_OutOfService)))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
+    changeChannel();
+    manager.refreshReadAccess();
+    assertEquals(List.of(StatusCodes.Bad_OutOfService), statusCodes(drain(item)));
+
+    runScheduled();
+
+    assertEquals(List.of(42), values(drain(item)));
+  }
+
+  // The sampling framework checks its items itself, so its answer can land while the answer of
+  // this check, which began before the device was ready, is being applied. The denial discarded the
+  // value the sampler had just queued when the item was compared outside the lock it is updated
+  // under. The sampler here holds that lock until the other thread waits for it.
+  @Test
+  void aLateFailureToCheckAgainDoesNotDiscardWhatTheSamplerHasQueued() throws Exception {
+    MonitoredDataItem item = createAllowedItem();
+    var notReady = new AccessResult.Denied(StatusCodes.Bad_OutOfService);
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(itemToMonitor, notReady));
+    changeChannel();
+    manager.refreshReadAccess();
+    drain(item);
+
+    var checked = new CountDownLatch(1);
+    var samplerHasTheItem = new CountDownLatch(1);
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenAnswer(invocation -> {
+          checked.countDown();
+          assertTrue(samplerHasTheItem.await(10, TimeUnit.SECONDS));
+          return Map.of(itemToMonitor, notReady);
+        });
+
+    var retry = new Thread(this::runScheduled);
+    retry.start();
+    assertTrue(checked.await(10, TimeUnit.SECONDS));
+
+    synchronized (item) {
+      samplerHasTheItem.countDown();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (retry.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+        Thread.onSpinWait();
+      }
+      assertEquals(Thread.State.BLOCKED, retry.getState());
+
+      item.setReadAccessResult(AccessResult.ALLOWED);
+      item.setValue(new DataValue(new Variant(42)));
+    }
+
+    retry.join(TimeUnit.SECONDS.toMillis(10));
+    assertFalse(retry.isAlive());
+
+    assertEquals(List.of(42), values(drain(item)));
+  }
+
+  /** Run what was scheduled before this call, and leave what that schedules in turn. */
+  private void runScheduled() {
+    var due = new ArrayList<>(scheduled);
+    scheduled.clear();
+    assertEquals(1, due.size(), "one check is scheduled, however many items wait for it");
+    due.forEach(Runnable::run);
   }
 
   /** What ActivateSession commits before it refreshes when another user takes the Session over. */

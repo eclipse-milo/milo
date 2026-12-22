@@ -33,6 +33,7 @@ import java.util.stream.Collectors;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,6 +103,23 @@ class ReadAccessCacheTest {
 
     assertEquals(Map.of(a, AccessResult.NODE_UNKNOWN), cache.getOrCheck(session, List.of(a)));
     assertEquals(Optional.empty(), cache.get(session, a));
+  }
+
+  // A denial that says the Node's attributes could not be read, such as while its device is not
+  // ready, was kept like a denial for want of rights, so an item on the cached policy stayed
+  // denied after the device was back, until something invalidated the cache.
+  @Test
+  void aCheckThatCouldNotReadTheNodeIsNotStored() {
+    var notReady = new AccessResult.Denied(StatusCodes.Bad_OutOfService);
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(a, notReady, b, AccessResult.DENIED_USER_ACCESS));
+
+    assertEquals(
+        Map.of(a, notReady, b, AccessResult.DENIED_USER_ACCESS),
+        cache.getOrCheck(session, List.of(a, b)));
+
+    assertEquals(Optional.empty(), cache.get(session, a));
+    assertEquals(Optional.of(AccessResult.DENIED_USER_ACCESS), cache.get(session, b));
   }
 
   // A closed Session keeps its items until its Subscriptions expire; refilling for it would only

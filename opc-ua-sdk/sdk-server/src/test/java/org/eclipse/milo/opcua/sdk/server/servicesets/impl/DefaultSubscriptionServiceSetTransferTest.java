@@ -242,6 +242,33 @@ class DefaultSubscriptionServiceSetTransferTest {
     verify(accessController, times(1)).checkReadAccess(eq(newSession), anyList());
   }
 
+  // A client that reconnects with a new Session transfers its Subscriptions to it. The transfer's
+  // check then meets the same device that is not ready as an ActivateSession's does, and the item
+  // kept that denial for good, because the transfer asked for no other check.
+  @Test
+  void transferWhoseCheckCouldNotReadTheNodeHasTheItemCheckedAgain() throws Exception {
+    MonitoredDataItem dataItem = publishedDataItem(uint(1), 42);
+    monitoredItems.put(dataItem.getId(), dataItem);
+    var notReady = new AccessResult.Denied(StatusCodes.Bad_OutOfService);
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenReturn(Map.of(dataItem.getReadValueId(), notReady));
+
+    // Asked for before the item has its answer, the manager would find nothing to check again.
+    var resultsWhenAsked = new ArrayList<AccessResult>();
+    SubscriptionManager newManager = newSession.getSubscriptionManager();
+    doAnswer(
+            invocation -> {
+              resultsWhenAsked.add(dataItem.getReadAccessResult());
+              return null;
+            })
+        .when(newManager)
+        .scheduleReadAccessRetry();
+
+    serviceSet.onTransferSubscriptions(context, transferRequest());
+
+    assertEquals(List.of(notReady), resultsWhenAsked);
+  }
+
   /**
    * An identity or endpoint change of the new Session that commits while the transfer checks its
    * items may refresh the new Session before the Subscription is added to it, and the transfer's
