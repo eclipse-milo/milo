@@ -25,8 +25,13 @@
  * <p>{@link org.eclipse.milo.opcua.stack.core.util.internal.X509Encoder} builds and signs Milo's
  * self-signed certificates and its signing requests, because the JDK can parse and check
  * certificates but has no public API to make either. It stands on {@code DerWriter}, which knows
- * only the ASN.1 types that the two need. Bouncy Castle still computes the key identifier, and
- * signs if the JDK cannot use the key.
+ * only the ASN.1 types that the two need. Bouncy Castle still signs if the JDK cannot use the key.
+ *
+ * <p>{@link org.eclipse.milo.opcua.stack.core.util.internal.X509ExtensionReader} is the counterpart
+ * for certificates that come from elsewhere. It reads their alternative names and key identifiers,
+ * for which the JDK's API is not enough, and leaves everything else in a certificate to the JDK. It
+ * stands on {@code DerReader}, which splits DER into elements. Those two classes read input from
+ * peers: keep the checks of {@code DerReader} in place and do not let its exceptions out.
  */
 @NullMarked
 package org.eclipse.milo.opcua.stack.core.util.internal;

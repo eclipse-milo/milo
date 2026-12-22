@@ -77,8 +77,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * Verifies that Subject Alternative Name parsing reads every entry independently through Bouncy
- * Castle and that {@link SelfSignedCertificateBuilder} does not write an empty URI by default.
+ * Verifies that Subject Alternative Name parsing reads every entry independently and that {@link
+ * SelfSignedCertificateBuilder} does not write an empty URI by default.
  *
  * <p>OPC 10000-6 §6.2.2 places the application URI, DNS names, and IP addresses together in {@code
  * subjectAltName}, and OPC 10000-4 §6.1.3 validates the HostName step against those DNS names and
@@ -337,12 +337,11 @@ class SubjectAltNameParsingTest {
         "CSR should omit malformed IPAddress entries");
   }
 
-  // Each GeneralName in the SAN sequence must be decoded independently so an unknown ASN.1 tag or
-  // malformed directoryName (which can throw IllegalArgumentException or IllegalStateException in
-  // Bouncy Castle) skips only that entry and never hides valid sibling DNS, IP, or URI names.
+  // Each GeneralName in the SAN sequence must be decoded independently so an unknown ASN.1 tag or a
+  // malformed directoryName or ediPartyName never hides valid sibling DNS, IP, or URI names.
   //
-  // An ediPartyName with a nameAssigner but no partyName, which RFC 5280 §4.2.1.6 requires, makes
-  // Bouncy Castle throw ArrayIndexOutOfBoundsException. That exception used to escape the readers.
+  // The ediPartyName here has a nameAssigner but no partyName, which RFC 5280 §4.2.1.6 requires.
+  // The readers used to throw ArrayIndexOutOfBoundsException for it.
   @Test
   void unknownTagAndMalformedNamesDoNotHideSiblingSubjectAltNames() throws Exception {
     var nameAssigner = new DERTaggedObject(true, 0, new DERUTF8String("assigner"));

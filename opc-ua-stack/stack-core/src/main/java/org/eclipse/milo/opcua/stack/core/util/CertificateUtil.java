@@ -14,9 +14,7 @@ import static org.eclipse.milo.opcua.stack.core.util.DigestUtil.sha1;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.cert.CRL;
@@ -30,39 +28,21 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
-import javax.security.auth.x500.X500Principal;
-import org.bouncycastle.asn1.ASN1Encodable;
-import org.bouncycastle.asn1.ASN1Encoding;
-import org.bouncycastle.asn1.ASN1IA5String;
-import org.bouncycastle.asn1.ASN1ObjectIdentifier;
-import org.bouncycastle.asn1.ASN1OctetString;
-import org.bouncycastle.asn1.ASN1Primitive;
-import org.bouncycastle.asn1.ASN1Sequence;
-import org.bouncycastle.asn1.ASN1TaggedObject;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.Extensions;
-import org.bouncycastle.asn1.x509.GeneralName;
-import org.bouncycastle.cert.X509CertificateHolder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
-import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509ExtensionReader;
+import org.eclipse.milo.opcua.stack.core.util.internal.X509ExtensionReader.GeneralName;
 
 public class CertificateUtil {
 
-  private static final Logger LOGGER = LoggerFactory.getLogger(CertificateUtil.class);
-
-  public static final int SUBJECT_ALT_NAME_DNS_NAME = GeneralName.dNSName;
-  public static final int SUBJECT_ALT_NAME_IP_ADDRESS = GeneralName.iPAddress;
-  public static final int SUBJECT_ALT_NAME_URI = GeneralName.uniformResourceIdentifier;
+  public static final int SUBJECT_ALT_NAME_DNS_NAME = 2;
+  public static final int SUBJECT_ALT_NAME_IP_ADDRESS = 7;
+  public static final int SUBJECT_ALT_NAME_URI = 6;
 
   /**
    * Decode a DER-encoded X.509 certificate.
@@ -218,8 +198,15 @@ public class CertificateUtil {
       throws Exception {
 
     List<byte[]> subjectAltNames = new ArrayList<>();
-    for (GeneralName generalName : getSubjectAltNames(certificate)) {
-      subjectAltNames.add(generalName.getEncoded(ASN1Encoding.DER));
+    for (GeneralName name : X509ExtensionReader.subjectAltNames(certificate)) {
+      boolean isWanted =
+          name.isKind(SUBJECT_ALT_NAME_DNS_NAME)
+              || name.isKind(SUBJECT_ALT_NAME_IP_ADDRESS)
+              || name.isKind(SUBJECT_ALT_NAME_URI);
+
+      if (isWanted && name.value() != null) {
+        subjectAltNames.add(name.encoded());
+      }
     }
 
     return new CertificateSigningRequestBuilder(
@@ -245,130 +232,13 @@ public class CertificateUtil {
         + newline;
   }
 
-  private record SubjectAltNameEntry(GeneralName generalName, Object value) {}
-
-  private static @Nullable ASN1Sequence readSubjectAltNameSequence(X509Certificate certificate) {
-    try {
-      byte[] encoded = certificate.getEncoded();
-      if (encoded == null) {
-        return null;
-      }
-
-      var certificateHolder = new X509CertificateHolder(encoded);
-      Extensions extensions = certificateHolder.getExtensions();
-      if (extensions == null) {
-        return null;
-      }
-
-      Extension sanExtension = extensions.getExtension(Extension.subjectAlternativeName);
-      if (sanExtension == null) {
-        return null;
-      }
-
-      ASN1OctetString extnValue = sanExtension.getExtnValue();
-      if (extnValue == null) {
-        return null;
-      }
-
-      ASN1Primitive parsed = ASN1Primitive.fromByteArray(extnValue.getOctets());
-      return ASN1Sequence.getInstance(parsed);
-    } catch (CertificateEncodingException
-        | IOException
-        | IllegalArgumentException
-        | IllegalStateException e) {
-      LOGGER.debug("Failed to parse SubjectAlternativeName extension", e);
-      return null;
-    }
-  }
-
-  private static List<SubjectAltNameEntry> readSubjectAltNameEntries(X509Certificate certificate) {
-    ASN1Sequence sequence = readSubjectAltNameSequence(certificate);
-    if (sequence == null) {
-      return Collections.emptyList();
-    }
-
-    List<SubjectAltNameEntry> entries = new ArrayList<>(sequence.size());
-
-    for (ASN1Encodable element : sequence) {
-      try {
-        GeneralName generalName = GeneralName.getInstance(element);
-        Object value = extractGeneralNameValue(generalName);
-        if (value != null) {
-          entries.add(new SubjectAltNameEntry(generalName, value));
-        }
-      } catch (RuntimeException e) {
-        // Bouncy Castle does not limit itself to IllegalArgumentException and IllegalStateException
-        // here: an ediPartyName with a nameAssigner and no partyName throws
-        // ArrayIndexOutOfBoundsException.
-        LOGGER.debug("Skipping malformed SubjectAlternativeName entry", e);
-      }
-    }
-
-    return entries;
-  }
-
-  private static @Nullable Object extractGeneralNameValue(GeneralName generalName) {
-    ASN1Encodable name = generalName.getName();
-
-    try {
-      return switch (generalName.getTagNo()) {
-        case GeneralName.rfc822Name, GeneralName.dNSName -> {
-          String value = ASN1IA5String.getInstance(name).getString();
-          yield isIa5(value) ? value : null;
-        }
-        case GeneralName.uniformResourceIdentifier -> {
-          String value = ASN1IA5String.getInstance(name).getString();
-          yield (!value.isBlank() && isIa5(value)) ? value : null;
-        }
-        case GeneralName.directoryName ->
-            new X500Principal(X500Name.getInstance(name).getEncoded(ASN1Encoding.DER))
-                .getName(X500Principal.RFC2253);
-        case GeneralName.iPAddress -> {
-          byte[] octets = ASN1OctetString.getInstance(name).getOctets();
-          if (octets.length != 4 && octets.length != 16) {
-            yield null;
-          }
-          yield InetAddress.getByAddress(octets).getHostAddress();
-        }
-        case GeneralName.registeredID -> ASN1ObjectIdentifier.getInstance(name).getId();
-        case GeneralName.otherName, GeneralName.x400Address, GeneralName.ediPartyName ->
-            name.toASN1Primitive().getEncoded(ASN1Encoding.DER);
-        default -> null;
-      };
-    } catch (IOException | IllegalArgumentException | IllegalStateException e) {
-      LOGGER.debug(
-          "Failed to extract SubjectAlternativeName entry with tag {}", generalName.getTagNo(), e);
-      return null;
-    }
-  }
-
-  private static boolean isIa5(String value) {
-    for (int i = 0; i < value.length(); i++) {
-      if (value.charAt(i) > 0x7F) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  private static List<GeneralName> getSubjectAltNames(X509Certificate certificate) {
-    List<GeneralName> generalNames = new ArrayList<>();
-
-    for (SubjectAltNameEntry entry : readSubjectAltNameEntries(certificate)) {
-      int tagNo = entry.generalName().getTagNo();
-      if (tagNo == SUBJECT_ALT_NAME_DNS_NAME
-          || tagNo == SUBJECT_ALT_NAME_IP_ADDRESS
-          || tagNo == SUBJECT_ALT_NAME_URI) {
-        generalNames.add(entry.generalName());
-      }
-    }
-
-    return generalNames;
-  }
-
   /**
    * Extract the values of a given SubjectAltName field from an {@link X509Certificate}.
+   *
+   * <p>The fields are numbered as in GeneralName (RFC 5280, 4.2.1.6). The values are {@link
+   * String}s, and a malformed one is left out. Only otherName (0), x400Address (3) and ediPartyName
+   * (5) are not decoded or checked. Each of their values is a {@code byte[]}, the encoding of a
+   * SEQUENCE with the content that is in the certificate.
    *
    * @param certificate the certificate.
    * @param field the field number.
@@ -380,9 +250,10 @@ public class CertificateUtil {
   public static List<Object> getSubjectAltNameField(X509Certificate certificate, int field) {
     List<Object> values = new ArrayList<>();
 
-    for (SubjectAltNameEntry entry : readSubjectAltNameEntries(certificate)) {
-      if (entry.generalName().getTagNo() == field) {
-        values.add(entry.value());
+    for (GeneralName name : X509ExtensionReader.subjectAltNames(certificate)) {
+      Object value = name.isKind(field) ? name.value() : null;
+      if (value != null) {
+        values.add(value);
       }
     }
 
@@ -390,23 +261,19 @@ public class CertificateUtil {
   }
 
   /**
-   * Count the raw SubjectAltName entries with the given {@link GeneralName} tag number, including
-   * entries whose values fail decoding or validation.
+   * Count the raw SubjectAltName entries with the given field number, including entries whose
+   * values fail decoding or validation. If the extension cannot be split into entries, none are
+   * counted.
    *
    * @param certificate the certificate.
-   * @param field the {@link GeneralName} tag number.
-   * @return the number of raw SubjectAltName entries with tag {@code field}.
+   * @param field the field number, as in {@link #getSubjectAltNameField}.
+   * @return the number of raw SubjectAltName entries with number {@code field}.
    */
   public static int getSubjectAltNameEntryCount(X509Certificate certificate, int field) {
-    ASN1Sequence sequence = readSubjectAltNameSequence(certificate);
-    if (sequence == null) {
-      return 0;
-    }
-
     int count = 0;
 
-    for (ASN1Encodable element : sequence) {
-      if (element instanceof ASN1TaggedObject taggedObject && taggedObject.hasContextTag(field)) {
+    for (GeneralName name : X509ExtensionReader.subjectAltNames(certificate)) {
+      if (name.isKind(field)) {
         count++;
       }
     }
