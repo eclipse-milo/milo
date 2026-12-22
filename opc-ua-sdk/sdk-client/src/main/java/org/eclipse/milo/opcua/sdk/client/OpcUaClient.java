@@ -160,12 +160,12 @@ import org.eclipse.milo.opcua.stack.core.types.structured.WriteRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
-import org.eclipse.milo.opcua.stack.core.util.ExecutionQueue;
 import org.eclipse.milo.opcua.stack.core.util.Lists;
 import org.eclipse.milo.opcua.stack.core.util.LongSequence;
 import org.eclipse.milo.opcua.stack.core.util.ManifestUtil;
 import org.eclipse.milo.opcua.stack.core.util.Namespaces;
 import org.eclipse.milo.opcua.stack.core.util.NonBlockingLazy;
+import org.eclipse.milo.opcua.stack.core.util.TaskQueue;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
@@ -348,7 +348,7 @@ public class OpcUaClient {
   private final LongSequence requestHandles = new LongSequence(0, UInteger.MAX_VALUE);
 
   private final List<ServiceFaultListener> faultListeners = new CopyOnWriteArrayList<>();
-  private final ExecutionQueue faultNotificationQueue;
+  private final TaskQueue faultNotificationQueue;
 
   private final AddressSpace addressSpace;
 
@@ -511,7 +511,7 @@ public class OpcUaClient {
       return CompletableFuture.completedFuture(Unit.VALUE);
     });
 
-    faultNotificationQueue = new ExecutionQueue(transport.getConfig().getExecutor());
+    faultNotificationQueue = new TaskQueue(transport.getConfig().getExecutor());
 
     addressSpace = new AddressSpace(this);
     publishingManager = new PublishingManager(this);
@@ -3563,7 +3563,7 @@ public class OpcUaClient {
 
       logger.debug("Notifying {} ServiceFaultListeners", faultListeners.size());
 
-      faultNotificationQueue.submit(
+      faultNotificationQueue.execute(
           () -> faultListeners.forEach(h -> h.onServiceFault(request, serviceFault)));
     }
   }

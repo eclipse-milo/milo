@@ -278,7 +278,7 @@ class BrowseHelperResultStatusTest extends AbstractClientServerTest {
           lowLevelFaultSeen.await(5, TimeUnit.SECONDS),
           "control: the ServiceFault from OpcUaClient.browse reached the listener");
 
-      // Fault notifications run in order on one ExecutionQueue, so a notification for the
+      // Fault notifications run in order on one TaskQueue, so a notification for the
       // earlier high-level fault would already be in the list.
       assertTrue(
           faults.stream().anyMatch(s -> s.value() == StatusCodes.Bad_ResourceUnavailable),
