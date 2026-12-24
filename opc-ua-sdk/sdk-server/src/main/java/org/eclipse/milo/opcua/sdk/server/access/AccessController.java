@@ -203,9 +203,10 @@ public interface AccessController {
    * may receive takes one of its fields from (OPC 10000-4 §7.22.3).
    *
    * <p>An event MonitoredItem asks for each field its filter selects from an Event it delivers, and
-   * sends the status of a denial in place of the field's value. It asks for every Event, and the
-   * answer is not kept. The EventId, EventType, and ReceiveTime fields cannot hold a status, so
-   * they are sent without asking, and so are the fields of the RefreshStart, RefreshEnd,
+   * sends the status of a denial in place of the field's value. It also asks for each field its
+   * where clause compares, and a denied field counts as null there. It asks for every Event, and
+   * the answer is not kept. The EventId, EventType, and ReceiveTime fields cannot hold a status, so
+   * they are used without asking, and so are the fields of the RefreshStart, RefreshEnd,
    * RefreshRequired, and EventQueueOverflow Events.
    *
    * <p>The call is made on the thread that fires the Event. A Condition fires its Events while it

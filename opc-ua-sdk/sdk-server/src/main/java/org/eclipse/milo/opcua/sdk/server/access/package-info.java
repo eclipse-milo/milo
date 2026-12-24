@@ -151,7 +151,8 @@
  * fires the Event. A field the Session may not read holds the status of the denial in place of its
  * value (OPC 10000-4 §7.22.3), and one whose check throws holds {@code Bad_InternalError}. EventId,
  * EventType, and ReceiveTime can't hold a status and are always sent. The where clause is evaluated
- * on the Event as it is, whatever the Session may read.
+ * with the same checks. A field the Session may not read counts as null there, so that whether the
+ * Event arrives does not depend on a value the item withholds.
  *
  * <p>Events arrive far more often than their types and sources change, so an item asks the {@link
  * org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache}, which is keyed by Session,

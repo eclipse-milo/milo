@@ -15,10 +15,12 @@ import static org.eclipse.milo.opcua.sdk.test.EventTestSupport.eventField;
 import static org.eclipse.milo.opcua.sdk.test.EventTestSupport.localizedTextOf;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.sdk.server.conditions.AcknowledgeableCondition;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
@@ -26,6 +28,7 @@ import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilters;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.sdk.test.EventTestSupport;
 import org.eclipse.milo.opcua.sdk.test.TestNamespace;
@@ -35,6 +38,7 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
@@ -46,6 +50,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * Part 4 §7.22.3: an Event field whose value "is not accessible to the user associated with the
@@ -59,6 +65,8 @@ class EventFieldAccessTest extends AbstractClientServerTest {
       new Variant(new StatusCode(StatusCodes.Bad_UserAccessDenied));
 
   private static final int SEVERITY = 617;
+
+  private static final String SOURCE_NAME = "not for the Observer Role";
 
   private AcknowledgeableCondition condition;
   private OpcUaSubscription subscription;
@@ -128,6 +136,43 @@ class EventFieldAccessTest extends AbstractClientServerTest {
 
     assertEquals("for everyone", localizedTextOf(fields[1]));
     assertEquals(USER_ACCESS_DENIED, fields[2]);
+  }
+
+  // A client could otherwise find out a field it may not read by filtering on it and watching which
+  // Events arrive. The second Event has the same SourceName and shows that the filter matches it.
+  @ParameterizedTest
+  @MethodSource("sourceNameDenials")
+  void aWhereClauseDoesNotMatchAFieldTheSessionMayNotRead(Consumer<BaseEventTypeNode> denial)
+      throws Exception {
+
+    List<Variant[]> events =
+        EventTestSupport.monitorEvents(
+            subscription,
+            NodeIds.Server,
+            EventTestSupport.fieldFilter(
+                eventField(NodeIds.BaseEventType, "SourceName"),
+                new Variant(SOURCE_NAME),
+                eventField(NodeIds.BaseEventType, "EventId")));
+
+    ByteString denied = fireEvent(denial);
+    ByteString allowed = fireEvent(event -> {});
+
+    EventTestSupport.awaitEvent(events, "readable Event", e -> allowed.equals(e[0].value()));
+    assertTrue(events.stream().noneMatch(e -> denied.equals(e[0].value())));
+  }
+
+  static Stream<Consumer<BaseEventTypeNode>> sourceNameDenials() {
+    // The Node's own denial, with the value left next to the status.
+    AttributeFilter denying =
+        AttributeFilters.getValue(ctx -> {
+          var value = (DataValue) ctx.getAttribute(AttributeId.Value);
+          return value.withStatus(new StatusCode(StatusCodes.Bad_UserAccessDenied));
+        });
+
+    return Stream.of(
+        event ->
+            event.getSourceNameNode().setRolePermissions(observer(PermissionType.Field.Browse)),
+        event -> event.getSourceNameNode().getFilterChain().addFirst(denying));
   }
 
   // The check of a field runs the application's attribute filters, RoleMapper, and
@@ -247,7 +292,7 @@ class EventFieldAccessTest extends AbstractClientServerTest {
       event.setEventId(eventId);
       event.setEventType(NodeIds.BaseEventType);
       event.setSourceNode(NodeIds.Server);
-      event.setSourceName("not for the Observer Role");
+      event.setSourceName(SOURCE_NAME);
       event.setTime(DateTime.now());
       event.setReceiveTime(DateTime.NULL_VALUE);
       event.setMessage(LocalizedText.english("for everyone"));

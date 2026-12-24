@@ -80,22 +80,10 @@ public final class EventTestSupport {
   public static EventFilter severityEventFilter(
       int severity, SimpleAttributeOperand... selectClauses) {
 
-    var whereClause =
-        new ContentFilter(
-            new ContentFilterElement[] {
-              new ContentFilterElement(
-                  FilterOperator.Equals,
-                  new ExtensionObject[] {
-                    ExtensionObject.encode(
-                        DefaultEncodingContext.INSTANCE,
-                        eventField(NodeIds.BaseEventType, "Severity")),
-                    ExtensionObject.encode(
-                        DefaultEncodingContext.INSTANCE,
-                        new LiteralOperand(new Variant(ushort(severity))))
-                  })
-            });
-
-    return new EventFilter(selectClauses, whereClause);
+    return fieldFilter(
+        eventField(NodeIds.BaseEventType, "Severity"),
+        new Variant(ushort(severity)),
+        selectClauses);
   }
 
   /**
@@ -105,18 +93,28 @@ public final class EventTestSupport {
   public static EventFilter conditionNameFilter(
       String conditionName, SimpleAttributeOperand... selectClauses) {
 
+    return fieldFilter(
+        eventField(NodeIds.ConditionType, "ConditionName"),
+        new Variant(conditionName),
+        selectClauses);
+  }
+
+  /**
+   * Create an {@link EventFilter} with the given select clauses, matching only events whose {@code
+   * field} equals {@code value}.
+   */
+  public static EventFilter fieldFilter(
+      SimpleAttributeOperand field, Variant value, SimpleAttributeOperand... selectClauses) {
+
     var whereClause =
         new ContentFilter(
             new ContentFilterElement[] {
               new ContentFilterElement(
                   FilterOperator.Equals,
                   new ExtensionObject[] {
+                    ExtensionObject.encode(DefaultEncodingContext.INSTANCE, field),
                     ExtensionObject.encode(
-                        DefaultEncodingContext.INSTANCE,
-                        eventField(NodeIds.ConditionType, "ConditionName")),
-                    ExtensionObject.encode(
-                        DefaultEncodingContext.INSTANCE,
-                        new LiteralOperand(new Variant(conditionName)))
+                        DefaultEncodingContext.INSTANCE, new LiteralOperand(value))
                   })
             });
 

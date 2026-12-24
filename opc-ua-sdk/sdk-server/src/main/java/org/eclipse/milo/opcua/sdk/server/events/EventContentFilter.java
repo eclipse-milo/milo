@@ -407,17 +407,49 @@ public class EventContentFilter {
     }
   }
 
+  /**
+   * Evaluate a where clause against an Event.
+   *
+   * <p>A field the Session of {@code context} may not read counts as null, as a field the Event
+   * does not have does. Whether the Event passes would otherwise tell the user about a value that
+   * {@link #select} withholds. The fields are checked as {@code select} checks them, so nothing is
+   * checked if {@code context} has no Session.
+   *
+   * @param context the Session to evaluate the where clause for, and its server.
+   * @param whereClause the where clause. Every Event passes one without elements.
+   * @param eventNode the Event.
+   * @return {@code true} if the Event passes.
+   * @throws UaException if the where clause can't be evaluated.
+   */
   public static boolean evaluate(
       @NonNull FilterContext context,
       @NonNull ContentFilter whereClause,
       @NonNull BaseEventTypeNode eventNode)
       throws UaException {
 
-    if (whereClause.getElements() == null || whereClause.getElements().length == 0) {
+    ContentFilterElement[] elements = whereClause.getElements();
+
+    if (elements == null || elements.length == 0) {
       return true;
     }
 
-    ContentFilterElement[] elements = whereClause.getElements();
+    Session session = context.getSession().orElse(null);
+
+    if (session == null) {
+      return evaluate(context, elements, eventNode);
+    }
+
+    // One scope for all the operands, so the Session's Roles are mapped once per where clause.
+    try (var ignored = RolePermissionsReadScope.open(session)) {
+      return evaluate(context, elements, eventNode);
+    }
+  }
+
+  private static boolean evaluate(
+      @NonNull FilterContext context,
+      @NonNull ContentFilterElement[] elements,
+      @NonNull BaseEventTypeNode eventNode)
+      throws UaException {
 
     OperatorContext operatorContext = new DefaultOperatorContext(context, elements);
 
@@ -531,7 +563,26 @@ public class EventContentFilter {
 
     UaNode targetNode = findTargetNode(context, operand, eventNode);
 
-    return targetNode != null ? readAttribute(context, operand, targetNode).value().value() : null;
+    if (targetNode == null) {
+      return null;
+    }
+
+    Session session = context.getSession().orElse(null);
+
+    if (session == null || RequiredEventFields.isSelectedBy(operand)) {
+      return readAttribute(context, operand, targetNode).value().value();
+    }
+
+    if (checkFieldAccess(context, session, operand, targetNode) instanceof AccessResult.Denied) {
+      return null;
+    }
+
+    DataValue value = readAttribute(context, operand, targetNode);
+
+    // An attribute filter can deny the read itself, and may leave the value next to the status.
+    return value.statusCode().getValue() == StatusCodes.Bad_UserAccessDenied
+        ? null
+        : value.value().value();
   }
 
   /**
