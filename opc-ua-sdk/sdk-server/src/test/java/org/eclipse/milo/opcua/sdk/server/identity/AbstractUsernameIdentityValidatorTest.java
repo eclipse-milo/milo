@@ -16,7 +16,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -576,34 +575,30 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().getValue());
   }
 
-  // Part 6 6.8.2 makes the receiver key single-use: once a token consumes it, a replay without
-  // rotation must fail because the session no longer retains that key material.
+  // Part 6 6.8.2 makes the receiver key good for one token, not for one validator. The first
+  // validator to decrypt a token used to clear the key, so a CompositeValidator's other username
+  // validators could never accept a user that the first one didn't know. SessionManager clears it.
   @Test
-  void rejectsStaleEnhancedSessionKeyAfterSuccessfulValidation() throws Exception {
+  void everyUsernameValidatorOfACompositeCanDecryptTheToken() throws Exception {
     SecurityPolicyProfile profile = SecurityPolicy.ECC_nistP256_AesGcm.getProfile();
     TokenFixture fixture = tokenFixture(profile);
-    MutableSessionKey mutableKey = mutableSessionKey(fixture);
-    Session session = session(fixture, SERVER_NONCE, mutableKey);
-    TestUsernameValidator validator = new TestUsernameValidator("password");
+    Session session = session(fixture, SERVER_NONCE, mutableSessionKey(fixture));
+    var validator =
+        new CompositeValidator(
+            new TestUsernameValidator("another password"), new TestUsernameValidator("password"));
 
-    validator.validateIdentityToken(
-        session, fixture.token(), policy(profile.securityPolicy()), new SignatureData(null, null));
+    Identity identity =
+        validator.validateIdentityToken(
+            session,
+            fixture.token(),
+            policy(profile.securityPolicy()),
+            new SignatureData(null, null));
 
-    UaException exception =
-        assertThrows(
-            UaException.class,
-            () ->
-                validator.validateIdentityToken(
-                    session,
-                    fixture.token(),
-                    policy(profile.securityPolicy()),
-                    new SignatureData(null, null)));
-
-    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().getValue());
+    assertEquals("user", ((Identity.UsernameIdentity) identity).getUsername());
   }
 
-  // Normal ActivateSession rotation remains valid: after the consumed key is cleared, installing a
-  // fresh receiver key lets the next enhanced username token authenticate.
+  // Normal ActivateSession rotation remains valid: once a fresh receiver key replaces the consumed
+  // one, the next enhanced username token authenticates.
   @Test
   void acceptsFreshEnhancedSessionKeyAfterSuccessfulValidation() throws Exception {
     SecurityPolicyProfile profile = SecurityPolicy.ECC_nistP256_AesGcm.getProfile();
@@ -630,8 +625,7 @@ class AbstractUsernameIdentityValidatorTest {
 
   // Part 4 §7.40.2.1 and §7.40.2.3: every EncryptedSecret validation, decryption, padding, nonce,
   // and credential failure on the enhanced path must collapse to Bad_IdentityTokenInvalid with no
-  // cause, clearing the session's ephemeral key pair each time, and only a valid token with a wrong
-  // password may reach application authentication.
+  // cause, and only a valid token with a wrong password may reach application authentication.
   @ParameterizedTest
   @MethodSource("representativeEnhancedProfiles")
   void enhancedEncryptedSecretFailuresHaveUniformStatusAndNoCause(SecurityPolicyProfile profile)
@@ -765,8 +759,7 @@ class AbstractUsernameIdentityValidatorTest {
             withSecret(validFixture, badPaddingSecret));
 
     for (TokenFixture failureCase : cases) {
-      MutableSessionKey mutableKey = mutableSessionKey(failureCase);
-      Session session = session(failureCase, SERVER_NONCE, mutableKey);
+      Session session = session(failureCase, SERVER_NONCE);
 
       UaException exception =
           assertThrows(
@@ -779,9 +772,6 @@ class AbstractUsernameIdentityValidatorTest {
                       new SignatureData(null, null)));
 
       assertUniformEncryptedTokenFailure(exception);
-      assertTrue(
-          mutableKey.keyPair().isEmpty() && mutableKey.publicKey().isEmpty(),
-          "ephemeral key pair must be cleared even when enhanced token validation fails");
     }
 
     assertEquals(

@@ -233,8 +233,6 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     } catch (UaException e) {
       logTokenFailure("Failed to validate enhanced username token", session, e);
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
-    } finally {
-      session.clearUserTokenEphemeralKeyPair();
     }
 
     long maxPasswordLength =

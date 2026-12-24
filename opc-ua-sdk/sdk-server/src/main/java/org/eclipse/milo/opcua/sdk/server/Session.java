@@ -671,16 +671,32 @@ public class Session {
    *     decryption.
    * @param userTokenEphemeralPublicKey the encoded public key returned in CreateSession.
    */
-  public void setUserTokenEphemeralKeyPair(
+  public synchronized void setUserTokenEphemeralKeyPair(
       KeyPair userTokenEphemeralKeyPair, ByteString userTokenEphemeralPublicKey) {
     this.userTokenEphemeralKeyPair = userTokenEphemeralKeyPair;
     this.userTokenEphemeralPublicKey = userTokenEphemeralPublicKey;
   }
 
-  /** Clear the enhanced username-token key pair after it has been consumed by ActivateSession. */
-  public void clearUserTokenEphemeralKeyPair() {
+  /**
+   * Clear the enhanced username-token key pair after it has been consumed by ActivateSession.
+   *
+   * <p>The server calls this when the identity validator has returned, whether it accepted the
+   * token or not. An identity validator must not, because one tried after it, by a {@code
+   * CompositeValidator}, could then no longer decrypt the token.
+   */
+  public synchronized void clearUserTokenEphemeralKeyPair() {
     userTokenEphemeralKeyPair = null;
     userTokenEphemeralPublicKey = ByteString.NULL_VALUE;
+  }
+
+  /**
+   * Clear {@code usedKeyPair}, unless another ActivateSession has already replaced it with a key
+   * that the client can still use.
+   */
+  synchronized void clearUserTokenEphemeralKeyPair(KeyPair usedKeyPair) {
+    if (userTokenEphemeralKeyPair == usedKeyPair) {
+      clearUserTokenEphemeralKeyPair();
+    }
   }
 
   private void checkTimeout() {
