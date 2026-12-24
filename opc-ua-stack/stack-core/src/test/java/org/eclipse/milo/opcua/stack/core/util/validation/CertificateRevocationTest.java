@@ -153,6 +153,36 @@ class CertificateRevocationTest {
 
       assertEquals(StatusCodes.Bad_CertificateRevoked, e.getStatusCode().value());
     }
+
+    // RFC 5280 §6.3.3 (f): a CRL counts only if its issuer's KeyUsage asserts cRLSign. The JDK
+    // checks this for the issuers inside a path but not for a trust anchor, and Milo hands it each
+    // issuer as an anchor, so Milo has to check it.
+    @Test
+    void crlFromAnIssuerWithoutCrlSignIsIgnored() throws Exception {
+      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+
+      X509Certificate issuer =
+          new CaSignedCertificateBuilder(keyPair, root, rootKey)
+              .setCommonName("Test CA Without cRLSign")
+              .setOrganization("Eclipse Milo")
+              .setIsCa(true)
+              .setKeyUsage(KeyUsage.keyCertSign)
+              .build();
+
+      X509Certificate leaf = leafBuilder(issuer, keyPair.getPrivate()).build();
+      X509CRL crl = CrlTestUtil.generateCrl(issuer, keyPair.getPrivate(), leaf);
+
+      PKIXCertPathBuilderResult path =
+          buildTrustedCertPath(List.of(leaf), Set.of(issuer), Set.of(root));
+
+      assertDoesNotThrow(() ->
+          validateTrustedCertPath(
+              path.getCertPath(),
+              path.getTrustAnchor(),
+              List.of(crl),
+              TOLERATE_UNKNOWN_STATUS,
+              true));
+    }
   }
 
   @Nested
@@ -327,8 +357,9 @@ class CertificateRevocationTest {
 
   /**
    * The JDK checker can retrieve a CRL from a distribution point named in a certificate. Trust-list
-   * CRLs are the intended source, so when they cover every issuer the distribution point must not
-   * be contacted; validation then has no network dependency or delay.
+   * CRLs are the intended source, so when they cover every issuer, or when an unknown status is
+   * tolerated, the distribution point must not be contacted; validation then has no network
+   * dependency or delay.
    */
   @Nested
   @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -345,7 +376,7 @@ class CertificateRevocationTest {
 
       distributionPoint = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
       distributionPoint.createContext(
-          "/intermediate.crl",
+          "/",
           exchange -> {
             requests.incrementAndGet();
             exchange.sendResponseHeaders(200, servedCrl.length);
@@ -355,28 +386,16 @@ class CertificateRevocationTest {
           });
       distributionPoint.start();
 
-      String url =
-          "http://127.0.0.1:" + distributionPoint.getAddress().getPort() + "/intermediate.crl";
+      leafWithDistributionPoint = leafWithDistributionPoint("intermediate.crl");
+    }
 
-      leafWithDistributionPoint =
-          new CaSignedCertificateBuilder(
-                  SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
-                  intermediate,
-                  intermediateKey)
-              .setCommonName("Test Leaf With Distribution Point")
-              .setOrganization("Eclipse Milo")
-              .setApplicationUri("urn:eclipse:milo:test:leaf-distribution-point")
-              .addDnsName("localhost")
-              .setIsCa(false)
-              .setKeyUsage(
-                  KeyUsage.digitalSignature
-                      | KeyUsage.nonRepudiation
-                      | KeyUsage.keyEncipherment
-                      | KeyUsage.dataEncipherment)
-              .setExtendedKeyUsage(
-                  List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
-              .addCrlDistributionPoint(url)
-              .build();
+    // The JDK caches what it retrieves by URL, so a test that expects or could cause a retrieval
+    // needs a file name of its own.
+    private X509Certificate leafWithDistributionPoint(String fileName) throws Exception {
+      String url =
+          "http://127.0.0.1:%d/%s".formatted(distributionPoint.getAddress().getPort(), fileName);
+
+      return leafBuilder(intermediate, intermediateKey).addCrlDistributionPoint(url).build();
     }
 
     @BeforeEach
@@ -412,6 +431,30 @@ class CertificateRevocationTest {
 
       assertEquals(StatusCodes.Bad_CertificateRevoked, e.getStatusCode().value());
       assertEquals(0, requests.get(), "distribution point was contacted");
+    }
+
+    // The JDK checker cannot be told not to retrieve a CRL. On a network without a route to the
+    // distribution point, each attempt blocked the channel's event loop for 15 seconds or more,
+    // only for the unknown status to be tolerated anyway.
+    @ParameterizedTest
+    @MethodSource(
+        "org.eclipse.milo.opcua.stack.core.util.validation.CertificateRevocationTest#incompleteCrls")
+    void toleratedUnknownStatusDoesNotContactTheDistributionPoint(
+        String coverage, Collection<X509CRL> crls) throws Exception {
+      X509Certificate leaf = leafWithDistributionPoint(coverage.replace(' ', '-') + ".crl");
+
+      assertDoesNotThrow(() -> validate(leaf, crls, TOLERATE_UNKNOWN_STATUS));
+      assertEquals(0, requests.get(), "distribution point was contacted");
+    }
+
+    // An application that requires a status accepts the cost of a retrieval: without one, this
+    // certificate would be rejected.
+    @Test
+    void requiredStatusIsEstablishedFromTheDistributionPoint() throws Exception {
+      X509Certificate leaf = leafWithDistributionPoint("required.crl");
+
+      assertDoesNotThrow(() -> validate(leaf, List.of(rootCrl()), REQUIRE_CRLS));
+      assertEquals(1, requests.get(), "requests to the distribution point");
     }
   }
 
@@ -576,6 +619,19 @@ class CertificateRevocationTest {
         Arguments.of("intermediate CRL only", List.of(intermediateCrl())));
   }
 
+  /** CRLs that leave the leaf's status unknown, whatever they say about the intermediate. */
+  static Stream<Arguments> incompleteCrls() throws Exception {
+    Stream<Arguments> missing =
+        Stream.of(
+            Arguments.of("no CRLs", List.of()), Arguments.of("root CRL only", List.of(rootCrl())));
+
+    X509CRL rootCrl = rootCrl();
+    Stream<Arguments> unusable =
+        unusableCrls().map(a -> Arguments.of(a.get()[0], List.of(rootCrl, a.get()[1])));
+
+    return Stream.concat(missing, unusable);
+  }
+
   // Offsets exceed the 15 minutes of clock skew the JDK checker allows.
   static Stream<Arguments> unusableCrls() throws Exception {
     long now = System.currentTimeMillis();
@@ -607,6 +663,24 @@ class CertificateRevocationTest {
 
   private static X509CRL intermediateCrl(X509Certificate... revoked) throws Exception {
     return CrlTestUtil.generateCrl(intermediate, intermediateKey, revoked);
+  }
+
+  private static CaSignedCertificateBuilder leafBuilder(
+      X509Certificate issuer, PrivateKey issuerKey) throws Exception {
+
+    return new CaSignedCertificateBuilder(
+            SelfSignedCertificateGenerator.generateRsaKeyPair(2048), issuer, issuerKey)
+        .setCommonName("Test Leaf")
+        .setOrganization("Eclipse Milo")
+        .setApplicationUri("urn:eclipse:milo:test:leaf")
+        .addDnsName("localhost")
+        .setIsCa(false)
+        .setKeyUsage(
+            KeyUsage.digitalSignature
+                | KeyUsage.nonRepudiation
+                | KeyUsage.keyEncipherment
+                | KeyUsage.dataEncipherment)
+        .setExtendedKeyUsage(List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth));
   }
 
   /** Builds the path leaf, intermediate with the root as trust anchor. */

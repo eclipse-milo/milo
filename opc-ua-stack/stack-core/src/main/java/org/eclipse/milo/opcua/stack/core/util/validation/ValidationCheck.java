@@ -67,6 +67,10 @@ public enum ValidationCheck {
    * path. When absent, an unknown revocation status is tolerated and logged; a revocation
    * established by an available CRL is still enforced. A directly trusted self-signed certificate
    * has no issuer and needs no CRL in either case.
+   *
+   * <p>When present, a CRL missing from the trust list may be retrieved from a distribution point
+   * named in the certificate, which blocks validation until the server answers or the JDK's
+   * timeouts expire. When absent, no CRL is retrieved to replace a missing one.
    */
   REVOCATION_LISTS,
 
