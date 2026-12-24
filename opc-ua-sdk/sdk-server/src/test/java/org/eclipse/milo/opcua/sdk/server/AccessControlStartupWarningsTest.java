@@ -10,6 +10,9 @@
 
 package org.eclipse.milo.opcua.sdk.server;
 
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
+import static org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType.Field.SessionRequired;
+import static org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType.Field.SigningRequired;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -22,13 +25,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController;
+import org.eclipse.milo.opcua.sdk.server.model.objects.NamespaceMetadataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
+import org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.eclipse.milo.opcua.stack.transport.server.OpcServerTransport;
@@ -36,16 +46,19 @@ import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 
 /**
- * The server logs a WARN when it starts if the application has configured RolePermissions but no
- * {@link RoleMapper}, which most of them need to take effect. These tests read what slf4j-simple,
- * this module's SLF4J binding, writes to {@link System#err}.
+ * The server logs a WARN when it starts if the application has configured permissions that are not
+ * enforced: RolePermissions without the {@link RoleMapper} most of them need to take effect, or
+ * defaults for a namespace. These tests read what slf4j-simple, this module's SLF4J binding, writes
+ * to {@link System#err}.
  */
 @Isolated
-class RolePermissionsWithoutRoleMapperWarningTest {
+class AccessControlStartupWarningsTest {
 
   private static final String CAPTURE_PROBE = "server-log-capture-probe";
 
@@ -64,11 +77,7 @@ class RolePermissionsWithoutRoleMapperWarningTest {
           .getAddressSpaceManager()
           .getManagedNode(NodeIds.ObjectsFolder)
           .orElseThrow()
-          .setRolePermissions(
-              new RolePermissionType[] {
-                new RolePermissionType(
-                    NodeIds.WellKnownRole_Observer, PermissionType.of(PermissionType.Field.Browse))
-              });
+          .setRolePermissions(browseForObservers());
     }
 
     assertEquals(warnings, warnings(stderrOfStartup(server)));
@@ -105,6 +114,76 @@ class RolePermissionsWithoutRoleMapperWarningTest {
     assertEquals(1, warnings(stderrOfStartup(server)));
   }
 
+  // Nothing else tells the application that these defaults have no effect. A NodeSet often has the
+  // Properties with a value that denies nothing, and those must not cause a WARN.
+  @ParameterizedTest
+  @MethodSource
+  void warnsOnceAtStartupAboutNamespaceDefaults(
+      Consumer<NamespaceMetadataTypeNode> defaults, int warnings) throws Exception {
+
+    OpcUaServer server = newServer(true);
+    defaults.accept(namespaceMetadata(server));
+
+    assertEquals(warnings, namespaceDefaultWarnings(stderrOfStartup(server)));
+  }
+
+  static Stream<Arguments> warnsOnceAtStartupAboutNamespaceDefaults() {
+    return Stream.of(
+        namespaceDefaults(m -> m.setDefaultRolePermissions(browseForObservers()), 1),
+        namespaceDefaults(m -> m.setDefaultRolePermissions(new RolePermissionType[0]), 0),
+        namespaceDefaults(
+            m -> m.setDefaultAccessRestrictions(AccessRestrictionType.of(SigningRequired)), 1),
+        namespaceDefaults(
+            m -> m.setDefaultAccessRestrictions(AccessRestrictionType.of(SessionRequired)), 0),
+        // As a NodeSet has it.
+        namespaceDefaults(
+            m ->
+                m.getDefaultAccessRestrictionsNode()
+                    .setValue(new DataValue(new Variant(ushort(1)))),
+            1));
+  }
+
+  private static Arguments namespaceDefaults(
+      Consumer<NamespaceMetadataTypeNode> defaults, int warnings) {
+
+    return Arguments.of(defaults, warnings);
+  }
+
+  // Another AccessController may enforce what the default one does not, so the advice in these
+  // WARNs would be wrong, and the application could not turn them off.
+  @Test
+  void doesNotWarnAServerWithItsOwnAccessController() throws Exception {
+    OpcUaServer server =
+        newServer(config -> config.setAccessControllerFactory(s -> mock(AccessController.class)));
+
+    NamespaceMetadataTypeNode metadata = namespaceMetadata(server);
+    metadata.setRolePermissions(browseForObservers());
+    metadata.setDefaultRolePermissions(browseForObservers());
+
+    String log = stderrOfStartup(server);
+
+    assertEquals(0, warnings(log) + namespaceDefaultWarnings(log));
+  }
+
+  private static NamespaceMetadataTypeNode namespaceMetadata(OpcUaServer server) {
+    return (NamespaceMetadataTypeNode)
+        server
+            .getAddressSpaceManager()
+            .getManagedNode(NodeIds.OPCUANamespaceMetadata)
+            .orElseThrow();
+  }
+
+  private static RolePermissionType[] browseForObservers() {
+    return new RolePermissionType[] {
+      new RolePermissionType(
+          NodeIds.WellKnownRole_Observer, PermissionType.of(PermissionType.Field.Browse))
+    };
+  }
+
+  private static long namespaceDefaultWarnings(String log) {
+    return log.lines().filter(line -> line.contains("The metadata of a namespace")).count();
+  }
+
   private static long warnings(String log) {
     return log.lines().filter(line -> line.contains("but no RoleMapper is")).count();
   }
@@ -130,6 +209,14 @@ class RolePermissionsWithoutRoleMapperWarningTest {
   }
 
   private static OpcUaServer newServer(boolean roleMapper) {
+    return newServer(config -> {
+      if (roleMapper) {
+        config.setRoleMapper(identity -> List.of());
+      }
+    });
+  }
+
+  private static OpcUaServer newServer(Consumer<OpcUaServerConfigBuilder> customizer) {
     EndpointConfig endpoint =
         EndpointConfig.newBuilder()
             .setBindAddress("127.0.0.1")
@@ -149,9 +236,7 @@ class RolePermissionsWithoutRoleMapperWarningTest {
             .setCertificateManager(new DefaultCertificateManager())
             .setEndpoints(Set.of(endpoint));
 
-    if (roleMapper) {
-      config.setRoleMapper(identity -> List.of());
-    }
+    customizer.accept(config);
 
     return new OpcUaServer(config.build(), transportProfile -> new UnboundTransport());
   }
