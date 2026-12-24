@@ -347,17 +347,18 @@ public class DataChangeMonitoringFilter {
   private static boolean exceedsPercentDeadband(
       Object last, Object current, double deadbandPercent, Range euRange) {
 
-    double lastD = ((Number) last).doubleValue();
-    double currentD = ((Number) current).doubleValue();
-    double range = euRange.getHigh() - euRange.getLow();
-
-    // Avoid division by zero when calculating Percent Deadband.
-    // Also treat negative range as invalid (misconfigured EURange property).
-    // NaN transition must be reported (cannot calculate the percentage of NaN).
-    if (range <= 0.0 || (Double.isNaN(lastD) && !Double.isNaN(currentD))) {
-      return true;
-    }
     try {
+      double lastD = ((Number) last).doubleValue();
+      double currentD = ((Number) current).doubleValue();
+      double range = euRange.getHigh() - euRange.getLow();
+
+      // Avoid division by zero when calculating Percent Deadband.
+      // Also treat negative range as invalid (misconfigured EURange property).
+      // NaN transition must be reported (cannot calculate the percentage of NaN).
+      if (range <= 0.0 || (Double.isNaN(lastD) && !Double.isNaN(currentD))) {
+        return true;
+      }
+
       double absoluteDeadband = (deadbandPercent / 100.0) * range;
       return Math.abs(lastD - currentD) > absoluteDeadband;
     } catch (ClassCastException | NumberFormatException | NullPointerException e) {

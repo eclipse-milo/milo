@@ -1275,6 +1275,12 @@ public class SubscriptionManager {
           throw new UaException(StatusCodes.Bad_DeadbandFilterInvalid);
         }
 
+        // A trigger that isn't one of the DataChangeTrigger values decodes to null.
+        if (filter.getTrigger() == null) {
+          throw new UaException(
+              StatusCodes.Bad_MonitoredItemFilterInvalid, "unknown DataChangeTrigger");
+        }
+
         // Percent Deadband is now supported for AnalogItemType nodes
 
         if ((deadbandType == DeadbandType.Absolute || deadbandType == DeadbandType.Percent)

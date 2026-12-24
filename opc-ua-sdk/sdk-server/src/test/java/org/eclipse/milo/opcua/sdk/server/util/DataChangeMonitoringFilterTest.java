@@ -403,7 +403,9 @@ public class DataChangeMonitoringFilterTest {
         DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange));
   }
 
-  // Value-shape transitions (scalar/array/matrix) must always trigger regardless of deadband.
+  // Value-shape transitions (scalar/array/matrix) must always trigger regardless of deadband, and
+  // so must a value that isn't a number. The Percent Deadband used to throw for one, which ended
+  // the delivery of every other sample in the batch.
   @ParameterizedTest(name = "{0}")
   @MethodSource("typeTransitionCases")
   void typeTransitionsTriggerNotification(
@@ -456,6 +458,7 @@ public class DataChangeMonitoringFilterTest {
             10.0,
             50.0,
             new double[] {50.0, 60.0}),
+        Arguments.of("Number to String (Percent)", DeadbandType.Percent, 10.0, 50.0, "offline"),
         Arguments.of(
             "Scalar to Array (None)", DeadbandType.None, 0.0, 100.0, new double[] {100.0}));
   }
