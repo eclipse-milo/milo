@@ -16,18 +16,24 @@ import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceTypeTree;
 import org.eclipse.milo.opcua.sdk.server.NodeManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
+import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.UaNodeManager;
+import org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ConditionTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.InstantiationRequest;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.InstantiationResult;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An immutable per-branch event snapshot used by ConditionRefresh/ConditionRefresh2 replay.
@@ -38,6 +44,10 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
  * resolves to the ConditionId, as it does for live events), and the branch's last EventId and Time.
  * A private manager per snapshot means concurrent refreshes replaying the same Condition cannot
  * collide, and the tree is invisible to the Server's services.
+ *
+ * <p>The tree answers access checks as the Condition instance's own nodes do, so a replayed Event
+ * withholds the fields from a Session that the live Event withholds. A filter that denies the read
+ * of a Value itself is not part of that: the tree holds a copy of the Value, read for no Session.
  *
  * <p>Snapshots must be {@link #delete() deleted} once replay has delivered them.
  */
@@ -116,6 +126,7 @@ public final class ConditionEventSnapshot {
         server.getNodeInstantiator().instantiate(request);
     BaseEventTypeNode snapshotNode = result.root();
 
+    snapshotNode.getFilterChain().addFirst(new SourceAccessFilter(conditionNode));
     copyVariableValues(server, conditionNode, snapshotNode, new HashSet<>());
 
     snapshotNode.setEventType(typeDefinitionId);
@@ -127,7 +138,8 @@ public final class ConditionEventSnapshot {
 
   /**
    * Copy the Value of every variable in {@code source}'s hierarchical subtree to the node at the
-   * same browse path under {@code target}.
+   * same browse path under {@code target}, and have that node answer access checks as its source
+   * does.
    *
    * <p>Source nodes with no counterpart in the target tree (non-modelled children added by the
    * application) are skipped; target nodes with no counterpart in the source (optional components
@@ -176,12 +188,65 @@ public final class ConditionEventSnapshot {
         continue;
       }
 
+      targetChild.getFilterChain().addFirst(new SourceAccessFilter(sourceChild));
+
       if (sourceChild instanceof UaVariableNode sourceVariable
           && targetChild instanceof UaVariableNode targetVariable) {
         targetVariable.setValue(sourceVariable.getValue());
       }
 
       copyVariableValues(server, sourceChild, targetChild, visited);
+    }
+  }
+
+  /**
+   * Answers the attributes an access decision is made from as {@code source}, the Condition's own
+   * node, does for the same Session.
+   *
+   * <p>A snapshot node is instantiated from the type, so it has none of the RolePermissions or
+   * filters the application put on the Condition's node. Without them, ConditionRefresh would
+   * replay a field to a Session that the live Event withholds it from.
+   */
+  private record SourceAccessFilter(UaNode source) implements FallbackUserRolePermissionsFilter {
+
+    private static final Set<AttributeId> ACCESS_ATTRIBUTES =
+        Set.of(
+            AttributeId.RolePermissions,
+            AttributeId.UserRolePermissions,
+            AttributeId.AccessRestrictions,
+            AttributeId.WriteMask,
+            AttributeId.AccessLevel,
+            AttributeId.UserAccessLevel);
+
+    @Override
+    public @Nullable Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
+      if (ACCESS_ATTRIBUTES.contains(attributeId)) {
+        return source
+            .getFilterChain()
+            .getAttribute(ctx.getSession().orElse(null), source, attributeId);
+      } else {
+        return ctx.getAttribute(attributeId);
+      }
+    }
+
+    @Override
+    public @Nullable Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+        throws UaException {
+
+      if (ACCESS_ATTRIBUTES.contains(attributeId)) {
+        return source
+            .getFilterChain()
+            .readAttribute(ctx.getSession().orElse(null), source, attributeId);
+      } else {
+        return ctx.readAttribute(attributeId);
+      }
+    }
+
+    @Override
+    public RolePermissionType @Nullable [] getFallbackUserRolePermissions(
+        Session session, UaNode node) {
+
+      return source.getFilterChain().getFallbackUserRolePermissions(session, source);
     }
   }
 }

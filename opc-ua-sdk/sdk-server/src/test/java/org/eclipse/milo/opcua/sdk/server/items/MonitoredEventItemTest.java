@@ -108,7 +108,10 @@ class MonitoredEventItemTest {
     when(accessControlManager.getReadAccessCache())
         .thenReturn(new ReadAccessCache(accessController));
     when(server.getAccessControlManager()).thenReturn(accessControlManager);
+    when(server.getAccessController()).thenReturn(accessController);
     when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+        .thenReturn(AccessResult.ALLOWED);
+    when(accessController.checkEventFieldAccess(any(), any(), any()))
         .thenReturn(AccessResult.ALLOWED);
 
     when(nodeContext.getServer()).thenReturn(server);

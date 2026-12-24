@@ -27,6 +27,7 @@ import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
+import org.eclipse.milo.opcua.sdk.server.AttributeReader;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode;
@@ -1394,6 +1395,21 @@ public class DefaultAccessController implements AccessController {
     return AccessResult.ALLOWED;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>A field is checked as {@link #checkReadAccess} checks a Read of the same attribute, from the
+   * attributes the Node itself answers.
+   */
+  @Override
+  public AccessResult checkEventFieldAccess(Session session, UaNode node, AttributeId attributeId) {
+
+    var context = new NodeAccessControlContext(server, session, node);
+    var readValueId = new ReadValueId(node.getNodeId(), attributeId.uid(), null, null);
+
+    return checkReadAccess(context, List.of(readValueId)).get(readValueId);
+  }
+
   // endregion
 
   /**
@@ -1905,14 +1921,7 @@ public class DefaultAccessController implements AccessController {
         attrsPerNode.add(ordered);
       }
 
-      List<DataValue> values =
-          server
-              .getAddressSpaceManager()
-              .read(
-                  new AddressSpace.ReadContext(server, session),
-                  0.0,
-                  TimestampsToReturn.Neither,
-                  readValueIds);
+      List<DataValue> values = read(new AddressSpace.ReadContext(server, session), readValueIds);
 
       var attributesMap = new HashMap<NodeId, AccessControlAttributes>(distinctNodeIds.size());
 
@@ -1924,6 +1933,13 @@ public class DefaultAccessController implements AccessController {
       }
 
       return attributesMap;
+    }
+
+    /** Read the attributes an access decision is made from. */
+    List<DataValue> read(AddressSpace.ReadContext context, List<ReadValueId> readValueIds) {
+      return server
+          .getAddressSpaceManager()
+          .read(context, 0.0, TimestampsToReturn.Neither, readValueIds);
     }
 
     // The same lookups, in the same order, that ManagedAddressSpace finds the Method to invoke
@@ -2160,6 +2176,46 @@ public class DefaultAccessController implements AccessController {
       }
 
       return rolePermissions;
+    }
+  }
+
+  /**
+   * The context of a check on one {@link UaNode} in hand, which no AddressSpace need answer for.
+   */
+  private static final class NodeAccessControlContext extends DefaultAccessControlContext {
+
+    private final Session session;
+    private final UaNode node;
+
+    private NodeAccessControlContext(OpcUaServer server, Session session, UaNode node) {
+      super(server, session);
+
+      this.session = session;
+      this.node = node;
+    }
+
+    @Override
+    List<DataValue> read(AddressSpace.ReadContext context, List<ReadValueId> readValueIds) {
+      return readValueIds.stream()
+          .map(readValueId ->
+              AttributeReader.readAttribute(
+                  context,
+                  node,
+                  readValueId.getAttributeId(),
+                  TimestampsToReturn.Neither,
+                  null,
+                  null))
+          .toList();
+    }
+
+    @Override
+    public RolePermissionType @Nullable [] getFallbackUserRolePermissions(NodeId nodeId) {
+      return node.getFilterChain().getFallbackUserRolePermissions(session, node);
+    }
+
+    @Override
+    public boolean hasFallbackUserRolePermissionsFilter(NodeId nodeId) {
+      return node.getFilterChain().hasFallbackUserRolePermissionsFilter(null);
     }
   }
 }

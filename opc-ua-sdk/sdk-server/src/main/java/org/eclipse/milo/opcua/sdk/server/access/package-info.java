@@ -18,7 +18,8 @@
  * browse access through it, on the starting Node and on every Node a path reaches.
  * CreateMonitoredItems checks read access through it, and TransferSubscriptions rechecks read
  * access for transferred data items. Event MonitoredItems check access to their notifier and the
- * ReceiveEvents Permission through it before they deliver each Event.
+ * ReceiveEvents Permission through it before they deliver each Event, and access to each field they
+ * send.
  *
  * <p>A Call can name the Method of an Object by the MethodId of the Object's type. The default
  * controller checks the Method the Call invokes, the one the Object itself has, whichever MethodId
@@ -142,6 +143,15 @@
  * <p>The Session also needs access to the notifier the item monitors, as it did to create the item.
  * The user may have changed since, so the item asks the {@link
  * org.eclipse.milo.opcua.sdk.server.access.ReadAccessCache} for each Event.
+ *
+ * <p>The fields of an Event the Session may receive are checked one by one with {@link
+ * org.eclipse.milo.opcua.sdk.server.access.AccessController#checkEventFieldAccess}, from the
+ * attributes of the Node each is read from. An Event's Nodes have the {@code RolePermissions} of
+ * the EventType's Nodes they are instantiated from, and an application can set others before it
+ * fires the Event. A field the Session may not read holds the status of the denial in place of its
+ * value (OPC 10000-4 §7.22.3), and one whose check throws holds {@code Bad_InternalError}. EventId,
+ * EventType, and ReceiveTime can't hold a status and are always sent. The where clause is evaluated
+ * on the Event as it is, whatever the Session may read.
  *
  * <p>Events arrive far more often than their types and sources change, so an item asks the {@link
  * org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache}, which is keyed by Session,

@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -32,11 +33,11 @@ import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessCache;
 import org.eclipse.milo.opcua.sdk.server.events.EventContentFilter;
 import org.eclipse.milo.opcua.sdk.server.events.FilterContext;
+import org.eclipse.milo.opcua.sdk.server.events.internal.RequiredEventFields;
 import org.eclipse.milo.opcua.sdk.server.events.internal.SessionFilterContext;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ConditionTypeNode;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
-import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -106,13 +107,6 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
   /** How many times an Event is checked before Session changes that keep overtaking it win. */
   private static final int MAX_DELIVERY_ATTEMPTS = 3;
-
-  /** The fields an event can't be sent without: they can't hold a StatusCode (Part 4 §7.22.3). */
-  private static final Set<QualifiedName> REQUIRED_FIELDS =
-      Set.of(
-          new QualifiedName(0, "EventId"),
-          new QualifiedName(0, "EventType"),
-          new QualifiedName(0, "ReceiveTime"));
 
   private volatile EventFilter filter;
   private volatile EventFilterResult filterResult;
@@ -210,7 +204,8 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    * SourceNode (OPC 10000-3 §8.55).
    *
    * <p>Live Events and the Condition Events that ConditionRefresh replays both arrive here. An
-   * exception from the filter or the access check is logged and the Event is not delivered.
+   * exception from the filter, or from the check of whether the Session may receive the Event, is
+   * logged and the Event is not delivered. One from the check of a field costs only that field.
    *
    * @param eventNode the Event to deliver.
    */
@@ -566,7 +561,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    */
   public synchronized void onRefreshMarker(BaseEventTypeNode eventNode) {
     if (whereClauseGood) {
-      Variant[] fields = selectEventFields(filterContext(session), eventNode);
+      Variant[] fields = selectEventFields(itemEventContext(), eventNode);
 
       if (fields != null) {
         enqueueChecked(currentAuthorization(), new QueuedEvent(fields), false);
@@ -596,7 +591,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     Variant[] fields = EventContentFilter.select(context, selectClauses, eventNode);
 
     for (int i = 0; i < selectClauses.length && i < fields.length; i++) {
-      if (isRequiredField(selectClauses[i])) {
+      if (RequiredEventFields.isSelectedBy(selectClauses[i])) {
         Throwable failure = encodeFailure(fields[i]);
 
         if (failure != null) {
@@ -614,15 +609,6 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     }
 
     return fields;
-  }
-
-  private static boolean isRequiredField(SimpleAttributeOperand selectClause) {
-    QualifiedName[] browsePath = selectClause.getBrowsePath();
-
-    return AttributeId.Value.uid().equals(selectClause.getAttributeId())
-        && browsePath != null
-        && browsePath.length == 1
-        && REQUIRED_FIELDS.contains(browsePath[0]);
   }
 
   /**
@@ -897,7 +883,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       overflowEvent.setSeverity(ushort(0));
 
       return requireNonNullElse(
-          selectEventFields(filterContext(session), overflowEvent), new Variant[0]);
+          selectEventFields(itemEventContext(), overflowEvent), new Variant[0]);
     } catch (UaException e) {
       LOGGER.error("Error creating overflow event: {}", e.getMessage(), e);
 
@@ -993,6 +979,25 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
   private FilterContext filterContext(Session session) {
     return new SessionFilterContext(server, session);
+  }
+
+  /**
+   * The context to select the fields of an Event that tells the client about this item with. It
+   * names no Session, so the fields are not checked: they hold nothing of the AddressSpace, and the
+   * {@link AccessController} is not called under this item's lock.
+   */
+  private FilterContext itemEventContext() {
+    return new FilterContext() {
+      @Override
+      public OpcUaServer getServer() {
+        return server;
+      }
+
+      @Override
+      public Optional<Session> getSession() {
+        return Optional.empty();
+      }
+    };
   }
 
   /** The EventType and SourceNode of an Event: the Nodes its ReceiveEvents check is made on. */
