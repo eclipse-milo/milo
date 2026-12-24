@@ -171,19 +171,17 @@ final class PubSubIdReservations {
   /** True if {@code id} of {@code kind} is reserved by a session other than {@code sessionId}. */
   boolean isReservedByOtherSession(NodeId sessionId, IdKind kind, UShort id) {
     return reservations.entrySet().stream()
-        .anyMatch(
-            entry ->
-                !entry.getKey().sessionId().equals(sessionId)
-                    && entry.getValue().ids(kind).contains(id));
+        .anyMatch(entry ->
+            !entry.getKey().sessionId().equals(sessionId)
+                && entry.getValue().ids(kind).contains(id));
   }
 
   /** True if {@code id} of {@code kind} is reserved by {@code sessionId} (under any profile). */
   boolean isReservedBySession(NodeId sessionId, IdKind kind, UShort id) {
     return reservations.entrySet().stream()
-        .anyMatch(
-            entry ->
-                entry.getKey().sessionId().equals(sessionId)
-                    && entry.getValue().ids(kind).contains(id));
+        .anyMatch(entry ->
+            entry.getKey().sessionId().equals(sessionId)
+                && entry.getValue().ids(kind).contains(id));
   }
 
   /**
@@ -233,14 +231,13 @@ final class PubSubIdReservations {
    */
   Map<Key, Grant> reservations() {
     var snapshot = new LinkedHashMap<Key, Grant>();
-    reservations.forEach(
-        (key, reserved) ->
-            snapshot.put(
-                key,
-                new Grant(
-                    publisherIdBase,
-                    reserved.writerGroupIds.toArray(new UShort[0]),
-                    reserved.dataSetWriterIds.toArray(new UShort[0]))));
+    reservations.forEach((key, reserved) ->
+        snapshot.put(
+            key,
+            new Grant(
+                publisherIdBase,
+                reserved.writerGroupIds.toArray(new UShort[0]),
+                reserved.dataSetWriterIds.toArray(new UShort[0]))));
     return snapshot;
   }
 

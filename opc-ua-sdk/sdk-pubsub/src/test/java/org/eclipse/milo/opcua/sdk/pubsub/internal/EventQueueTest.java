@@ -427,12 +427,11 @@ class EventQueueTest {
     var workers = new ArrayList<Thread>();
     for (int t = 0; t < threads; t++) {
       var worker =
-          new Thread(
-              () -> {
-                for (int i = 0; i < perThread; i++) {
-                  writer.offerEvent(normalEvent(1));
-                }
-              });
+          new Thread(() -> {
+            for (int i = 0; i < perThread; i++) {
+              writer.offerEvent(normalEvent(1));
+            }
+          });
       workers.add(worker);
       worker.start();
     }
@@ -464,12 +463,11 @@ class EventQueueTest {
     create(config);
     if (errorSink != null) {
       long filter = requireNonNull(errorStatusFilter);
-      service.addDiagnosticsListener(
-          event -> {
-            if (event.statusCode().value() == filter) {
-              errorSink.add(event);
-            }
-          });
+      service.addDiagnosticsListener(event -> {
+        if (event.statusCode().value() == filter) {
+          errorSink.add(event);
+        }
+      });
     }
     return (DataSetWriterRuntime) runtime("conn", "WG", "W1");
   }

@@ -831,11 +831,10 @@ class SksSecuredLoopbackIntegrationTest {
 
       return delegate
           .getKeys(securityGroupId, startingTokenId, requestedKeyCount)
-          .thenApply(
-              keySet -> {
-                firstTokenIds.add(keySet.firstTokenId().longValue());
-                return keySet;
-              });
+          .thenApply(keySet -> {
+            firstTokenIds.add(keySet.firstTokenId().longValue());
+            return keySet;
+          });
     }
 
     /** The FirstTokenId of the first successful fetch, or 0 if none completed yet. */

@@ -150,11 +150,10 @@ class ManagedPubSubServiceTest {
     ManagedPubSubService managed =
         managed(
             delegate,
-            List.of(
-                (newConfig, result) -> {
-                  observed.add(newConfig);
-                  observed.add(result);
-                }));
+            List.of((newConfig, result) -> {
+              observed.add(newConfig);
+              observed.add(result);
+            }));
 
     PubSubConfig newConfig = PubSubConfig.builder().build();
     ReconfigureResult result = managed.reconfigure(newConfig, ReconfigureMode.DISABLE_AFFECTED);
@@ -268,9 +267,8 @@ class ManagedPubSubServiceTest {
     ManagedPubSubService managed =
         managed(
             delegate,
-            List.of(
-                (newConfig, result) ->
-                    versionsSeenByHook.add(managedRef[0].configurationVersion())));
+            List.of((newConfig, result) ->
+                versionsSeenByHook.add(managedRef[0].configurationVersion())));
     managedRef[0] = managed;
 
     // seeded at construction (attach): the store-loaded non-zero version, else "now"

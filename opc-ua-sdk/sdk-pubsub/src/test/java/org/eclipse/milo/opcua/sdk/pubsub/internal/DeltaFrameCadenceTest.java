@@ -694,12 +694,11 @@ class DeltaFrameCadenceTest {
             uint(keyFrame.length - 1));
 
     var drops = new LinkedBlockingQueue<PubSubDiagnosticsEvent>();
-    service.addDiagnosticsListener(
-        event -> {
-          if (event.statusCode().value() == StatusCodes.Bad_EncodingLimitsExceeded) {
-            drops.add(event);
-          }
-        });
+    service.addDiagnosticsListener(event -> {
+      if (event.statusCode().value() == StatusCodes.Bad_EncodingLimitsExceeded) {
+        drops.add(event);
+      }
+    });
 
     // at least three publish cycles each dropped an oversize NetworkMessage at the group path...
     for (int i = 0; i < 3; i++) {
@@ -754,12 +753,11 @@ class DeltaFrameCadenceTest {
             UdpDatagramAddress.multicast("239.255.74.30", 24760).networkInterface("127.0.0.1"));
 
     var drops = new LinkedBlockingQueue<PubSubDiagnosticsEvent>();
-    service.addDiagnosticsListener(
-        event -> {
-          if (event.statusCode().value() == StatusCodes.Bad_EncodingLimitsExceeded) {
-            drops.add(event);
-          }
-        });
+    service.addDiagnosticsListener(event -> {
+      if (event.statusCode().value() == StatusCodes.Bad_EncodingLimitsExceeded) {
+        drops.add(event);
+      }
+    });
 
     assertEquals(DataSetMessageKind.KEY_FRAME, nextFrame(restricted).kind());
     assertEquals(DataSetMessageKind.DELTA_FRAME, nextFrame(restricted).kind());

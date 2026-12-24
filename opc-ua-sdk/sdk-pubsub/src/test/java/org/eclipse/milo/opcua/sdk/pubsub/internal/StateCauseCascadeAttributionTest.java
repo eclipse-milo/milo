@@ -135,16 +135,14 @@ class StateCauseCascadeAttributionTest {
     assertEquals(groupBefore.stateDisabledByMethod(), component(GROUP).stateDisabledByMethod());
     assertEquals(writerBefore.stateDisabledByMethod(), component(WRITER).stateDisabledByMethod());
 
-    awaitEvent(
-        e ->
-            e.component().equals(connection)
-                && e.newState() == PubSubState.Disabled
-                && e.cause() == Cause.METHOD);
-    awaitEvent(
-        e ->
-            e.component().equals(writer)
-                && e.newState() == PubSubState.Paused
-                && e.cause() == Cause.PARENT);
+    awaitEvent(e ->
+        e.component().equals(connection)
+            && e.newState() == PubSubState.Disabled
+            && e.cause() == Cause.METHOD);
+    awaitEvent(e ->
+        e.component().equals(writer)
+            && e.newState() == PubSubState.Paused
+            && e.cause() == Cause.PARENT);
 
     // enable it again: exactly ONE Operational-entry tick per component (final-hop rule),
     // METHOD on the connection, PARENT on the cascaded descendants
@@ -171,16 +169,14 @@ class StateCauseCascadeAttributionTest {
     assertEquals(
         writerBefore.stateOperationalByMethod(), component(WRITER).stateOperationalByMethod());
 
-    awaitEvent(
-        e ->
-            e.component().equals(connection)
-                && e.newState() == PubSubState.Operational
-                && e.cause() == Cause.METHOD);
-    awaitEvent(
-        e ->
-            e.component().equals(group)
-                && e.newState() == PubSubState.Operational
-                && e.cause() == Cause.PARENT);
+    awaitEvent(e ->
+        e.component().equals(connection)
+            && e.newState() == PubSubState.Operational
+            && e.cause() == Cause.METHOD);
+    awaitEvent(e ->
+        e.component().equals(group)
+            && e.newState() == PubSubState.Operational
+            && e.cause() == Cause.PARENT);
   }
 
   @Test

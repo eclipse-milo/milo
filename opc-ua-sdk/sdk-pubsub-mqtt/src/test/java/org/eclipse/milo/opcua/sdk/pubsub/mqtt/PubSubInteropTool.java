@@ -723,37 +723,36 @@ public final class PubSubInteropTool {
         new TreeMap<>(service.diagnostics().snapshot());
 
     log("---- diagnostics (%d components) ----", snapshot.size());
-    snapshot.forEach(
-        (path, d) -> {
-          log(
-              "  %s nmSent=%d nmRecv=%d dsmSent=%d dsmRecv=%d decodeErrors=%d sourceErrors=%d"
-                  + " lastError=%s",
-              path,
-              d.networkMessagesSent(),
-              d.networkMessagesReceived(),
-              d.dataSetMessagesSent(),
-              d.dataSetMessagesReceived(),
-              d.decodeErrors(),
-              d.sourceErrors(),
-              d.lastError() == null ? "-" : formatStatus(d.lastError()));
+    snapshot.forEach((path, d) -> {
+      log(
+          "  %s nmSent=%d nmRecv=%d dsmSent=%d dsmRecv=%d decodeErrors=%d sourceErrors=%d"
+              + " lastError=%s",
+          path,
+          d.networkMessagesSent(),
+          d.networkMessagesReceived(),
+          d.dataSetMessagesSent(),
+          d.dataSetMessagesReceived(),
+          d.decodeErrors(),
+          d.sourceErrors(),
+          d.lastError() == null ? "-" : formatStatus(d.lastError()));
 
-          // security drop counters, printed only when at least one has ticked
-          if (d.encryptionErrors() != 0
-              || d.decryptionErrors() != 0
-              || d.invalidSignatureMessages() != 0
-              || d.unknownTokenMessages() != 0
-              || d.staleKeyMessages() != 0) {
-            log(
-                "  %s encryptionErrors=%d decryptionErrors=%d invalidSignature=%d unknownToken=%d"
-                    + " staleKey=%d",
-                path,
-                d.encryptionErrors(),
-                d.decryptionErrors(),
-                d.invalidSignatureMessages(),
-                d.unknownTokenMessages(),
-                d.staleKeyMessages());
-          }
-        });
+      // security drop counters, printed only when at least one has ticked
+      if (d.encryptionErrors() != 0
+          || d.decryptionErrors() != 0
+          || d.invalidSignatureMessages() != 0
+          || d.unknownTokenMessages() != 0
+          || d.staleKeyMessages() != 0) {
+        log(
+            "  %s encryptionErrors=%d decryptionErrors=%d invalidSignature=%d unknownToken=%d"
+                + " staleKey=%d",
+            path,
+            d.encryptionErrors(),
+            d.decryptionErrors(),
+            d.invalidSignatureMessages(),
+            d.unknownTokenMessages(),
+            d.staleKeyMessages());
+      }
+    });
   }
 
   // endregion
@@ -1594,12 +1593,11 @@ public final class PubSubInteropTool {
             args.securityPolicy != null
                 ? args.securityPolicy
                 : PubSubSecurityPolicy.fromKeyDataLength(keyBytes.length)
-                    .orElseThrow(
-                        () ->
-                            usageError(
-                                "invalid --static-keys-hex, expected 52 or 68 bytes of key data,"
-                                    + " got "
-                                    + keyBytes.length));
+                    .orElseThrow(() ->
+                        usageError(
+                            "invalid --static-keys-hex, expected 52 or 68 bytes of key data,"
+                                + " got "
+                                + keyBytes.length));
         provider = StaticSecurityKeyProvider.of(policy, ByteString.of(keyBytes));
         keySource = "inline-hex";
       }
@@ -1736,10 +1734,8 @@ public final class PubSubInteropTool {
             .map(ApplicationDescription::getApplicationUri)
             .filter(uri -> uri != null && !uri.isEmpty())
             .findFirst()
-            .orElseThrow(
-                () ->
-                    usageError(
-                        "GetEndpoints at " + sks.url() + " returned no server ApplicationUri"));
+            .orElseThrow(() ->
+                usageError("GetEndpoints at " + sks.url() + " returned no server ApplicationUri"));
     log("sks: SKS ApplicationUri is %s", sksApplicationUri);
 
     KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
@@ -1920,12 +1916,11 @@ public final class PubSubInteropTool {
   private static void startEventPublishing(
       PubSubService service, PublishedDataSetRef ref, long intervalMs, AtomicLong counter) {
     ScheduledExecutorService scheduler =
-        Executors.newSingleThreadScheduledExecutor(
-            runnable -> {
-              Thread thread = new Thread(runnable, "milo-interop-events");
-              thread.setDaemon(true);
-              return thread;
-            });
+        Executors.newSingleThreadScheduledExecutor(runnable -> {
+          Thread thread = new Thread(runnable, "milo-interop-events");
+          thread.setDaemon(true);
+          return thread;
+        });
     scheduler.scheduleAtFixedRate(
         () -> {
           try {
@@ -1960,104 +1955,98 @@ public final class PubSubInteropTool {
     // nmSeq/dsmSeq are the Part 14 7.2.3 sequence numbers as present on the wire: nmSeq comes
     // from the UADP GroupHeader (absent for JSON and when the GroupHeader is off), dsmSeq from
     // the DataSetMessage header (absent when the header omits it). "-" means absent.
-    service.addDataSetListener(
-        event -> {
-          log(
-              "DATA kind=%s publisherId=%s writerGroupId=%s dataSetWriterId=%s dataSet=%s fields=%d"
-                  + " nmSeq=%s dsmSeq=%s",
-              event.kind() == DataSetMessageKind.EVENT ? "EVENT" : "DATA",
-              formatPublisherId(event.publisherId()),
-              event.writerGroupId(),
-              event.dataSetWriterId(),
-              orDash(event.dataSetName()),
-              event.fields().size(),
-              orDash(event.networkMessageSequenceNumber()),
-              orDash(event.dataSetMessageSequenceNumber()));
+    service.addDataSetListener(event -> {
+      log(
+          "DATA kind=%s publisherId=%s writerGroupId=%s dataSetWriterId=%s dataSet=%s fields=%d"
+              + " nmSeq=%s dsmSeq=%s",
+          event.kind() == DataSetMessageKind.EVENT ? "EVENT" : "DATA",
+          formatPublisherId(event.publisherId()),
+          event.writerGroupId(),
+          event.dataSetWriterId(),
+          orDash(event.dataSetName()),
+          event.fields().size(),
+          orDash(event.networkMessageSequenceNumber()),
+          orDash(event.dataSetMessageSequenceNumber()));
 
-          for (DataSetFieldValue field : event.fields()) {
-            DataValue value = field.value();
-            log(
-                "  [%d] %s = %s status=%s sourceTime=%s",
-                field.index(),
-                field.name(),
-                value.value().value(),
-                formatStatus(value.statusCode()),
-                formatTime(value.sourceTime()));
-          }
-        });
+      for (DataSetFieldValue field : event.fields()) {
+        DataValue value = field.value();
+        log(
+            "  [%d] %s = %s status=%s sourceTime=%s",
+            field.index(),
+            field.name(),
+            value.value().value(),
+            formatStatus(value.statusCode()),
+            formatTime(value.sourceTime()));
+      }
+    });
   }
 
   private static void addMetaDataLogging(PubSubService service) {
-    service.addMetaDataListener(
-        event -> {
-          var names = new StringBuilder();
-          FieldMetaData[] fields = event.metaData().getFields();
-          if (fields != null) {
-            for (FieldMetaData field : fields) {
-              if (names.length() > 0) {
-                names.append(", ");
-              }
-              names.append(field.getName());
-            }
+    service.addMetaDataListener(event -> {
+      var names = new StringBuilder();
+      FieldMetaData[] fields = event.metaData().getFields();
+      if (fields != null) {
+        for (FieldMetaData field : fields) {
+          if (names.length() > 0) {
+            names.append(", ");
           }
-          log(
-              "META reader=%s dataSet=%s version=%s.%s fields=[%s]",
-              event.reader().path(),
-              orDash(event.dataSetName()),
-              event.configurationVersion().getMajorVersion(),
-              event.configurationVersion().getMinorVersion(),
-              names);
-        });
+          names.append(field.getName());
+        }
+      }
+      log(
+          "META reader=%s dataSet=%s version=%s.%s fields=[%s]",
+          event.reader().path(),
+          orDash(event.dataSetName()),
+          event.configurationVersion().getMajorVersion(),
+          event.configurationVersion().getMinorVersion(),
+          names);
+    });
   }
 
   private static void addPublisherStatusLogging(PubSubService service) {
-    service.addPublisherStatusListener(
-        event ->
-            log(
-                "STATUS%s connection=%s mapping=%s topic=%s publisherId=%s state=%s cyclic=%s"
-                    + " timestamp=%s nextReportTime=%s readers=%s messageId=%s",
-                event.timeout() ? " TIMEOUT" : "",
-                event.connection().path(),
-                event.mappingName(),
-                orDash(event.topic()),
-                formatPublisherId(event.publisherId()),
-                event.status(),
-                event.cyclic(),
-                formatTime(event.timestamp()),
-                formatTime(event.nextReportTime()),
-                event.readers().isEmpty() ? "-" : event.readers(),
-                event.messageId()));
+    service.addPublisherStatusListener(event ->
+        log(
+            "STATUS%s connection=%s mapping=%s topic=%s publisherId=%s state=%s cyclic=%s"
+                + " timestamp=%s nextReportTime=%s readers=%s messageId=%s",
+            event.timeout() ? " TIMEOUT" : "",
+            event.connection().path(),
+            event.mappingName(),
+            orDash(event.topic()),
+            formatPublisherId(event.publisherId()),
+            event.status(),
+            event.cyclic(),
+            formatTime(event.timestamp()),
+            formatTime(event.nextReportTime()),
+            event.readers().isEmpty() ? "-" : event.readers(),
+            event.messageId()));
   }
 
   private static void addStateAndDiagnosticsLogging(PubSubService service) {
-    service.addStateListener(
-        event ->
-            log(
-                "STATE %s %s: %s -> %s (%s)",
-                event.component().componentType(),
-                event.component().path(),
-                event.oldState(),
-                event.newState(),
-                formatStatus(event.statusCode())));
+    service.addStateListener(event ->
+        log(
+            "STATE %s %s: %s -> %s (%s)",
+            event.component().componentType(),
+            event.component().path(),
+            event.oldState(),
+            event.newState(),
+            formatStatus(event.statusCode())));
 
-    service.addDiagnosticsListener(
-        event ->
-            log(
-                "DIAG %s status=%s message=%s%s",
-                event.path(),
-                formatStatus(event.statusCode()),
-                event.message(),
-                event.error() != null ? " error=" + event.error() : ""));
+    service.addDiagnosticsListener(event ->
+        log(
+            "DIAG %s status=%s message=%s%s",
+            event.path(),
+            formatStatus(event.statusCode()),
+            event.message(),
+            event.error() != null ? " error=" + event.error() : ""));
   }
 
   private static void closeOnShutdown(PubSubService service) {
     Runtime.getRuntime()
         .addShutdownHook(
-            new Thread(
-                () -> {
-                  log("shutting down...");
-                  service.close();
-                }));
+            new Thread(() -> {
+              log("shutting down...");
+              service.close();
+            }));
   }
 
   /** A {@link PubSubServiceConfig} with a fresh {@link MqttTransportProvider} registered. */

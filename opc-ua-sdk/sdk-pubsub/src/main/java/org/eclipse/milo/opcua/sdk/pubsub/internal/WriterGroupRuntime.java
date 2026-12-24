@@ -294,16 +294,15 @@ final class WriterGroupRuntime extends AbstractComponentRuntime {
     groupVersion = resolveGroupVersion();
 
     long now = System.nanoTime();
-    writers.forEach(
-        w -> {
-          w.resetLastSent(now);
-          // first message after a (re)activation is a key frame. The reset is only REQUESTED
-          // here: a stale publish cycle that passed its generation check before this point may
-          // still be executing, and the frame state is publish-thread-confined, so the writer
-          // applies the reset at the top of its next data draft on the publish task thread —
-          // before any frame decision — instead of this thread mutating it mid-cycle.
-          w.requestFrameStateReset();
-        });
+    writers.forEach(w -> {
+      w.resetLastSent(now);
+      // first message after a (re)activation is a key frame. The reset is only REQUESTED
+      // here: a stale publish cycle that passed its generation check before this point may
+      // still be executing, and the frame state is publish-thread-confined, so the writer
+      // applies the reset at the top of its next data draft on the publish task thread —
+      // before any frame decision — instead of this thread mutating it mid-cycle.
+      w.requestFrameStateReset();
+    });
 
     long generation = ++this.generation;
     submittedPublishGeneration.set(NO_SUBMITTED_PUBLISH);
@@ -368,11 +367,10 @@ final class WriterGroupRuntime extends AbstractComponentRuntime {
       try {
         service
             .getScheduledExecutor()
-            .execute(
-                () -> {
-                  triggerPending.set(false);
-                  submitEventPublish(this.generation);
-                });
+            .execute(() -> {
+              triggerPending.set(false);
+              submitEventPublish(this.generation);
+            });
       } catch (RejectedExecutionException e) {
         // teardown: the scheduler is shutting down. Reset so a later trigger can re-submit.
         triggerPending.set(false);
@@ -543,14 +541,13 @@ final class WriterGroupRuntime extends AbstractComponentRuntime {
     try {
       service
           .getTransportExecutor()
-          .execute(
-              () -> {
-                try {
-                  publishSafely(generation);
-                } finally {
-                  submittedPublishGeneration.compareAndSet(generation, NO_SUBMITTED_PUBLISH);
-                }
-              });
+          .execute(() -> {
+            try {
+              publishSafely(generation);
+            } finally {
+              submittedPublishGeneration.compareAndSet(generation, NO_SUBMITTED_PUBLISH);
+            }
+          });
     } catch (RejectedExecutionException e) {
       submittedPublishGeneration.compareAndSet(generation, NO_SUBMITTED_PUBLISH);
       LOGGER.debug("Publish cycle of '{}' rejected; executor is shut down", path(), e);
@@ -570,17 +567,16 @@ final class WriterGroupRuntime extends AbstractComponentRuntime {
     try {
       service
           .getTransportExecutor()
-          .execute(
-              () -> {
-                try {
-                  publishSafely(generation);
-                } finally {
-                  submittedPublishGeneration.compareAndSet(generation, NO_SUBMITTED_PUBLISH);
-                  if (eventPublishRerun.getAndSet(false) && generation == this.generation) {
-                    submitEventPublish(generation);
-                  }
-                }
-              });
+          .execute(() -> {
+            try {
+              publishSafely(generation);
+            } finally {
+              submittedPublishGeneration.compareAndSet(generation, NO_SUBMITTED_PUBLISH);
+              if (eventPublishRerun.getAndSet(false) && generation == this.generation) {
+                submitEventPublish(generation);
+              }
+            }
+          });
     } catch (RejectedExecutionException e) {
       submittedPublishGeneration.compareAndSet(generation, NO_SUBMITTED_PUBLISH);
       eventPublishRerun.set(false);
@@ -952,31 +948,30 @@ final class WriterGroupRuntime extends AbstractComponentRuntime {
         EncodedNetworkMessage encoded = encodedMessages.get(index);
         channel
             .send(encoded.data(), address)
-            .whenComplete(
-                (v, ex) -> {
-                  if (ex != null) {
-                    // suppressed when the cycle's generation is stale: the group was
-                    // deactivated (clean shutdown, disable, reconfigure restart) and its
-                    // channels are closing — the failure is teardown noise, not an outage
-                    if (generation == this.generation) {
-                      service
-                          .getDiagnostics()
-                          .error(
-                              path(),
-                              DiagnosticsCollector.statusCodeOf(ex),
-                              "failed to send NetworkMessage: " + ex.getMessage(),
-                              ex,
-                              PubSubDiagnosticsEvent.Kind.SEND_FAILURE);
-                      service.getDiagnostics().failedTransmissions(path(), 1);
-                      tickFailedDataSetMessages(encoded.writers());
-                    }
-                    // not transmitted; may run on a transport thread, after later cycles —
-                    // invalidateDeltaBaseline is the thread-safe seam and heals at the latest
-                    // one cycle after it lands (lastSentNanos is NOT rewound: the message was
-                    // handed to the channel, which is the keep-alive commit point)
-                    invalidateDeltaBaselines(partition, encoded.writers(), null);
-                  }
-                });
+            .whenComplete((v, ex) -> {
+              if (ex != null) {
+                // suppressed when the cycle's generation is stale: the group was
+                // deactivated (clean shutdown, disable, reconfigure restart) and its
+                // channels are closing — the failure is teardown noise, not an outage
+                if (generation == this.generation) {
+                  service
+                      .getDiagnostics()
+                      .error(
+                          path(),
+                          DiagnosticsCollector.statusCodeOf(ex),
+                          "failed to send NetworkMessage: " + ex.getMessage(),
+                          ex,
+                          PubSubDiagnosticsEvent.Kind.SEND_FAILURE);
+                  service.getDiagnostics().failedTransmissions(path(), 1);
+                  tickFailedDataSetMessages(encoded.writers());
+                }
+                // not transmitted; may run on a transport thread, after later cycles —
+                // invalidateDeltaBaseline is the thread-safe seam and heals at the latest
+                // one cycle after it lands (lastSentNanos is NOT rewound: the message was
+                // handed to the channel, which is the keep-alive commit point)
+                invalidateDeltaBaselines(partition, encoded.writers(), null);
+              }
+            });
 
         // the message was handed to the channel: commit the keep-alive reference of every
         // writer it is attributed to, keep-alive drafts included (§6.2.6.3 counts any sent

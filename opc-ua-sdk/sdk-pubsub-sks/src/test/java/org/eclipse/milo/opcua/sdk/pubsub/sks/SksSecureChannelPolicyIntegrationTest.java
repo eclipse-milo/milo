@@ -228,10 +228,9 @@ class SksSecureChannelPolicyIntegrationTest {
       List<String> messages = causeChainMessages(cause);
       assertTrue(
           messages.stream()
-              .anyMatch(
-                  m ->
-                      m.contains("no certificate identity for security policy")
-                          && m.contains(securityPolicy.getUri())),
+              .anyMatch(m ->
+                  m.contains("no certificate identity for security policy")
+                      && m.contains(securityPolicy.getUri())),
           String.join("\n", messages));
     }
   }

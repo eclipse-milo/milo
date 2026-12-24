@@ -124,11 +124,10 @@ final class SksTestServer implements AutoCloseable {
     var certificateManager = new DefaultCertificateManager(defaultGroup);
 
     UsernameIdentityValidator usernameValidator =
-        new UsernameIdentityValidator(
-            challenge ->
-                (USER_WITH_KEYS_ROLE.equals(challenge.getUsername())
-                        || USER_WITHOUT_ROLES.equals(challenge.getUsername()))
-                    && PASSWORD.equals(challenge.getPassword()));
+        new UsernameIdentityValidator(challenge ->
+            (USER_WITH_KEYS_ROLE.equals(challenge.getUsername())
+                    || USER_WITHOUT_ROLES.equals(challenge.getUsername()))
+                && PASSWORD.equals(challenge.getPassword()));
 
     OpcUaServerConfigBuilder configBuilder =
         OpcUaServerConfig.builder()

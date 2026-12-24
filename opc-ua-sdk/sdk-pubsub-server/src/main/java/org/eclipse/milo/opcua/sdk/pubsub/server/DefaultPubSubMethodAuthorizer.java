@@ -66,11 +66,8 @@ final class DefaultPubSubMethodAuthorizer implements PubSubMethodAuthorizer {
 
     // no RoleMapper: allow, consistent with the core posture
     return roleIds
-        .map(
-            ids ->
-                ids.contains(NodeIds.WellKnownRole_SecurityKeyServerAdmin)
-                    ? StatusCode.GOOD
-                    : DENIED)
+        .map(ids ->
+            ids.contains(NodeIds.WellKnownRole_SecurityKeyServerAdmin) ? StatusCode.GOOD : DENIED)
         .orElse(StatusCode.GOOD);
   }
 

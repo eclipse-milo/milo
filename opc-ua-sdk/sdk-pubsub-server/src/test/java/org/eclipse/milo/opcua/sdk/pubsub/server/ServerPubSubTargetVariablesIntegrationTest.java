@@ -398,22 +398,20 @@ class ServerPubSubTargetVariablesIntegrationTest {
     var stateWrites = new LinkedBlockingQueue<DataValue>();
     testServer
         .getVariableNode(stateNodeId)
-        .addAttributeObserver(
-            (node, attributeId, value) -> {
-              if (attributeId == AttributeId.Value && value instanceof DataValue dataValue) {
-                stateWrites.add(dataValue);
-              }
-            });
+        .addAttributeObserver((node, attributeId, value) -> {
+          if (attributeId == AttributeId.Value && value instanceof DataValue dataValue) {
+            stateWrites.add(dataValue);
+          }
+        });
 
     var overrideWrites = new LinkedBlockingQueue<DataValue>();
     testServer
         .getVariableNode(overrideNodeId)
-        .addAttributeObserver(
-            (node, attributeId, value) -> {
-              if (attributeId == AttributeId.Value && value instanceof DataValue dataValue) {
-                overrideWrites.add(dataValue);
-              }
-            });
+        .addAttributeObserver((node, attributeId, value) -> {
+          if (attributeId == AttributeId.Value && value instanceof DataValue dataValue) {
+            overrideWrites.add(dataValue);
+          }
+        });
 
     PubSubHandle reader =
         fixture

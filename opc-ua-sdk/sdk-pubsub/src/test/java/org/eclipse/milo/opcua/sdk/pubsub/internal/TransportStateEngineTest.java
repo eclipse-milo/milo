@@ -304,12 +304,11 @@ class TransportStateEngineTest {
 
     var dispatchBlocked = new CompletableFuture<Void>();
     var resumeDispatch = new CompletableFuture<Void>();
-    transportExecutor.submit(
-        () -> {
-          dispatchBlocked.complete(null);
-          resumeDispatch.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-          return null;
-        });
+    transportExecutor.submit(() -> {
+      dispatchBlocked.complete(null);
+      resumeDispatch.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+      return null;
+    });
     PubSubHandle connection = service.components().connection("conn").orElseThrow();
     try {
       dispatchBlocked.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);

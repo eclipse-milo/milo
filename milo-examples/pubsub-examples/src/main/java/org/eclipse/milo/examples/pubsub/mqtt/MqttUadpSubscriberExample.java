@@ -176,15 +176,14 @@ public class MqttUadpSubscriberExample {
 
     Runtime.getRuntime()
         .addShutdownHook(
-            new Thread(
-                () -> {
-                  try {
-                    service.shutdown().get(10, TimeUnit.SECONDS);
-                  } catch (Exception e) {
-                    // best-effort cleanup on Ctrl-C
-                  }
-                  shutdownComplete.complete(null);
-                }));
+            new Thread(() -> {
+              try {
+                service.shutdown().get(10, TimeUnit.SECONDS);
+              } catch (Exception e) {
+                // best-effort cleanup on Ctrl-C
+              }
+              shutdownComplete.complete(null);
+            }));
 
     shutdownComplete.get();
   }

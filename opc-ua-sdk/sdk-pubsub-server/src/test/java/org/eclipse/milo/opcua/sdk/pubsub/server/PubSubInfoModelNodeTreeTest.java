@@ -309,12 +309,11 @@ class PubSubInfoModelNodeTreeTest {
 
       testServer.getServer().getAddressSpaceManager().getManagedReferences(nodeId).stream()
           .filter(r -> r.isForward() && !r.getReferenceTypeId().equals(NodeIds.HasTypeDefinition))
-          .forEach(
-              r ->
-                  r.getTargetNodeId()
-                      .toNodeId(testServer.getServer().getNamespaceTable())
-                      .filter(target -> appNamespaceIndex().equals(target.getNamespaceIndex()))
-                      .ifPresent(queue::add));
+          .forEach(r ->
+              r.getTargetNodeId()
+                  .toNodeId(testServer.getServer().getNamespaceTable())
+                  .filter(target -> appNamespaceIndex().equals(target.getNamespaceIndex()))
+                  .ifPresent(queue::add));
     }
 
     // sanity: the walk actually traversed the connection and dataset subtrees
@@ -437,17 +436,15 @@ class PubSubInfoModelNodeTreeTest {
       visitedNodes.add(node);
 
       testServer.getServer().getAddressSpaceManager().getManagedReferences(nodeId).stream()
-          .filter(
-              r ->
-                  r.isForward()
-                      && !r.getReferenceTypeId().equals(NodeIds.HasTypeDefinition)
-                      && !r.getReferenceTypeId().equals(NodeIds.DataSetToWriter))
-          .forEach(
-              r ->
-                  r.getTargetNodeId()
-                      .toNodeId(testServer.getServer().getNamespaceTable())
-                      .filter(target -> appNamespaceIndex().equals(target.getNamespaceIndex()))
-                      .ifPresent(queue::add));
+          .filter(r ->
+              r.isForward()
+                  && !r.getReferenceTypeId().equals(NodeIds.HasTypeDefinition)
+                  && !r.getReferenceTypeId().equals(NodeIds.DataSetToWriter))
+          .forEach(r ->
+              r.getTargetNodeId()
+                  .toNodeId(testServer.getServer().getNamespaceTable())
+                  .filter(target -> appNamespaceIndex().equals(target.getNamespaceIndex()))
+                  .ifPresent(queue::add));
     }
 
     // the dataset node plus its ConfigurationVersion, DataSetMetaData, EventNotifier,
@@ -658,11 +655,10 @@ class PubSubInfoModelNodeTreeTest {
         .getAddressSpaceManager()
         .getManagedReferences(sourceNodeId)
         .stream()
-        .anyMatch(
-            r ->
-                r.isForward()
-                    && r.getReferenceTypeId().equals(referenceTypeId)
-                    && r.getTargetNodeId().equals(target.expanded()));
+        .anyMatch(r ->
+            r.isForward()
+                && r.getReferenceTypeId().equals(referenceTypeId)
+                && r.getTargetNodeId().equals(target.expanded()));
   }
 
   /** True if an inverse reference of {@code referenceTypeId} exists from source to target. */
@@ -673,11 +669,10 @@ class PubSubInfoModelNodeTreeTest {
         .getAddressSpaceManager()
         .getManagedReferences(sourceNodeId)
         .stream()
-        .anyMatch(
-            r ->
-                r.isInverse()
-                    && r.getReferenceTypeId().equals(referenceTypeId)
-                    && r.getTargetNodeId().equals(target.expanded()));
+        .anyMatch(r ->
+            r.isInverse()
+                && r.getReferenceTypeId().equals(referenceTypeId)
+                && r.getTargetNodeId().equals(target.expanded()));
   }
 
   /** Pick a currently free UDP port by binding and closing an ephemeral socket. */

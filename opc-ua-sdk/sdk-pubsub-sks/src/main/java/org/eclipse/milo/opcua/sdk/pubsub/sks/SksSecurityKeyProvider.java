@@ -158,14 +158,13 @@ public final class SksSecurityKeyProvider implements SecurityKeyProvider, AutoCl
     }
 
     try {
-      executor.execute(
-          () -> {
-            try {
-              future.complete(fetch(securityGroupId, startingTokenId, requestedKeyCount));
-            } catch (Throwable t) {
-              future.completeExceptionally(t);
-            }
-          });
+      executor.execute(() -> {
+        try {
+          future.complete(fetch(securityGroupId, startingTokenId, requestedKeyCount));
+        } catch (Throwable t) {
+          future.completeExceptionally(t);
+        }
+      });
     } catch (RejectedExecutionException e) {
       future.completeExceptionally(
           new UaException(StatusCodes.Bad_InvalidState, "provider is closed", e));
@@ -776,12 +775,11 @@ public final class SksSecurityKeyProvider implements SecurityKeyProvider, AutoCl
       if (executor == null) {
         String threadName = "milo-sks-provider-" + INSTANCE_ID.incrementAndGet();
         executor =
-            Executors.newSingleThreadExecutor(
-                r -> {
-                  var thread = new Thread(r, threadName);
-                  thread.setDaemon(true);
-                  return thread;
-                });
+            Executors.newSingleThreadExecutor(r -> {
+              var thread = new Thread(r, threadName);
+              thread.setDaemon(true);
+              return thread;
+            });
       }
 
       SksClientOperations clientOperations = this.clientOperations;

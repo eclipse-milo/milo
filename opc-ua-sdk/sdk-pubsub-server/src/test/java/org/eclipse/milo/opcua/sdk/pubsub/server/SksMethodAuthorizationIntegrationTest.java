@@ -240,10 +240,9 @@ class SksMethodAuthorizationIntegrationTest {
             testServer.getEndpointUrl(),
             endpoints ->
                 endpoints.stream()
-                    .filter(
-                        e ->
-                            Objects.equals(e.getSecurityPolicyUri(), securityPolicy.getUri())
-                                && e.getSecurityMode() == securityMode)
+                    .filter(e ->
+                        Objects.equals(e.getSecurityPolicyUri(), securityPolicy.getUri())
+                            && e.getSecurityMode() == securityMode)
                     .findFirst(),
             transportConfigBuilder -> {},
             clientConfigBuilder -> {

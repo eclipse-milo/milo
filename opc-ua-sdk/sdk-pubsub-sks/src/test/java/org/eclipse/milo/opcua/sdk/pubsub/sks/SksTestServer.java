@@ -199,12 +199,11 @@ final class SksTestServer implements AutoCloseable {
     var certificateManager = new DefaultCertificateManager(defaultGroup);
 
     var usernameIdentityValidator =
-        new UsernameIdentityValidator(
-            authChallenge ->
-                (AUTHORIZED_USERNAME.equals(authChallenge.getUsername())
-                        && AUTHORIZED_PASSWORD.equals(authChallenge.getPassword()))
-                    || (UNAUTHORIZED_USERNAME.equals(authChallenge.getUsername())
-                        && UNAUTHORIZED_PASSWORD.equals(authChallenge.getPassword())));
+        new UsernameIdentityValidator(authChallenge ->
+            (AUTHORIZED_USERNAME.equals(authChallenge.getUsername())
+                    && AUTHORIZED_PASSWORD.equals(authChallenge.getPassword()))
+                || (UNAUTHORIZED_USERNAME.equals(authChallenge.getUsername())
+                    && UNAUTHORIZED_PASSWORD.equals(authChallenge.getPassword())));
 
     // test-fixture RoleMapper: with a mapper configured, the default posture requires the
     // well-known pull roles; only the authorized user carries SecurityKeyServerAccess

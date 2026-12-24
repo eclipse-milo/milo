@@ -174,12 +174,11 @@ public class ServerSourcePublisherExample {
         UPDATE_INTERVAL.toMillis());
 
     ScheduledExecutorService updater =
-        Executors.newSingleThreadScheduledExecutor(
-            r -> {
-              Thread thread = new Thread(r, "example-node-updater");
-              thread.setDaemon(true);
-              return thread;
-            });
+        Executors.newSingleThreadScheduledExecutor(r -> {
+          Thread thread = new Thread(r, "example-node-updater");
+          thread.setDaemon(true);
+          return thread;
+        });
 
     updater.scheduleAtFixedRate(
         () -> updateNodeValues(temperatureNode, pressureNode, counterNode),

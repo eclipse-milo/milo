@@ -310,16 +310,15 @@ final class PubSubConfigurationFace {
         setNs0Value(NodeIds.PublishSubscribe_PubSubConfiguration_OpenCount, Variant.NULL_VALUE);
       }
 
-      attachedHandlers.forEach(
-          (node, handler) -> {
-            if (node.getInvocationHandler() == handler) {
-              node.setInvocationHandler(MethodInvocationHandler.NOT_IMPLEMENTED);
-            } else {
-              LOGGER.warn(
-                  "ns0 method node {} no longer carries this face's handler; not restoring",
-                  node.getNodeId());
-            }
-          });
+      attachedHandlers.forEach((node, handler) -> {
+        if (node.getInvocationHandler() == handler) {
+          node.setInvocationHandler(MethodInvocationHandler.NOT_IMPLEMENTED);
+        } else {
+          LOGGER.warn(
+              "ns0 method node {} no longer carries this face's handler; not restoring",
+              node.getNodeId());
+        }
+      });
       attachedHandlers.clear();
 
       handleManager.evictAll();

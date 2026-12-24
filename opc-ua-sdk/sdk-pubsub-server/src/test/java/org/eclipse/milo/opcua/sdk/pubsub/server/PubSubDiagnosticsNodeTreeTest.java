@@ -456,11 +456,10 @@ class PubSubDiagnosticsNodeTreeTest {
       OpcUaServer server, NodeId sourceNodeId, NodeId referenceTypeId, NodeId target) {
 
     return server.getAddressSpaceManager().getManagedReferences(sourceNodeId).stream()
-        .anyMatch(
-            r ->
-                r.isForward()
-                    && r.getReferenceTypeId().equals(referenceTypeId)
-                    && r.getTargetNodeId().equals(target.expanded()));
+        .anyMatch(r ->
+            r.isForward()
+                && r.getReferenceTypeId().equals(referenceTypeId)
+                && r.getTargetNodeId().equals(target.expanded()));
   }
 
   /** Pick a currently free UDP port by binding and closing an ephemeral socket. */

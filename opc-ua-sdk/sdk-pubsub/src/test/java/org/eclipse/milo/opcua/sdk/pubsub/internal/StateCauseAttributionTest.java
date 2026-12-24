@@ -177,12 +177,11 @@ class StateCauseAttributionTest {
     assertCause("conn/RG/R1", PubSubState.Error, PubSubStateChangeEvent.Cause.ERROR);
     assertTrue(
         stateEvents.stream()
-            .anyMatch(
-                event ->
-                    event.component().path().equals("conn/RG/R1")
-                        && event.newState() == PubSubState.Operational
-                        && event.oldState() == PubSubState.Error
-                        && event.cause() == PubSubStateChangeEvent.Cause.ERROR_RECOVERY));
+            .anyMatch(event ->
+                event.component().path().equals("conn/RG/R1")
+                    && event.newState() == PubSubState.Operational
+                    && event.oldState() == PubSubState.Error
+                    && event.cause() == PubSubStateChangeEvent.Cause.ERROR_RECOVERY));
   }
 
   @Test
@@ -205,11 +204,10 @@ class StateCauseAttributionTest {
 
     assertTrue(
         stateEvents.stream()
-            .anyMatch(
-                event ->
-                    event.component().path().equals("conn/RG/R1")
-                        && event.newState() == PubSubState.Disabled
-                        && event.cause() == PubSubStateChangeEvent.Cause.DISPOSE),
+            .anyMatch(event ->
+                event.component().path().equals("conn/RG/R1")
+                    && event.newState() == PubSubState.Disabled
+                    && event.cause() == PubSubStateChangeEvent.Cause.DISPOSE),
         "removal transitions carry DISPOSE: " + stateEvents);
     assertTrue(
         stateEvents.stream()
@@ -312,11 +310,10 @@ class StateCauseAttributionTest {
   private void assertCause(String path, PubSubState newState, PubSubStateChangeEvent.Cause cause) {
     assertTrue(
         stateEvents.stream()
-            .anyMatch(
-                event ->
-                    event.component().path().equals(path)
-                        && event.newState() == newState
-                        && event.cause() == cause),
+            .anyMatch(event ->
+                event.component().path().equals(path)
+                    && event.newState() == newState
+                    && event.cause() == cause),
         "expected a %s transition of '%s' with cause %s in: %s"
             .formatted(newState, path, cause, stateEvents));
   }

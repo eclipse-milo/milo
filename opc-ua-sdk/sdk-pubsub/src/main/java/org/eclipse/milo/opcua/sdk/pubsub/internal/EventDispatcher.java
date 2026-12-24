@@ -198,13 +198,12 @@ final class EventDispatcher {
     if (stateListeners.isEmpty()) {
       return;
     }
-    execute(
-        () -> {
-          String path = event.component().path();
-          for (PubSubStateListener listener : stateListeners) {
-            invokeSafely(path, () -> listener.onStateChange(event));
-          }
-        });
+    execute(() -> {
+      String path = event.component().path();
+      for (PubSubStateListener listener : stateListeners) {
+        invokeSafely(path, () -> listener.onStateChange(event));
+      }
+    });
   }
 
   /**
@@ -215,17 +214,16 @@ final class EventDispatcher {
     if (diagnosticsListeners.isEmpty()) {
       return;
     }
-    execute(
-        () -> {
-          for (PubSubDiagnosticsListener listener : diagnosticsListeners) {
-            try {
-              listener.onDiagnosticsEvent(event);
-            } catch (Exception e) {
-              // logged only: recording it in diagnostics would recurse
-              LOGGER.warn("PubSubDiagnosticsListener failed for '{}'", event.path(), e);
-            }
-          }
-        });
+    execute(() -> {
+      for (PubSubDiagnosticsListener listener : diagnosticsListeners) {
+        try {
+          listener.onDiagnosticsEvent(event);
+        } catch (Exception e) {
+          // logged only: recording it in diagnostics would recurse
+          LOGGER.warn("PubSubDiagnosticsListener failed for '{}'", event.path(), e);
+        }
+      }
+    });
   }
 
   /**

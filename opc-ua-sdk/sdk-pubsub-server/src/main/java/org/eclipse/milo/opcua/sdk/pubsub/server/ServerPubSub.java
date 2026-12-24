@@ -236,15 +236,14 @@ public final class ServerPubSub implements AutoCloseable {
 
     // registered unconditionally: readers with TargetVariables may be added by reconfiguration
     // even when the attach-time configuration has none; the listener looks up by path per event
-    service.addStateListener(
-        event -> {
-          if (event.component().componentType() == ComponentType.DATA_SET_READER) {
-            TargetVariablesWriter writer = writers.get(event.component().path());
-            if (writer != null) {
-              writer.onStateChange(event.newState());
-            }
-          }
-        });
+    service.addStateListener(event -> {
+      if (event.component().componentType() == ComponentType.DATA_SET_READER) {
+        TargetVariablesWriter writer = writers.get(event.component().path());
+        if (writer != null) {
+          writer.onStateChange(event.newState());
+        }
+      }
+    });
 
     // one effective authorizer per attachment: the options-configured instance, else the
     // shared default; every PubSub Method handler (the SKS helper, the fragment's Enable/Disable
@@ -514,29 +513,28 @@ public final class ServerPubSub implements AutoCloseable {
   public CompletableFuture<Void> shutdown() {
     return service
         .shutdown()
-        .whenComplete(
-            (v, ex) -> {
-              // the service shutdown future resolves only after its event queue has drained,
-              // so the Table 80 into-Disabled writes have been issued; deactivation joins any
-              // write still in flight on the DataSet dispatch path and prevents stragglers
-              // from racing a subsequent server or namespace teardown. writersLock + the
-              // writersShutdown flag close the race with a concurrent reconfigure's writer
-              // re-derivation: a writer registered before this pass is deactivated by it, and
-              // once the flag is set no new writer is ever registered or seeded
-              synchronized (writersLock) {
-                writersShutdown = true;
-                writers.values().forEach(TargetVariablesWriter::deactivate);
-              }
-              // no drain dependency: deregister the event listener and clear its bindings so no
-              // further server event is dispatched to the runtime
-              shutdownEventNotifierBinding();
-              shutdownFragment();
-              shutdownSksServerFace();
-              shutdownConfigurationFace();
-              // after the queue drain: shutdown-induced dispose events have reached the bridge
-              // (and were silenced by cause) before its listeners are deregistered
-              shutdownStatusEventBridge();
-            });
+        .whenComplete((v, ex) -> {
+          // the service shutdown future resolves only after its event queue has drained,
+          // so the Table 80 into-Disabled writes have been issued; deactivation joins any
+          // write still in flight on the DataSet dispatch path and prevents stragglers
+          // from racing a subsequent server or namespace teardown. writersLock + the
+          // writersShutdown flag close the race with a concurrent reconfigure's writer
+          // re-derivation: a writer registered before this pass is deactivated by it, and
+          // once the flag is set no new writer is ever registered or seeded
+          synchronized (writersLock) {
+            writersShutdown = true;
+            writers.values().forEach(TargetVariablesWriter::deactivate);
+          }
+          // no drain dependency: deregister the event listener and clear its bindings so no
+          // further server event is dispatched to the runtime
+          shutdownEventNotifierBinding();
+          shutdownFragment();
+          shutdownSksServerFace();
+          shutdownConfigurationFace();
+          // after the queue drain: shutdown-induced dispose events have reached the bridge
+          // (and were silenced by cause) before its listeners are deregistered
+          shutdownStatusEventBridge();
+        });
   }
 
   private void shutdownFragment() {
@@ -872,10 +870,9 @@ public final class ServerPubSub implements AutoCloseable {
 
     return config.standaloneSubscribedDataSets().stream()
         .filter(dataSet -> dataSet.getName().equals(ref.name()))
-        .anyMatch(
-            dataSet ->
-                dataSet.getSubscribedDataSet() instanceof TargetVariablesConfig targetVariables
-                    && !targetVariables.getMappings().isEmpty());
+        .anyMatch(dataSet ->
+            dataSet.getSubscribedDataSet() instanceof TargetVariablesConfig targetVariables
+                && !targetVariables.getMappings().isEmpty());
   }
 
   /** True if the dataset has at least one field and every field is node-addressed. */
@@ -955,18 +952,17 @@ public final class ServerPubSub implements AutoCloseable {
 
     config
         .connection(connectionName)
-        .ifPresent(
-            connection -> {
-              for (ReaderGroupConfig group : connection.readerGroups()) {
-                if (groupName != null && !group.getName().equals(groupName)) {
-                  continue;
-                }
-                for (DataSetReaderConfig reader : group.getDataSetReaders()) {
-                  var ref = new DataSetReaderRef(connectionName, group.getName(), reader.getName());
-                  collected.putIfAbsent(readerPath(ref), ref);
-                }
-              }
-            });
+        .ifPresent(connection -> {
+          for (ReaderGroupConfig group : connection.readerGroups()) {
+            if (groupName != null && !group.getName().equals(groupName)) {
+              continue;
+            }
+            for (DataSetReaderConfig reader : group.getDataSetReaders()) {
+              var ref = new DataSetReaderRef(connectionName, group.getName(), reader.getName());
+              collected.putIfAbsent(readerPath(ref), ref);
+            }
+          }
+        });
   }
 
   private static String readerPath(DataSetReaderRef ref) {
@@ -1044,12 +1040,11 @@ public final class ServerPubSub implements AutoCloseable {
       newConfig.publishedDataSets().stream()
           .filter(dataSet -> dataSet.getName().equals(change.path()))
           .findFirst()
-          .ifPresent(
-              dataSet -> {
-                if (isFullyNodeBacked(dataSet) && !userBoundSources.contains(dataSet.ref())) {
-                  service.bindSource(dataSet.ref(), addressSpaceSource);
-                }
-              });
+          .ifPresent(dataSet -> {
+            if (isFullyNodeBacked(dataSet) && !userBoundSources.contains(dataSet.ref())) {
+              service.bindSource(dataSet.ref(), addressSpaceSource);
+            }
+          });
     }
   }
 
@@ -1058,13 +1053,12 @@ public final class ServerPubSub implements AutoCloseable {
 
     return config
         .connection(ref.connectionName())
-        .flatMap(
-            connection ->
-                connection.readerGroups().stream()
-                    .filter(group -> group.getName().equals(ref.readerGroupName()))
-                    .flatMap(group -> group.getDataSetReaders().stream())
-                    .filter(reader -> reader.getName().equals(ref.readerName()))
-                    .findFirst())
+        .flatMap(connection ->
+            connection.readerGroups().stream()
+                .filter(group -> group.getName().equals(ref.readerGroupName()))
+                .flatMap(group -> group.getDataSetReaders().stream())
+                .filter(reader -> reader.getName().equals(ref.readerName()))
+                .findFirst())
         .orElse(null);
   }
 

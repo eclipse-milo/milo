@@ -168,13 +168,12 @@ final class ManagedPubSubService implements PubSubService {
       // before the engine diffs/applies anything, so nothing was applied and the capture is
       // never consumed (the hooks are skipped because delegate.update threw)
       ReconfigureResult result =
-          delegate.update(
-              current -> {
-                PubSubConfig next = completeConfig.apply(transform.apply(current));
-                preValidate(next);
-                captured.set(next);
-                return next;
-              });
+          delegate.update(current -> {
+            PubSubConfig next = completeConfig.apply(transform.apply(current));
+            preValidate(next);
+            captured.set(next);
+            return next;
+          });
 
       PubSubConfig newConfig =
           requireNonNull(captured.get(), "delegate did not apply the transform");

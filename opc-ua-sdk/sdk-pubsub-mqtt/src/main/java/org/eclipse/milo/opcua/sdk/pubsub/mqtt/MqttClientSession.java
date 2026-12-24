@@ -321,16 +321,15 @@ final class MqttClientSession {
     for (SubscriptionEntry entry : entries) {
       adapter
           .unsubscribe(entry.topicFilter())
-          .whenComplete(
-              (v, ex) -> {
-                if (ex != null) {
-                  LOGGER.debug(
-                      "connection '{}': unsubscribe from '{}' failed: {}",
-                      config.name(),
-                      entry.topicFilter(),
-                      ex.getMessage());
-                }
-              });
+          .whenComplete((v, ex) -> {
+            if (ex != null) {
+              LOGGER.debug(
+                  "connection '{}': unsubscribe from '{}' failed: {}",
+                  config.name(),
+                  entry.topicFilter(),
+                  ex.getMessage());
+            }
+          });
     }
   }
 
@@ -370,31 +369,29 @@ final class MqttClientSession {
 
     return adapter
         .disconnect()
-        .handle(
-            (v, ex) -> {
-              if (ex != null) {
-                LOGGER.debug(
-                    "connection '{}': disconnect completed exceptionally: {}",
-                    config.name(),
-                    ex.getMessage());
-              }
-              return null;
-            });
+        .handle((v, ex) -> {
+          if (ex != null) {
+            LOGGER.debug(
+                "connection '{}': disconnect completed exceptionally: {}",
+                config.name(),
+                ex.getMessage());
+          }
+          return null;
+        });
   }
 
   private void connectAdapter(ClientAdapter adapter) {
     adapter
         .connect()
-        .whenComplete(
-            (v, ex) -> {
-              if (ex == null) {
-                LOGGER.debug("connection '{}': connected to broker", config.name());
-              } else if (!closed) {
-                // automatic reconnect retries; BestAvailable fallback is handled by the
-                // disconnected listener
-                LOGGER.debug("connection '{}': connect failed: {}", config.name(), ex.getMessage());
-              }
-            });
+        .whenComplete((v, ex) -> {
+          if (ex == null) {
+            LOGGER.debug("connection '{}': connected to broker", config.name());
+          } else if (!closed) {
+            // automatic reconnect retries; BestAvailable fallback is handled by the
+            // disconnected listener
+            LOGGER.debug("connection '{}': connect failed: {}", config.name(), ex.getMessage());
+          }
+        });
   }
 
   /** Re-issue every registered subscription; invoked by HiveMQ on every (re)connect. */
@@ -418,15 +415,14 @@ final class MqttClientSession {
       LOGGER.debug("connection '{}': connected after close; disconnecting", config.name());
       adapter
           .disconnect()
-          .whenComplete(
-              (v, ex) -> {
-                if (ex != null) {
-                  LOGGER.debug(
-                      "connection '{}': disconnect after close failed: {}",
-                      config.name(),
-                      ex.getMessage());
-                }
-              });
+          .whenComplete((v, ex) -> {
+            if (ex != null) {
+              LOGGER.debug(
+                  "connection '{}': disconnect after close failed: {}",
+                  config.name(),
+                  ex.getMessage());
+            }
+          });
       return;
     }
 
@@ -446,28 +442,27 @@ final class MqttClientSession {
             .toArray(CompletableFuture[]::new);
 
     CompletableFuture.allOf(resubscriptions)
-        .whenComplete(
-            (v, ex) -> {
-              // the up edge is connected-gated, symmetric with the down edge: if the broker
-              // dropped the session (or it was closed) while the resubscriptions were in
-              // flight, onDisconnected delivers the down edge and this pending up edge is
-              // stale — delivering it after the down edge would recover a connection whose
-              // broker is still down; notificationLock makes the gate atomic with delivery,
-              // so the up edge is either dropped here or delivered before the racing down
-              // edge, never after it; a later real reconnect produces its own edge
-              synchronized (notificationLock) {
-                boolean stillConnected;
-                synchronized (lock) {
-                  stillConnected = connected && !this.closed;
-                  ready = stillConnected;
-                }
-                if (stillConnected) {
-                  notifyTransportUp();
-                } else {
-                  LOGGER.debug("connection '{}': dropping stale transport-up edge", config.name());
-                }
-              }
-            });
+        .whenComplete((v, ex) -> {
+          // the up edge is connected-gated, symmetric with the down edge: if the broker
+          // dropped the session (or it was closed) while the resubscriptions were in
+          // flight, onDisconnected delivers the down edge and this pending up edge is
+          // stale — delivering it after the down edge would recover a connection whose
+          // broker is still down; notificationLock makes the gate atomic with delivery,
+          // so the up edge is either dropped here or delivered before the racing down
+          // edge, never after it; a later real reconnect produces its own edge
+          synchronized (notificationLock) {
+            boolean stillConnected;
+            synchronized (lock) {
+              stillConnected = connected && !this.closed;
+              ready = stillConnected;
+            }
+            if (stillConnected) {
+              notifyTransportUp();
+            } else {
+              LOGGER.debug("connection '{}': dropping stale transport-up edge", config.name());
+            }
+          }
+        });
   }
 
   private void notifyTransportUp() {
@@ -574,22 +569,21 @@ final class MqttClientSession {
   private CompletableFuture<Void> subscribeEntry(ClientAdapter adapter, SubscriptionEntry entry) {
     return adapter
         .subscribe(entry)
-        .whenComplete(
-            (v, ex) -> {
-              if (ex != null) {
-                LOGGER.warn(
-                    "connection '{}': subscribe to '{}' failed: {}",
-                    config.name(),
-                    entry.topicFilter(),
-                    ex.getMessage());
-              } else {
-                LOGGER.debug(
-                    "connection '{}': subscribed to '{}' at {}",
-                    config.name(),
-                    entry.topicFilter(),
-                    entry.qos());
-              }
-            });
+        .whenComplete((v, ex) -> {
+          if (ex != null) {
+            LOGGER.warn(
+                "connection '{}': subscribe to '{}' failed: {}",
+                config.name(),
+                entry.topicFilter(),
+                ex.getMessage());
+          } else {
+            LOGGER.debug(
+                "connection '{}': subscribed to '{}' at {}",
+                config.name(),
+                entry.topicFilter(),
+                entry.qos());
+          }
+        });
   }
 
   private static boolean isUnsupportedProtocolVersion(Throwable cause) {
@@ -795,12 +789,11 @@ final class MqttClientSession {
 
       return builder
           .send()
-          .thenCompose(
-              result ->
-                  result
-                      .getError()
-                      .<CompletableFuture<Void>>map(CompletableFuture::failedFuture)
-                      .orElseGet(() -> CompletableFuture.completedFuture(null)));
+          .thenCompose(result ->
+              result
+                  .getError()
+                  .<CompletableFuture<Void>>map(CompletableFuture::failedFuture)
+                  .orElseGet(() -> CompletableFuture.completedFuture(null)));
     }
 
     @Override
@@ -809,11 +802,8 @@ final class MqttClientSession {
           .subscribeWith()
           .topicFilter(entry.topicFilter())
           .qos(entry.qos())
-          .callback(
-              publish ->
-                  entry
-                      .consumer()
-                      .accept(publish.getTopic().toString(), publish.getPayloadAsBytes()))
+          .callback(publish ->
+              entry.consumer().accept(publish.getTopic().toString(), publish.getPayloadAsBytes()))
           .executor(entry.executor())
           .send()
           .thenApply(subAck -> (Void) null);
@@ -891,11 +881,8 @@ final class MqttClientSession {
           .subscribeWith()
           .topicFilter(entry.topicFilter())
           .qos(entry.qos())
-          .callback(
-              publish ->
-                  entry
-                      .consumer()
-                      .accept(publish.getTopic().toString(), publish.getPayloadAsBytes()))
+          .callback(publish ->
+              entry.consumer().accept(publish.getTopic().toString(), publish.getPayloadAsBytes()))
           .executor(entry.executor())
           .send()
           .thenApply(subAck -> (Void) null);

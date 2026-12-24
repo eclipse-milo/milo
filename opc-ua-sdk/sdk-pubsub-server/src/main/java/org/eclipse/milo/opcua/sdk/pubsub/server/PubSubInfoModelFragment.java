@@ -1700,16 +1700,15 @@ final class PubSubInfoModelFragment extends ManagedAddressSpaceFragmentWithLifec
         }
         oldConfig
             .connection(connectionName)
-            .ifPresent(
-                connection -> {
-                  for (WriterGroupConfig group : connection.writerGroups()) {
-                    notifyRemovingWriterGroup(connectionName, group);
-                  }
-                  for (ReaderGroupConfig group : connection.readerGroups()) {
-                    notifyRemovingReaderGroup(connectionName, group);
-                  }
-                  notifyRemoving(ComponentType.CONNECTION, connectionName);
-                });
+            .ifPresent(connection -> {
+              for (WriterGroupConfig group : connection.writerGroups()) {
+                notifyRemovingWriterGroup(connectionName, group);
+              }
+              for (ReaderGroupConfig group : connection.readerGroups()) {
+                notifyRemovingReaderGroup(connectionName, group);
+              }
+              notifyRemoving(ComponentType.CONNECTION, connectionName);
+            });
       }
       case WRITER_GROUP -> {
         if (connectionName == null || groupName == null) {
@@ -1717,11 +1716,10 @@ final class PubSubInfoModelFragment extends ManagedAddressSpaceFragmentWithLifec
         }
         oldConfig
             .connection(connectionName)
-            .flatMap(
-                connection ->
-                    connection.writerGroups().stream()
-                        .filter(group -> group.getName().equals(groupName))
-                        .findFirst())
+            .flatMap(connection ->
+                connection.writerGroups().stream()
+                    .filter(group -> group.getName().equals(groupName))
+                    .findFirst())
             .ifPresent(group -> notifyRemovingWriterGroup(connectionName, group));
       }
       case READER_GROUP -> {
@@ -1730,11 +1728,10 @@ final class PubSubInfoModelFragment extends ManagedAddressSpaceFragmentWithLifec
         }
         oldConfig
             .connection(connectionName)
-            .flatMap(
-                connection ->
-                    connection.readerGroups().stream()
-                        .filter(group -> group.getName().equals(groupName))
-                        .findFirst())
+            .flatMap(connection ->
+                connection.readerGroups().stream()
+                    .filter(group -> group.getName().equals(groupName))
+                    .findFirst())
             .ifPresent(group -> notifyRemovingReaderGroup(connectionName, group));
       }
       case DATA_SET_WRITER -> {
@@ -2016,19 +2013,17 @@ final class PubSubInfoModelFragment extends ManagedAddressSpaceFragmentWithLifec
     Optional<UaNode> publishSubscribeNode =
         getServer().getAddressSpaceManager().getManagedNode(NodeIds.PublishSubscribe);
 
-    publishSubscribeNode.ifPresent(
-        node -> {
-          setExistingPropertyValue(
-              node,
-              PublishSubscribeType.CONFIGURATION_VERSION.getBrowseName(),
-              new Variant(configurationVersion.get()));
+    publishSubscribeNode.ifPresent(node -> {
+      setExistingPropertyValue(
+          node,
+          PublishSubscribeType.CONFIGURATION_VERSION.getBrowseName(),
+          new Variant(configurationVersion.get()));
 
-          setExistingPropertyValue(
-              node,
-              PublishSubscribeType.CONFIGURATION_PROPERTIES.getBrowseName(),
-              new Variant(
-                  orEmpty(configuration.getConfigurationProperties(), KeyValuePair[]::new)));
-        });
+      setExistingPropertyValue(
+          node,
+          PublishSubscribeType.CONFIGURATION_PROPERTIES.getBrowseName(),
+          new Variant(orEmpty(configuration.getConfigurationProperties(), KeyValuePair[]::new)));
+    });
 
     setRootState(enabled ? PubSubState.Operational : PubSubState.Disabled);
   }
@@ -2051,12 +2046,11 @@ final class PubSubInfoModelFragment extends ManagedAddressSpaceFragmentWithLifec
     getServer()
         .getAddressSpaceManager()
         .getManagedNode(NodeIds.PublishSubscribe_Status_State)
-        .ifPresent(
-            node -> {
-              if (node instanceof UaVariableNode variableNode) {
-                variableNode.setValue(new DataValue(new Variant(state)));
-              }
-            });
+        .ifPresent(node -> {
+          if (node instanceof UaVariableNode variableNode) {
+            variableNode.setValue(new DataValue(new Variant(state)));
+          }
+        });
   }
 
   /**

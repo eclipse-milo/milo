@@ -331,11 +331,10 @@ final class SecurityGroupKeyStore {
       }
 
       return PubSubSecurityPolicy.fromUri(uri)
-          .orElseThrow(
-              () ->
-                  new PubSubConfigValidationException(
-                      "SecurityGroup '%s': unsupported securityPolicyUri '%s'"
-                          .formatted(config.getSecurityGroupId(), uri)));
+          .orElseThrow(() ->
+              new PubSubConfigValidationException(
+                  "SecurityGroup '%s': unsupported securityPolicyUri '%s'"
+                      .formatted(config.getSecurityGroupId(), uri)));
     }
 
     private SecurityKeys serve(

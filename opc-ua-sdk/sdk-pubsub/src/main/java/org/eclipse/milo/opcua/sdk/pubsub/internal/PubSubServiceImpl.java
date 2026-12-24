@@ -203,9 +203,8 @@ public final class PubSubServiceImpl implements PubSubService {
       sources.putAll(bindings.getSources());
       bindings
           .getListeners()
-          .forEach(
-              (ref, listeners) ->
-                  listeners.forEach(listener -> eventDispatcher.addDataSetListener(ref, listener)));
+          .forEach((ref, listeners) ->
+              listeners.forEach(listener -> eventDispatcher.addDataSetListener(ref, listener)));
     }
 
     synchronized (lock) {
@@ -778,12 +777,11 @@ public final class PubSubServiceImpl implements PubSubService {
   private void rebuildConnection(String name) {
     config
         .connection(name)
-        .ifPresent(
-            connectionConfig -> {
-              ConnectionRuntime runtime = new ConnectionRuntime(this, connectionConfig);
-              connections.put(name, runtime);
-              registerTree(runtime);
-            });
+        .ifPresent(connectionConfig -> {
+          ConnectionRuntime runtime = new ConnectionRuntime(this, connectionConfig);
+          connections.put(name, runtime);
+          registerTree(runtime);
+        });
   }
 
   private void removeConnection(String name, List<Future<?>> disposeFutures, boolean preserve) {
@@ -809,22 +807,20 @@ public final class PubSubServiceImpl implements PubSubService {
       connectionConfig.writerGroups().stream()
           .filter(g -> g.getName().equals(groupName))
           .findFirst()
-          .ifPresent(
-              groupConfig -> {
-                var runtime = new WriterGroupRuntime(this, connection, groupConfig);
-                connection.addWriterGroupRuntime(runtime);
-                registerTree(runtime);
-              });
+          .ifPresent(groupConfig -> {
+            var runtime = new WriterGroupRuntime(this, connection, groupConfig);
+            connection.addWriterGroupRuntime(runtime);
+            registerTree(runtime);
+          });
     } else {
       connectionConfig.readerGroups().stream()
           .filter(g -> g.getName().equals(groupName))
           .findFirst()
-          .ifPresent(
-              groupConfig -> {
-                var runtime = new ReaderGroupRuntime(this, connection, groupConfig);
-                connection.addReaderGroupRuntime(runtime);
-                registerTree(runtime);
-              });
+          .ifPresent(groupConfig -> {
+            var runtime = new ReaderGroupRuntime(this, connection, groupConfig);
+            connection.addReaderGroupRuntime(runtime);
+            registerTree(runtime);
+          });
     }
   }
 
@@ -869,12 +865,11 @@ public final class PubSubServiceImpl implements PubSubService {
           .flatMap(g -> g.getDataSetWriters().stream())
           .filter(w -> w.getName().equals(componentName))
           .findFirst()
-          .ifPresent(
-              writerConfig -> {
-                var runtime = new DataSetWriterRuntime(this, group, writerConfig);
-                group.addWriterRuntime(runtime);
-                registerTree(runtime);
-              });
+          .ifPresent(writerConfig -> {
+            var runtime = new DataSetWriterRuntime(this, group, writerConfig);
+            group.addWriterRuntime(runtime);
+            registerTree(runtime);
+          });
     } else {
       ReaderGroupRuntime group = connection.findReaderGroupRuntime(groupName);
       if (group == null) {
@@ -885,13 +880,12 @@ public final class PubSubServiceImpl implements PubSubService {
           .flatMap(g -> g.getDataSetReaders().stream())
           .filter(r -> r.getName().equals(componentName))
           .findFirst()
-          .ifPresent(
-              readerConfig -> {
-                var runtime = new DataSetReaderRuntime(this, connection, group, readerConfig);
-                group.addReaderRuntime(runtime);
-                registerTree(runtime);
-                connection.refreshSubscriberMappings();
-              });
+          .ifPresent(readerConfig -> {
+            var runtime = new DataSetReaderRuntime(this, connection, group, readerConfig);
+            group.addReaderRuntime(runtime);
+            registerTree(runtime);
+            connection.refreshSubscriberMappings();
+          });
     }
   }
 
@@ -1428,12 +1422,11 @@ public final class PubSubServiceImpl implements PubSubService {
   private static boolean readerExists(PubSubConfig config, DataSetReaderRef ref) {
     return config
         .connection(ref.connectionName())
-        .map(
-            connection ->
-                connection.readerGroups().stream()
-                    .filter(g -> g.getName().equals(ref.readerGroupName()))
-                    .flatMap(g -> g.getDataSetReaders().stream())
-                    .anyMatch(r -> r.getName().equals(ref.readerName())))
+        .map(connection ->
+            connection.readerGroups().stream()
+                .filter(g -> g.getName().equals(ref.readerGroupName()))
+                .flatMap(g -> g.getDataSetReaders().stream())
+                .anyMatch(r -> r.getName().equals(ref.readerName())))
         .orElse(false);
   }
 

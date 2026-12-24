@@ -355,12 +355,11 @@ class EventPublishingTest {
         startMixedPublisher(uint(1024), multicast("239.255.75.5", 24805), counter, "payload");
 
     var drops = new LinkedBlockingQueue<PubSubDiagnosticsEvent>();
-    service.addDiagnosticsListener(
-        event -> {
-          if (event.statusCode().value() == StatusCodes.Bad_EncodingLimitsExceeded) {
-            drops.add(event);
-          }
-        });
+    service.addDiagnosticsListener(event -> {
+      if (event.statusCode().value() == StatusCodes.Bad_EncodingLimitsExceeded) {
+        drops.add(event);
+      }
+    });
 
     // every frame on the wire is a data frame (the oversize event is dropped before transmission)
     var dataFrames = new ArrayList<DecodedDataSetMessage>();

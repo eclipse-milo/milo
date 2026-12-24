@@ -103,16 +103,15 @@ final class MqttPublisherChannel implements PublisherChannel {
 
     return session
         .publish(topic, qos, address.retain(), address.contentTypeHint(), payload)
-        .whenComplete(
-            (v, ex) -> {
-              if (ex != null) {
-                LOGGER.debug(
-                    "connection '{}': publish to '{}' failed: {}",
-                    session.config().name(),
-                    topic,
-                    ex.getMessage());
-              }
-            });
+        .whenComplete((v, ex) -> {
+          if (ex != null) {
+            LOGGER.debug(
+                "connection '{}': publish to '{}' failed: {}",
+                session.config().name(),
+                topic,
+                ex.getMessage());
+          }
+        });
   }
 
   @Override

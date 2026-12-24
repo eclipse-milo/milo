@@ -275,25 +275,21 @@ final class DiscoveryRuntime {
     if (sendChannel != null) {
       sendChannel
           .closeAsync()
-          .whenComplete(
-              (v, ex) -> {
-                if (ex != null) {
-                  LOGGER.warn(
-                      "Error closing discovery send channel of '{}'", connection.path(), ex);
-                }
-              });
+          .whenComplete((v, ex) -> {
+            if (ex != null) {
+              LOGGER.warn("Error closing discovery send channel of '{}'", connection.path(), ex);
+            }
+          });
     }
 
     if (receiveChannel != null) {
       receiveChannel
           .closeAsync()
-          .whenComplete(
-              (v, ex) -> {
-                if (ex != null) {
-                  LOGGER.warn(
-                      "Error closing discovery receive channel of '{}'", connection.path(), ex);
-                }
-              });
+          .whenComplete((v, ex) -> {
+            if (ex != null) {
+              LOGGER.warn("Error closing discovery receive channel of '{}'", connection.path(), ex);
+            }
+          });
     }
   }
 
@@ -354,16 +350,15 @@ final class DiscoveryRuntime {
 
     buffer.retain();
     try {
-      connection.submitToDispatchQueue(
-          () -> {
-            try {
-              dispatchDiscovery(buffer);
-            } catch (Throwable t) {
-              LOGGER.warn("Error dispatching discovery datagram on '{}'", connection.path(), t);
-            } finally {
-              buffer.release();
-            }
-          });
+      connection.submitToDispatchQueue(() -> {
+        try {
+          dispatchDiscovery(buffer);
+        } catch (Throwable t) {
+          LOGGER.warn("Error dispatching discovery datagram on '{}'", connection.path(), t);
+        } finally {
+          buffer.release();
+        }
+      });
     } catch (RejectedExecutionException e) {
       buffer.release();
     }
@@ -628,20 +623,19 @@ final class DiscoveryRuntime {
   private void send(PublisherChannel channel, ByteBuf data, String leg) {
     channel
         .send(data)
-        .whenComplete(
-            (v, ex) -> {
-              if (ex != null && !suppressSendFailure()) {
-                service
-                    .getDiagnostics()
-                    .error(
-                        connection.path(),
-                        DiagnosticsCollector.statusCodeOf(ex),
-                        "failed to send discovery NetworkMessage (%s leg): %s"
-                            .formatted(leg, ex.getMessage()),
-                        ex,
-                        PubSubDiagnosticsEvent.Kind.SEND_FAILURE);
-              }
-            });
+        .whenComplete((v, ex) -> {
+          if (ex != null && !suppressSendFailure()) {
+            service
+                .getDiagnostics()
+                .error(
+                    connection.path(),
+                    DiagnosticsCollector.statusCodeOf(ex),
+                    "failed to send discovery NetworkMessage (%s leg): %s"
+                        .formatted(leg, ex.getMessage()),
+                    ex,
+                    PubSubDiagnosticsEvent.Kind.SEND_FAILURE);
+          }
+        });
   }
 
   /**
@@ -667,10 +661,9 @@ final class DiscoveryRuntime {
         if (dataSetWriterId.equals(writer.config().getDataSetWriterId())) {
           return serviceConfig
               .publishedDataSet(writer.config().getDataSet().name())
-              .map(
-                  dataSet ->
-                      DataSetMetaDataMapper.toDataSetMetaDataType(
-                          dataSet, true, service.getEncodingContext().getNamespaceTable()))
+              .map(dataSet ->
+                  DataSetMetaDataMapper.toDataSetMetaDataType(
+                      dataSet, true, service.getEncodingContext().getNamespaceTable()))
               .orElse(null);
         }
       }
@@ -689,12 +682,11 @@ final class DiscoveryRuntime {
         UShort dataSetWriterId = writer.config().getDataSetWriterId();
         serviceConfig
             .publishedDataSet(writer.config().getDataSet().name())
-            .ifPresent(
-                dataSet ->
-                    result.put(
-                        dataSetWriterId,
-                        DataSetMetaDataMapper.toDataSetMetaDataType(
-                            dataSet, true, service.getEncodingContext().getNamespaceTable())));
+            .ifPresent(dataSet ->
+                result.put(
+                    dataSetWriterId,
+                    DataSetMetaDataMapper.toDataSetMetaDataType(
+                        dataSet, true, service.getEncodingContext().getNamespaceTable())));
       }
     }
 
@@ -938,19 +930,18 @@ final class DiscoveryRuntime {
       String readerPath = task.reader.path();
       channel
           .send(encoded.data())
-          .whenComplete(
-              (v, ex) -> {
-                if (ex != null && !suppressSendFailure()) {
-                  service
-                      .getDiagnostics()
-                      .error(
-                          readerPath,
-                          DiagnosticsCollector.statusCodeOf(ex),
-                          "failed to send discovery probe: " + ex.getMessage(),
-                          ex,
-                          PubSubDiagnosticsEvent.Kind.SEND_FAILURE);
-                }
-              });
+          .whenComplete((v, ex) -> {
+            if (ex != null && !suppressSendFailure()) {
+              service
+                  .getDiagnostics()
+                  .error(
+                      readerPath,
+                      DiagnosticsCollector.statusCodeOf(ex),
+                      "failed to send discovery probe: " + ex.getMessage(),
+                      ex,
+                      PubSubDiagnosticsEvent.Kind.SEND_FAILURE);
+            }
+          });
       service.getDiagnostics().networkMessageSent(connection.path());
     } else {
       encoded.data().release();

@@ -50,9 +50,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit-level coverage of the Part 14 §6.2.11.1 Table 80 message-to-target and state-change-to-
- * target mapping implemented by {@link TargetVariablesWriter}, driven with synthetic {@link
- * DataSetReceivedEvent}s against the embedded test server's address space.
+ * Unit-level coverage of the Part 14 §6.2.11.1 Table 80 message-to-target and
+ * state-change-to-target mapping implemented by {@link TargetVariablesWriter}, driven with
+ * synthetic {@link DataSetReceivedEvent}s against the embedded test server's address space.
  *
  * <p>{@code onDataSet} and {@code onStateChange} write synchronously on the calling thread, so the
  * outcome of each call can be asserted immediately. Rows that cannot be produced end-to-end in v1
@@ -280,12 +280,11 @@ class TargetVariablesWriterTest {
     var writeCount = new AtomicInteger();
     testServer
         .getVariableNode(nodeId)
-        .addAttributeObserver(
-            (node, attributeId, value) -> {
-              if (attributeId == AttributeId.Value) {
-                writeCount.incrementAndGet();
-              }
-            });
+        .addAttributeObserver((node, attributeId, value) -> {
+          if (attributeId == AttributeId.Value) {
+            writeCount.incrementAndGet();
+          }
+        });
 
     // the event carries only an unrelated field, e.g. a delta frame without the mapped field
     writer.onDataSet(event(field("other", 0, new DataValue(Variant.ofDouble(1.0)))));
@@ -375,12 +374,11 @@ class TargetVariablesWriterTest {
     var writeCount = new AtomicInteger();
     testServer
         .getVariableNode(disabledNodeId)
-        .addAttributeObserver(
-            (node, attributeId, value) -> {
-              if (attributeId == AttributeId.Value) {
-                writeCount.incrementAndGet();
-              }
-            });
+        .addAttributeObserver((node, attributeId, value) -> {
+          if (attributeId == AttributeId.Value) {
+            writeCount.incrementAndGet();
+          }
+        });
 
     writer.onStateChange(PubSubState.Disabled);
 
@@ -430,12 +428,11 @@ class TargetVariablesWriterTest {
     var writeCount = new AtomicInteger();
     testServer
         .getVariableNode(nodeId)
-        .addAttributeObserver(
-            (node, attributeId, value) -> {
-              if (attributeId == AttributeId.Value) {
-                writeCount.incrementAndGet();
-              }
-            });
+        .addAttributeObserver((node, attributeId, value) -> {
+          if (attributeId == AttributeId.Value) {
+            writeCount.incrementAndGet();
+          }
+        });
 
     writer.onStateChange(PubSubState.PreOperational);
     writer.onStateChange(PubSubState.Operational);

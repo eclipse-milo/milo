@@ -361,34 +361,33 @@ final class MetaDataPublisher {
     try {
       channel
           .send(encoded.data(), address)
-          .whenComplete(
-              (v, ex) -> {
-                if (ex != null) {
-                  // suppressed as teardown noise when the publisher is disposed or the writer
-                  // no longer active — the same guard scheduleRetry applies; the retry itself
-                  // is skipped too
-                  if (!suppressSendFailure(writer)) {
-                    service
-                        .getDiagnostics()
-                        .error(
-                            writerPath,
-                            DiagnosticsCollector.statusCodeOf(ex),
-                            "failed to send DataSetMetaData message: " + ex.getMessage(),
-                            ex,
-                            PubSubDiagnosticsEvent.Kind.SEND_FAILURE);
-                    scheduleRetry(group, writer);
-                  }
-                } else {
-                  synchronized (lock) {
-                    if (!disposed) {
-                      retryAttempts.remove(writerPath);
-                      retryGenerations.remove(writerPath);
-                      retryTasks.remove(writerPath);
-                      lastPublished.put(writerPath, metaData);
-                    }
-                  }
+          .whenComplete((v, ex) -> {
+            if (ex != null) {
+              // suppressed as teardown noise when the publisher is disposed or the writer
+              // no longer active — the same guard scheduleRetry applies; the retry itself
+              // is skipped too
+              if (!suppressSendFailure(writer)) {
+                service
+                    .getDiagnostics()
+                    .error(
+                        writerPath,
+                        DiagnosticsCollector.statusCodeOf(ex),
+                        "failed to send DataSetMetaData message: " + ex.getMessage(),
+                        ex,
+                        PubSubDiagnosticsEvent.Kind.SEND_FAILURE);
+                scheduleRetry(group, writer);
+              }
+            } else {
+              synchronized (lock) {
+                if (!disposed) {
+                  retryAttempts.remove(writerPath);
+                  retryGenerations.remove(writerPath);
+                  retryTasks.remove(writerPath);
+                  lastPublished.put(writerPath, metaData);
                 }
-              });
+              }
+            }
+          });
 
       // the message was handed to the channel: count it sent at the connection path, matching
       // WriterGroupRuntime and DiscoveryRuntime hand-off behavior; metadata

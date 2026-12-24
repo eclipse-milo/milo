@@ -197,12 +197,11 @@ public class MqttJsonEventPublisherExample {
         PUBLISH_INTERVAL.toMillis());
 
     ScheduledExecutorService publisher =
-        Executors.newSingleThreadScheduledExecutor(
-            r -> {
-              Thread thread = new Thread(r, "example-event-publisher");
-              thread.setDaemon(true);
-              return thread;
-            });
+        Executors.newSingleThreadScheduledExecutor(r -> {
+          Thread thread = new Thread(r, "example-event-publisher");
+          thread.setDaemon(true);
+          return thread;
+        });
 
     publisher.scheduleAtFixedRate(
         () -> publishEvent(service, eventRef),

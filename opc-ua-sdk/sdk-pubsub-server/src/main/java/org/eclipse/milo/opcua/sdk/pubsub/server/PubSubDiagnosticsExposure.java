@@ -607,19 +607,17 @@ final class PubSubDiagnosticsExposure implements ComponentNodeListener {
         "MessageSequenceNumber",
         NodeIds.UInt16,
         DiagnosticsLevel.Info,
-        AttributeFilters.getValue(
-            ctx -> {
-              try {
-                return handleLookup
-                    .get()
-                    .map(
-                        handle ->
-                            sequenceNumberValue(service.nextDataSetMessageSequenceNumber(handle)))
-                    .orElseGet(PubSubDiagnosticsExposure::nullValue);
-              } catch (IllegalArgumentException e) {
-                return nullValue();
-              }
-            }),
+        AttributeFilters.getValue(ctx -> {
+          try {
+            return handleLookup
+                .get()
+                .map(
+                    handle -> sequenceNumberValue(service.nextDataSetMessageSequenceNumber(handle)))
+                .orElseGet(PubSubDiagnosticsExposure::nullValue);
+          } catch (IllegalArgumentException e) {
+            return nullValue();
+          }
+        }),
         Variant.NULL_VALUE);
 
     ConfigurationVersionDataType version = writerDataSetVersion(component, configuration);
@@ -659,11 +657,10 @@ final class PubSubDiagnosticsExposure implements ComponentNodeListener {
         "MessageSequenceNumber",
         NodeIds.UInt16,
         DiagnosticsLevel.Info,
-        AttributeFilters.getValue(
-            ctx -> {
-              UInteger sequenceNumber = lastDsrSeq.get(namePath);
-              return sequenceNumber != null ? sequenceNumberValue(sequenceNumber) : nullValue();
-            }),
+        AttributeFilters.getValue(ctx -> {
+          UInteger sequenceNumber = lastDsrSeq.get(namePath);
+          return sequenceNumber != null ? sequenceNumberValue(sequenceNumber) : nullValue();
+        }),
         Variant.NULL_VALUE);
 
     addLiveValueNode(
@@ -671,13 +668,10 @@ final class PubSubDiagnosticsExposure implements ComponentNodeListener {
         "MajorVersion",
         NodeIds.UInt32,
         DiagnosticsLevel.Info,
-        AttributeFilters.getValue(
-            ctx -> {
-              ConfigurationVersionDataType version = dsrVersions.get(namePath);
-              return version != null
-                  ? goodValue(new Variant(version.getMajorVersion()))
-                  : nullValue();
-            }),
+        AttributeFilters.getValue(ctx -> {
+          ConfigurationVersionDataType version = dsrVersions.get(namePath);
+          return version != null ? goodValue(new Variant(version.getMajorVersion())) : nullValue();
+        }),
         Variant.NULL_VALUE);
 
     addLiveValueNode(
@@ -685,13 +679,10 @@ final class PubSubDiagnosticsExposure implements ComponentNodeListener {
         "MinorVersion",
         NodeIds.UInt32,
         DiagnosticsLevel.Info,
-        AttributeFilters.getValue(
-            ctx -> {
-              ConfigurationVersionDataType version = dsrVersions.get(namePath);
-              return version != null
-                  ? goodValue(new Variant(version.getMinorVersion()))
-                  : nullValue();
-            }),
+        AttributeFilters.getValue(ctx -> {
+          ConfigurationVersionDataType version = dsrVersions.get(namePath);
+          return version != null ? goodValue(new Variant(version.getMinorVersion())) : nullValue();
+        }),
         Variant.NULL_VALUE);
 
     ReaderGroupDataType group =
@@ -729,11 +720,10 @@ final class PubSubDiagnosticsExposure implements ComponentNodeListener {
         "SecurityTokenID",
         NodeIds.UInt32,
         DiagnosticsLevel.Info,
-        AttributeFilters.getValue(
-            ctx -> {
-              SecurityKeyInfo info = securityKeyInfo(groupHandleLookup);
-              return info != null ? goodValue(new Variant(info.securityTokenId())) : nullValue();
-            }),
+        AttributeFilters.getValue(ctx -> {
+          SecurityKeyInfo info = securityKeyInfo(groupHandleLookup);
+          return info != null ? goodValue(new Variant(info.securityTokenId())) : nullValue();
+        }),
         Variant.NULL_VALUE);
 
     addLiveValueNode(
@@ -741,13 +731,12 @@ final class PubSubDiagnosticsExposure implements ComponentNodeListener {
         "TimeToNextTokenID",
         NodeIds.Duration,
         DiagnosticsLevel.Info,
-        AttributeFilters.getValue(
-            ctx -> {
-              SecurityKeyInfo info = securityKeyInfo(groupHandleLookup);
-              return info != null && info.timeToNextKey() != null
-                  ? goodValue(new Variant((double) info.timeToNextKey().toMillis()))
-                  : nullValue();
-            }),
+        AttributeFilters.getValue(ctx -> {
+          SecurityKeyInfo info = securityKeyInfo(groupHandleLookup);
+          return info != null && info.timeToNextKey() != null
+              ? goodValue(new Variant((double) info.timeToNextKey().toMillis()))
+              : nullValue();
+        }),
         Variant.NULL_VALUE);
   }
 
@@ -1342,43 +1331,37 @@ final class PubSubDiagnosticsExposure implements ComponentNodeListener {
   }
 
   private AttributeFilter counterValueFilter(String path, PubSubCounter counter) {
-    return AttributeFilters.getValue(
-        ctx -> {
-          ComponentDiagnostics diagnostics = diagnosticsOf(path);
-          return counterValue(diagnostics != null ? counterOf(diagnostics, counter) : 0L);
-        });
+    return AttributeFilters.getValue(ctx -> {
+      ComponentDiagnostics diagnostics = diagnosticsOf(path);
+      return counterValue(diagnostics != null ? counterOf(diagnostics, counter) : 0L);
+    });
   }
 
   private AttributeFilter counterTimeFirstChangeFilter(String path, PubSubCounter counter) {
-    return AttributeFilters.getValue(
-        ctx -> {
-          ComponentDiagnostics diagnostics = diagnosticsOf(path);
-          return timeValue(diagnostics != null ? diagnostics.timeFirstChange(counter) : null);
-        });
+    return AttributeFilters.getValue(ctx -> {
+      ComponentDiagnostics diagnostics = diagnosticsOf(path);
+      return timeValue(diagnostics != null ? diagnostics.timeFirstChange(counter) : null);
+    });
   }
 
   private AttributeFilter totalValueFilter(
       ComponentType type, String path, PubSubDiagnosticsCounterClassification classification) {
 
-    return AttributeFilters.getValue(
-        ctx -> {
-          ComponentDiagnostics diagnostics = diagnosticsOf(path);
-          return counterValue(
-              diagnostics != null ? classificationSum(type, diagnostics, classification) : 0L);
-        });
+    return AttributeFilters.getValue(ctx -> {
+      ComponentDiagnostics diagnostics = diagnosticsOf(path);
+      return counterValue(
+          diagnostics != null ? classificationSum(type, diagnostics, classification) : 0L);
+    });
   }
 
   private AttributeFilter totalTimeFirstChangeFilter(
       ComponentType type, String path, PubSubDiagnosticsCounterClassification classification) {
 
-    return AttributeFilters.getValue(
-        ctx -> {
-          ComponentDiagnostics diagnostics = diagnosticsOf(path);
-          return timeValue(
-              diagnostics != null
-                  ? earliestTimeFirstChange(type, diagnostics, classification)
-                  : null);
-        });
+    return AttributeFilters.getValue(ctx -> {
+      ComponentDiagnostics diagnostics = diagnosticsOf(path);
+      return timeValue(
+          diagnostics != null ? earliestTimeFirstChange(type, diagnostics, classification) : null);
+    });
   }
 
   /** SubError of a container object: any direct child's TotalError &gt; 0. */

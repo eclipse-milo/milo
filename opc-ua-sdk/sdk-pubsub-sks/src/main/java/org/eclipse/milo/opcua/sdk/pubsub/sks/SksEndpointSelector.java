@@ -67,10 +67,9 @@ final class SksEndpointSelector {
       return candidates.filter(e -> securityPolicyUri.equals(e.getSecurityPolicyUri())).findFirst();
     } else {
       return candidates
-          .filter(
-              e ->
-                  e.getSecurityPolicyUri() != null
-                      && usableSecurityPolicy.test(e.getSecurityPolicyUri()))
+          .filter(e ->
+              e.getSecurityPolicyUri() != null
+                  && usableSecurityPolicy.test(e.getSecurityPolicyUri()))
           .max(
               Comparator.comparingInt(
                   e -> e.getSecurityLevel() != null ? e.getSecurityLevel().intValue() : 0));

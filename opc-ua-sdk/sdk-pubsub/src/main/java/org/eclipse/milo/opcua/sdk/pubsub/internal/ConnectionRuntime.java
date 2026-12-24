@@ -315,12 +315,11 @@ final class ConnectionRuntime extends AbstractComponentRuntime {
     if (publisherChannel != null) {
       publisherChannel
           .closeAsync()
-          .whenComplete(
-              (v, ex) -> {
-                if (ex != null) {
-                  LOGGER.warn("Error closing publisher channel of '{}'", path(), ex);
-                }
-              });
+          .whenComplete((v, ex) -> {
+            if (ex != null) {
+              LOGGER.warn("Error closing publisher channel of '{}'", path(), ex);
+            }
+          });
     }
 
     SubscriberChannel subscriberChannel = this.subscriberChannel;
@@ -328,12 +327,11 @@ final class ConnectionRuntime extends AbstractComponentRuntime {
     if (subscriberChannel != null) {
       subscriberChannel
           .closeAsync()
-          .whenComplete(
-              (v, ex) -> {
-                if (ex != null) {
-                  LOGGER.warn("Error closing subscriber channel of '{}'", path(), ex);
-                }
-              });
+          .whenComplete((v, ex) -> {
+            if (ex != null) {
+              LOGGER.warn("Error closing subscriber channel of '{}'", path(), ex);
+            }
+          });
     }
 
     if (discoveryRuntime != null) {
@@ -496,16 +494,15 @@ final class ConnectionRuntime extends AbstractComponentRuntime {
 
     buffer.retain();
     try {
-      dispatchQueue.submit(
-          () -> {
-            try {
-              service.getReaderDispatcher().dispatch(this, topic, buffer);
-            } catch (Throwable t) {
-              LOGGER.warn("Error dispatching datagram on '{}'", path(), t);
-            } finally {
-              buffer.release();
-            }
-          });
+      dispatchQueue.submit(() -> {
+        try {
+          service.getReaderDispatcher().dispatch(this, topic, buffer);
+        } catch (Throwable t) {
+          LOGGER.warn("Error dispatching datagram on '{}'", path(), t);
+        } finally {
+          buffer.release();
+        }
+      });
     } catch (RejectedExecutionException e) {
       buffer.release();
     }
@@ -554,20 +551,19 @@ final class ConnectionRuntime extends AbstractComponentRuntime {
         return;
       }
 
-      submitSafely(
-          () -> {
-            if (recovering) {
-              service.getStateMachine().recover(ConnectionRuntime.this);
-            } else if (state() == PubSubState.Operational) {
-              if (statusPublisher != null) {
-                statusPublisher.onConnectionState(PubSubState.Operational);
-              }
-              if (metaDataPublisher != null) {
-                metaDataPublisher.onConfigurationApplied();
-              }
-              writerGroupRuntimes().forEach(WriterGroupRuntime::triggerEventPublish);
-            }
-          });
+      submitSafely(() -> {
+        if (recovering) {
+          service.getStateMachine().recover(ConnectionRuntime.this);
+        } else if (state() == PubSubState.Operational) {
+          if (statusPublisher != null) {
+            statusPublisher.onConnectionState(PubSubState.Operational);
+          }
+          if (metaDataPublisher != null) {
+            metaDataPublisher.onConfigurationApplied();
+          }
+          writerGroupRuntimes().forEach(WriterGroupRuntime::triggerEventPublish);
+        }
+      });
     }
 
     private boolean isCurrent() {
@@ -576,14 +572,13 @@ final class ConnectionRuntime extends AbstractComponentRuntime {
 
     private void submitSafely(Runnable task) {
       try {
-        submitToDispatchQueue(
-            () -> {
-              synchronized (service.getEngineLock()) {
-                if (isCurrent()) {
-                  task.run();
-                }
-              }
-            });
+        submitToDispatchQueue(() -> {
+          synchronized (service.getEngineLock()) {
+            if (isCurrent()) {
+              task.run();
+            }
+          }
+        });
       } catch (RejectedExecutionException e) {
         // the service is shutting down; the edge is moot
       }

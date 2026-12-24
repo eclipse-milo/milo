@@ -176,14 +176,13 @@ public class EmbeddedBrokerExample {
     try (var paths = Files.walk(dir)) {
       paths
           .sorted(Comparator.reverseOrder())
-          .forEach(
-              path -> {
-                try {
-                  Files.delete(path);
-                } catch (IOException ignored) {
-                  // best-effort cleanup of the per-run temp dir
-                }
-              });
+          .forEach(path -> {
+            try {
+              Files.delete(path);
+            } catch (IOException ignored) {
+              // best-effort cleanup of the per-run temp dir
+            }
+          });
     } catch (IOException ignored) {
       // best-effort cleanup of the per-run temp dir
     }

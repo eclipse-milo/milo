@@ -157,12 +157,11 @@ public class ServerEventPublisherExample {
         EVENT_INTERVAL.toMillis());
 
     ScheduledExecutorService firer =
-        Executors.newSingleThreadScheduledExecutor(
-            r -> {
-              Thread thread = new Thread(r, "example-event-firer");
-              thread.setDaemon(true);
-              return thread;
-            });
+        Executors.newSingleThreadScheduledExecutor(r -> {
+          Thread thread = new Thread(r, "example-event-firer");
+          thread.setDaemon(true);
+          return thread;
+        });
 
     firer.scheduleAtFixedRate(
         () -> fireServerEvent(server),

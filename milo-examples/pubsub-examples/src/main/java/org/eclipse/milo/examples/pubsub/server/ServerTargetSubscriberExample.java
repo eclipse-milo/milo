@@ -111,12 +111,11 @@ public class ServerTargetSubscriberExample {
   private final Logger logger = LoggerFactory.getLogger(getClass());
 
   private final ScheduledExecutorService scheduler =
-      Executors.newSingleThreadScheduledExecutor(
-          runnable -> {
-            Thread thread = new Thread(runnable, "target-node-logger");
-            thread.setDaemon(true);
-            return thread;
-          });
+      Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "target-node-logger");
+        thread.setDaemon(true);
+        return thread;
+      });
 
   private final int dataPort;
   private final ServerPubSub serverPubSub;

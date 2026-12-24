@@ -158,10 +158,8 @@ class PubSubInfoModelNs0Test {
         // and i=14443 gained no HasPubSubConnection references
         assertTrue(
             server.getAddressSpaceManager().getManagedReferences(NodeIds.PublishSubscribe).stream()
-                .noneMatch(
-                    r ->
-                        r.isForward()
-                            && r.getReferenceTypeId().equals(NodeIds.HasPubSubConnection)),
+                .noneMatch(r ->
+                    r.isForward() && r.getReferenceTypeId().equals(NodeIds.HasPubSubConnection)),
             "no HasPubSubConnection references may exist with exposeInformationModel(false)");
 
         // the ns0 skeleton values stay null

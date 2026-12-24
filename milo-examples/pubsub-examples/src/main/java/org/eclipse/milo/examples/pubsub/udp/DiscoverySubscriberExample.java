@@ -153,11 +153,10 @@ public class DiscoverySubscriberExample {
 
     Runtime.getRuntime()
         .addShutdownHook(
-            new Thread(
-                () -> {
-                  service.close();
-                  future.complete(null);
-                }));
+            new Thread(() -> {
+              service.close();
+              future.complete(null);
+            }));
 
     future.get();
   }

@@ -259,25 +259,24 @@ final class CloseAndUpdateApplier {
     PubSubConfig[] applied = new PubSubConfig[1];
 
     try {
-      managedService.update(
-          current -> {
-            consumed.clear();
+      managedService.update(current -> {
+        consumed.clear();
 
-            var pass = new Pass(current, fileArrays, sessionId, consumed);
-            pass.run(refs, results);
+        var pass = new Pass(current, fileArrays, sessionId, consumed);
+        pass.run(refs, results);
 
-            boolean anyBad = Arrays.stream(results).anyMatch(StatusCode::isBad);
-            boolean anyMutation = Arrays.stream(refs).anyMatch(ref -> ref.mutationApplied);
+        boolean anyBad = Arrays.stream(results).anyMatch(StatusCode::isBad);
+        boolean anyMutation = Arrays.stream(refs).anyMatch(ref -> ref.mutationApplied);
 
-            if ((requireCompleteUpdate && anyBad) || !anyMutation) {
-              // atomic mode with a failed reference, or nothing mutating survived (e.g. a
-              // pure-Match call): apply NOTHING — abort the update with the evaluation intact
-              throw new NotAppliedException();
-            }
+        if ((requireCompleteUpdate && anyBad) || !anyMutation) {
+          // atomic mode with a failed reference, or nothing mutating survived (e.g. a
+          // pure-Match call): apply NOTHING — abort the update with the evaluation intact
+          throw new NotAppliedException();
+        }
 
-            applied[0] = pass.applyTopLevel(file);
-            return applied[0];
-          });
+        applied[0] = pass.applyTopLevel(file);
+        return applied[0];
+      });
     } catch (NotAppliedException e) {
       consumed.clear();
     } catch (Exception e) {
@@ -688,10 +687,9 @@ final class CloseAndUpdateApplier {
           // uploads complete elements — modifying a connection with an empty groups array
           // deletes its groups
           PubSubConnectionConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapConnection(
-                          file.connections[ref.connectionIndex], namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapConnection(
+                      file.connections[ref.connectionIndex], namespaceTable, securityGroups));
           replaceConnection(existing, mapped);
           recordConnection(ref, name);
         }
@@ -746,9 +744,8 @@ final class CloseAndUpdateApplier {
               checkIntroducedId(
                   IdKind.DATA_SET_WRITER, wire.getDataSetWriterId(), existing.getDataSetWriterId());
           DataSetWriterConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapDataSetWriter(wire, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapDataSetWriter(wire, namespaceTable, securityGroups));
           List<DataSetWriterConfig> writers =
               replaceByName(group.getDataSetWriters(), name, DataSetWriterConfig::getName, mapped);
           replaceWriterGroup(parent, group, groupWithWriters(group, writers));
@@ -769,9 +766,8 @@ final class CloseAndUpdateApplier {
             throw noMatch("dataset reader", name);
           }
           DataSetReaderConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapDataSetReader(wire, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapDataSetReader(wire, namespaceTable, securityGroups));
           List<DataSetReaderConfig> readers =
               replaceByName(group.getDataSetReaders(), name, DataSetReaderConfig::getName, mapped);
           replaceReaderGroup(parent, group, groupWithReaders(group, readers));
@@ -786,10 +782,8 @@ final class CloseAndUpdateApplier {
             throw noMatch("published dataset", name);
           }
           PublishedDataSetConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapPublishedDataSet(
-                          wire, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapPublishedDataSet(wire, namespaceTable, securityGroups));
           commitPublishedDataSets(
               replaceByName(publishedDataSets, name, PublishedDataSetConfig::getName, mapped));
           ref.resolvedName = name;
@@ -801,10 +795,9 @@ final class CloseAndUpdateApplier {
             throw noMatch("standalone subscribed dataset", name);
           }
           StandaloneSubscribedDataSetConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapStandaloneSubscribedDataSet(
-                          wire, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapStandaloneSubscribedDataSet(
+                      wire, namespaceTable, securityGroups));
           commitStandaloneSubscribedDataSets(
               replaceByName(
                   standaloneSubscribedDataSets,
@@ -859,9 +852,8 @@ final class CloseAndUpdateApplier {
 
           PubSubConnectionDataType patched = withConnectionIdentity(wire, name, publisherId);
           PubSubConnectionConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapConnection(patched, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapConnection(patched, namespaceTable, securityGroups));
 
           commitConnections(plus(connections, mapped));
           recordConnection(ref, name);
@@ -887,9 +879,8 @@ final class CloseAndUpdateApplier {
 
           WriterGroupDataType patched = withWriterGroupIdentity(wire, name, id.id());
           WriterGroupConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapWriterGroup(patched, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapWriterGroup(patched, namespaceTable, securityGroups));
 
           replaceConnection(
               parent,
@@ -914,9 +905,8 @@ final class CloseAndUpdateApplier {
 
           ReaderGroupDataType patched = withReaderGroupName(wire, name);
           ReaderGroupConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapReaderGroup(patched, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapReaderGroup(patched, namespaceTable, securityGroups));
 
           replaceConnection(
               parent,
@@ -949,10 +939,8 @@ final class CloseAndUpdateApplier {
 
           DataSetWriterDataType patched = withDataSetWriterIdentity(wire, name, id.id());
           DataSetWriterConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapDataSetWriter(
-                          patched, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapDataSetWriter(patched, namespaceTable, securityGroups));
 
           replaceWriterGroup(
               parent, group, groupWithWriters(group, plus(group.getDataSetWriters(), mapped)));
@@ -981,10 +969,8 @@ final class CloseAndUpdateApplier {
           // and are never auto-assigned
           DataSetReaderDataType patched = withDataSetReaderName(wire, name);
           DataSetReaderConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapDataSetReader(
-                          patched, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapDataSetReader(patched, namespaceTable, securityGroups));
 
           replaceReaderGroup(
               parent, group, groupWithReaders(group, plus(group.getDataSetReaders(), mapped)));
@@ -1007,10 +993,9 @@ final class CloseAndUpdateApplier {
 
           PublishedDataSetDataType patched = withPublishedDataSetName(wire, name);
           PublishedDataSetConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapPublishedDataSet(
-                          patched, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapPublishedDataSet(
+                      patched, namespaceTable, securityGroups));
 
           commitPublishedDataSets(plus(publishedDataSets, mapped));
           ref.resolvedName = name;
@@ -1031,10 +1016,9 @@ final class CloseAndUpdateApplier {
 
           StandaloneSubscribedDataSetDataType patched = withSubscribedDataSetName(wire, name);
           StandaloneSubscribedDataSetConfig mapped =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapStandaloneSubscribedDataSet(
-                          patched, namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapStandaloneSubscribedDataSet(
+                      patched, namespaceTable, securityGroups));
 
           commitStandaloneSubscribedDataSets(plus(standaloneSubscribedDataSets, mapped));
           ref.resolvedName = name;
@@ -1072,10 +1056,9 @@ final class CloseAndUpdateApplier {
         case CONNECTION -> {
           PubSubConnectionDataType wire = file.connections[ref.connectionIndex];
           PubSubConnectionConfig pattern =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapConnection(
-                          sanitizedConnectionPattern(wire), namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapConnection(
+                      sanitizedConnectionPattern(wire), namespaceTable, securityGroups));
 
           PubSubConnectionConfig matched =
               connections.stream()
@@ -1108,10 +1091,9 @@ final class CloseAndUpdateApplier {
             matched = null;
           } else {
             WriterGroupConfig pattern =
-                mapElement(
-                    () ->
-                        PubSubConfigElements.mapWriterGroup(
-                            sanitizedWriterGroupPattern(wire), namespaceTable, securityGroups));
+                mapElement(() ->
+                    PubSubConfigElements.mapWriterGroup(
+                        sanitizedWriterGroupPattern(wire), namespaceTable, securityGroups));
 
             matched =
                 parent.writerGroups().stream()
@@ -1145,10 +1127,9 @@ final class CloseAndUpdateApplier {
           PubSubConnectionConfig parent = bindParentConnection(ref);
           ReaderGroupDataType wire = file.readerGroups(ref.connectionIndex)[ref.groupIndex];
           ReaderGroupConfig pattern =
-              mapElement(
-                  () ->
-                      PubSubConfigElements.mapReaderGroup(
-                          sanitizedReaderGroupPattern(wire), namespaceTable, securityGroups));
+              mapElement(() ->
+                  PubSubConfigElements.mapReaderGroup(
+                      sanitizedReaderGroupPattern(wire), namespaceTable, securityGroups));
 
           ReaderGroupConfig matched =
               parent.readerGroups().stream()

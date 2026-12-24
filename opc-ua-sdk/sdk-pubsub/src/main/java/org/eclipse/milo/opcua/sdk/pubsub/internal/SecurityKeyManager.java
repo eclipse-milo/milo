@@ -383,24 +383,23 @@ final class SecurityKeyManager {
       return;
     }
 
-    executeWork(
-        () -> {
-          synchronized (state) {
-            long n = nanoTime.getAsLong();
-            if (state.closed
-                || shutdown
-                || state.fetchInFlight
-                || state.staticKeys
-                || n - state.lastTriggeredRefreshNanos < UNKNOWN_TOKEN_REFRESH_FLOOR_NANOS) {
-              return;
-            }
-            state.lastTriggeredRefreshNanos = n;
-          }
-          if (warnOnTrigger != null) {
-            LOGGER.warn(warnOnTrigger);
-          }
-          initiateFetch(state);
-        });
+    executeWork(() -> {
+      synchronized (state) {
+        long n = nanoTime.getAsLong();
+        if (state.closed
+            || shutdown
+            || state.fetchInFlight
+            || state.staticKeys
+            || n - state.lastTriggeredRefreshNanos < UNKNOWN_TOKEN_REFRESH_FLOOR_NANOS) {
+          return;
+        }
+        state.lastTriggeredRefreshNanos = n;
+      }
+      if (warnOnTrigger != null) {
+        LOGGER.warn(warnOnTrigger);
+      }
+      initiateFetch(state);
+    });
   }
 
   // endregion
@@ -1002,12 +1001,11 @@ final class SecurityKeyManager {
         state.publisherSnapshot = null;
       }
       state.failedByManager = true;
-      state.attachments.forEach(
-          (group, attachment) -> {
-            if (attachment.publisher()) {
-              publishers.add(group);
-            }
-          });
+      state.attachments.forEach((group, attachment) -> {
+        if (attachment.publisher()) {
+          publishers.add(group);
+        }
+      });
     }
 
     var status = new StatusCode(StatusCodes.Bad_InternalError);
@@ -1015,14 +1013,13 @@ final class SecurityKeyManager {
         "MessageNonce sequence exhausted for SecurityGroup '%s'; publishing stopped until the next"
                 .formatted(state.ref.name())
             + " key switch";
-    executeWork(
-        () -> {
-          for (AbstractComponentRuntime group : publishers) {
-            diagnostics.error(
-                group.path(), status, message, null, PubSubDiagnosticsEvent.Kind.OTHER_ERROR);
-            stateMachine.fail(group, status);
-          }
-        });
+    executeWork(() -> {
+      for (AbstractComponentRuntime group : publishers) {
+        diagnostics.error(
+            group.path(), status, message, null, PubSubDiagnosticsEvent.Kind.OTHER_ERROR);
+        stateMachine.fail(group, status);
+      }
+    });
   }
 
   // endregion

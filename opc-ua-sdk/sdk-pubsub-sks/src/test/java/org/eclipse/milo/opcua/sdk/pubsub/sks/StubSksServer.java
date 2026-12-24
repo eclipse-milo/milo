@@ -145,10 +145,9 @@ final class StubSksServer implements AutoCloseable {
     var certificateManager = new DefaultCertificateManager(defaultGroup);
 
     var usernameIdentityValidator =
-        new UsernameIdentityValidator(
-            authChallenge ->
-                USERNAME.equals(authChallenge.getUsername())
-                    && PASSWORD.equals(authChallenge.getPassword()));
+        new UsernameIdentityValidator(authChallenge ->
+            USERNAME.equals(authChallenge.getUsername())
+                && PASSWORD.equals(authChallenge.getPassword()));
 
     OpcUaServerConfig serverConfig =
         OpcUaServerConfig.builder()

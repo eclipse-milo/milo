@@ -390,12 +390,11 @@ class SecurityKeyManagerRescheduleAndRetryTest {
     // the provider completes on its own thread: the manager must hop to the configured scheduler
     // (whenCompleteAsync) instead of running state mutation on the foreign thread
     var thread =
-        new Thread(
-            () ->
-                provider
-                    .futures
-                    .get(0)
-                    .complete(keySet(1, 3, Duration.ofSeconds(30), Duration.ofSeconds(60))));
+        new Thread(() ->
+            provider
+                .futures
+                .get(0)
+                .complete(keySet(1, 3, Duration.ofSeconds(30), Duration.ofSeconds(60))));
     thread.start();
     thread.join();
 

@@ -352,11 +352,10 @@ final class TargetVariablesWriter implements DataSetListener {
           address
               .nodeId()
               .toNodeId(namespaceTable)
-              .orElseThrow(
-                  () ->
-                      new PubSubConfigValidationException(
-                          "DataSetReader '%s': cannot resolve %s against the server NamespaceTable"
-                              .formatted(path, address.nodeId())));
+              .orElseThrow(() ->
+                  new PubSubConfigValidationException(
+                      "DataSetReader '%s': cannot resolve %s against the server NamespaceTable"
+                          .formatted(path, address.nodeId())));
       this.attributeId = address.attributeId().uid();
       this.receiverIndexRange =
           config.getReceiverIndexRange().map(range -> parseRange(range, path)).orElse(null);

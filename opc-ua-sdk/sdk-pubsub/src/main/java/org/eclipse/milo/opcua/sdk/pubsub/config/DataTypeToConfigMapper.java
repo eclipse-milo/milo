@@ -1259,9 +1259,8 @@ final class DataTypeToConfigMapper {
       return AttributeId.Value;
     }
     return AttributeId.from(attributeId)
-        .orElseThrow(
-            () ->
-                new PubSubConfigValidationException(path + ": invalid attributeId " + attributeId));
+        .orElseThrow(() ->
+            new PubSubConfigValidationException(path + ": invalid attributeId " + attributeId));
   }
 
   /**

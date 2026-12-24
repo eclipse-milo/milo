@@ -558,12 +558,11 @@ final class JsonFieldDecoder {
       var body = new JsonObject();
       object
           .entrySet()
-          .forEach(
-              entry -> {
-                if (!entry.getKey().equals(idMember)) {
-                  body.add(entry.getKey(), entry.getValue());
-                }
-              });
+          .forEach(entry -> {
+            if (!entry.getKey().equals(idMember)) {
+              body.add(entry.getKey(), entry.getValue());
+            }
+          });
 
       return ExtensionObject.of(body.toString(), typeId);
     }

@@ -175,9 +175,8 @@ final class MqttSubscriberChannel implements SubscriberChannel {
     BiConsumer<String, byte[]> consumer = deliveryConsumer(context);
 
     var entries = new ArrayList<SubscriptionEntry>(topicQos.size());
-    topicQos.forEach(
-        (topicFilter, qos) ->
-            entries.add(new SubscriptionEntry(topicFilter, qos, consumer, callbackExecutor)));
+    topicQos.forEach((topicFilter, qos) ->
+        entries.add(new SubscriptionEntry(topicFilter, qos, consumer, callbackExecutor)));
     return entries;
   }
 

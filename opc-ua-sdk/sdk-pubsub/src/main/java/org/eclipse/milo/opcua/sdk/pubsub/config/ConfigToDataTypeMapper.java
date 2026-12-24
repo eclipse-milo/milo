@@ -560,11 +560,10 @@ final class ConfigToDataTypeMapper {
           targetAddress
               .nodeId()
               .toNodeId(namespaceTable)
-              .orElseThrow(
-                  () ->
-                      new PubSubConfigValidationException(
-                          "%s: target node %s: namespace not present in the namespace table"
-                              .formatted(path, targetAddress.nodeId())));
+              .orElseThrow(() ->
+                  new PubSubConfigValidationException(
+                      "%s: target node %s: namespace not present in the namespace table"
+                          .formatted(path, targetAddress.nodeId())));
 
       targets.add(
           new FieldTargetDataType(
@@ -602,10 +601,9 @@ final class ConfigToDataTypeMapper {
           .filter(field -> field.name().equals(byName.fieldName()))
           .findFirst()
           .map(DataSetMetaDataConfig.Field::dataSetFieldId)
-          .orElseThrow(
-              () ->
-                  new PubSubConfigValidationException(
-                      "%s: no metadata field named '%s'".formatted(path, byName.fieldName())));
+          .orElseThrow(() ->
+              new PubSubConfigValidationException(
+                  "%s: no metadata field named '%s'".formatted(path, byName.fieldName())));
     } else if (selector instanceof FieldIndexSelector byIndex) {
       List<DataSetMetaDataConfig.Field> fields = metaData.fields();
       if (byIndex.index() >= fields.size()) {
@@ -668,11 +666,10 @@ final class ConfigToDataTypeMapper {
         publishedVariable =
             node.nodeId()
                 .toNodeId(namespaceTable)
-                .orElseThrow(
-                    () ->
-                        new PubSubConfigValidationException(
-                            "%s field '%s': source node %s: namespace not present in the namespace table"
-                                .formatted(path, field.getName(), node.nodeId())));
+                .orElseThrow(() ->
+                    new PubSubConfigValidationException(
+                        "%s field '%s': source node %s: namespace not present in the namespace table"
+                            .formatted(path, field.getName(), node.nodeId())));
         attributeId = node.attributeId().uid();
       } else {
         throw new PubSubConfigValidationException(
@@ -693,11 +690,10 @@ final class ConfigToDataTypeMapper {
         events
             .getEventNotifier()
             .toNodeId(namespaceTable)
-            .orElseThrow(
-                () ->
-                    new PubSubConfigValidationException(
-                        "%s: eventNotifier %s: namespace not present in the namespace table"
-                            .formatted(path, events.getEventNotifier())));
+            .orElseThrow(() ->
+                new PubSubConfigValidationException(
+                    "%s: eventNotifier %s: namespace not present in the namespace table"
+                        .formatted(path, events.getEventNotifier())));
 
     // Canonical shape: a zero-field dataset emits an empty (non-null) selectedFields array,
     // matching the empty publishedData sibling convention.
@@ -732,19 +728,18 @@ final class ConfigToDataTypeMapper {
   private static DataSetMetaDataType mapMetaData(DataSetMetaDataConfig metaData) {
     FieldMetaData[] fields =
         metaData.fields().stream()
-            .map(
-                field ->
-                    new FieldMetaData(
-                        field.name(),
-                        LocalizedText.NULL_VALUE,
-                        DataSetFieldFlags.of(),
-                        builtInType(field),
-                        field.dataTypeId(),
-                        field.valueRank(),
-                        field.arrayDimensions(),
-                        uint(0),
-                        field.dataSetFieldId(),
-                        null))
+            .map(field ->
+                new FieldMetaData(
+                    field.name(),
+                    LocalizedText.NULL_VALUE,
+                    DataSetFieldFlags.of(),
+                    builtInType(field),
+                    field.dataTypeId(),
+                    field.valueRank(),
+                    field.arrayDimensions(),
+                    uint(0),
+                    field.dataSetFieldId(),
+                    null))
             .toArray(FieldMetaData[]::new);
 
     return new DataSetMetaDataType(

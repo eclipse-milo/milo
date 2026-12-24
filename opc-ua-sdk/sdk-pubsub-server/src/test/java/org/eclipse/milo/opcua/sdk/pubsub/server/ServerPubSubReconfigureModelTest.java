@@ -255,11 +255,10 @@ class ServerPubSubReconfigureModelTest {
     UaNode dataSetNode = (UaNode) managedNode(dataSetNodeId).orElseThrow();
     boolean hasDataSetToWriter =
         dataSetNode.getReferences().stream()
-            .anyMatch(
-                reference ->
-                    reference.isForward()
-                        && reference.getReferenceTypeId().equals(NodeIds.DataSetToWriter)
-                        && reference.getTargetNodeId().equalTo(writerNodeId));
+            .anyMatch(reference ->
+                reference.isForward()
+                    && reference.getReferenceTypeId().equals(NodeIds.DataSetToWriter)
+                    && reference.getTargetNodeId().equalTo(writerNodeId));
     assertTrue(hasDataSetToWriter, "expected a forward DataSetToWriter reference to the writer");
   }
 
@@ -447,10 +446,8 @@ class ServerPubSubReconfigureModelTest {
     events.clear();
     serverPubSub
         .runtime()
-        .update(
-            current ->
-                config(
-                    ports, Shape.base().withSecondConnection().withPublishingIntervalMillis(150)));
+        .update(current ->
+            config(ports, Shape.base().withSecondConnection().withPublishingIntervalMillis(150)));
 
     String removingWriter = "removing:DATA_SET_WRITER:" + CONN1 + "/" + WRITER_GROUP + "/" + WRITER;
     String removingGroup = "removing:WRITER_GROUP:" + CONN1 + "/" + WRITER_GROUP;
@@ -553,11 +550,10 @@ class ServerPubSubReconfigureModelTest {
   private static long readerReferenceCount(UaNode groupNode, String readerPath) {
     NodeId readerNodeId = fragmentNodeId("PubSub/" + readerPath);
     return groupNode.getReferences().stream()
-        .filter(
-            reference ->
-                reference.isForward()
-                    && reference.getReferenceTypeId().equals(NodeIds.HasDataSetReader)
-                    && reference.getTargetNodeId().equalTo(readerNodeId))
+        .filter(reference ->
+            reference.isForward()
+                && reference.getReferenceTypeId().equals(NodeIds.HasDataSetReader)
+                && reference.getTargetNodeId().equalTo(readerNodeId))
         .count();
   }
 
@@ -565,11 +561,10 @@ class ServerPubSubReconfigureModelTest {
   private static boolean hasForward(NodeId sourceNodeId, NodeId referenceTypeId, NodeId target) {
     UaNode node = managedNode(sourceNodeId).orElseThrow();
     return node.getReferences().stream()
-        .anyMatch(
-            reference ->
-                reference.isForward()
-                    && reference.getReferenceTypeId().equals(referenceTypeId)
-                    && reference.getTargetNodeId().equalTo(target));
+        .anyMatch(reference ->
+            reference.isForward()
+                && reference.getReferenceTypeId().equals(referenceTypeId)
+                && reference.getTargetNodeId().equalTo(target));
   }
 
   /** True if the dataset node browses a forward DataSetToWriter reference to the writer. */
