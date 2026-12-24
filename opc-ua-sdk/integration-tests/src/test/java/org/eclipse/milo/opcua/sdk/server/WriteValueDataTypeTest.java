@@ -11,6 +11,7 @@
 package org.eclipse.milo.opcua.sdk.server;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -18,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -56,6 +58,7 @@ import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -1089,6 +1092,38 @@ class WriteValueDataTypeTest extends AbstractClientServerTest {
         StatusCodes.Bad_OutOfRange,
         write(structuredOptionSetVarId, optionSet(0x08, 0x08)).getValue());
     assertEquals(optionSet(0x04, 0x07).getBody(), readOptionSet(structuredOptionSetVarId));
+  }
+
+  // Part 4 §5.11.4.2 and §7.11.1: the OptionSet merge rebuilds the DataValue; it must keep the
+  // timestamp picoseconds the Write supplied. UaVariableNode refreshes ServerTimestamp when Value
+  // is read through getAttribute, so inspect the stored field.
+  @Test
+  void structuredOptionSetWritePreservesTimestampPicoseconds() throws Exception {
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime serverTime = new DateTime(2_000L);
+    DataValue written =
+        new DataValue(
+            new Variant(optionSet(0x05, 0x07)),
+            StatusCode.GOOD,
+            sourceTime,
+            ushort(11),
+            serverTime,
+            ushort(22));
+
+    StatusCode statusCode =
+        client.writeValues(List.of(structuredOptionSetVarId), List.of(written)).get(0);
+
+    assertEquals(StatusCode.GOOD, statusCode);
+    UaVariableNode node =
+        (UaVariableNode)
+            server.getAddressSpaceManager().getManagedNode(structuredOptionSetVarId).orElseThrow();
+    Field valueField = UaVariableNode.class.getDeclaredField("value");
+    valueField.setAccessible(true);
+    DataValue stored = (DataValue) valueField.get(node);
+    assertEquals(sourceTime, stored.sourceTime());
+    assertEquals(ushort(11), stored.sourcePicoseconds());
+    assertEquals(serverTime, stored.serverTime());
+    assertEquals(ushort(22), stored.serverPicoseconds());
   }
 
   // Control: a defined enumeration value must be accepted.

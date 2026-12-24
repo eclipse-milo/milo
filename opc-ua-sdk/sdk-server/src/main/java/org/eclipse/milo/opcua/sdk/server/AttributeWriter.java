@@ -194,7 +194,9 @@ public class AttributeWriter {
     }
 
     DateTime sourceTime = value.sourceTime();
+    UShort sourcePicoseconds = value.sourcePicoseconds();
     DateTime serverTime = value.serverTime();
+    UShort serverPicoseconds = value.serverPicoseconds();
     boolean missingSource = sourceTime == null || sourceTime.isNull();
     boolean missingServer = serverTime == null || serverTime.isNull();
     DateTime now = (missingSource || missingServer) ? DateTime.now() : null;
@@ -204,7 +206,9 @@ public class AttributeWriter {
             updateVariant,
             value.statusCode(),
             missingSource ? now : sourceTime,
-            missingServer ? now : serverTime);
+            missingSource ? null : sourcePicoseconds,
+            missingServer ? now : serverTime,
+            missingServer ? null : serverPicoseconds);
 
     if (attributeId == AttributeId.Value) {
       try {
@@ -274,7 +278,9 @@ public class AttributeWriter {
                     new Variant(merged),
                     value.statusCode(),
                     value.sourceTime(),
-                    value.serverTime());
+                    value.sourcePicoseconds(),
+                    value.serverTime(),
+                    value.serverPicoseconds());
           }
         }
       } catch (UaException e) {
@@ -585,7 +591,9 @@ public class AttributeWriter {
             new Variant(byteString.uBytes()),
             value.statusCode(),
             value.sourceTime(),
-            value.serverTime());
+            value.sourcePicoseconds(),
+            value.serverTime(),
+            value.serverPicoseconds());
       } else if (expectedClass == Variant.class) {
         // Allow writing anything to a Variant
         return value;
@@ -679,7 +687,9 @@ public class AttributeWriter {
                 new Variant(new Matrix(o, new int[valueRank])),
                 value.statusCode(),
                 value.sourceTime(),
-                value.serverTime());
+                value.sourcePicoseconds(),
+                value.serverTime(),
+                value.serverPicoseconds());
           }
 
           throw new UaException(StatusCodes.Bad_TypeMismatch);
