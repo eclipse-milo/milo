@@ -313,46 +313,9 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
     // Before attempting decryption, ensure the SecurityPolicy used in the
     // AsymmetricSecurityHeader is one that is supported by the configured
-    // endpoints.
-
-    String endpointUrl = ctx.channel().attr(UascServerHelloHandler.ENDPOINT_URL_KEY).get();
-
-    if (application.getEndpointDescriptions().stream()
-        .noneMatch(e -> {
-          boolean transportMatch =
-              Objects.equals(e.getTransportProfileUri(), transportProfile.getUri());
-
-          boolean pathMatch =
-              Objects.equals(
-                  EndpointUtil.getPath(e.getEndpointUrl()), EndpointUtil.getPath(endpointUrl));
-
-          boolean securityPolicyMatch =
-              Objects.equals(e.getSecurityPolicyUri(), secureChannel.getSecurityPolicy().getUri());
-
-          boolean thumbprintMatch = true;
-          if (!header.getReceiverThumbprint().isNullOrEmpty()) {
-            thumbprintMatch =
-                Arrays.equals(
-                    DigestUtil.sha1(e.getServerCertificate().bytesOrEmpty()),
-                    header.getReceiverThumbprint().bytesOrEmpty());
-          }
-
-          // allow a matched endpoint OR any unsecured connection, regardless of the
-          // endpoint security, so that the receiving ServerApplication can decide if
-          // it wants to allow unsecured Discovery services.
-          return transportMatch
-              && pathMatch
-              && thumbprintMatch
-              && (securityPolicyMatch || secureChannel.getSecurityPolicy() == SecurityPolicy.None);
-        })) {
-
-      String message =
-          String.format(
-              "no matching endpoint found: "
-                  + "transportProfile=%s, endpointUrl=%s, securityPolicy=%s",
-              transportProfile, endpointUrl, secureChannel.getSecurityPolicy());
-
-      throw new UaException(StatusCodes.Bad_SecurityChecksFailed, message);
+    // endpoints. An established channel has passed this check already.
+    if (!isForEstablishedChannel(header)) {
+      requireMatchingEndpoint(ctx, header);
     }
 
     //noinspection DuplicatedCode
@@ -445,6 +408,65 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         message.release();
         buffersToDecode.clear();
       }
+    }
+  }
+
+  /**
+   * Whether {@code header} is for the certificate that the current, established channel was opened
+   * with.
+   *
+   * <p>Part 6 6.7.4: a channel keeps that certificate until it closes, so the client renews the
+   * channel with it even after every endpoint has been given a new one.
+   */
+  private boolean isForEstablishedChannel(AsymmetricSecurityHeader header) throws UaException {
+    return secureChannel.getChannelSecurity() != null
+        && secureChannel.getLocalCertificateThumbprint().equals(header.getReceiverThumbprint());
+  }
+
+  /**
+   * Require an endpoint with the channel's SecurityPolicy and the certificate in {@code header}.
+   */
+  private void requireMatchingEndpoint(ChannelHandlerContext ctx, AsymmetricSecurityHeader header)
+      throws UaException {
+
+    String endpointUrl = ctx.channel().attr(UascServerHelloHandler.ENDPOINT_URL_KEY).get();
+
+    if (application.getEndpointDescriptions().stream()
+        .noneMatch(e -> {
+          boolean transportMatch =
+              Objects.equals(e.getTransportProfileUri(), transportProfile.getUri());
+
+          boolean pathMatch =
+              Objects.equals(
+                  EndpointUtil.getPath(e.getEndpointUrl()), EndpointUtil.getPath(endpointUrl));
+
+          boolean securityPolicyMatch =
+              Objects.equals(e.getSecurityPolicyUri(), secureChannel.getSecurityPolicy().getUri());
+
+          boolean thumbprintMatch = true;
+          if (!header.getReceiverThumbprint().isNullOrEmpty()) {
+            thumbprintMatch =
+                Arrays.equals(
+                    DigestUtil.sha1(e.getServerCertificate().bytesOrEmpty()),
+                    header.getReceiverThumbprint().bytesOrEmpty());
+          }
+
+          // allow a matched endpoint OR any unsecured connection, regardless of the
+          // endpoint security, so that the receiving ServerApplication can decide if
+          // it wants to allow unsecured Discovery services.
+          return transportMatch
+              && pathMatch
+              && thumbprintMatch
+              && (securityPolicyMatch || secureChannel.getSecurityPolicy() == SecurityPolicy.None);
+        })) {
+
+      String message =
+          String.format(
+              "no matching endpoint found: "
+                  + "transportProfile=%s, endpointUrl=%s, securityPolicy=%s",
+              transportProfile, endpointUrl, secureChannel.getSecurityPolicy());
+
+      throw new UaException(StatusCodes.Bad_SecurityChecksFailed, message);
     }
   }
 

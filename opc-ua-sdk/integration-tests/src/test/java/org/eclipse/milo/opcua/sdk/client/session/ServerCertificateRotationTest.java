@@ -581,7 +581,9 @@ class ServerCertificateRotationTest {
     }
   }
 
-  // Part 6 6.7.4: certificate replacement must not rebind renewal of an established channel.
+  // Part 6 6.7.4: certificate replacement must not rebind renewal of an established channel. The
+  // server used to look for the channel's certificate among the current endpoints, and refused the
+  // renewal once they all advertised the replacement. The client then had to open a new channel.
   @Test
   void renewalKeepsEstablishedCertificateBinding() throws Exception {
     try (var f = new Fixture(SecurityPolicy.Basic256Sha256, "anonymous", true)) {
@@ -590,9 +592,7 @@ class ServerCertificateRotationTest {
           ((OpcTcpClientTransport) f.client.getTransport()).getSecureChannel().orElseThrow();
       X509Certificate original = bound.getRemoteCertificate();
       var originalToken = bound.getChannelSecurity().getCurrentToken();
-      // Keep A advertised while observing renewal. The live-rotation matrix invalidates the
-      // endpoint cache and tests recovery on a replacement channel instead.
-      f.rotate(false, true, false);
+      f.rotate(false, true);
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
       while (bound.getChannelSecurity().getCurrentToken().equals(originalToken)
           && System.nanoTime() < deadline) {
@@ -1151,11 +1151,6 @@ class ServerCertificateRotationTest {
     }
 
     X509Certificate rotate(boolean sameKey, boolean trusted) throws Exception {
-      return rotate(sameKey, trusted, true);
-    }
-
-    X509Certificate rotate(boolean sameKey, boolean trusted, boolean invalidateEndpoints)
-        throws Exception {
       X509Certificate previous = serverGroup.getCertificateChain(certificateType).orElseThrow()[0];
       if (!sameKey)
         serverKey = serverKey == keys.serverKey1() ? keys.serverKey2() : keys.serverKey1();
@@ -1170,7 +1165,7 @@ class ServerCertificateRotationTest {
               .getCertificateManager()
               .getCertificate(CertificateUtil.thumbprint(previous))
               .isEmpty());
-      if (invalidateEndpoints) server.resetEndpointDescriptionCache();
+      server.resetEndpointDescriptionCache();
       return replacement;
     }
 
