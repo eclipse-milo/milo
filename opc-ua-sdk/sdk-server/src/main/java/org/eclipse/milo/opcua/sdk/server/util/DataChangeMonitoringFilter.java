@@ -320,10 +320,9 @@ public class DataChangeMonitoringFilter {
     try {
       double lastD = ((Number) last).doubleValue();
       double currentD = ((Number) current).doubleValue();
-      // NaN cannot be compared with Math.abs(). Treat transition from NaN to
-      // any valid number as exceeding the deadband to ensure the valid value
-      // is reported to clients.
-      if (Double.isNaN(lastD) && !Double.isNaN(currentD)) {
+      // NaN cannot be compared with Math.abs(). A change to or from NaN exceeds
+      // any deadband, but a NaN that follows another is not reported again.
+      if (Double.isNaN(lastD) != Double.isNaN(currentD)) {
         return true;
       }
       return Math.abs(lastD - currentD) > deadband;
@@ -354,8 +353,8 @@ public class DataChangeMonitoringFilter {
 
       // Avoid division by zero when calculating Percent Deadband.
       // Also treat negative range as invalid (misconfigured EURange property).
-      // NaN transition must be reported (cannot calculate the percentage of NaN).
-      if (range <= 0.0 || (Double.isNaN(lastD) && !Double.isNaN(currentD))) {
+      // A change to or from NaN must be reported (cannot calculate the percentage of NaN).
+      if (range <= 0.0 || Double.isNaN(lastD) != Double.isNaN(currentD)) {
         return true;
       }
 

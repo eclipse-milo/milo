@@ -79,6 +79,8 @@ public class DataChangeMonitoringFilterTest {
             new Range(50.0, 50.0)));
   }
 
+  // Part 4 §7.10: a value that becomes NaN is reported once, whatever the deadband. The difference
+  // to NaN is NaN, which exceeds no deadband, so clients were not told of the change.
   @ParameterizedTest(name = "{0}")
   @MethodSource("nanCases")
   void nanHandlingAcrossDeadbandTypes(
@@ -106,7 +108,13 @@ public class DataChangeMonitoringFilterTest {
         Arguments.of("NaN to value (None)", DeadbandType.None, 0.0, Double.NaN, 10.0, true),
         Arguments.of("NaN to NaN (None)", DeadbandType.None, 0.0, Double.NaN, Double.NaN, false),
         Arguments.of("NaN to value (Absolute)", DeadbandType.Absolute, 5.0, Double.NaN, 10.0, true),
-        Arguments.of("NaN to value (Percent)", DeadbandType.Percent, 10.0, Double.NaN, 50.0, true));
+        Arguments.of("value to NaN (Absolute)", DeadbandType.Absolute, 5.0, 10.0, Double.NaN, true),
+        Arguments.of(
+            "NaN to NaN (Absolute)", DeadbandType.Absolute, 5.0, Double.NaN, Double.NaN, false),
+        Arguments.of("NaN to value (Percent)", DeadbandType.Percent, 10.0, Double.NaN, 50.0, true),
+        Arguments.of("value to NaN (Percent)", DeadbandType.Percent, 10.0, 50.0, Double.NaN, true),
+        Arguments.of(
+            "NaN to NaN (Percent)", DeadbandType.Percent, 10.0, Double.NaN, Double.NaN, false));
   }
 
   @ParameterizedTest
