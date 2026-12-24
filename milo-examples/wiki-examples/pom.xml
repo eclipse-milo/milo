@@ -15,7 +15,7 @@
   <parent>
     <groupId>org.eclipse.milo</groupId>
     <artifactId>milo-examples</artifactId>
-    <version>1.2.0</version>
+    <version>1.2.1-SNAPSHOT</version>
   </parent>
   <artifactId>milo-wiki-examples</artifactId>
   <name>Milo :: Wiki Examples</name>
