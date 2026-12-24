@@ -29,7 +29,9 @@ import org.eclipse.milo.opcua.sdk.server.AddressSpace;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -66,8 +68,12 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UpdateEventDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.UpdateStructureDataDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class DefaultAccessController implements AccessController {
+
+  private static final Logger LOGGER = LoggerFactory.getLogger(DefaultAccessController.class);
 
   /** Every attribute a check can decide from, in {@link AccessControlAttributes} order. */
   private static final List<AttributeId> ACCESS_ATTRIBUTE_ORDER =
@@ -921,6 +927,39 @@ public class DefaultAccessController implements AccessController {
 
   // region Call
 
+  /**
+   * Find the Method that {@code request} invokes. A failure of the application code the lookup can
+   * reach, such as an attribute filter, denies this Call only, not the others in the same request.
+   */
+  private static PendingResult<NodeId> resolveMethod(
+      AccessControlContext context, CallMethodRequest request) {
+
+    NodeId objectId = request.getObjectId();
+    NodeId methodId = request.getMethodId();
+
+    try {
+      return new PendingResult<>(context.resolveMethodId(objectId, methodId));
+    } catch (RuntimeException e) {
+      LOGGER.error("Error finding Method {} of Object {}", methodId, objectId, e);
+
+      var failed = new PendingResult<>(methodId);
+      failed.result = new AccessResult.Denied(StatusCodes.Bad_InternalError);
+
+      return failed;
+    }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>A MethodId may name the Method on the Object's type rather than the Object's own Method. The
+   * Method checked is the one the Call invokes: the target of the HasComponent Reference from the
+   * Object, whichever of the two the request names (OPC 10000-4 §5.12.2.2). Its AccessRestrictions,
+   * UserRolePermissions, and UserExecutable decide, and those of the type's Method do not.
+   *
+   * <p>A Method the SDK finds no such Node for is checked by the MethodId as requested: one of an
+   * Object no NodeManager holds, or one a Condition shares with its type.
+   */
   @Override
   public Map<CallMethodRequest, AccessResult> checkCallAccess(
       Session session, List<CallMethodRequest> requests) {
@@ -931,19 +970,17 @@ public class DefaultAccessController implements AccessController {
 
   static Map<CallMethodRequest, AccessResult> checkCallAccess(
       AccessControlContext context, List<CallMethodRequest> requests) {
-    List<PendingResult<NodeId>> pending =
-        requests.stream()
-            .flatMap(r ->
-                Stream.of(
-                    new PendingResult<>(r.getObjectId()), new PendingResult<>(r.getMethodId())))
-            .toList();
-
-    var nodeIds = new ArrayList<NodeId>();
+    // The Object and the Method of each request, in that order.
+    var pending = new ArrayList<PendingResult<NodeId>>(requests.size() * 2);
 
     for (CallMethodRequest request : requests) {
-      nodeIds.add(request.getObjectId());
-      nodeIds.add(request.getMethodId());
+      pending.add(new PendingResult<>(request.getObjectId()));
+      pending.add(resolveMethod(context, request));
     }
+
+    // A Method that could not be found is denied already. What failed can fail this read too.
+    List<NodeId> nodeIds =
+        pending.stream().filter(p -> !p.result.isDenied()).map(p -> p.value).toList();
 
     Map<NodeId, AccessControlAttributes> attributes =
         context.readAccessControlAttributes(nodeIds, ACCESS_ATTRIBUTES);
@@ -1586,6 +1623,14 @@ public class DefaultAccessController implements AccessController {
     }
 
     /**
+     * Get the NodeId of the Method a Call of {@code methodId} on {@code objectId} invokes, or
+     * {@code methodId} if there is no other Node to check in its place.
+     */
+    default NodeId resolveMethodId(NodeId objectId, NodeId methodId) {
+      return methodId;
+    }
+
+    /**
      * Resolve internal fallback {@code UserRolePermissions} for {@code nodeId} when the node omits
      * public {@code RolePermissions} / {@code UserRolePermissions} attributes, or {@code null} when
      * no fallback policy applies.
@@ -1879,6 +1924,31 @@ public class DefaultAccessController implements AccessController {
       }
 
       return attributesMap;
+    }
+
+    // The same lookups, in the same order, that ManagedAddressSpace finds the Method to invoke
+    // with.
+    @Override
+    public NodeId resolveMethodId(NodeId objectId, NodeId methodId) {
+      AddressSpaceManager addressSpaceManager = server.getAddressSpaceManager();
+      if (addressSpaceManager == null) {
+        return methodId;
+      }
+
+      UaNode node = addressSpaceManager.getManagedNode(objectId).orElse(null);
+      if (!(node instanceof UaObjectNode objectNode)) {
+        // An ObjectType's Method is its own, so methodId already names it.
+        return methodId;
+      }
+
+      UaMethodNode methodNode = objectNode.findMethodNode(methodId);
+
+      if (methodNode == null) {
+        // A Condition can expose the Methods of a nested state machine.
+        methodNode = server.getConditionManager().findMethodNode(objectId, methodId).orElse(null);
+      }
+
+      return methodNode != null ? methodNode.getNodeId() : methodId;
     }
 
     private static List<AttributeId> orderedAttributes(Set<AttributeId> requested) {

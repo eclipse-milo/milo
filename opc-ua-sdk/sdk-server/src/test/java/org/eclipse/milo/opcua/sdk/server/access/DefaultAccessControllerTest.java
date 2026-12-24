@@ -92,6 +92,7 @@ class DefaultAccessControllerTest {
         .thenReturn(attributesMap);
     Mockito.when(context.readAccessControlAttributes(Mockito.anyMap())).thenReturn(attributesMap);
     Mockito.when(context.getNamespaceTable()).thenReturn(new NamespaceTable());
+    Mockito.when(context.resolveMethodId(Mockito.any(), Mockito.any())).thenCallRealMethod();
   }
 
   /**

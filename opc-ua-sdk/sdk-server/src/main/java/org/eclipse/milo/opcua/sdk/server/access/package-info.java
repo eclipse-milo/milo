@@ -20,6 +20,10 @@
  * access for transferred data items. Event MonitoredItems check the ReceiveEvents Permission
  * through it before they deliver each Event.
  *
+ * <p>A Call can name the Method of an Object by the MethodId of the Object's type. The default
+ * controller checks the Method the Call invokes, the one the Object itself has, whichever MethodId
+ * the request holds (OPC 10000-4 §5.12.2.2).
+ *
  * <p>Browse and TranslateBrowsePathsToNodeIds answer an operation whose starting Node the Session
  * may not browse with the status of the denial, {@code Bad_UserAccessDenied} for a missing Browse
  * Permission (OPC 10000-3 §4.9.3), as the other services answer their denied operations. A Node the
