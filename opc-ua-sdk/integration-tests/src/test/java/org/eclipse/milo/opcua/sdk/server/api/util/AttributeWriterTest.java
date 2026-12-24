@@ -17,8 +17,10 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.List;
@@ -42,6 +44,7 @@ import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
@@ -1104,5 +1107,109 @@ public class AttributeWriterTest extends AbstractClientServerTest {
   private UaServerNode getManagedNode(String identifier) {
     return (UaServerNode)
         server.getAddressSpaceManager().getManagedNode(new NodeId(2, identifier)).orElseThrow();
+  }
+
+  // Part 4 §5.11.4.2 and §7.11.1: a Write may supply SourceTimestamp and ServerTimestamp with
+  // picoseconds added to them; the server stores both as written. UaVariableNode refreshes
+  // ServerTimestamp when Value is read through getAttribute, so inspect the stored field.
+  @Test
+  void writePreservesTimestampPicoseconds() throws Exception {
+    NodeId nodeId = new NodeId(2, "ReadWriteVariable");
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime serverTime = new DateTime(2_000L);
+    DataValue written =
+        new DataValue(
+            new Variant(42), StatusCode.GOOD, sourceTime, ushort(11), serverTime, ushort(22));
+
+    StatusCode statusCode = client.writeValues(List.of(nodeId), List.of(written)).get(0);
+
+    assertEquals(StatusCode.GOOD, statusCode);
+    assertEquals(written, storedValue((UaVariableNode) getManagedNode("ReadWriteVariable")));
+  }
+
+  // Control for the case above: omitting the picoseconds while supplying the timestamps stores
+  // none, rather than a default or a value left over from the previous Write.
+  @Test
+  void writeWithoutTimestampPicosecondsStoresNone() throws Exception {
+    NodeId nodeId = new NodeId(2, "ReadWriteVariable");
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime serverTime = new DateTime(2_000L);
+    DataValue written =
+        new DataValue(new Variant(7), StatusCode.GOOD, sourceTime, null, serverTime, null);
+
+    StatusCode statusCode = client.writeValues(List.of(nodeId), List.of(written)).get(0);
+
+    assertEquals(StatusCode.GOOD, statusCode);
+    DataValue stored = storedValue((UaVariableNode) getManagedNode("ReadWriteVariable"));
+    assertEquals(sourceTime, stored.sourceTime());
+    assertNull(stored.sourcePicoseconds());
+    assertEquals(serverTime, stored.serverTime());
+    assertNull(stored.serverPicoseconds());
+  }
+
+  // Part 4 §5.11.4.2 and §7.11.1: picoseconds refine the timestamp they accompany. When the
+  // client leaves a timestamp out the server fills in the current time, and it must not pair
+  // the client's picoseconds with that time.
+  @Test
+  void writeWithoutTimestampDropsOnlyItsPicoseconds() throws Exception {
+    NodeId nodeId = new NodeId(2, "ReadWriteVariable");
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime serverTime = new DateTime(2_000L);
+
+    DataValue missingSource =
+        new DataValue(new Variant(7), StatusCode.GOOD, null, ushort(11), serverTime, ushort(22));
+    assertEquals(
+        StatusCode.GOOD, client.writeValues(List.of(nodeId), List.of(missingSource)).get(0));
+    DataValue storedMissingSource =
+        storedValue((UaVariableNode) getManagedNode("ReadWriteVariable"));
+    assertNotNull(storedMissingSource.sourceTime());
+    assertNull(storedMissingSource.sourcePicoseconds());
+    assertEquals(serverTime, storedMissingSource.serverTime());
+    assertEquals(ushort(22), storedMissingSource.serverPicoseconds());
+
+    DataValue missingServer =
+        new DataValue(new Variant(8), StatusCode.GOOD, sourceTime, ushort(11), null, ushort(22));
+    assertEquals(
+        StatusCode.GOOD, client.writeValues(List.of(nodeId), List.of(missingServer)).get(0));
+    DataValue storedMissingServer =
+        storedValue((UaVariableNode) getManagedNode("ReadWriteVariable"));
+    assertEquals(sourceTime, storedMissingServer.sourceTime());
+    assertEquals(ushort(11), storedMissingServer.sourcePicoseconds());
+    assertNotNull(storedMissingServer.serverTime());
+    assertNull(storedMissingServer.serverPicoseconds());
+  }
+
+  // The ByteString to Byte array and empty array to Matrix conversions rebuild the DataValue;
+  // neither may drop the timestamp picoseconds the Write carried.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("conversionWrites")
+  void conversionPathsPreserveTimestampPicoseconds(String nodeName, Variant value)
+      throws Exception {
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime serverTime = new DateTime(2_000L);
+    DataValue written =
+        new DataValue(value, StatusCode.GOOD, sourceTime, ushort(11), serverTime, ushort(22));
+
+    StatusCode statusCode =
+        client.writeValues(List.of(new NodeId(2, nodeName)), List.of(written)).get(0);
+
+    assertEquals(StatusCode.GOOD, statusCode);
+    DataValue stored = storedValue((UaVariableNode) getManagedNode(nodeName));
+    assertEquals(sourceTime, stored.sourceTime());
+    assertEquals(ushort(11), stored.sourcePicoseconds());
+    assertEquals(serverTime, stored.serverTime());
+    assertEquals(ushort(22), stored.serverPicoseconds());
+  }
+
+  static Stream<Arguments> conversionWrites() {
+    return Stream.of(
+        Arguments.of("UByteArray", new Variant(ByteString.of(new byte[] {1, 2, 3}))),
+        Arguments.of("Int32Matrix", new Variant(new Integer[0])));
+  }
+
+  private static DataValue storedValue(UaVariableNode node) throws Exception {
+    Field valueField = UaVariableNode.class.getDeclaredField("value");
+    valueField.setAccessible(true);
+    return (DataValue) valueField.get(node);
   }
 }
