@@ -46,6 +46,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.PerformUpdateType;
@@ -340,8 +341,8 @@ public class DefaultAccessController implements AccessController {
    * {@code Bad_HistoryOperationUnsupported}. When the Session has roles, a Node of any class also
    * needs the ReadHistory permission in its {@code UserRolePermissions}.
    *
-   * <p>An attribute the AddressSpace does not answer decides nothing, and a Node it does not know
-   * gets {@link AccessResult#NODE_UNKNOWN}.
+   * <p>An {@code EventNotifier} the Node does not have decides nothing, and a Node the AddressSpace
+   * does not know gets {@link AccessResult#NODE_UNKNOWN}.
    */
   @Override
   public Map<HistoryReadValueId, AccessResult> checkHistoryReadAccess(
@@ -411,12 +412,13 @@ public class DefaultAccessController implements AccessController {
 
   /**
    * Decide from the attribute that says whether the Node's history is readable: AccessLevel and
-   * UserAccessLevel for a Variable, EventNotifier for an Object or View.
+   * UserAccessLevel for a Variable, EventNotifier for an Object or View. A Node whose NodeClass
+   * could not be read may be any of these, so all three decide.
    */
   private static AccessResult checkHistoryReadBits(AccessControlAttributes attributes) {
     NodeClass nodeClass = attributes.nodeClass();
 
-    if (nodeClass == NodeClass.Variable) {
+    if (nodeClass == NodeClass.Variable || nodeClass == null) {
       UByte accessLevel = attributes.accessLevel();
       UByte userAccessLevel = attributes.userAccessLevel();
 
@@ -431,10 +433,15 @@ public class DefaultAccessController implements AccessController {
           && !AccessLevel.isSet(userAccessLevel, AccessLevel.HistoryRead)) {
         return AccessResult.DENIED_USER_ACCESS;
       }
-    } else if (nodeClass == NodeClass.Object || nodeClass == NodeClass.View) {
+    }
+
+    if (nodeClass == NodeClass.Object || nodeClass == NodeClass.View || nodeClass == null) {
       UByte eventNotifier = attributes.eventNotifier();
 
-      if (eventNotifier != null && (eventNotifier.intValue() & EVENT_NOTIFIER_HISTORY_READ) == 0) {
+      if (hasFailedOptionalLookup(attributes, attributes.eventNotifierStatus())) {
+        return failedLookupAccessResult(attributes.eventNotifierStatus());
+      } else if (eventNotifier != null
+          && (eventNotifier.intValue() & EVENT_NOTIFIER_HISTORY_READ) == 0) {
         return AccessResult.DENIED_HISTORY_NOT_READABLE;
       }
     }
@@ -784,12 +791,13 @@ public class DefaultAccessController implements AccessController {
 
   /**
    * Check the HistoryWrite bit of the attributes that carry one for the Node's class: AccessLevel
-   * and UserAccessLevel for a Variable, EventNotifier for an Object or View.
+   * and UserAccessLevel for a Variable, EventNotifier for an Object or View. A Node whose NodeClass
+   * could not be read may be any of these, so all three decide.
    */
   private static AccessResult checkHistoryWriteBits(AccessControlAttributes attributes) {
     NodeClass nodeClass = attributes.nodeClass();
 
-    if (nodeClass == NodeClass.Variable) {
+    if (nodeClass == NodeClass.Variable || nodeClass == null) {
       UByte accessLevel = attributes.accessLevel();
       UByte userAccessLevel = attributes.userAccessLevel();
 
@@ -804,10 +812,15 @@ public class DefaultAccessController implements AccessController {
           && !AccessLevel.isSet(userAccessLevel, AccessLevel.HistoryWrite)) {
         return AccessResult.DENIED_USER_ACCESS;
       }
-    } else if (nodeClass == NodeClass.Object || nodeClass == NodeClass.View) {
+    }
+
+    if (nodeClass == NodeClass.Object || nodeClass == NodeClass.View || nodeClass == null) {
       UByte eventNotifier = attributes.eventNotifier();
 
-      if (eventNotifier != null && (eventNotifier.intValue() & EVENT_NOTIFIER_HISTORY_WRITE) == 0) {
+      if (hasFailedOptionalLookup(attributes, attributes.eventNotifierStatus())) {
+        return failedLookupAccessResult(attributes.eventNotifierStatus());
+      } else if (eventNotifier != null
+          && (eventNotifier.intValue() & EVENT_NOTIFIER_HISTORY_WRITE) == 0) {
         return AccessResult.DENIED_NOT_WRITABLE;
       }
     }
@@ -1026,11 +1039,13 @@ public class DefaultAccessController implements AccessController {
         if (!objectPermission || !methodPermission) {
           p0.result = AccessResult.DENIED_USER_ACCESS;
           p1.result = AccessResult.DENIED_USER_ACCESS;
+          continue;
         }
       }
 
-      Boolean userExecutable = methodAttributes.userExecutable();
-      if (userExecutable != null && !userExecutable) {
+      if (hasFailedOptionalLookup(methodAttributes, methodAttributes.userExecutableStatus())) {
+        p1.result = failedLookupAccessResult(methodAttributes.userExecutableStatus());
+      } else if (Boolean.FALSE.equals(methodAttributes.userExecutable())) {
         p1.result = AccessResult.DENIED_USER_ACCESS;
       }
     }
@@ -1576,10 +1591,15 @@ public class DefaultAccessController implements AccessController {
         continue;
       }
 
-      NodeId nodeId = getNodeId.apply(p.value);
-      AccessRestrictionType accessRestrictions = attributes.get(nodeId).accessRestrictions();
+      AccessControlAttributes nodeAttributes = attributes.get(getNodeId.apply(p.value));
+      AccessRestrictionType accessRestrictions = nodeAttributes.accessRestrictions();
 
-      if (accessRestrictions != null) {
+      if (hasFailedOptionalLookup(nodeAttributes, nodeAttributes.accessRestrictionsStatus())) {
+        // A signed and encrypted channel meets every restriction the Node could have.
+        if (securityMode != MessageSecurityMode.SignAndEncrypt) {
+          p.result = failedLookupAccessResult(nodeAttributes.accessRestrictionsStatus());
+        }
+      } else if (accessRestrictions != null) {
         if (browsing && !accessRestrictions.getApplyRestrictionsToBrowse()) {
           continue;
         }
@@ -1668,6 +1688,10 @@ public class DefaultAccessController implements AccessController {
   /**
    * The attributes an access decision is made from, as the AddressSpace answered them.
    *
+   * <p>An attribute has the {@link StatusCode} it was answered with beside it, or {@code
+   * Bad_TypeMismatch} if the answer was Good but not of the attribute's type. The status is {@code
+   * null} if the attribute was not read.
+   *
    * @param userRolePermissionsStatus the {@link StatusCode} returned when reading {@code
    *     UserRolePermissions}, or {@code null} when {@code UserRolePermissions} was not read.
    * @param nodeUnknown {@code true} if the AddressSpace answered {@code Bad_NodeIdUnknown} for the
@@ -1676,6 +1700,7 @@ public class DefaultAccessController implements AccessController {
   record AccessControlAttributes(
       @Nullable NodeClass nodeClass,
       @Nullable AccessRestrictionType accessRestrictions,
+      @Nullable StatusCode accessRestrictionsStatus,
       @Nullable UInteger writeMask,
       @Nullable StatusCode writeMaskStatus,
       @Nullable UInteger userWriteMask,
@@ -1685,12 +1710,14 @@ public class DefaultAccessController implements AccessController {
       @Nullable UByte userAccessLevel,
       @Nullable StatusCode userAccessLevelStatus,
       @Nullable UByte eventNotifier,
+      @Nullable StatusCode eventNotifierStatus,
       @Nullable Boolean userExecutable,
+      @Nullable StatusCode userExecutableStatus,
       RolePermissionType @Nullable [] userRolePermissions,
       @Nullable StatusCode userRolePermissionsStatus,
       boolean nodeUnknown) {
 
-    /** Attributes of a Node without recorded UserWriteMask/AccessLevel/UserAccessLevel statuses. */
+    /** Attributes of a Node with the statuses of WriteMask and UserRolePermissions only. */
     AccessControlAttributes(
         @Nullable NodeClass nodeClass,
         @Nullable AccessRestrictionType accessRestrictions,
@@ -1708,6 +1735,7 @@ public class DefaultAccessController implements AccessController {
       this(
           nodeClass,
           accessRestrictions,
+          null,
           writeMask,
           writeMaskStatus,
           userWriteMask,
@@ -1717,7 +1745,9 @@ public class DefaultAccessController implements AccessController {
           userAccessLevel,
           null,
           eventNotifier,
+          null,
           userExecutable,
+          null,
           userRolePermissions,
           userRolePermissionsStatus,
           nodeUnknown);
@@ -1740,6 +1770,7 @@ public class DefaultAccessController implements AccessController {
       this(
           nodeClass,
           accessRestrictions,
+          null,
           writeMask,
           null,
           userWriteMask,
@@ -1749,7 +1780,9 @@ public class DefaultAccessController implements AccessController {
           userAccessLevel,
           null,
           eventNotifier,
+          null,
           userExecutable,
+          null,
           userRolePermissions,
           userRolePermissionsStatus,
           nodeUnknown);
@@ -1773,6 +1806,7 @@ public class DefaultAccessController implements AccessController {
           accessRestrictions,
           null,
           null,
+          null,
           userWriteMask,
           null,
           accessLevel,
@@ -1780,7 +1814,9 @@ public class DefaultAccessController implements AccessController {
           userAccessLevel,
           null,
           eventNotifier,
+          null,
           userExecutable,
+          null,
           userRolePermissions,
           userRolePermissionsStatus,
           nodeUnknown);
@@ -1803,6 +1839,7 @@ public class DefaultAccessController implements AccessController {
           accessRestrictions,
           null,
           null,
+          null,
           userWriteMask,
           null,
           accessLevel,
@@ -1810,7 +1847,9 @@ public class DefaultAccessController implements AccessController {
           userAccessLevel,
           null,
           eventNotifier,
+          null,
           userExecutable,
+          null,
           userRolePermissions,
           null,
           nodeUnknown);
@@ -1831,6 +1870,7 @@ public class DefaultAccessController implements AccessController {
           accessRestrictions,
           null,
           null,
+          null,
           userWriteMask,
           null,
           accessLevel,
@@ -1838,7 +1878,9 @@ public class DefaultAccessController implements AccessController {
           userAccessLevel,
           null,
           null,
+          null,
           userExecutable,
+          null,
           userRolePermissions,
           null,
           false);
@@ -2016,6 +2058,7 @@ public class DefaultAccessController implements AccessController {
 
       NodeClass nodeClass = null;
       AccessRestrictionType accessRestrictions = null;
+      StatusCode accessRestrictionsStatus = null;
       UInteger writeMask = null;
       StatusCode writeMaskStatus = null;
       UInteger userWriteMask = null;
@@ -2025,7 +2068,9 @@ public class DefaultAccessController implements AccessController {
       UByte userAccessLevel = null;
       StatusCode userAccessLevelStatus = null;
       UByte eventNotifier = null;
+      StatusCode eventNotifierStatus = null;
       Boolean userExecutable = null;
+      StatusCode userExecutableStatus = null;
       RolePermissionType[] userRolePermissions = null;
       StatusCode userRolePermissionsStatus = null;
       boolean nodeUnknown = false;
@@ -2048,8 +2093,17 @@ public class DefaultAccessController implements AccessController {
             nodeUnknown = value.statusCode().getValue() == StatusCodes.Bad_NodeIdUnknown;
           }
           case AccessRestrictions -> {
-            if (v instanceof AccessRestrictionType art) {
-              accessRestrictions = art;
+            accessRestrictionsStatus = value.statusCode();
+            if (value.statusCode().isGood()) {
+              if (v instanceof AccessRestrictionType art) {
+                accessRestrictions = art;
+              } else if (v instanceof UShort bits) {
+                // The type AccessRestrictionType is encoded as, which is what an AddressSpace that
+                // forwards another server's answer has.
+                accessRestrictions = new AccessRestrictionType(bits);
+              } else if (v != null) {
+                accessRestrictionsStatus = new StatusCode(StatusCodes.Bad_TypeMismatch);
+              }
             }
           }
           case WriteMask -> {
@@ -2095,13 +2149,23 @@ public class DefaultAccessController implements AccessController {
             }
           }
           case EventNotifier -> {
-            if (v instanceof UByte en) {
-              eventNotifier = en;
+            eventNotifierStatus = value.statusCode();
+            if (value.statusCode().isGood()) {
+              if (v instanceof UByte en) {
+                eventNotifier = en;
+              } else if (v != null) {
+                eventNotifierStatus = new StatusCode(StatusCodes.Bad_TypeMismatch);
+              }
             }
           }
           case UserExecutable -> {
-            if (v instanceof Boolean b) {
-              userExecutable = b;
+            userExecutableStatus = value.statusCode();
+            if (value.statusCode().isGood()) {
+              if (v instanceof Boolean b) {
+                userExecutable = b;
+              } else if (v != null) {
+                userExecutableStatus = new StatusCode(StatusCodes.Bad_TypeMismatch);
+              }
             }
           }
           case UserRolePermissions -> {
@@ -2130,6 +2194,7 @@ public class DefaultAccessController implements AccessController {
       return new AccessControlAttributes(
           nodeClass,
           accessRestrictions,
+          accessRestrictionsStatus,
           writeMask,
           writeMaskStatus,
           userWriteMask,
@@ -2139,7 +2204,9 @@ public class DefaultAccessController implements AccessController {
           userAccessLevel,
           userAccessLevelStatus,
           eventNotifier,
+          eventNotifierStatus,
           userExecutable,
+          userExecutableStatus,
           userRolePermissions,
           userRolePermissionsStatus,
           nodeUnknown);

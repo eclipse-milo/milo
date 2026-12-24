@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
@@ -3423,6 +3424,148 @@ class DefaultAccessControllerTest {
         controller.checkWriteAccess(mockSession, List.of(writeValue)).get(writeValue));
   }
 
+  // region Attributes that cannot be read
+
+  // An attribute that could not be read, or that has another type, may be one that denies the
+  // operation. Only an attribute the Node does not have, or has no value for, decides nothing.
+  @ParameterizedTest
+  @EnumSource(
+      value = AttributeId.class,
+      names = {"AccessRestrictions", "EventNotifier", "UserExecutable"})
+  void anAttributeThatCannotBeReadDenies(AttributeId attributeId) {
+    Function<DataValue, AccessResult> check =
+        switch (attributeId) {
+          case AccessRestrictions -> answer -> checkRead(answer, MessageSecurityMode.None);
+          case EventNotifier -> DefaultAccessControllerTest::checkEventHistory;
+          default -> answer -> checkCall(Map.of(attributeId, answer));
+        };
+
+    assertEquals(
+        new AccessResult.Denied(StatusCodes.Bad_InternalError),
+        check.apply(new DataValue(StatusCodes.Bad_InternalError)));
+    assertEquals(
+        new AccessResult.Denied(StatusCodes.Bad_TypeMismatch),
+        check.apply(DataValue.valueOnly(Variant.ofString("another type"))));
+    assertEquals(
+        AccessResult.ALLOWED, check.apply(new DataValue(StatusCodes.Bad_AttributeIdInvalid)));
+    assertEquals(AccessResult.ALLOWED, check.apply(DataValue.valueOnly(Variant.NULL_VALUE)));
+  }
+
+  // The NodeClass says which attributes decide about history. While a device is not reachable, all
+  // of them can fail together, and then the Node must not pass as one that has none of them.
+  @Test
+  void historyOfANodeWhoseNodeClassCannotBeReadIsDenied() {
+    var nodeId = new NodeId(1, "node");
+    var read = new HistoryReadValueId(nodeId, null, null, null);
+    var update = new UpdateDataDetails(nodeId, PerformUpdateType.Insert, null);
+    Session session = session(MessageSecurityMode.None);
+
+    var failure = new DataValue(StatusCodes.Bad_InternalError);
+    var denied = new AccessResult.Denied(StatusCodes.Bad_InternalError);
+
+    for (AttributeId attributeId : List.of(AttributeId.AccessLevel, AttributeId.EventNotifier)) {
+      DefaultAccessController controller =
+          controllerFor(Map.of(AttributeId.NodeClass, failure, attributeId, failure));
+
+      assertEquals(denied, controller.checkHistoryReadAccess(session, List.of(read)).get(read));
+      assertEquals(
+          denied, controller.checkHistoryUpdateAccess(session, List.of(update)).get(update));
+    }
+  }
+
+  // Only the channel decides whether AccessRestrictions are met, and one that signs and encrypts
+  // meets all of them. Such a client keeps its access while the attribute cannot be read.
+  @Test
+  void aSignedAndEncryptedChannelNeedsNoAccessRestrictions() {
+    var unreadable = new DataValue(StatusCodes.Bad_InternalError);
+
+    assertEquals(AccessResult.ALLOWED, checkRead(unreadable, MessageSecurityMode.SignAndEncrypt));
+  }
+
+  // AccessRestrictionType is an OptionSet of UInt16 (Part 3 §8.56). An AddressSpace that forwards
+  // the answer of another server has the UInt16.
+  @Test
+  void accessRestrictionsApplyInTheTypeTheyAreEncodedAs() {
+    var encryptionRequired =
+        DataValue.valueOnly(
+            Variant.ofUInt16(
+                AccessRestrictionType.of(AccessRestrictionType.Field.EncryptionRequired)
+                    .getValue()));
+
+    assertEquals(
+        AccessResult.DENIED_SECURITY_MODE, checkRead(encryptionRequired, MessageSecurityMode.Sign));
+    assertEquals(
+        AccessResult.ALLOWED, checkRead(encryptionRequired, MessageSecurityMode.SignAndEncrypt));
+  }
+
+  private static AccessResult checkRead(DataValue accessRestrictions, MessageSecurityMode mode) {
+    var read = new ReadValueId(new NodeId(1, "node"), AttributeId.DisplayName.uid(), null, null);
+    Map<AttributeId, DataValue> answers =
+        Map.of(
+            AttributeId.NodeClass,
+            DataValue.valueOnly(new Variant(NodeClass.Object)),
+            AttributeId.AccessRestrictions,
+            accessRestrictions);
+
+    return controllerFor(answers).checkReadAccess(session(mode), List.of(read)).get(read);
+  }
+
+  private static AccessResult checkEventHistory(DataValue eventNotifier) {
+    var read = new HistoryReadValueId(new NodeId(1, "node"), null, null, null);
+    Map<AttributeId, DataValue> answers =
+        Map.of(
+            AttributeId.NodeClass,
+            DataValue.valueOnly(new Variant(NodeClass.Object)),
+            AttributeId.EventNotifier,
+            eventNotifier);
+
+    return controllerFor(answers)
+        .checkHistoryReadAccess(session(MessageSecurityMode.None), List.of(read))
+        .get(read);
+  }
+
+  private static AccessResult checkCall(Map<AttributeId, DataValue> answers) {
+    var request = new CallMethodRequest(new NodeId(1, "object"), new NodeId(1, "method"), null);
+
+    return controllerFor(answers)
+        .checkCallAccess(session(MessageSecurityMode.None), List.of(request))
+        .get(request);
+  }
+
+  /** A controller for an AddressSpace whose Nodes all have the attributes in {@code answers}. */
+  private static DefaultAccessController controllerFor(Map<AttributeId, DataValue> answers) {
+    OpcUaServer server = Mockito.mock(OpcUaServer.class);
+    AddressSpaceManager addressSpace = Mockito.mock(AddressSpaceManager.class);
+    Mockito.when(server.getAddressSpaceManager()).thenReturn(addressSpace);
+
+    var absent = new DataValue(StatusCodes.Bad_AttributeIdInvalid);
+
+    Mockito.when(
+            addressSpace.read(Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          return reads.stream()
+              .map(read -> AttributeId.from(read.getAttributeId()).orElseThrow())
+              .map(attributeId -> answers.getOrDefault(attributeId, absent))
+              .toList();
+        });
+
+    return new DefaultAccessController(server);
+  }
+
+  private static Session session(MessageSecurityMode securityMode) {
+    EndpointDescription endpoint = Mockito.mock(EndpointDescription.class);
+    Mockito.when(endpoint.getSecurityMode()).thenReturn(securityMode);
+
+    Session session = Mockito.mock(Session.class);
+    Mockito.when(session.getEndpoint()).thenReturn(endpoint);
+    Mockito.when(session.getRoleIds()).thenReturn(Optional.empty());
+
+    return session;
+  }
+
+  // endregion
+
   // region Read and Write permissions
 
   // Part 3 §8.60: VariableTypes have no AccessLevel, so their WriteMask must govern Value writes.
@@ -3491,11 +3634,8 @@ class DefaultAccessControllerTest {
         uint(0xFFFFFFFFL),
         null,
         uint(0xFFFFFFFFL),
-        null,
         readWrite,
-        null,
         readWrite,
-        null,
         null,
         null,
         userRolePermissions,
