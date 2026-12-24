@@ -964,29 +964,25 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
 
     if (queue.size() < queue.maxSize()) {
       queue.add(value);
+      return;
+    }
+
+    // The queue is full, so a value is lost. The Overflow bit marks the value that follows the gap
+    // (Part 4 §5.13.1.5).
+    if (discardOldest) {
+      queue.add(value);
+
+      DataValue oldest = queue.get(0);
+      queue.set(0, oldest.withStatus(oldest.statusCode().withOverflow()));
     } else {
-      StatusCode statusCode = value.statusCode();
+      DataValue replacement = value.withStatus(value.statusCode().withOverflow());
+      queue.set(queue.maxSize() - 1, replacement);
+    }
 
-      if (getQueueSize() > 1) {
-        /* Set overflow if queueSize > 1... */
-        value = value.withStatus(statusCode.withOverflow());
+    Subscription subscription = session.getSubscriptionManager().getSubscription(subscriptionId);
 
-        Subscription subscription =
-            session.getSubscriptionManager().getSubscription(subscriptionId);
-
-        if (subscription != null) {
-          subscription.getSubscriptionDiagnostics().getMonitoringQueueOverflowCount().increment();
-        }
-      } else if (statusCode.isOverflowSet()) {
-        /* But make sure it's clear otherwise. */
-        value = value.withStatus(statusCode.withoutOverflow());
-      }
-
-      if (discardOldest) {
-        queue.add(value);
-      } else {
-        queue.set(queue.maxSize() - 1, value);
-      }
+    if (subscription != null) {
+      subscription.getSubscriptionDiagnostics().getMonitoringQueueOverflowCount().increment();
     }
   }
 
