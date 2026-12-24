@@ -286,9 +286,8 @@
  * check's denial from the start, also across a transfer. The denial is reported once the item has
  * joined its Subscription, and only if the Session is still as the check saw it, so a denial is
  * never queued for a Session the item was not on. Nothing is applied at that point, so a decision
- * that reached the item meanwhile stands. A sampler's own refresh never releases the queue: on a
- * cached policy it can still be answered from the previous user's entries. The answer decides what
- * the queue keeps.
+ * that reached the item meanwhile stands. A sampler's own refresh governs the samples that follow
+ * and never releases the queue. The answer of the SDK's check decides what the queue keeps.
  *
  * <ul>
  *   <li>Another user gets nothing the item queued, even one who may read the Node, as with the
@@ -309,11 +308,15 @@
  *       with each item, and the answer that releases the item's queue sends the initial value in
  *       the same step. The value is sent once, whichever check answers first, and never after a
  *       Publish has already sent the queue.
- *   <li>A check that decides nothing, because it failed, left the item out, or does not know the
- *       Node, discards the queued samples as a change of user does and releases the item, which
- *       would otherwise publish nothing until the Session changed again. The item keeps the answer
- *       it had and reports a denial it still enforces. A transfer's own check that a change of the
- *       new Session overtook is not applied, whatever it answered. A denial from it moves with the
+ *   <li>A check that throws denies the item with {@code Bad_InternalError}, whatever it was
+ *       answered before, since that can be the previous user's answer. The item is checked again
+ *       until a check can be made. A transfer's own check is made before anything moves, so a
+ *       transfer whose check throws is refused instead.
+ *   <li>A check that decides nothing, because it left the item out or does not know the Node,
+ *       discards the queued samples as a change of user does and releases the item, which would
+ *       otherwise publish nothing until the Session changed again. The item keeps the answer it had
+ *       and reports a denial it still enforces. A transfer's own check that a change of the new
+ *       Session overtook is not applied, whatever it answered. A denial from it moves with the
  *       item, kept aside, and the item enforces it only here, when the first check to answer for
  *       the Session as it is decides nothing, so it never goes on under the answer from its old
  *       Session. That holds whether that check answers before the transfer has applied its own

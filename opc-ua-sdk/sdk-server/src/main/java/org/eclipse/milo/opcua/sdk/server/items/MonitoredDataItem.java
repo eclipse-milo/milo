@@ -491,11 +491,11 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
    *       place first: the item enforces it as a new denial. An item that goes on enforcing a
    *       denial is not sampled, so it reports what the check found:
    *       <ul>
-   *         <li>{@code null}, a check that failed or did not answer for this item, says nothing
-   *             about the Node. The item reports the denial it enforces, also one it reported
-   *             before the change, since that report may have been among the queued values, and
-   *             also if a check before the change found the Node unknown: {@code Bad_NodeIdUnknown}
-   *             is not reported again until a check finds the Node unknown.
+   *         <li>{@code null}, a check that did not answer for this item, says nothing about the
+   *             Node. The item reports the denial it enforces, also one it reported before the
+   *             change, since that report may have been among the queued values, and also if a
+   *             check before the change found the Node unknown: {@code Bad_NodeIdUnknown} is not
+   *             reported again until a check finds the Node unknown.
    *         <li>{@link AccessResult#NODE_UNKNOWN} says the Node is gone. The item reports {@code
    *             Bad_NodeIdUnknown} once in place of the denial, as {@link
    *             #setReadAccessResult(AccessResult)} describes, and keeps withholding values. A
@@ -511,8 +511,8 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
    * user, has discarded the last value, and nothing is sent. Either way the request is settled, and
    * no later answer sends the last value again.
    *
-   * @param accessResult the result of the check, or {@code null} if the check failed or did not
-   *     answer for this item.
+   * @param accessResult the result of the check, or {@code null} if the check did not answer for
+   *     this item.
    * @param session the Session the check was made for.
    * @param moves this item's {@linkplain #getMoves() count of moves}, read before the check.
    * @param accessEpoch the access epoch of {@code session}, read before the check.
@@ -563,9 +563,9 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
     } else if (accessResult == null
         && discarded
         && readAccessResult instanceof AccessResult.Denied denied) {
-      // The check failed, so the item goes on enforcing the denial it had. A denied item is not
-      // sampled, so nothing else would report the denial: again once its report is discarded, or
-      // at all for a new item whose report was still to come. A check before the change may have
+      // The check didn't answer, so the item goes on enforcing the denial it had. A denied item is
+      // not sampled, so nothing else would report the denial: again once its report is discarded,
+      // or at all for a new item whose report was still to come. A check before the change may have
       // found the Node unknown. This one says nothing about the Node, so the denial is what the
       // item reports from here on, in place of this report and of every sample after it.
       nodeUnknown = false;
@@ -626,15 +626,15 @@ public class MonitoredDataItem extends BaseMonitoredItem<DataValue> implements D
    * is.
    *
    * <p>The answer of a check that began before the one whose decision the item holds is superseded
-   * and left out, whatever it is. Only a decision takes a place among the checks: a check that
-   * failed, left the item out, or does not know the Node decided nothing, so the decision of a
-   * check that began before it is applied when it arrives.
+   * and left out, whatever it is. Only a decision takes a place among the checks: a check that left
+   * the item out or does not know the Node decided nothing, so the decision of a check that began
+   * before it is applied when it arrives.
    *
    * <p>An answer is left out as superseded only while the queue is released. The check that
    * superseded it released the queue, so leaving the answer out never leaves the queue held back.
    *
-   * @param accessResult the result of the check, or {@code null} if the check failed or did not
-   *     answer for this item.
+   * @param accessResult the result of the check, or {@code null} if the check did not answer for
+   *     this item.
    * @param session the Session the check was made for.
    * @param moves this item's {@linkplain #getMoves() count of moves}, read before the check.
    * @param accessEpoch the access epoch of {@code session}, read before the check.

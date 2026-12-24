@@ -94,28 +94,34 @@
  * The sampling framework does so before every sample, asking the controller directly or, on its
  * cached policy, the {@link org.eclipse.milo.opcua.sdk.server.access.ReadAccessCache}. The cache is
  * keyed by Session, Node, and Attribute, keeps grants and denials alike, except a denial that says
- * the check could not be made, and has no time-to-live: an entry stays until {@link
+ * the check could not be made and one from a check that could not read a Node's {@code
+ * RolePermissions}. It has no time-to-live: an entry stays until {@link
  * org.eclipse.milo.opcua.sdk.server.access.AccessControlManager#invalidateReadAccess} drops it with
- * a {@link org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope} or the Session closes. After
- * dropping entries the manager tells every {@link
- * org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener}, for components that refresh results
- * on their own.
+ * a {@link org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope} or the Session closes, and is
+ * answered only at the Session's access epoch it was decided at. After dropping entries the manager
+ * tells every {@link org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener}, for components
+ * that refresh results on their own.
  *
  * <p>A queued value was sampled for the Session as it was at the time. An ActivateSession that
  * changes the Session's user identity or endpoint, or a TransferSubscriptions that moves the item,
  * therefore holds the item's queue back the moment it commits, without telling the item, and the
  * SDK's own {@link org.eclipse.milo.opcua.sdk.server.access.AccessController#checkReadAccess} for
- * the change releases it. That check asks the controller directly, never the cache, which is keyed
- * by Session and can still hold the previous user's answers until the invalidation for the change
- * runs. Another user gets nothing the item queued; the same user gets what the check allows. See
- * {@link org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem}.
+ * the change releases it. That check asks the controller directly, never the cache. Another user
+ * gets nothing the item queued; the same user gets what the check allows. See {@link
+ * org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem}.
  *
  * <p>The attributes a check decides from can be unreadable, for example while a device is not ready
  * after a restart. The controller then denies with the status of the failed read, and {@link
  * org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult#isReadCheckFailure()}
- * tells that denial from one for want of rights. The item withholds its values under either. A
- * failed read can succeed later without any change the SDK is told of, so when the check for an
- * ActivateSession or a TransferSubscriptions leaves an item with one, {@link
+ * tells that denial from one for want of rights. The item withholds its values under either.
+ *
+ * <p>The controller can also throw, for example because the {@code RoleMapper} it asks does. The
+ * answer an item had may be the previous user's, so when the check for an ActivateSession throws,
+ * every data item of the Session is denied with {@code Bad_InternalError}, which also says that the
+ * check could not be made. A TransferSubscriptions whose check throws is refused.
+ *
+ * <p>A check that could not be made can succeed later without any change the SDK is told of, so
+ * when an ActivateSession or a TransferSubscriptions leaves an item with such a denial, {@link
  * org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager#scheduleReadAccessRetry()}
  * checks the item again until a check can be made. This does not depend on who samples the item.
  *
