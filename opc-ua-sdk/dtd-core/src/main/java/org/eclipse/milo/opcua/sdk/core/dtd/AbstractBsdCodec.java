@@ -12,13 +12,16 @@ package org.eclipse.milo.opcua.sdk.core.dtd;
 
 import com.google.common.collect.Iterators;
 import com.google.common.collect.PeekingIterator;
+import com.google.common.primitives.Ints;
 import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
@@ -53,6 +56,9 @@ import org.opcfoundation.opcua.binaryschema.SwitchOperand;
 import org.opcfoundation.opcua.binaryschema.TypeDescription;
 
 public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDataTypeCodec {
+
+  /** The most elements an array is allocated room for before any of them have been decoded. */
+  private static final int MAX_INITIAL_ARRAY_CAPACITY = 1024;
 
   private final Map<String, FieldType> fields = new HashMap<>();
   private final Map<String, FieldType> lengthFields = new HashMap<>();
@@ -144,21 +150,16 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
           Object[] values = null;
 
           if (length >= 0) {
-            values = new Object[length];
-
             Function<OpcUaBinaryDecoder, Object> reader;
             if (typeNamespaceIsUa && (reader = getReader(typeName)) != null) {
-              for (int i = 0; i < length; i++) {
-                Object value = reader.apply(decoder);
-
-                values[i] = value;
-              }
+              values = decodeElements(context, fieldName, length, () -> reader.apply(decoder));
             } else {
-              for (int i = 0; i < length; i++) {
-                Object value = decodeField(context, fieldName, typeNamespace, typeName, decoder);
-
-                values[i] = value;
-              }
+              values =
+                  decodeElements(
+                      context,
+                      fieldName,
+                      length,
+                      () -> decodeField(context, fieldName, typeNamespace, typeName, decoder));
             }
           }
 
@@ -176,6 +177,39 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
         new BsdDataType(structuredType.getName(), dataTypeId, encodingId, structuredType);
 
     return new BsdStructWrapper<>(dataType, structure);
+  }
+
+  /**
+   * Decode the {@code length} elements of the array in {@code fieldName}.
+   *
+   * <p>{@code length} comes from the message, so the array starts small and grows as elements are
+   * decoded. The number of bytes left can't limit it, because a structure may encode as no bytes.
+   */
+  private static Object[] decodeElements(
+      EncodingContext context, String fieldName, int length, Supplier<Object> decodeElement)
+      throws UaSerializationException {
+
+    int maxLength = context.getEncodingLimits().getMaxMessageSize();
+
+    if (length > maxLength) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded,
+          String.format(
+              "array length exceeds max message size (field=%s, length=%s, max=%s)",
+              fieldName, length, maxLength));
+    }
+
+    var values = new Object[Math.min(length, MAX_INITIAL_ARRAY_CAPACITY)];
+
+    for (int i = 0; i < length; i++) {
+      if (i == values.length) {
+        values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
+      }
+
+      values[i] = decodeElement.get();
+    }
+
+    return values;
   }
 
   @Override
@@ -253,7 +287,10 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
         FieldType lengthField = fields.get(field.getLengthField());
 
         if (lengthField != null) {
-          int length = valueArray.length;
+          int length =
+              valueArray != null
+                  ? valueArray.length
+                  : nullArrayLength(lengthField.getTypeName().getLocalPart());
 
           members.put(
               lengthField.getName(),
@@ -261,6 +298,10 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
                   lengthField.getName(), length, lengthField.getTypeName().getLocalPart()));
 
           encodeField(context, encoder, members, lengthField);
+        } else if (valueArray == null) {
+          throw new UaSerializationException(
+              StatusCodes.Bad_EncodingError,
+              "null array in a field without a length field: " + field.getName());
         }
 
         if (valueArray != null) {
@@ -277,6 +318,14 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
         }
       }
     }
+  }
+
+  /** The length to write for a null array: -1, or 0 if the length field can't be negative. */
+  private static int nullArrayLength(String lengthTypeName) {
+    return switch (lengthTypeName) {
+      case "SByte", "Int16", "Int32", "Int64" -> -1;
+      default -> 0;
+    };
   }
 
   private Object decodeField(
@@ -424,7 +473,15 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
 
   protected abstract Object memberTypeToOpcUaScalar(MemberT member, String typeName);
 
-  protected abstract Object memberTypeToOpcUaArray(MemberT member, String typeName);
+  /**
+   * Convert a member of type {@link MemberT} into an OPC UA array value.
+   *
+   * @param member the member to convert.
+   * @param typeName the name of the OPC UA DataType.
+   * @return the elements as an {@code Object[]}, the bits as a {@link Number} if {@code typeName}
+   *     is "Bit", or {@code null} if the member holds a null array.
+   */
+  protected abstract @Nullable Object memberTypeToOpcUaArray(MemberT member, String typeName);
 
   private int fieldLength(FieldType field, LinkedHashMap<String, MemberT> members) {
     int length = 1;
@@ -442,7 +499,8 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
                 .map(f -> f.getTypeName().getLocalPart())
                 .orElse("Int32");
 
-        length = ((Number) memberTypeToOpcUaScalar(lengthMember, lengthTypeName)).intValue();
+        Number value = (Number) memberTypeToOpcUaScalar(lengthMember, lengthTypeName);
+        length = Ints.saturatedCast(value.longValue());
       }
     }
 

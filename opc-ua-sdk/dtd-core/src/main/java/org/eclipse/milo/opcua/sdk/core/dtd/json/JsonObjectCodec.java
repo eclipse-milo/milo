@@ -39,6 +39,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.ULong;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
+import org.jspecify.annotations.Nullable;
 import org.opcfoundation.opcua.binaryschema.StructuredType;
 
 public class JsonObjectCodec extends AbstractBsdCodec<JsonObject, JsonElement> {
@@ -216,9 +217,11 @@ public class JsonObjectCodec extends AbstractBsdCodec<JsonObject, JsonElement> {
   }
 
   @Override
-  protected Object memberTypeToOpcUaArray(JsonElement member, String typeName) {
+  protected @Nullable Object memberTypeToOpcUaArray(JsonElement member, String typeName) {
     if ("Bit".equals(typeName)) {
       return member.getAsJsonPrimitive().getAsInt();
+    } else if (member.isJsonNull()) {
+      return null;
     } else {
       JsonArray array = member.getAsJsonArray();
 

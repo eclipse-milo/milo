@@ -11,6 +11,7 @@
 package org.eclipse.milo.opcua.sdk.core.dtd.json;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import org.eclipse.milo.opcua.sdk.core.dtd.AbstractBsdCodecTest;
@@ -98,6 +99,21 @@ public class JsonBsdCodecTest extends AbstractBsdCodecTest {
     BinaryDataTypeCodec codec = getCodec("ArrayContainer");
 
     assertRoundTrip("ArrayContainer", arrayContainer, codec);
+  }
+
+  // A null array has length -1, and decodes to a JSON null. Encoding that again used to fail with
+  // an IllegalStateException.
+  @Test
+  public void nullArrayRoundTrips() {
+    JsonArray stringArray = new JsonArray();
+    stringArray.add("hello");
+
+    JsonObject arrayContainer = new JsonObject();
+    arrayContainer.add("IntArray", JsonNull.INSTANCE);
+    arrayContainer.add("BitField", new JsonPrimitive(0));
+    arrayContainer.add("StringArray", stringArray);
+
+    assertRoundTrip("ArrayContainer", arrayContainer, getCodec("ArrayContainer"));
   }
 
   @Test

@@ -18,6 +18,7 @@ import java.util.Map;
 import org.eclipse.milo.opcua.sdk.core.dtd.AbstractBsdCodec;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.util.ArrayUtil;
+import org.jspecify.annotations.Nullable;
 import org.opcfoundation.opcua.binaryschema.StructuredType;
 
 public class StructCodec extends AbstractBsdCodec<Struct, Struct.Member> {
@@ -54,7 +55,7 @@ public class StructCodec extends AbstractBsdCodec<Struct, Struct.Member> {
   }
 
   @Override
-  protected Object memberTypeToOpcUaArray(Struct.Member member, String typeName) {
+  protected @Nullable Object memberTypeToOpcUaArray(Struct.Member member, String typeName) {
     Object value = member.getValue();
 
     if (value == null) {
