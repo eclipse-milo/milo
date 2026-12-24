@@ -3426,12 +3426,55 @@ class DefaultAccessControllerTest {
 
   // region Attributes that cannot be read
 
+  // Executable is the same for every user, and UserExecutable takes the user into account (Part 3
+  // §5.7.1), so a Call needs both. Part 4 §5.12.2.4 has a status of its own for the first.
+  @Test
+  void aCallNeedsExecutableAndUserExecutable() {
+    DataValue yes = DataValue.valueOnly(Variant.ofBoolean(true));
+    DataValue no = DataValue.valueOnly(Variant.ofBoolean(false));
+
+    assertEquals(
+        AccessResult.ALLOWED,
+        checkCall(Map.of(AttributeId.Executable, yes, AttributeId.UserExecutable, yes)));
+    assertEquals(
+        new AccessResult.Denied(StatusCodes.Bad_NotExecutable),
+        checkCall(Map.of(AttributeId.Executable, no, AttributeId.UserExecutable, yes)));
+    assertEquals(
+        AccessResult.DENIED_USER_ACCESS,
+        checkCall(Map.of(AttributeId.Executable, yes, AttributeId.UserExecutable, no)));
+    assertEquals(
+        new AccessResult.Denied(StatusCodes.Bad_NotExecutable),
+        checkCall(Map.of(AttributeId.Executable, no, AttributeId.UserExecutable, no)));
+  }
+
+  // A Session that may not call a Method learns that, and not whether the Method is executable.
+  @Test
+  void aCallNeedsTheCallPermissionBeforeExecutable() {
+    Session session = session(MessageSecurityMode.None);
+    Mockito.when(session.getRoleIds()).thenReturn(Optional.of(List.of(ROLE_A)));
+
+    DataValue notExecutable = DataValue.valueOnly(Variant.ofBoolean(false));
+    DataValue browseOnly =
+        DataValue.valueOnly(
+            new Variant(new RolePermissionType[] {roleA(PermissionType.Field.Browse)}));
+
+    assertEquals(
+        AccessResult.DENIED_USER_ACCESS,
+        checkCall(
+            session,
+            Map.of(
+                AttributeId.Executable,
+                notExecutable,
+                AttributeId.UserRolePermissions,
+                browseOnly)));
+  }
+
   // An attribute that could not be read, or that has another type, may be one that denies the
   // operation. Only an attribute the Node does not have, or has no value for, decides nothing.
   @ParameterizedTest
   @EnumSource(
       value = AttributeId.class,
-      names = {"AccessRestrictions", "EventNotifier", "UserExecutable"})
+      names = {"AccessRestrictions", "EventNotifier", "Executable", "UserExecutable"})
   void anAttributeThatCannotBeReadDenies(AttributeId attributeId) {
     Function<DataValue, AccessResult> check =
         switch (attributeId) {
@@ -3525,11 +3568,13 @@ class DefaultAccessControllerTest {
   }
 
   private static AccessResult checkCall(Map<AttributeId, DataValue> answers) {
+    return checkCall(session(MessageSecurityMode.None), answers);
+  }
+
+  private static AccessResult checkCall(Session session, Map<AttributeId, DataValue> answers) {
     var request = new CallMethodRequest(new NodeId(1, "object"), new NodeId(1, "method"), null);
 
-    return controllerFor(answers)
-        .checkCallAccess(session(MessageSecurityMode.None), List.of(request))
-        .get(request);
+    return controllerFor(answers).checkCallAccess(session, List.of(request)).get(request);
   }
 
   /** A controller for an AddressSpace whose Nodes all have the attributes in {@code answers}. */

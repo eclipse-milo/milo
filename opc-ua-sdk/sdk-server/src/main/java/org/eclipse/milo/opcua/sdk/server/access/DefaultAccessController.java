@@ -87,10 +87,11 @@ public class DefaultAccessController implements AccessController {
           AttributeId.AccessLevel,
           AttributeId.UserAccessLevel,
           AttributeId.EventNotifier,
+          AttributeId.Executable,
           AttributeId.UserExecutable,
           AttributeId.UserRolePermissions);
 
-  /** The attributes the write, browse, call, and node management checks decide from. */
+  /** The attributes the write, browse, and node management checks decide from. */
   private static final Set<AttributeId> ACCESS_ATTRIBUTES =
       EnumSet.of(
           AttributeId.NodeClass,
@@ -98,6 +99,14 @@ public class DefaultAccessController implements AccessController {
           AttributeId.UserWriteMask,
           AttributeId.AccessLevel,
           AttributeId.UserAccessLevel,
+          AttributeId.UserRolePermissions);
+
+  /** The attributes a call check decides from. */
+  private static final Set<AttributeId> CALL_ATTRIBUTES =
+      EnumSet.of(
+          AttributeId.NodeClass,
+          AttributeId.AccessRestrictions,
+          AttributeId.Executable,
           AttributeId.UserExecutable,
           AttributeId.UserRolePermissions);
 
@@ -124,6 +133,10 @@ public class DefaultAccessController implements AccessController {
   /** The denial for a HistoryUpdateDetails subtype this controller does not know how to check. */
   private static final AccessResult DENIED_HISTORY_OPERATION_UNSUPPORTED =
       new AccessResult.Denied(StatusCodes.Bad_HistoryOperationUnsupported);
+
+  /** The denial for a Call of a Method that nobody can execute (OPC 10000-4 §5.12.2.4). */
+  private static final AccessResult DENIED_NOT_EXECUTABLE =
+      new AccessResult.Denied(StatusCodes.Bad_NotExecutable);
 
   private final OpcUaServer server;
 
@@ -969,7 +982,12 @@ public class DefaultAccessController implements AccessController {
    * <p>A MethodId may name the Method on the Object's type rather than the Object's own Method. The
    * Method checked is the one the Call invokes: the target of the HasComponent Reference from the
    * Object, whichever of the two the request names (OPC 10000-4 §5.12.2.2). Its AccessRestrictions,
-   * UserRolePermissions, and UserExecutable decide, and those of the type's Method do not.
+   * Executable, UserExecutable, and UserRolePermissions decide, and those of the type's Method do
+   * not.
+   *
+   * <p>A Session with the Permissions to call the Method is still denied with {@code
+   * Bad_NotExecutable} if its Executable is false, and with {@code Bad_UserAccessDenied} if its
+   * UserExecutable is.
    *
    * <p>A Method the SDK finds no such Node for is checked by the MethodId as requested: one of an
    * Object no NodeManager holds, or one a Condition shares with its type.
@@ -997,7 +1015,7 @@ public class DefaultAccessController implements AccessController {
         pending.stream().filter(p -> !p.result.isDenied()).map(p -> p.value).toList();
 
     Map<NodeId, AccessControlAttributes> attributes =
-        context.readAccessControlAttributes(nodeIds, ACCESS_ATTRIBUTES);
+        context.readAccessControlAttributes(nodeIds, CALL_ATTRIBUTES);
 
     checkAccessRestrictions(context, pending, attributes, Function.identity());
 
@@ -1043,11 +1061,7 @@ public class DefaultAccessController implements AccessController {
         }
       }
 
-      if (hasFailedOptionalLookup(methodAttributes, methodAttributes.userExecutableStatus())) {
-        p1.result = failedLookupAccessResult(methodAttributes.userExecutableStatus());
-      } else if (Boolean.FALSE.equals(methodAttributes.userExecutable())) {
-        p1.result = AccessResult.DENIED_USER_ACCESS;
-      }
+      p1.result = checkExecutable(methodAttributes);
     }
 
     var results = new HashMap<CallMethodRequest, AccessResult>();
@@ -1070,6 +1084,24 @@ public class DefaultAccessController implements AccessController {
     }
 
     return results;
+  }
+
+  /**
+   * Decide from the attributes that say whether a Method can be called: Executable, which is the
+   * same for everyone (OPC 10000-3 §5.7.1), and then UserExecutable, which is the Session's.
+   */
+  private static AccessResult checkExecutable(AccessControlAttributes attributes) {
+    if (hasFailedOptionalLookup(attributes, attributes.executableStatus())) {
+      return failedLookupAccessResult(attributes.executableStatus());
+    } else if (Boolean.FALSE.equals(attributes.executable())) {
+      return DENIED_NOT_EXECUTABLE;
+    } else if (hasFailedOptionalLookup(attributes, attributes.userExecutableStatus())) {
+      return failedLookupAccessResult(attributes.userExecutableStatus());
+    } else if (Boolean.FALSE.equals(attributes.userExecutable())) {
+      return AccessResult.DENIED_USER_ACCESS;
+    }
+
+    return AccessResult.ALLOWED;
   }
 
   // endregion
@@ -1711,6 +1743,8 @@ public class DefaultAccessController implements AccessController {
       @Nullable StatusCode userAccessLevelStatus,
       @Nullable UByte eventNotifier,
       @Nullable StatusCode eventNotifierStatus,
+      @Nullable Boolean executable,
+      @Nullable StatusCode executableStatus,
       @Nullable Boolean userExecutable,
       @Nullable StatusCode userExecutableStatus,
       RolePermissionType @Nullable [] userRolePermissions,
@@ -1745,6 +1779,8 @@ public class DefaultAccessController implements AccessController {
           userAccessLevel,
           null,
           eventNotifier,
+          null,
+          null,
           null,
           userExecutable,
           null,
@@ -1781,6 +1817,8 @@ public class DefaultAccessController implements AccessController {
           null,
           eventNotifier,
           null,
+          null,
+          null,
           userExecutable,
           null,
           userRolePermissions,
@@ -1815,6 +1853,8 @@ public class DefaultAccessController implements AccessController {
           null,
           eventNotifier,
           null,
+          null,
+          null,
           userExecutable,
           null,
           userRolePermissions,
@@ -1848,6 +1888,8 @@ public class DefaultAccessController implements AccessController {
           null,
           eventNotifier,
           null,
+          null,
+          null,
           userExecutable,
           null,
           userRolePermissions,
@@ -1876,6 +1918,8 @@ public class DefaultAccessController implements AccessController {
           accessLevel,
           null,
           userAccessLevel,
+          null,
+          null,
           null,
           null,
           null,
@@ -2069,6 +2113,8 @@ public class DefaultAccessController implements AccessController {
       StatusCode userAccessLevelStatus = null;
       UByte eventNotifier = null;
       StatusCode eventNotifierStatus = null;
+      Boolean executable = null;
+      StatusCode executableStatus = null;
       Boolean userExecutable = null;
       StatusCode userExecutableStatus = null;
       RolePermissionType[] userRolePermissions = null;
@@ -2158,6 +2204,16 @@ public class DefaultAccessController implements AccessController {
               }
             }
           }
+          case Executable -> {
+            executableStatus = value.statusCode();
+            if (value.statusCode().isGood()) {
+              if (v instanceof Boolean b) {
+                executable = b;
+              } else if (v != null) {
+                executableStatus = new StatusCode(StatusCodes.Bad_TypeMismatch);
+              }
+            }
+          }
           case UserExecutable -> {
             userExecutableStatus = value.statusCode();
             if (value.statusCode().isGood()) {
@@ -2205,6 +2261,8 @@ public class DefaultAccessController implements AccessController {
           userAccessLevelStatus,
           eventNotifier,
           eventNotifierStatus,
+          executable,
+          executableStatus,
           userExecutable,
           userExecutableStatus,
           userRolePermissions,

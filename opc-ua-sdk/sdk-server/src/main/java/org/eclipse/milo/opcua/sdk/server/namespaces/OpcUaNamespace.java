@@ -255,8 +255,8 @@ public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
     // The standard FindAlias Methods have no behavior unless an application installs an
     // AliasManager. Marking them non-executable surfaces alias support as an absent feature
     // instead of a callable Method that always fails with Bad_NotImplemented; an installed
-    // AliasManager restores both flags when it binds its handlers. UserExecutable is the flag
-    // access control enforces on Call.
+    // AliasManager restores both flags when it binds its handlers. Access control enforces both on
+    // Call.
     NodeId[] findAliasNodeIds = {
       NodeIds.Aliases_FindAlias, NodeIds.TagVariables_FindAlias, NodeIds.Topics_FindAlias
     };

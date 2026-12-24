@@ -102,14 +102,15 @@ public class AliasManagerLifecycleTest extends AbstractClientServerTest {
           MethodInvocationHandler.NotImplementedHandler.class, methodNode.getInvocationHandler());
     }
 
-    // WHY: DefaultAccessController enforces UserExecutable on Call, so the no-manager baseline
-    // must reject a client Call with Bad_UserAccessDenied at the access-control gate rather than
-    // reaching the NotImplemented handler and answering Bad_NotImplemented.
+    // WHY: DefaultAccessController enforces Executable on Call, so the no-manager baseline must
+    // reject a client Call with Bad_NotExecutable, which holds for every user, at the
+    // access-control gate rather than reaching the NotImplemented handler and answering
+    // Bad_NotImplemented.
     @Test
-    void callingFindAliasWithoutManagerIsDeniedUserAccess() throws UaException {
+    void callingFindAliasWithoutManagerIsNotExecutable() throws UaException {
       CallMethodResult result = callFindAlias(NodeIds.Aliases, NodeIds.Aliases_FindAlias);
 
-      assertEquals(StatusCode.of(StatusCodes.Bad_UserAccessDenied), result.getStatusCode());
+      assertEquals(StatusCode.of(StatusCodes.Bad_NotExecutable), result.getStatusCode());
     }
   }
 
@@ -117,8 +118,8 @@ public class AliasManagerLifecycleTest extends AbstractClientServerTest {
   class AfterStartup {
 
     // WHY: startup must restore both executable flags on every standard FindAlias Node when it
-    // binds its handlers — UserExecutable is the flag access control enforces on Call, and
-    // Executable is what clients browse to discover the feature is present.
+    // binds its handlers — access control enforces both on Call, and Executable is what clients
+    // browse to discover the feature is present.
     @Test
     void startupRestoresExecutableFlagsOnStandardFindAliasNodes() {
       AliasManager manager = new AliasManager(server, AliasManagerConfig.builder().build());
@@ -230,7 +231,7 @@ public class AliasManagerLifecycleTest extends AbstractClientServerTest {
       assertNoManagerBaseline();
 
       CallMethodResult after = callFindAlias(NodeIds.Aliases, NodeIds.Aliases_FindAlias);
-      assertEquals(StatusCode.of(StatusCodes.Bad_UserAccessDenied), after.getStatusCode());
+      assertEquals(StatusCode.of(StatusCodes.Bad_NotExecutable), after.getStatusCode());
     }
 
     // WHY: Node hosting rule — Nodes the manager creates in its own fragment leave the
