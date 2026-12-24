@@ -471,11 +471,10 @@ public class MonitoredItemInFlightModificationTest {
       var callerAResults = new AtomicReference<List<MonitoredItemServiceOperationResult>>();
       var callerAInterrupted = new AtomicBoolean(false);
       Thread callerA =
-          new Thread(
-              () -> {
-                callerAResults.set(subscription.modifyMonitoredItems());
-                callerAInterrupted.set(Thread.currentThread().isInterrupted());
-              });
+          new Thread(() -> {
+            callerAResults.set(subscription.modifyMonitoredItems());
+            callerAInterrupted.set(Thread.currentThread().isInterrupted());
+          });
       callerA.start();
 
       try {
@@ -652,14 +651,13 @@ public class MonitoredItemInFlightModificationTest {
   }
 
   private static CompletableFuture<Void> synchronizeAsync(OpcUaSubscription subscription) {
-    return CompletableFuture.runAsync(
-        () -> {
-          try {
-            subscription.synchronizeMonitoredItems();
-          } catch (MonitoredItemSynchronizationException e) {
-            throw new RuntimeException(e);
-          }
-        });
+    return CompletableFuture.runAsync(() -> {
+      try {
+        subscription.synchronizeMonitoredItems();
+      } catch (MonitoredItemSynchronizationException e) {
+        throw new RuntimeException(e);
+      }
+    });
   }
 
   private static final class Hold {

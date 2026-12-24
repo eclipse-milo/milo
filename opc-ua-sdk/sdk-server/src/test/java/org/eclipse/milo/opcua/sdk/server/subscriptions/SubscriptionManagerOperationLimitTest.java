@@ -280,10 +280,9 @@ class SubscriptionManagerOperationLimitTest {
   private static ModifyMonitoredItemsRequest modifyRequest(int itemCount) {
     var itemsToModify =
         IntStream.rangeClosed(1, itemCount)
-            .mapToObj(
-                i ->
-                    new MonitoredItemModifyRequest(
-                        uint(i), new MonitoringParameters(uint(i), 0.0, null, uint(1), true)))
+            .mapToObj(i ->
+                new MonitoredItemModifyRequest(
+                    uint(i), new MonitoringParameters(uint(i), 0.0, null, uint(1), true)))
             .toArray(MonitoredItemModifyRequest[]::new);
 
     return new ModifyMonitoredItemsRequest(

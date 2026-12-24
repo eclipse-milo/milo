@@ -308,36 +308,33 @@ public class SessionFsmTest {
     // complete until the ChannelFsm has evaluated the Connected -> ReconnectWait edge and notified
     // its listeners. That orders the drop strictly before the SDK registers its own listener,
     // rather than relying on the race being won.
-    client.addSessionInitializer(
-        (c, session) -> {
-          ChannelFsm channelFsm = ((OpcTcpClientTransport) c.getTransport()).getChannelFsm();
+    client.addSessionInitializer((c, session) -> {
+      ChannelFsm channelFsm = ((OpcTcpClientTransport) c.getTransport()).getChannelFsm();
 
-          var leftConnected = new CompletableFuture<Unit>();
+      var leftConnected = new CompletableFuture<Unit>();
 
-          channelFsm.addTransitionListener(
-              (from, to, via) -> {
-                if (from == com.digitalpetri.netty.fsm.State.Connected
-                    && to != com.digitalpetri.netty.fsm.State.Connected) {
+      channelFsm.addTransitionListener((from, to, via) -> {
+        if (from == com.digitalpetri.netty.fsm.State.Connected
+            && to != com.digitalpetri.netty.fsm.State.Connected) {
 
-                  leftConnected.complete(Unit.VALUE);
-                }
-              });
+          leftConnected.complete(Unit.VALUE);
+        }
+      });
 
-          channelFsm
-              .getChannel()
-              .whenComplete(
-                  (channel, ex) -> {
-                    if (channel != null) {
-                      channel.close();
-                    } else {
-                      leftConnected.completeExceptionally(ex);
-                    }
-                  });
+      channelFsm
+          .getChannel()
+          .whenComplete((channel, ex) -> {
+            if (channel != null) {
+              channel.close();
+            } else {
+              leftConnected.completeExceptionally(ex);
+            }
+          });
 
-          // Hand the continuation to another thread so the rest of the establishment sequence does
-          // not run inline on the ChannelFsm's evaluation thread.
-          return leftConnected.thenApplyAsync(u -> u);
-        });
+      // Hand the continuation to another thread so the rest of the establishment sequence does
+      // not run inline on the ChannelFsm's evaluation thread.
+      return leftConnected.thenApplyAsync(u -> u);
+    });
 
     try {
       client.connectAsync().get(30, TimeUnit.SECONDS);
@@ -492,12 +489,11 @@ public class SessionFsmTest {
 
       var transport = (OpcTcpClientTransport) client.getTransport();
       var channelsOpened = new AtomicInteger();
-      transport.addTransitionListener(
-          connected -> {
-            if (connected) {
-              channelsOpened.incrementAndGet();
-            }
-          });
+      transport.addTransitionListener(connected -> {
+        if (connected) {
+          channelsOpened.incrementAndGet();
+        }
+      });
 
       client.connectAsync().get(10, TimeUnit.SECONDS);
       channelsOpened.set(0);

@@ -173,10 +173,9 @@ class AliasMutationTest extends AbstractClientServerTest {
       assertNotNull(categoryReferences);
       boolean organized =
           Stream.of(categoryReferences)
-              .anyMatch(
-                  reference ->
-                      aliasNodeId.equals(
-                          reference.getNodeId().toNodeId(server.getNamespaceTable()).orElse(null)));
+              .anyMatch(reference ->
+                  aliasNodeId.equals(
+                      reference.getNodeId().toNodeId(server.getNamespaceTable()).orElse(null)));
       assertTrue(organized, "Aliases category does not organize the created alias Node");
     }
 

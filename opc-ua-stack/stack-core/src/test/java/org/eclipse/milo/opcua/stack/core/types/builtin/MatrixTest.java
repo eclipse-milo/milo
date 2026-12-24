@@ -164,11 +164,8 @@ class MatrixTest {
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            input.transform(
-                i ->
-                    (Integer) i == 1
-                        ? new Range(0.0, 1.0)
-                        : new Argument(null, null, -1, null, null)));
+            input.transform(i ->
+                (Integer) i == 1 ? new Range(0.0, 1.0) : new Argument(null, null, -1, null, null)));
   }
 
   @Test

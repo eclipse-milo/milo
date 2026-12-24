@@ -259,15 +259,14 @@ public class IIeeeBaseTsnStreamTypeNode extends BaseInterfaceTypeNode
   public CompletableFuture<? extends TsnStreamState> readStateAsync() {
     return getStateNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return TsnStreamState.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return TsnStreamState.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

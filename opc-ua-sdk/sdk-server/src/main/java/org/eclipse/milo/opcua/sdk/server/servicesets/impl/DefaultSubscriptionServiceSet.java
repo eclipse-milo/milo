@@ -465,6 +465,10 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
       recheckReadAccess(session, subscription, moves);
     }
 
+    // An item whose Node could not be read for either check withholds its values until a check
+    // can be made.
+    session.getSubscriptionManager().scheduleReadAccessRetry();
+
     // The queued Events were checked for the old Session. Each event item holds its queue
     // back from the moment it moved until this checks the queue for the new Session, outside
     // the Subscription's lock like the read access check above.
@@ -641,11 +645,8 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
       // beside this check. Each item keeps the decision of the check that began last.
       itemChecks =
           items.stream()
-              .mapToLong(
-                  item ->
-                      item instanceof MonitoredDataItem dataItem
-                          ? dataItem.beginReadAccessCheck()
-                          : 0L)
+              .mapToLong(item ->
+                  item instanceof MonitoredDataItem dataItem ? dataItem.beginReadAccessCheck() : 0L)
               .toArray();
     }
 

@@ -94,11 +94,9 @@ class ServiceFaultDiagnosticsTest extends AbstractClientServerTest {
   @Override
   protected TestServer createTestServer() throws Exception {
     TestServer testServer =
-        TestServer.create(
-            builder ->
-                builder.setDiagnosticsPolicy(
-                    (request, status, diagnostic) ->
-                        policy.get().filter(request, status, diagnostic)));
+        TestServer.create(builder ->
+            builder.setDiagnosticsPolicy(
+                (request, status, diagnostic) -> policy.get().filter(request, status, diagnostic)));
 
     OpcUaServer server = testServer.getServer();
 

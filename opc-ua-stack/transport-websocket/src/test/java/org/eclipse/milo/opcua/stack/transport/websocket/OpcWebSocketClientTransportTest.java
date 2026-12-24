@@ -220,12 +220,11 @@ class OpcWebSocketClientTransportTest {
   void getChannelStateDoesNotBlockWhileTransitionListenerRuns() throws Exception {
     var transport = new OpcWebSocketClientTransport(new TestTransportConfig());
     ExecutorService reader =
-        Executors.newSingleThreadExecutor(
-            r -> {
-              Thread t = new Thread(r, "ws-a1-reader");
-              t.setDaemon(true);
-              return t;
-            });
+        Executors.newSingleThreadExecutor(r -> {
+          Thread t = new Thread(r, "ws-a1-reader");
+          t.setDaemon(true);
+          return t;
+        });
 
     var stateObservedFromOtherThread = new CompletableFuture<ChannelState>();
     transport.addTransitionListener(

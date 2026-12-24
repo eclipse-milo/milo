@@ -79,16 +79,41 @@ public record DataValue(
     return serverPicoseconds;
   }
 
+  /**
+   * Derive a new {@link DataValue} with a different status and everything else unchanged.
+   *
+   * @param status the {@link StatusCode} of the derived value.
+   * @return a derived {@link DataValue}.
+   */
   public DataValue withStatus(StatusCode status) {
-    return new DataValue(value, status, sourceTime, serverTime);
+    return new DataValue(
+        value, status, sourceTime, sourcePicoseconds, serverTime, serverPicoseconds);
   }
 
+  /**
+   * Derive a new {@link DataValue} with a different source timestamp.
+   *
+   * <p>The source picoseconds are part of the timestamp being replaced, so the derived value has
+   * none. Use {@link #copy()} to set both.
+   *
+   * @param sourceTime the source timestamp of the derived value.
+   * @return a derived {@link DataValue}.
+   */
   public DataValue withSourceTime(@Nullable DateTime sourceTime) {
-    return new DataValue(value, statusCode, sourceTime, serverTime);
+    return new DataValue(value, statusCode, sourceTime, null, serverTime, serverPicoseconds);
   }
 
+  /**
+   * Derive a new {@link DataValue} with a different server timestamp.
+   *
+   * <p>The server picoseconds are part of the timestamp being replaced, so the derived value has
+   * none. Use {@link #copy()} to set both.
+   *
+   * @param serverTime the server timestamp of the derived value.
+   * @return a derived {@link DataValue}.
+   */
   public DataValue withServerTime(@Nullable DateTime serverTime) {
-    return new DataValue(value, statusCode, sourceTime, serverTime);
+    return new DataValue(value, statusCode, sourceTime, sourcePicoseconds, serverTime, null);
   }
 
   public DataValue.Builder copy() {

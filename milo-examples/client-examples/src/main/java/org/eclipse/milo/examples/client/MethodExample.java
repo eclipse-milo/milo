@@ -41,17 +41,15 @@ public class MethodExample implements ClientExample {
 
     // call the sqrt(x) function
     sqrt(client, 16.0)
-        .exceptionally(
-            ex -> {
-              logger.error("error invoking sqrt()", ex);
-              return -1.0;
-            })
-        .thenAccept(
-            v -> {
-              logger.info("sqrt(16)={}", v);
+        .exceptionally(ex -> {
+          logger.error("error invoking sqrt()", ex);
+          return -1.0;
+        })
+        .thenAccept(v -> {
+          logger.info("sqrt(16)={}", v);
 
-              future.complete(client);
-            });
+          future.complete(client);
+        });
   }
 
   private CompletableFuture<Double> sqrt(OpcUaClient client, Double input) {
@@ -64,25 +62,24 @@ public class MethodExample implements ClientExample {
     CompletableFuture<CallMethodResult> future =
         client.callAsync(List.of(request)).thenApply(r -> requireNonNull(r.getResults())[0]);
 
-    return future.thenCompose(
-        result -> {
-          StatusCode statusCode = result.getStatusCode();
+    return future.thenCompose(result -> {
+      StatusCode statusCode = result.getStatusCode();
 
-          if (statusCode.isGood()) {
-            Double value = (Double) requireNonNull(result.getOutputArguments())[0].value();
-            return CompletableFuture.completedFuture(value);
-          } else {
-            StatusCode[] inputArgumentResults =
-                requireNonNullElse(result.getInputArgumentResults(), new StatusCode[0]);
+      if (statusCode.isGood()) {
+        Double value = (Double) requireNonNull(result.getOutputArguments())[0].value();
+        return CompletableFuture.completedFuture(value);
+      } else {
+        StatusCode[] inputArgumentResults =
+            requireNonNullElse(result.getInputArgumentResults(), new StatusCode[0]);
 
-            for (int i = 0; i < inputArgumentResults.length; i++) {
-              logger.error("inputArgumentResults[{}]={}", i, inputArgumentResults[i]);
-            }
+        for (int i = 0; i < inputArgumentResults.length; i++) {
+          logger.error("inputArgumentResults[{}]={}", i, inputArgumentResults[i]);
+        }
 
-            CompletableFuture<Double> f = new CompletableFuture<>();
-            f.completeExceptionally(new UaException(statusCode));
-            return f;
-          }
-        });
+        CompletableFuture<Double> f = new CompletableFuture<>();
+        f.completeExceptionally(new UaException(statusCode));
+        return f;
+      }
+    });
   }
 }

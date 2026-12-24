@@ -401,14 +401,13 @@ class LegacyClientSignatureTest {
       super.sendRequestMessage(request, channel, response);
 
       record(request, response)
-          .whenComplete(
-              (message, failure) -> {
-                if (failure != null) {
-                  result.completeExceptionally(failure);
-                } else {
-                  result.complete(message);
-                }
-              });
+          .whenComplete((message, failure) -> {
+            if (failure != null) {
+              result.completeExceptionally(failure);
+            } else {
+              result.complete(message);
+            }
+          });
     }
 
     private CompletableFuture<UaResponseMessageType> record(
@@ -418,17 +417,16 @@ class LegacyClientSignatureTest {
         activateSessionRequests.add(activate);
       }
 
-      return response.thenApply(
-          message -> {
-            if (message instanceof CreateSessionResponse created) {
-              CreateSessionResponse replaced = withServerCertificate(created);
-              createSessionResponses.add(replaced);
-              return replaced;
-            } else if (message instanceof ActivateSessionResponse activated) {
-              activateSessionResponses.add(activated);
-            }
-            return message;
-          });
+      return response.thenApply(message -> {
+        if (message instanceof CreateSessionResponse created) {
+          CreateSessionResponse replaced = withServerCertificate(created);
+          createSessionResponses.add(replaced);
+          return replaced;
+        } else if (message instanceof ActivateSessionResponse activated) {
+          activateSessionResponses.add(activated);
+        }
+        return message;
+      });
     }
 
     private CreateSessionResponse withServerCertificate(CreateSessionResponse response) {

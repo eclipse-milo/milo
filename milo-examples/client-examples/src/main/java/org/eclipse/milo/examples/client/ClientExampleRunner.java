@@ -139,19 +139,16 @@ public class ClientExampleRunner {
         client
             .getConfig()
             .getCertificateGroup()
-            .ifPresent(
-                clientGroup ->
-                    clientGroup
-                        .getCertificateIdentities()
-                        .forEach(
-                            identity ->
-                                certificateManager
-                                    .getCertificateGroups()
-                                    .forEach(
-                                        group ->
-                                            group
-                                                .getTrustListManager()
-                                                .addTrustedCertificate(identity.certificate()))));
+            .ifPresent(clientGroup ->
+                clientGroup
+                    .getCertificateIdentities()
+                    .forEach(identity ->
+                        certificateManager
+                            .getCertificateGroups()
+                            .forEach(group ->
+                                group
+                                    .getTrustListManager()
+                                    .addTrustedCertificate(identity.certificate()))));
 
         // Make the example client trust the example server certificate by default.
         exampleServer
@@ -159,41 +156,37 @@ public class ClientExampleRunner {
             .getConfig()
             .getCertificateManager()
             .getCertificateGroups()
-            .forEach(
-                certificateGroup ->
-                    certificateGroup
-                        .getCertificateEntries()
-                        .forEach(
-                            entry ->
-                                clientTrustListManager.addTrustedCertificate(
-                                    entry.certificateChain()[0])));
+            .forEach(certificateGroup ->
+                certificateGroup
+                    .getCertificateEntries()
+                    .forEach(entry ->
+                        clientTrustListManager.addTrustedCertificate(entry.certificateChain()[0])));
       }
 
-      future.whenCompleteAsync(
-          (c, ex) -> {
-            if (ex != null) {
-              logger.error("Error running example: {}", ex.getMessage(), ex);
-            }
+      future.whenCompleteAsync((c, ex) -> {
+        if (ex != null) {
+          logger.error("Error running example: {}", ex.getMessage(), ex);
+        }
 
-            try {
-              client.disconnectAsync().get();
-              if (serverRequired && exampleServer != null) {
-                exampleServer.shutdown().get();
-              }
-            } catch (ExecutionException | InterruptedException e) {
-              logger.error("Error disconnecting: {}", e.getMessage(), e);
-            } finally {
-              closeClientTrustListManager();
-              Stack.releaseSharedResources();
-            }
+        try {
+          client.disconnectAsync().get();
+          if (serverRequired && exampleServer != null) {
+            exampleServer.shutdown().get();
+          }
+        } catch (ExecutionException | InterruptedException e) {
+          logger.error("Error disconnecting: {}", e.getMessage(), e);
+        } finally {
+          closeClientTrustListManager();
+          Stack.releaseSharedResources();
+        }
 
-            try {
-              Thread.sleep(1000);
-              System.exit(0);
-            } catch (InterruptedException e) {
-              e.printStackTrace();
-            }
-          });
+        try {
+          Thread.sleep(1000);
+          System.exit(0);
+        } catch (InterruptedException e) {
+          e.printStackTrace();
+        }
+      });
 
       try {
         clientExample.run(client, future);

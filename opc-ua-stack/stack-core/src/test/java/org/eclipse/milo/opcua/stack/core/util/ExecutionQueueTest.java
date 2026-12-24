@@ -56,14 +56,13 @@ public class ExecutionQueueTest {
     ExecutorService accepting = Executors.newSingleThreadExecutor();
     AtomicInteger dispatches = new AtomicInteger();
     ExecutionQueue queue =
-        new ExecutionQueue(
-            task -> {
-              // Reject the first dispatch, then every other one.
-              if (dispatches.getAndIncrement() % 2 == 0) {
-                throw new RejectedExecutionException("saturated");
-              }
-              accepting.execute(task);
-            });
+        new ExecutionQueue(task -> {
+          // Reject the first dispatch, then every other one.
+          if (dispatches.getAndIncrement() % 2 == 0) {
+            throw new RejectedExecutionException("saturated");
+          }
+          accepting.execute(task);
+        });
 
     List<Integer> completed = new CopyOnWriteArrayList<>();
     Set<String> threads = ConcurrentHashMap.newKeySet();
@@ -73,17 +72,16 @@ public class ExecutionQueueTest {
     try {
       for (int i = 0; i < 100; i++) {
         int n = i;
-        queue.submit(
-            () -> {
-              if (running.incrementAndGet() > 1) {
-                overlapped.set(true);
-              }
-              completed.add(n);
-              threads.add(Thread.currentThread().getName());
-              // Stay running briefly, so a second worker would be seen.
-              LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(50));
-              running.decrementAndGet();
-            });
+        queue.submit(() -> {
+          if (running.incrementAndGet() > 1) {
+            overlapped.set(true);
+          }
+          completed.add(n);
+          threads.add(Thread.currentThread().getName());
+          // Stay running briefly, so a second worker would be seen.
+          LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(50));
+          running.decrementAndGet();
+        });
       }
       queue.submit(() -> drained.complete(null));
       drained.get(5, TimeUnit.SECONDS);
@@ -108,19 +106,18 @@ public class ExecutionQueueTest {
         Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, "application"));
     AtomicInteger dispatches = new AtomicInteger();
     ExecutionQueue queue =
-        new ExecutionQueue(
-            task -> {
-              if (dispatches.getAndIncrement() == 0) {
-                throw new RejectedExecutionException("saturated");
-              }
-              // Run the batch on the application's thread and wait for it, so it starts and
-              // finishes before execute() returns.
-              try {
-                application.submit(task).get(5, TimeUnit.SECONDS);
-              } catch (Exception e) {
-                throw new AssertionError(e);
-              }
-            });
+        new ExecutionQueue(task -> {
+          if (dispatches.getAndIncrement() == 0) {
+            throw new RejectedExecutionException("saturated");
+          }
+          // Run the batch on the application's thread and wait for it, so it starts and
+          // finishes before execute() returns.
+          try {
+            application.submit(task).get(5, TimeUnit.SECONDS);
+          } catch (Exception e) {
+            throw new AssertionError(e);
+          }
+        });
 
     List<String> threads = new CopyOnWriteArrayList<>();
     CompletableFuture<Void> drained = new CompletableFuture<>();
@@ -148,12 +145,11 @@ public class ExecutionQueueTest {
   void executorRejectionWhileDrainingDoesNotLoseQueuedTasks() throws Exception {
     AtomicReference<Runnable> worker = new AtomicReference<>();
     ExecutionQueue queue =
-        new ExecutionQueue(
-            task -> {
-              if (!worker.compareAndSet(null, task)) {
-                throw new RejectedExecutionException("saturated");
-              }
-            });
+        new ExecutionQueue(task -> {
+          if (!worker.compareAndSet(null, task)) {
+            throw new RejectedExecutionException("saturated");
+          }
+        });
     List<Integer> completed = new CopyOnWriteArrayList<>();
     queue.submit(() -> completed.add(1));
     queue.submit(() -> completed.add(2));
@@ -170,13 +166,12 @@ public class ExecutionQueueTest {
   void executorFailureDuringInitialDispatchDoesNotStrandLaterSubmissions() throws Exception {
     AtomicInteger dispatches = new AtomicInteger();
     ExecutionQueue queue =
-        new ExecutionQueue(
-            task -> {
-              if (dispatches.getAndIncrement() == 0) {
-                throw new IllegalStateException("executor unavailable");
-              }
-              task.run();
-            });
+        new ExecutionQueue(task -> {
+          if (dispatches.getAndIncrement() == 0) {
+            throw new IllegalStateException("executor unavailable");
+          }
+          task.run();
+        });
     CompletableFuture<Void> first = new CompletableFuture<>();
     CompletableFuture<Void> second = new CompletableFuture<>();
     queue.submit(() -> first.complete(null));
@@ -190,12 +185,11 @@ public class ExecutionQueueTest {
   void executorFailureDuringContinuationDoesNotStrandLaterSubmissions() throws Exception {
     AtomicReference<Runnable> worker = new AtomicReference<>();
     ExecutionQueue queue =
-        new ExecutionQueue(
-            task -> {
-              if (!worker.compareAndSet(null, task)) {
-                throw new IllegalStateException("executor unavailable");
-              }
-            });
+        new ExecutionQueue(task -> {
+          if (!worker.compareAndSet(null, task)) {
+            throw new IllegalStateException("executor unavailable");
+          }
+        });
     List<Integer> completed = new CopyOnWriteArrayList<>();
     queue.submit(() -> completed.add(1));
     queue.submit(() -> completed.add(2));
@@ -211,11 +205,10 @@ public class ExecutionQueueTest {
   @Test
   void executorFailureAfterRunningWorkerPreservesSerialExecution() throws Exception {
     ExecutionQueue queue =
-        new ExecutionQueue(
-            task -> {
-              task.run();
-              throw new IllegalStateException("executor failed after execution");
-            });
+        new ExecutionQueue(task -> {
+          task.run();
+          throw new IllegalStateException("executor failed after execution");
+        });
     AtomicInteger completed = new AtomicInteger();
     queue.submit(completed::incrementAndGet);
     assertEquals(1, completed.get());
@@ -224,18 +217,16 @@ public class ExecutionQueueTest {
     CountDownLatch releaseFirst = new CountDownLatch(1);
     try {
       var first =
-          executor.submit(
-              () ->
-                  queue.submit(
-                      () -> {
-                        firstStarted.countDown();
-                        try {
-                          assertTrue(releaseFirst.await(5, TimeUnit.SECONDS));
-                        } catch (InterruptedException e) {
-                          Thread.currentThread().interrupt();
-                          throw new AssertionError(e);
-                        }
-                      }));
+          executor.submit(() ->
+              queue.submit(() -> {
+                firstStarted.countDown();
+                try {
+                  assertTrue(releaseFirst.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new AssertionError(e);
+                }
+              }));
       assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
       queue.submit(completed::incrementAndGet);
       assertEquals(1, completed.get(), "the second callback must wait for the first callback");
@@ -287,22 +278,20 @@ public class ExecutionQueueTest {
   @Test
   void rejectedWorkerDoesNotBlockConcurrentSubmissionWhileCallbackRuns() throws Exception {
     ExecutionQueue queue =
-        new ExecutionQueue(
-            task -> {
-              throw new RejectedExecutionException("saturated");
-            });
+        new ExecutionQueue(task -> {
+          throw new RejectedExecutionException("saturated");
+        });
     ExecutorService submitter = Executors.newSingleThreadExecutor();
     CountDownLatch completed = new CountDownLatch(2);
     try {
-      queue.submit(
-          () -> {
-            try {
-              submitter.submit(() -> queue.submit(completed::countDown)).get(5, TimeUnit.SECONDS);
-              completed.countDown();
-            } catch (Exception e) {
-              throw new AssertionError(e);
-            }
-          });
+      queue.submit(() -> {
+        try {
+          submitter.submit(() -> queue.submit(completed::countDown)).get(5, TimeUnit.SECONDS);
+          completed.countDown();
+        } catch (Exception e) {
+          throw new AssertionError(e);
+        }
+      });
       assertTrue(completed.await(5, TimeUnit.SECONDS));
     } finally {
       submitter.shutdownNow();
@@ -319,14 +308,13 @@ public class ExecutionQueueTest {
     for (int i = 0; i < 25_000; i++) {
       final int ii = i;
 
-      queue.submit(
-          () -> {
-            int nn = n.getAndIncrement();
-            if (ii != nn) {
-              LOGGER.debug("n={} i={}", nn, ii);
-              failed.set(true);
-            }
-          });
+      queue.submit(() -> {
+        int nn = n.getAndIncrement();
+        if (ii != nn) {
+          LOGGER.debug("n={} i={}", nn, ii);
+          failed.set(true);
+        }
+      });
     }
 
     CompletableFuture<Void> drained = new CompletableFuture<>();
@@ -344,11 +332,10 @@ public class ExecutionQueueTest {
     final AtomicInteger count = new AtomicInteger();
 
     for (int i = 0; i < 10_000; i++) {
-      queue.submit(
-          () -> {
-            count.incrementAndGet();
-            latch.countDown();
-          });
+      queue.submit(() -> {
+        count.incrementAndGet();
+        latch.countDown();
+      });
     }
 
     assertTrue(latch.await(30, TimeUnit.SECONDS));

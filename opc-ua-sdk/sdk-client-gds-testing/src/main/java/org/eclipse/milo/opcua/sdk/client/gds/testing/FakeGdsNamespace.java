@@ -824,17 +824,16 @@ public class FakeGdsNamespace extends ManagedNamespaceWithLifecycle {
         (context, inputs) -> {
           ServerOnNetwork[] servers =
               applications.values().stream()
-                  .map(
-                      a ->
-                          new ServerOnNetwork(
-                              uint(0),
-                              a.getApplicationNames() != null && a.getApplicationNames().length > 0
-                                  ? a.getApplicationNames()[0].text()
-                                  : null,
-                              a.getDiscoveryUrls() != null && a.getDiscoveryUrls().length > 0
-                                  ? a.getDiscoveryUrls()[0]
-                                  : null,
-                              a.getServerCapabilities()))
+                  .map(a ->
+                      new ServerOnNetwork(
+                          uint(0),
+                          a.getApplicationNames() != null && a.getApplicationNames().length > 0
+                              ? a.getApplicationNames()[0].text()
+                              : null,
+                          a.getDiscoveryUrls() != null && a.getDiscoveryUrls().length > 0
+                              ? a.getDiscoveryUrls()[0]
+                              : null,
+                          a.getServerCapabilities()))
                   .toArray(ServerOnNetwork[]::new);
 
           return new Variant[] {Variant.ofDateTime(DateTime.MIN_VALUE), new Variant(servers)};

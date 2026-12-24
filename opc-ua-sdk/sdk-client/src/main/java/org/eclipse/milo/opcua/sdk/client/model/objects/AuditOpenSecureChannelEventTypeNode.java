@@ -268,15 +268,14 @@ public class AuditOpenSecureChannelEventTypeNode extends AuditChannelEventTypeNo
   public CompletableFuture<? extends SecurityTokenRequestType> readRequestTypeAsync() {
     return getRequestTypeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return SecurityTokenRequestType.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return SecurityTokenRequestType.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override
@@ -433,15 +432,14 @@ public class AuditOpenSecureChannelEventTypeNode extends AuditChannelEventTypeNo
   public CompletableFuture<? extends MessageSecurityMode> readSecurityModeAsync() {
     return getSecurityModeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return MessageSecurityMode.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return MessageSecurityMode.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

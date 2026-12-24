@@ -243,9 +243,8 @@ class AliasLifecycleConsistencyTest extends AbstractClientServerTest {
             .getAddressSpaceManager()
             .getManagedReferences(child.categoryNodeId(), Reference.ORGANIZED_BY_PREDICATE)
             .stream()
-            .anyMatch(
-                reference ->
-                    reference.getTargetNodeId().equals(parent.categoryNodeId().expanded())));
+            .anyMatch(reference ->
+                reference.getTargetNodeId().equals(parent.categoryNodeId().expanded())));
     manager.addCategory(parent);
     assertTrue(manager.findAlias(parent.categoryNodeId(), prefix, null).isEmpty());
     assertEquals(Set.of(newNodeId("TestInt32")), targets(child.categoryNodeId(), prefix));
@@ -322,16 +321,15 @@ class AliasLifecycleConsistencyTest extends AbstractClientServerTest {
     var executor = Executors.newSingleThreadExecutor();
     try {
       var result =
-          executor.submit(
-              () -> {
-                gate.pausedThread = Thread.currentThread();
-                try {
-                  mutation.execute();
-                  return null;
-                } catch (Throwable e) {
-                  return e;
-                }
-              });
+          executor.submit(() -> {
+            gate.pausedThread = Thread.currentThread();
+            try {
+              mutation.execute();
+              return null;
+            } catch (Throwable e) {
+              return e;
+            }
+          });
       gate.entered.get(10, TimeUnit.SECONDS);
       manager.shutdown();
       int savesAfterShutdown = store.saves.get();
@@ -423,9 +421,8 @@ class AliasLifecycleConsistencyTest extends AbstractClientServerTest {
             .getAddressSpaceManager()
             .getManagedReferences(category, Reference.HAS_COMPONENT_PREDICATE)
             .stream()
-            .map(
-                reference ->
-                    reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElseThrow())
+            .map(reference ->
+                reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElseThrow())
             .filter(id -> "DeleteAliasesFromCategory".equals(managed(id).getBrowseName().name()))
             .findFirst()
             .orElseThrow();

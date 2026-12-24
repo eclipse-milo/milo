@@ -105,22 +105,20 @@ public final class DeviceSamplingGroup extends SamplingGroup {
     // may be fewer than the group's members when some Sessions may not read their registers.
     return device
         .read(registers)
-        .handle(
-            (values, failure) -> {
-              for (DataItem item : deviceItems) {
-                DataValue value = failure == null ? values.get(registerOf(item)) : null;
+        .handle((values, failure) -> {
+          for (DataItem item : deviceItems) {
+            DataValue value = failure == null ? values.get(registerOf(item)) : null;
 
-                deliver(
-                    item,
-                    value != null ? value : new DataValue(StatusCodes.Bad_CommunicationError));
-              }
+            deliver(
+                item, value != null ? value : new DataValue(StatusCodes.Bad_CommunicationError));
+          }
 
-              if (failure != null) {
-                // Delivered bad quality above; let the group log the failure too.
-                throw new CompletionException(failure);
-              }
-              return null;
-            });
+          if (failure != null) {
+            // Delivered bad quality above; let the group log the failure too.
+            throw new CompletionException(failure);
+          }
+          return null;
+        });
   }
 
   private @Nullable String registerOf(DataItem item) {

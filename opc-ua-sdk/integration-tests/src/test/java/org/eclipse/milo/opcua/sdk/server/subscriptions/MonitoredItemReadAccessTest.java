@@ -53,47 +53,46 @@ public class MonitoredItemReadAccessTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          // Readable Variable that this user may not read.
+    namespace.configure((context, nodeManager) -> {
+      // Readable Variable that this user may not read.
+      addInt32Variable(
+          context,
+          "NotUserReadable",
+          b -> {
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.WRITE_ONLY);
+          });
+
+      // Variable that nobody may read.
+      addInt32Variable(
+          context,
+          "WriteOnly",
+          b -> {
+            b.setAccessLevel(AccessLevel.WRITE_ONLY);
+            b.setUserAccessLevel(AccessLevel.WRITE_ONLY);
+          });
+
+      // Readable when the item is created; read access is changed by the test.
+      revocable =
           addInt32Variable(
               context,
-              "NotUserReadable",
-              b -> {
-                b.setAccessLevel(AccessLevel.READ_WRITE);
-                b.setUserAccessLevel(AccessLevel.WRITE_ONLY);
-              });
-
-          // Variable that nobody may read.
-          addInt32Variable(
-              context,
-              "WriteOnly",
-              b -> {
-                b.setAccessLevel(AccessLevel.WRITE_ONLY);
-                b.setUserAccessLevel(AccessLevel.WRITE_ONLY);
-              });
-
-          // Readable when the item is created; read access is changed by the test.
-          revocable =
-              addInt32Variable(
-                  context,
-                  "Revocable",
-                  b -> {
-                    b.setAccessLevel(AccessLevel.READ_WRITE);
-                    b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                  });
-
-          // Readable, but only over an encrypted channel.
-          addInt32Variable(
-              context,
-              "EncryptionRequired",
+              "Revocable",
               b -> {
                 b.setAccessLevel(AccessLevel.READ_WRITE);
                 b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                b.setAccessRestrictions(
-                    AccessRestrictionType.of(AccessRestrictionType.Field.EncryptionRequired));
               });
-        });
+
+      // Readable, but only over an encrypted channel.
+      addInt32Variable(
+          context,
+          "EncryptionRequired",
+          b -> {
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            b.setAccessRestrictions(
+                AccessRestrictionType.of(AccessRestrictionType.Field.EncryptionRequired));
+          });
+    });
   }
 
   @BeforeEach

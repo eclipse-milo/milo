@@ -64,31 +64,30 @@ public class ConditionEndToEndTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          // The lifecycle alarm's source, wired into the notifier hierarchy from the Server
-          // Object by the builder.
-          UaObjectNode boiler = addObjectNode(context, nodeManager, "Boiler");
+    namespace.configure((context, nodeManager) -> {
+      // The lifecycle alarm's source, wired into the notifier hierarchy from the Server
+      // Object by the builder.
+      UaObjectNode boiler = addObjectNode(context, nodeManager, "Boiler");
 
-          try {
-            alarm =
-                ExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionEndToEndTest/TemperatureAlarm"))
-                            .browseName(newQualifiedName("TemperatureAlarm"))
-                            .conditionSource(boiler)
-                            .inputNode(newNodeId("ConditionEndToEndTest/TemperatureInput"))
-                            .severity(ushort(E2E_SEVERITY))
-                            .highLimit(90.0)
-                            .withShelving(Duration.ofHours(1)));
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+      try {
+        alarm =
+            ExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionEndToEndTest/TemperatureAlarm"))
+                        .browseName(newQualifiedName("TemperatureAlarm"))
+                        .conditionSource(boiler)
+                        .inputNode(newNodeId("ConditionEndToEndTest/TemperatureInput"))
+                        .severity(ushort(E2E_SEVERITY))
+                        .highLimit(90.0)
+                        .withShelving(Duration.ofHours(1)));
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          server.getConditionManager().register(alarm);
-          conditionId = alarm.getConditionId();
-        });
+      server.getConditionManager().register(alarm);
+      conditionId = alarm.getConditionId();
+    });
   }
 
   private UaObjectNode addObjectNode(

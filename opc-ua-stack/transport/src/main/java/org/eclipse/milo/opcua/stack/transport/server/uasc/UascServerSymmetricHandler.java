@@ -17,7 +17,10 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.handler.codec.ByteToMessageCodec;
 import io.netty.util.ReferenceCountUtil;
+import java.nio.channels.ClosedChannelException;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Queue;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
@@ -74,9 +77,21 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   private final ServerSecureChannel secureChannel;
   private final SecurityTokenDeadlines tokenDeadlines;
 
-  // Set once a chunk is refused. Its error is reported once and the channel closes; any input
-  // still unread, the failed frame included, is discarded rather than decoded again. A request
-  // whose body alone fails to decode doesn't set it: it gets a ServiceFault, and the channel stays.
+  // Responses waiting, not yet encoded, for the channel to become writable.
+  private final Queue<PendingResponse> pendingResponses = new ArrayDeque<>();
+  private final WriteStallTimeout writeStallTimeout = new WriteStallTimeout();
+  private final PausableReadHandler reads = new PausableReadHandler();
+  private boolean sendingResponses;
+
+  // False if the channel's low watermark is 0. Netty makes a channel writable again when fewer
+  // bytes than the low watermark are pending, so with 0 it never does, and responses held until
+  // then would never be sent.
+  private boolean backpressureEnabled = true;
+
+  // Set once the connection fails. Its error is reported once and the channel closes; any input
+  // still unread, the failed frame included, is discarded rather than decoded again, and responses
+  // not yet sent are dropped. A request whose body alone fails to decode doesn't set it: it gets a
+  // ServiceFault, and the channel stays.
   private boolean failed;
 
   private boolean channelAttributesCached;
@@ -113,14 +128,29 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
 
   @Override
   public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+    backpressureEnabled = ctx.channel().config().getWriteBufferLowWaterMark() > 0;
+
+    ctx.pipeline().addFirst(reads);
     ctx.pipeline().addLast(new UascServiceRequestHandler(applicationContext));
 
     super.handlerAdded(ctx);
+
+    // Netty only reports changes, and the channel may already be unwritable.
+    if (backpressureEnabled) {
+      updateBackpressure(ctx);
+    }
   }
 
   @Override
   public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
     chunkBuffers.releaseAll();
+    fail();
+    writeStallTimeout.stop();
+
+    // If only this handler was removed, nothing else would resume reads.
+    if (ctx.channel().isOpen()) {
+      reads.resume(ctx);
+    }
 
     super.handlerRemoved(ctx);
   }
@@ -128,14 +158,41 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   @Override
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
     chunkBuffers.releaseAll();
+    fail();
+    writeStallTimeout.stop();
 
     super.channelInactive(ctx);
   }
 
   @Override
+  public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
+    if (backpressureEnabled) {
+      if (sendPendingResponses(ctx)) {
+        ctx.flush();
+      }
+
+      // This reads the state again: sending or flushing can change it, and events can arrive
+      // nested.
+      updateBackpressure(ctx);
+    }
+
+    super.channelWritabilityChanged(ctx);
+  }
+
+  private void updateBackpressure(ChannelHandlerContext ctx) {
+    if (ctx.channel().isWritable()) {
+      writeStallTimeout.stop();
+      reads.resume(ctx);
+    } else {
+      writeStallTimeout.start(ctx);
+      reads.pause(ctx);
+    }
+  }
+
+  @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
     chunkBuffers.releaseAll();
-    failed = true;
+    fail();
 
     super.exceptionCaught(ctx, cause);
   }
@@ -464,8 +521,87 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
     }
   }
 
+  /**
+   * Send a response now if the channel is writable, or hold it until the channel is.
+   *
+   * <p>A held response is not encoded, so a client that stops reading ties up no more encoded data
+   * than Netty's high watermark plus one response. Without backpressure, every response is sent
+   * now.
+   */
   private void sendServiceResponse(
       ChannelHandlerContext ctx, UascServiceResponse response, ChannelPromise promise) {
+
+    var pendingResponse = new PendingResponse(response, promise);
+
+    if (failed) {
+      pendingResponse.fail(new ClosedChannelException());
+    } else {
+      pendingResponses.add(pendingResponse);
+      sendPendingResponses(ctx);
+    }
+  }
+
+  /**
+   * Encode and write pending responses, oldest first, for as long as the channel is writable, or
+   * all of them without backpressure.
+   *
+   * @return {@code true} if any were written and need to be flushed.
+   */
+  private boolean sendPendingResponses(ChannelHandlerContext ctx) {
+    // Writing a chunk can flush, and flushing can make the channel writable again, which calls this
+    // method while a response is only partly written. Sending another one then would put its
+    // chunks, with later sequence numbers, ahead of the rest of the first one's. The outer call's
+    // loop sends it instead.
+    if (sendingResponses) {
+      return false;
+    }
+
+    boolean sent = false;
+    sendingResponses = true;
+    try {
+      while (!pendingResponses.isEmpty() && (!backpressureEnabled || ctx.channel().isWritable())) {
+
+        PendingResponse next = pendingResponses.remove();
+
+        // Netty discards a write whose promise was cancelled. Encoding the response would use up
+        // sequence numbers for chunks that are never sent, so rule out cancellation first.
+        if (next.promise().setUncancellable()) {
+          try {
+            encodeAndWriteResponse(ctx, next.response(), next.promise());
+          } catch (Throwable t) {
+            // Netty would fail the promise of the write in progress, which may be for a different
+            // response or, when the channel became writable, for none.
+            LOGGER.error("Uncaught error sending held response; closing channel", t);
+            next.fail(t);
+            closeChannelWithError(ctx, t);
+          }
+          sent = true;
+        }
+      }
+    } finally {
+      sendingResponses = false;
+    }
+    return sent;
+  }
+
+  /**
+   * Stop handling input and drop the responses not yet sent; the channel is closing.
+   *
+   * <p>The write timeout keeps running, because the channel may close only once an Error message
+   * has been written, and a stalled client never lets that happen.
+   */
+  private void fail() {
+    failed = true;
+
+    PendingResponse next;
+    while ((next = pendingResponses.poll()) != null) {
+      next.fail(new ClosedChannelException());
+    }
+  }
+
+  private void encodeAndWriteResponse(
+      ChannelHandlerContext ctx, UascServiceResponse response, ChannelPromise promise) {
+
     List<ByteBuf> chunksToWrite;
     try {
       chunksToWrite =
@@ -623,6 +759,8 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
   }
 
   private void closeChannelWithError(ChannelHandlerContext ctx, Throwable cause) {
+    fail();
+
     try {
       ExceptionHandler.sendErrorMessage(ctx, cause);
     } catch (Exception e) {
@@ -655,6 +793,16 @@ public class UascServerSymmetricHandler extends ByteToMessageCodec<UascServiceRe
               + messageSize
               + " > "
               + maxBodySize);
+    }
+  }
+
+  private record PendingResponse(UascServiceResponse response, ChannelPromise promise) {
+
+    void fail(Throwable cause) {
+      // Failing a void promise would report an exception on a channel that is already closing.
+      if (!promise.isVoid()) {
+        promise.tryFailure(cause);
+      }
     }
   }
 }

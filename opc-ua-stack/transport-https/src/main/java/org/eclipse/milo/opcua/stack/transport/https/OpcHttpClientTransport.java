@@ -78,10 +78,9 @@ public class OpcHttpClientTransport implements OpcClientTransport {
     LOGGER.trace("sendRequest({})", request.getClass().getSimpleName());
 
     return acquireChannel()
-        .thenCompose(
-            channel ->
-                sendRequestMessage(request, channel)
-                    .whenComplete((response, ex) -> releaseChannel(channel)));
+        .thenCompose(channel ->
+            sendRequestMessage(request, channel)
+                .whenComplete((response, ex) -> releaseChannel(channel)));
   }
 
   private CompletableFuture<UaResponseMessageType> sendRequestMessage(

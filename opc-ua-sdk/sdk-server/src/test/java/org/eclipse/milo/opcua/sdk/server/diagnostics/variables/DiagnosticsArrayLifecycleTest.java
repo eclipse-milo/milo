@@ -87,9 +87,8 @@ class DiagnosticsArrayLifecycleTest {
       assertEquals(3, references.stream().map(r -> r.getTargetNodeId()).distinct().count());
       assertTrue(
           references.stream()
-              .allMatch(
-                  r ->
-                      target.getNode(r.getTargetNodeId(), server.getNamespaceTable()).isPresent()));
+              .allMatch(r ->
+                  target.getNode(r.getTargetNodeId(), server.getNamespaceTable()).isPresent()));
     } finally {
       elements.forEach(Lifecycle::shutdown);
       server.getAddressSpaceManager().unregister(target);

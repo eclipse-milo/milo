@@ -117,37 +117,36 @@ public interface AuthorizationServiceType extends BaseObjectType {
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "ServiceUri",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "ServiceCertificate",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "UserTokenPolicies",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=304")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  1,
-                  new UInteger[] {UInteger.valueOf(0)},
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "ServiceUri",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "ServiceCertificate",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "UserTokenPolicies",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=304")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              1,
+              new UInteger[] {UInteger.valueOf(0)},
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -184,48 +183,46 @@ public interface AuthorizationServiceType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "IdentityToken",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=316")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "ResourceId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "IdentityToken",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=316")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "ResourceId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "AccessToken",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "AccessToken",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -258,64 +255,62 @@ public interface AuthorizationServiceType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "ResourceId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "PolicyId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "RequestorData",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "ResourceId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "PolicyId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "RequestorData",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "ServiceData",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "RequestId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=14")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "ServiceData",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=15")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "RequestId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=14")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -352,88 +347,86 @@ public interface AuthorizationServiceType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "RequestId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=14")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "RequestedRoles",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  1,
-                  new UInteger[] {UInteger.valueOf(0)},
-                  new LocalizedText("", "")),
-              new Argument(
-                  "UserIdentityToken",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=316")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "UserTokenSignature",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=456")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "RequestId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=14")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "RequestedRoles",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              1,
+              new UInteger[] {UInteger.valueOf(0)},
+              new LocalizedText("", "")),
+          new Argument(
+              "UserIdentityToken",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=316")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "UserTokenSignature",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=456")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "AccessToken",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "AccessTokenExpiryTime",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "RefreshToken",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "RefreshTokenExpiryTime",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "AccessToken",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "AccessTokenExpiryTime",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "RefreshToken",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "RefreshTokenExpiryTime",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
@@ -490,72 +483,70 @@ public interface AuthorizationServiceType extends BaseObjectType {
 
     @Override
     public Argument[] getInputArguments() {
-      return inputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return inputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "ResourceId",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "CurrentRefreshToken",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "ResourceId",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "CurrentRefreshToken",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override
     public Argument[] getOutputArguments() {
-      return outputArguments.get(
-          () -> {
-            NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
+      return outputArguments.get(() -> {
+        NamespaceTable namespaceTable = getNode().getNodeContext().getNamespaceTable();
 
-            return new Argument[] {
-              new Argument(
-                  "AccessToken",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "AccessTokenExpiryTime",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "NewRefreshToken",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", "")),
-              new Argument(
-                  "NewRefreshTokenExpiryTime",
-                  ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
-                      .toNodeId(namespaceTable)
-                      .orElseThrow(),
-                  -1,
-                  null,
-                  new LocalizedText("", ""))
-            };
-          });
+        return new Argument[] {
+          new Argument(
+              "AccessToken",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "AccessTokenExpiryTime",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "NewRefreshToken",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=12")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", "")),
+          new Argument(
+              "NewRefreshTokenExpiryTime",
+              ExpandedNodeId.parse("nsu=http://opcfoundation.org/UA/;i=13")
+                  .toNodeId(namespaceTable)
+                  .orElseThrow(),
+              -1,
+              null,
+              new LocalizedText("", ""))
+        };
+      });
     }
 
     @Override

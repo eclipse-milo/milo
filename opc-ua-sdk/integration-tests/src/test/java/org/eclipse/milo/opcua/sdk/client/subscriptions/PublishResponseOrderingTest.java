@@ -217,14 +217,13 @@ public class PublishResponseOrderingTest {
       subscription.addMonitoredItem(item);
       clientHandle = item.getClientHandle().orElseThrow();
 
-      scriptable.setRepublishResponder(
-          request -> {
-            long sequenceNumber = request.getRetransmitSequenceNumber().longValue();
-            republishRequests.add(sequenceNumber);
+      scriptable.setRepublishResponder(request -> {
+        long sequenceNumber = request.getRetransmitSequenceNumber().longValue();
+        republishRequests.add(sequenceNumber);
 
-            return scriptable.buildRepublishResponse(
-                request, sequenceNumber, encodedNotifications((int) sequenceNumber));
-          });
+        return scriptable.buildRepublishResponse(
+            request, sequenceNumber, encodedNotifications((int) sequenceNumber));
+      });
 
       establishFirstNotificationMessage();
     }
@@ -457,15 +456,14 @@ public class PublishResponseOrderingTest {
             held = null;
             state = State.PASS_THROUGH;
 
-            super.execute(
-                () -> {
-                  try {
-                    task.run();
-                  } finally {
-                    super.execute(first);
-                    reordered.countDown();
-                  }
-                });
+            super.execute(() -> {
+              try {
+                task.run();
+              } finally {
+                super.execute(first);
+                reordered.countDown();
+              }
+            });
             return;
           }
         }

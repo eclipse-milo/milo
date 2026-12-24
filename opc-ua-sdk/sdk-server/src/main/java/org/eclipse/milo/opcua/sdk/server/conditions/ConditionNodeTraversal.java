@@ -181,12 +181,11 @@ final class ConditionNodeTraversal {
               .getNode(
                   reference.getTargetNodeId(),
                   parent.getNodeContext().getServer().getNamespaceTable())
-              .or(
-                  () ->
-                      addressSpaceManager.getManagedNode(reference.getTargetNodeId()).stream()
-                          .filter(UaNode.class::isInstance)
-                          .map(UaNode.class::cast)
-                          .findFirst());
+              .or(() ->
+                  addressSpaceManager.getManagedNode(reference.getTargetNodeId()).stream()
+                      .filter(UaNode.class::isInstance)
+                      .map(UaNode.class::cast)
+                      .findFirst());
 
       if (child.isPresent()) {
         children.add(child.get());

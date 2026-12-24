@@ -72,16 +72,15 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
 
     structuredType
         .getField()
-        .forEach(
-            field -> {
-              fields.put(field.getName(), field);
+        .forEach(field -> {
+          fields.put(field.getName(), field);
 
-              String lengthField = field.getLengthField();
+          String lengthField = field.getLengthField();
 
-              if (lengthField != null) {
-                lengthFields.put(lengthField, fields.get(lengthField));
-              }
-            });
+          if (lengthField != null) {
+            lengthFields.put(lengthField, fields.get(lengthField));
+          }
+        });
   }
 
   @Override

@@ -104,12 +104,11 @@ public class AbandonedGapAcknowledgementTest {
 
     // Models a Server that has already evicted or cannot produce the requested message, and records
     // that it was asked at all.
-    scriptable.setRepublishResponder(
-        request -> {
-          republishRequests.add(request.getRetransmitSequenceNumber().longValue());
+    scriptable.setRepublishResponder(request -> {
+      republishRequests.add(request.getRetransmitSequenceNumber().longValue());
 
-          throw new UaException(StatusCodes.Bad_MessageNotAvailable);
-        });
+      throw new UaException(StatusCodes.Bad_MessageNotAvailable);
+    });
 
     server.startup().get();
 
@@ -248,10 +247,9 @@ public class AbandonedGapAcknowledgementTest {
 
   private boolean acknowledged(long sequenceNumber) {
     return scriptable.getReceivedAcknowledgements().stream()
-        .anyMatch(
-            ack ->
-                ack.getSubscriptionId().equals(subscriptionId)
-                    && ack.getSequenceNumber().longValue() == sequenceNumber);
+        .anyMatch(ack ->
+            ack.getSubscriptionId().equals(subscriptionId)
+                && ack.getSequenceNumber().longValue() == sequenceNumber);
   }
 
   private boolean awaitAcknowledged(long sequenceNumber) throws Exception {

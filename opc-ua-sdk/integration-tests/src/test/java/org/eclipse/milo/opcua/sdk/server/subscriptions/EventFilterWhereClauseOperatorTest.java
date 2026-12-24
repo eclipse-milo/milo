@@ -171,11 +171,10 @@ public class EventFilterWhereClauseOperatorTest extends AbstractClientServerTest
           OpcUaMonitoredItem.newEventItem(NodeIds.Server, eventFilter(operatorCase.whereClause()));
 
       item.setQueueSize(uint(10));
-      item.setEventValueListener(
-          (monitoredItem, eventFields) -> {
-            events.add(eventFields);
-            latch.countDown();
-          });
+      item.setEventValueListener((monitoredItem, eventFields) -> {
+        events.add(eventFields);
+        latch.countDown();
+      });
 
       subscription.addMonitoredItem(item);
       monitoredCases.add(new MonitoredCase(operatorCase, item, events));
@@ -220,11 +219,10 @@ public class EventFilterWhereClauseOperatorTest extends AbstractClientServerTest
     OpcUaMonitoredItem item =
         OpcUaMonitoredItem.newEventItem(NodeIds.Server, eventFilter(whereClause));
 
-    item.setEventValueListener(
-        (monitoredItem, eventFields) -> {
-          events.add(eventFields);
-          latch.countDown();
-        });
+    item.setEventValueListener((monitoredItem, eventFields) -> {
+      events.add(eventFields);
+      latch.countDown();
+    });
 
     subscription.addMonitoredItem(item);
     subscription.synchronizeMonitoredItems();

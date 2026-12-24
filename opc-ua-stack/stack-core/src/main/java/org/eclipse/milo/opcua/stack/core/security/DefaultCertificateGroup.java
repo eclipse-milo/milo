@@ -163,12 +163,11 @@ public class DefaultCertificateGroup implements CertificateGroup {
 
     NodeId certificateTypeId =
         CertificateCompatibility.inferCertificateTypeId(certificate)
-            .orElseThrow(
-                () ->
-                    new IllegalArgumentException(
-                        "cannot infer certificate type from public key algorithm '"
-                            + certificate.getPublicKey().getAlgorithm()
-                            + "'"));
+            .orElseThrow(() ->
+                new IllegalArgumentException(
+                    "cannot infer certificate type from public key algorithm '"
+                        + certificate.getPublicKey().getAlgorithm()
+                        + "'"));
 
     var certificateStore = new MemoryCertificateStore();
     try {

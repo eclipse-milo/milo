@@ -164,21 +164,20 @@ public final class DynamicOptionSetType extends DynamicType implements UaStructu
   }
 
   private Map<Integer, EnumField> getFieldMap() {
-    return lazyFieldMap.get(
-        () -> {
-          Map<Integer, EnumField> fieldMap = Collections.synchronizedMap(new HashMap<>());
+    return lazyFieldMap.get(() -> {
+      Map<Integer, EnumField> fieldMap = Collections.synchronizedMap(new HashMap<>());
 
-          EnumDefinition definition = (EnumDefinition) dataType.getDataTypeDefinition();
-          assert definition != null;
+      EnumDefinition definition = (EnumDefinition) dataType.getDataTypeDefinition();
+      assert definition != null;
 
-          EnumField[] fields = requireNonNullElse(definition.getFields(), new EnumField[0]);
+      EnumField[] fields = requireNonNullElse(definition.getFields(), new EnumField[0]);
 
-          for (EnumField field : fields) {
-            fieldMap.put(field.getValue().intValue(), field);
-          }
+      for (EnumField field : fields) {
+        fieldMap.put(field.getValue().intValue(), field);
+      }
 
-          return fieldMap;
-        });
+      return fieldMap;
+    });
   }
 
   /**

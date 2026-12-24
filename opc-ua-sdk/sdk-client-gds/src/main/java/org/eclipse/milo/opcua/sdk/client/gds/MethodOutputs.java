@@ -186,17 +186,16 @@ final class MethodOutputs {
 
   private static String describe(Variant[] outputs) {
     return Arrays.stream(outputs)
-        .map(
-            v -> {
-              Object value = v.value();
-              if (value == null) {
-                return "null";
-              } else if (value instanceof ExtensionObject xo) {
-                return "ExtensionObject(" + xo.getEncodingOrTypeId().toParseableString() + ")";
-              } else {
-                return value.getClass().getSimpleName();
-              }
-            })
+        .map(v -> {
+          Object value = v.value();
+          if (value == null) {
+            return "null";
+          } else if (value instanceof ExtensionObject xo) {
+            return "ExtensionObject(" + xo.getEncodingOrTypeId().toParseableString() + ")";
+          } else {
+            return value.getClass().getSimpleName();
+          }
+        })
         .collect(Collectors.joining(", ", "[", "]"));
   }
 }

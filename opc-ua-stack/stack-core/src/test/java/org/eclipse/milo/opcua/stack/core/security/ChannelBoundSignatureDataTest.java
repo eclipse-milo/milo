@@ -361,17 +361,16 @@ class ChannelBoundSignatureDataTest {
   // unsecured None channel (reduced layout); legacy user-token policies impose no constraint.
   @Test
   void compatibleUserTokenChannelCombinationsAreAllowed() {
-    assertDoesNotThrow(
-        () -> {
-          ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
-              SecurityPolicy.ECC_nistP256_AesGcm.getProfile(), SecurityPolicy.ECC_nistP256_AesGcm);
-          ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
-              SecurityPolicy.ECC_nistP256_AesGcm.getProfile(), SecurityPolicy.None);
-          ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
-              SecurityPolicy.Basic256Sha256.getProfile(), SecurityPolicy.Basic256Sha256);
-          ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
-              SecurityPolicy.Basic256Sha256.getProfile(), SecurityPolicy.None);
-        });
+    assertDoesNotThrow(() -> {
+      ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
+          SecurityPolicy.ECC_nistP256_AesGcm.getProfile(), SecurityPolicy.ECC_nistP256_AesGcm);
+      ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
+          SecurityPolicy.ECC_nistP256_AesGcm.getProfile(), SecurityPolicy.None);
+      ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
+          SecurityPolicy.Basic256Sha256.getProfile(), SecurityPolicy.Basic256Sha256);
+      ChannelBoundSignatureData.checkUserTokenChannelCompatibility(
+          SecurityPolicy.Basic256Sha256.getProfile(), SecurityPolicy.None);
+    });
   }
 
   // Part 4 §7.36: legacy policies carry the algorithm URI on the wire and read it back to verify;

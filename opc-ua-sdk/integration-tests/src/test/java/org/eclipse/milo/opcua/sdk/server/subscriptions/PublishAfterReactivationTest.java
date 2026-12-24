@@ -42,21 +42,20 @@ public class PublishAfterReactivationTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) ->
-            node =
-                UaVariableNode.build(
-                    context,
-                    b -> {
-                      b.setNodeId(newNodeId("Value"));
-                      b.setBrowseName(newQualifiedName("Value"));
-                      b.setDisplayName(LocalizedText.english("Value"));
-                      b.setDataType(NodeIds.Int32);
-                      b.setValue(new DataValue(new Variant(INITIAL_VALUE)));
-                      b.setAccessLevel(AccessLevel.READ_WRITE);
-                      b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                      return b.buildAndAdd();
-                    }));
+    namespace.configure((context, nodeManager) ->
+        node =
+            UaVariableNode.build(
+                context,
+                b -> {
+                  b.setNodeId(newNodeId("Value"));
+                  b.setBrowseName(newQualifiedName("Value"));
+                  b.setDisplayName(LocalizedText.english("Value"));
+                  b.setDataType(NodeIds.Int32);
+                  b.setValue(new DataValue(new Variant(INITIAL_VALUE)));
+                  b.setAccessLevel(AccessLevel.READ_WRITE);
+                  b.setUserAccessLevel(AccessLevel.READ_WRITE);
+                  return b.buildAndAdd();
+                }));
   }
 
   /**

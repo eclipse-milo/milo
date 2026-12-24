@@ -225,16 +225,13 @@ public class DefaultViewServiceSet implements ViewServiceSet {
   private static BrowseResult references(Session session, ByteString bs) {
     return session
         .nextBrowseContinuationPoint(bs)
-        .map(
-            page ->
-                new BrowseResult(
-                    StatusCode.GOOD,
-                    page.continuationPoint(),
-                    page.references().toArray(new ReferenceDescription[0])))
-        .orElseGet(
-            () ->
-                new BrowseResult(
-                    new StatusCode(StatusCodes.Bad_ContinuationPointInvalid), null, null));
+        .map(page ->
+            new BrowseResult(
+                StatusCode.GOOD,
+                page.continuationPoint(),
+                page.references().toArray(new ReferenceDescription[0])))
+        .orElseGet(() ->
+            new BrowseResult(new StatusCode(StatusCodes.Bad_ContinuationPointInvalid), null, null));
   }
 
   private RegisterNodesResponse registerNodes(RegisterNodesRequest request, Session session)

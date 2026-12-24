@@ -86,56 +86,55 @@ public class ConditionSnapshotTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          nodeContext = context;
+    namespace.configure((context, nodeManager) -> {
+      nodeContext = context;
 
-          source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("ConditionSnapshotTest/Source"),
-                  newQualifiedName("ConditionSnapshotTest/Source"),
-                  LocalizedText.english("ConditionSnapshotTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
+      source =
+          new UaObjectNode(
+              context,
+              newNodeId("ConditionSnapshotTest/Source"),
+              newQualifiedName("ConditionSnapshotTest/Source"),
+              LocalizedText.english("ConditionSnapshotTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(source);
+      nodeManager.addNode(source);
 
-          try {
-            originalAlarm =
-                ExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionSnapshotTest/Original"))
-                            .browseName(newQualifiedName("SnapshotOriginal"))
-                            .conditionSource(source)
-                            .severity(ushort(TEST_SEVERITY))
-                            .withConfirm()
-                            .withShelving(Duration.ofMillis((long) MAX_TIME_SHELVED_MILLIS))
-                            .highLimit(90.0)
-                            .highHighLimit(95.0));
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+      try {
+        originalAlarm =
+            ExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionSnapshotTest/Original"))
+                        .browseName(newQualifiedName("SnapshotOriginal"))
+                        .conditionSource(source)
+                        .severity(ushort(TEST_SEVERITY))
+                        .withConfirm()
+                        .withShelving(Duration.ofMillis((long) MAX_TIME_SHELVED_MILLIS))
+                        .highLimit(90.0)
+                        .highHighLimit(95.0));
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          server.getConditionManager().register(originalAlarm);
-        });
+      server.getConditionManager().register(originalAlarm);
+    });
   }
 
   @Test
@@ -988,26 +987,22 @@ public class ConditionSnapshotTest extends AbstractClientServerTest {
     var executor = Executors.newFixedThreadPool(2);
     try {
       var transition =
-          executor.submit(
-              () -> {
-                alarm.runLocked(
-                    () -> {
-                      alarm.evaluate(92.0);
-                      transitionHeld.countDown();
-                      assertTrue(
-                          releaseTransition.await(5, TimeUnit.SECONDS),
-                          "transition was not released");
-                      alarm.evaluate(96.0);
-                    });
-                return null;
-              });
+          executor.submit(() -> {
+            alarm.runLocked(() -> {
+              alarm.evaluate(92.0);
+              transitionHeld.countDown();
+              assertTrue(
+                  releaseTransition.await(5, TimeUnit.SECONDS), "transition was not released");
+              alarm.evaluate(96.0);
+            });
+            return null;
+          });
       assertTrue(transitionHeld.await(5, TimeUnit.SECONDS), "transition did not start");
       var capture =
-          executor.submit(
-              () -> {
-                captureRequested.countDown();
-                return alarm.captureSnapshot();
-              });
+          executor.submit(() -> {
+            captureRequested.countDown();
+            return alarm.captureSnapshot();
+          });
       assertTrue(captureRequested.await(5, TimeUnit.SECONDS), "capture did not start");
       assertThrows(TimeoutException.class, () -> capture.get(100, TimeUnit.MILLISECONDS));
       releaseTransition.countDown();

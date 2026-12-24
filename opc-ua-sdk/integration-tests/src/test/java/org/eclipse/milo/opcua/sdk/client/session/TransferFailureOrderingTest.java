@@ -309,11 +309,10 @@ public class TransferFailureOrderingTest {
               }
             }
           });
-      client.addSessionInitializer(
-          (OpcUaClient ignoredClient, OpcUaSession ignoredSession) -> {
-            reconnectInitializationStarted.countDown();
-            return CompletableFuture.completedFuture(Unit.VALUE);
-          });
+      client.addSessionInitializer((OpcUaClient ignoredClient, OpcUaSession ignoredSession) -> {
+        reconnectInitializationStarted.countDown();
+        return CompletableFuture.completedFuture(Unit.VALUE);
+      });
 
       failedSubscription = new ControllableSubscription(client, notification);
       failedSubscription.create();

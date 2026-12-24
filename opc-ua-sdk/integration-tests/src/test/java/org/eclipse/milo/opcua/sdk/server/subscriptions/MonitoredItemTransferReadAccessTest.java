@@ -63,22 +63,21 @@ public class MonitoredItemTransferReadAccessTest extends AbstractClientServerTes
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) ->
-            UaVariableNode.build(
-                context,
-                b -> {
-                  b.setNodeId(newNodeId("EncryptionRequired"));
-                  b.setBrowseName(newQualifiedName("EncryptionRequired"));
-                  b.setDisplayName(LocalizedText.english("EncryptionRequired"));
-                  b.setDataType(NodeIds.Int32);
-                  b.setValue(new DataValue(new Variant(INITIAL_VALUE)));
-                  b.setAccessLevel(AccessLevel.READ_WRITE);
-                  b.setUserAccessLevel(AccessLevel.READ_WRITE);
-                  b.setAccessRestrictions(
-                      AccessRestrictionType.of(AccessRestrictionType.Field.EncryptionRequired));
-                  return b.buildAndAdd();
-                }));
+    namespace.configure((context, nodeManager) ->
+        UaVariableNode.build(
+            context,
+            b -> {
+              b.setNodeId(newNodeId("EncryptionRequired"));
+              b.setBrowseName(newQualifiedName("EncryptionRequired"));
+              b.setDisplayName(LocalizedText.english("EncryptionRequired"));
+              b.setDataType(NodeIds.Int32);
+              b.setValue(new DataValue(new Variant(INITIAL_VALUE)));
+              b.setAccessLevel(AccessLevel.READ_WRITE);
+              b.setUserAccessLevel(AccessLevel.READ_WRITE);
+              b.setAccessRestrictions(
+                  AccessRestrictionType.of(AccessRestrictionType.Field.EncryptionRequired));
+              return b.buildAndAdd();
+            }));
   }
 
   /**
@@ -131,10 +130,9 @@ public class MonitoredItemTransferReadAccessTest extends AbstractClientServerTes
 
         denial =
             notifications(plainClient, publish.getNotificationMessage()).stream()
-                .filter(
-                    n ->
-                        n.getValue().statusCode().getValue()
-                            == StatusCodes.Bad_SecurityModeInsufficient)
+                .filter(n ->
+                    n.getValue().statusCode().getValue()
+                        == StatusCodes.Bad_SecurityModeInsufficient)
                 .findFirst()
                 .orElse(null);
       }
@@ -188,10 +186,9 @@ public class MonitoredItemTransferReadAccessTest extends AbstractClientServerTes
         server.getConfig().getEndpoints().iterator().next().getEndpointUrl(),
         endpoints ->
             endpoints.stream()
-                .filter(
-                    e ->
-                        SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri())
-                            && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
+                .filter(e ->
+                    SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri())
+                        && e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
                 .findFirst(),
         transportBuilder -> {},
         builder ->

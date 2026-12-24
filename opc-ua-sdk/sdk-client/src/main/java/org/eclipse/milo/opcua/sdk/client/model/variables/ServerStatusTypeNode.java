@@ -277,15 +277,14 @@ public class ServerStatusTypeNode extends BaseDataVariableTypeNode implements Se
   public CompletableFuture<? extends ServerState> readStateAsync() {
     return getStateNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return ServerState.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return ServerState.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

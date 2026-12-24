@@ -58,30 +58,29 @@ public class UascServiceRequestHandler extends SimpleChannelInboundHandler<UascS
       }
     }
 
-    future.whenComplete(
-        (response, ex) -> {
-          if (response != null) {
-            writeResponse(serviceRequest, response, maxBodySize);
-          } else if (ex != null) {
-            // A failed request needs a Bad service result, whatever status the failure carries.
-            StatusCode serviceResult =
-                UaException.extractStatusCode(ex)
-                    .filter(StatusCode::isBad)
-                    .orElse(new StatusCode(StatusCodes.Bad_UnexpectedError));
+    future.whenComplete((response, ex) -> {
+      if (response != null) {
+        writeResponse(serviceRequest, response, maxBodySize);
+      } else if (ex != null) {
+        // A failed request needs a Bad service result, whatever status the failure carries.
+        StatusCode serviceResult =
+            UaException.extractStatusCode(ex)
+                .filter(StatusCode::isBad)
+                .orElse(new StatusCode(StatusCodes.Bad_UnexpectedError));
 
-            writeServiceFault(serviceRequest, serviceResult);
-          } else {
-            // The application completed the request without a response or a failure. That is a
-            // bug in its service handler, but the client must still get an answer.
-            LOGGER.error(
-                "Service request completed without a response: request={} handle={} remote={}",
-                serviceRequest.getRequestMessage().getClass().getSimpleName(),
-                serviceRequest.getRequestMessage().getRequestHeader().getRequestHandle(),
-                serviceRequest.getChannel().remoteAddress());
+        writeServiceFault(serviceRequest, serviceResult);
+      } else {
+        // The application completed the request without a response or a failure. That is a
+        // bug in its service handler, but the client must still get an answer.
+        LOGGER.error(
+            "Service request completed without a response: request={} handle={} remote={}",
+            serviceRequest.getRequestMessage().getClass().getSimpleName(),
+            serviceRequest.getRequestMessage().getRequestHeader().getRequestHandle(),
+            serviceRequest.getChannel().remoteAddress());
 
-            writeServiceFault(serviceRequest, new StatusCode(StatusCodes.Bad_InternalError));
-          }
-        });
+        writeServiceFault(serviceRequest, new StatusCode(StatusCodes.Bad_InternalError));
+      }
+    });
   }
 
   /** Write a service's response, with the largest body the client accepts for it. */

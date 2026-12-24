@@ -285,12 +285,11 @@ public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
     boolean mutates =
         !batch.getNodeAdditions().isEmpty()
             || batch.getReferenceAdditions().stream()
-                .anyMatch(
-                    reference -> {
-                      LinkedHashMultiset<Reference> references =
-                          referenceMap.get(reference.getSourceNodeId());
-                      return references == null || !references.contains(reference);
-                    });
+                .anyMatch(reference -> {
+                  LinkedHashMultiset<Reference> references =
+                      referenceMap.get(reference.getSourceNodeId());
+                  return references == null || !references.contains(reference);
+                });
     if (mutates) {
       generation++;
     }

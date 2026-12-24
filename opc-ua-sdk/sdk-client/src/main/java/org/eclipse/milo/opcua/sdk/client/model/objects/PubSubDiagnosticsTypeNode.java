@@ -113,15 +113,14 @@ public class PubSubDiagnosticsTypeNode extends BaseObjectTypeNode implements Pub
   public CompletableFuture<? extends DiagnosticsLevel> readDiagnosticsLevelAsync() {
     return getDiagnosticsLevelNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return DiagnosticsLevel.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return DiagnosticsLevel.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

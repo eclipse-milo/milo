@@ -325,11 +325,10 @@ class DefaultCertificateGroupTest {
       var futures = new ArrayList<Future<List<NodeId>>>();
       for (int i = 0; i < threadCount; i++) {
         futures.add(
-            executor.submit(
-                () -> {
-                  barrier.await(30, TimeUnit.SECONDS);
-                  return factory.createMissingCertificates(group);
-                }));
+            executor.submit(() -> {
+              barrier.await(30, TimeUnit.SECONDS);
+              return factory.createMissingCertificates(group);
+            }));
       }
       for (Future<List<NodeId>> future : futures) {
         created.addAll(future.get(60, TimeUnit.SECONDS));

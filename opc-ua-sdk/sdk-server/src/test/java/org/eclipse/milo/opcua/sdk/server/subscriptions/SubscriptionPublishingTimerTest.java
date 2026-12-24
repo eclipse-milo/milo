@@ -95,11 +95,10 @@ class SubscriptionPublishingTimerTest {
     var ticks = new LinkedBlockingQueue<Runnable>();
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
     when(scheduler.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
-        .thenAnswer(
-            invocation -> {
-              ticks.add(invocation.getArgument(0, Runnable.class));
-              return mock(ScheduledFuture.class);
-            });
+        .thenAnswer(invocation -> {
+          ticks.add(invocation.getArgument(0, Runnable.class));
+          return mock(ScheduledFuture.class);
+        });
 
     try {
       Subscription subscription = newSubscription(executor, scheduler, 1000.0);

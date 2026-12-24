@@ -276,5 +276,33 @@ public interface AccessController {
     default boolean isDecision() {
       return this instanceof Allowed || this instanceof Denied;
     }
+
+    /**
+     * Whether this result of a read access check is a denial because the check could not be made,
+     * such as when the attributes it decides from could not be read, rather than because the
+     * Session may not read the Node.
+     *
+     * <p>Access is withheld as for any denial, but the answer says nothing about access rights and
+     * can change without a change to them, for example when a device is ready again. A component
+     * that keeps the result of a check has to check again rather than keep this one.
+     *
+     * <p>The status tells the two apart. {@code Bad_UserAccessDenied}, {@code Bad_NotReadable},
+     * {@code Bad_SecurityModeInsufficient}, and {@code Bad_AttributeIdInvalid} deny the read. An
+     * {@link AccessController} that denies with any other status has the read checked again.
+     *
+     * @return {@code true} if this is a denial with a status other than those four.
+     */
+    default boolean isReadCheckFailure() {
+      if (this instanceof Denied denied) {
+        long code = denied.statusCode().getValue();
+
+        return code != StatusCodes.Bad_UserAccessDenied
+            && code != StatusCodes.Bad_NotReadable
+            && code != StatusCodes.Bad_SecurityModeInsufficient
+            && code != StatusCodes.Bad_AttributeIdInvalid;
+      }
+
+      return false;
+    }
   }
 }

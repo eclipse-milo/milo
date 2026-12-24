@@ -411,31 +411,29 @@ public class NodeManagerPrimitivesTest {
       CountDownLatch releaseMonitor = new CountDownLatch(1);
 
       Thread holder =
-          new Thread(
-              () -> {
-                synchronized (manager) {
-                  monitorHeld.countDown();
-                  try {
-                    releaseMonitor.await();
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                  }
-                }
-              });
+          new Thread(() -> {
+            synchronized (manager) {
+              monitorHeld.countDown();
+              try {
+                releaseMonitor.await();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+          });
       holder.start();
       assertTrue(monitorHeld.await(5, TimeUnit.SECONDS));
 
       NodeManagerBatch<Node> batch = NodeManagerBatch.<Node>builder().addNode(node(aId)).build();
       CompletableFuture<CommitResult> committed = new CompletableFuture<>();
       Thread committer =
-          new Thread(
-              () -> {
-                try {
-                  committed.complete(manager.commit(batch));
-                } catch (Exception e) {
-                  committed.completeExceptionally(e);
-                }
-              });
+          new Thread(() -> {
+            try {
+              committed.complete(manager.commit(batch));
+            } catch (Exception e) {
+              committed.completeExceptionally(e);
+            }
+          });
       committer.start();
 
       // The committer must park on the monitor; wait deterministically for BLOCKED.

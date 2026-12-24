@@ -1056,10 +1056,8 @@ public class Condition {
 
   /** Release runtime resources when this Condition is unregistered or the server shuts down. */
   void shutdown() {
-    ownedMethodHandlers.forEach(
-        (method, handler) ->
-            method.compareAndSetInvocationHandler(
-                handler, MethodInvocationHandler.NOT_IMPLEMENTED));
+    ownedMethodHandlers.forEach((method, handler) ->
+        method.compareAndSetInvocationHandler(handler, MethodInvocationHandler.NOT_IMPLEMENTED));
     ownedMethodHandlers.clear();
     for (FilterRegistration registration : filterRegistrations) {
       registration.node().getFilterChain().remove(registration.filter());

@@ -244,23 +244,22 @@ public final class ServerSnippets {
       // snippet:setpoint-events:start
       registerEventNotifier(thermostat);
 
-      setpoint.addAttributeObserver(
-          (node, attributeId, value) -> {
-            if (attributeId != AttributeId.Value) {
-              return;
-            }
+      setpoint.addAttributeObserver((node, attributeId, value) -> {
+        if (attributeId != AttributeId.Value) {
+          return;
+        }
 
-            DataValue dataValue = (DataValue) value;
-            if (!(dataValue.value().value() instanceof Double newSetpoint)) {
-              return;
-            }
+        DataValue dataValue = (DataValue) value;
+        if (!(dataValue.value().value() instanceof Double newSetpoint)) {
+          return;
+        }
 
-            try {
-              fireSetpointChanged(getServer(), thermostat, newSetpoint);
-            } catch (UaException e) {
-              logger.warn("Failed to fire setpoint changed event", e);
-            }
-          });
+        try {
+          fireSetpointChanged(getServer(), thermostat, newSetpoint);
+        } catch (UaException e) {
+          logger.warn("Failed to fire setpoint changed event", e);
+        }
+      });
       // snippet:setpoint-events:end
     }
 

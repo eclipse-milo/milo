@@ -241,12 +241,11 @@ public final class NodeInstantiator {
 
       Map<NodeId, Long> consultedModelRevisions = new HashMap<>();
       consultedModelRevisions.put(model.typeDefinitionId(), model.modelRevision());
-      memberModels.forEach(
-          (typeId, memberModel) -> {
-            if (memberModel != null) {
-              consultedModelRevisions.put(typeId, memberModel.modelRevision());
-            }
-          });
+      memberModels.forEach((typeId, memberModel) -> {
+        if (memberModel != null) {
+          consultedModelRevisions.put(typeId, memberModel.modelRevision());
+        }
+      });
 
       return new InstantiationPlan<>(
           request,
@@ -906,14 +905,13 @@ public final class NodeInstantiator {
           .filter(d -> d.code() == ModelDiagnostic.Code.METHOD_SIGNATURE_MISMATCH)
           .filter(d -> path.equals(d.browsePath()))
           .findFirst()
-          .ifPresent(
-              d ->
-                  diagnostics.add(
-                      InstantiationDiagnostic.planWarning(
-                          InstantiationDiagnostic.Code.METHOD_SIGNATURE_MISMATCH,
-                          d.message(),
-                          path,
-                          declaration.declarationNodeId())));
+          .ifPresent(d ->
+              diagnostics.add(
+                  InstantiationDiagnostic.planWarning(
+                      InstantiationDiagnostic.Code.METHOD_SIGNATURE_MISMATCH,
+                      d.message(),
+                      path,
+                      declaration.declarationNodeId())));
 
       Working working =
           new Working(
@@ -1109,11 +1107,8 @@ public final class NodeInstantiator {
             request
                 .nodeIdStrategy()
                 .map(strategy -> strategy.apply(context))
-                .orElseGet(
-                    () ->
-                        request.legacyPathStrings()
-                            ? context.legacyNodeId()
-                            : context.defaultNodeId());
+                .orElseGet(() ->
+                    request.legacyPathStrings() ? context.legacyNodeId() : context.defaultNodeId());
       }
     }
 

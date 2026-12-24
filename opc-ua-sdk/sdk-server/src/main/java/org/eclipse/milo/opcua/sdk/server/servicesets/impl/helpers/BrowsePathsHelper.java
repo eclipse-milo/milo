@@ -339,11 +339,10 @@ public class BrowsePathsHelper {
 
     checkBrowseAccess(localTargetNodeIds, browseAccess);
 
-    targetNodeIds.removeIf(
-        id ->
-            id.toNodeId(server.getNamespaceTable())
-                .map(nodeId -> !browseAccess.get(nodeId).isAllowed())
-                .orElse(false));
+    targetNodeIds.removeIf(id ->
+        id.toNodeId(server.getNamespaceTable())
+            .map(nodeId -> !browseAccess.get(nodeId).isAllowed())
+            .orElse(false));
 
     if (targetNodeIds.isEmpty()) {
       throw new UaException(StatusCodes.Bad_NoMatch);

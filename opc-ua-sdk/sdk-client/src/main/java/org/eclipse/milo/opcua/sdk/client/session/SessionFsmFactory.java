@@ -58,7 +58,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.*;
 import org.eclipse.milo.opcua.sdk.client.SessionActivityListener.AttemptStep;
@@ -239,43 +238,38 @@ public class SessionFsmFactory {
     fb.onTransitionTo(State.Inactive)
         .from(s -> s != State.Inactive)
         .viaAny()
-        .execute(
-            ctx -> {
-              KEY_SHELVED_CLOSE_SESSION.remove(ctx);
-              KEY_SESSION_CHANNEL.remove(ctx);
-              KEY_SESSION_CHANNEL_LOST.remove(ctx);
-            });
+        .execute(ctx -> {
+          KEY_SHELVED_CLOSE_SESSION.remove(ctx);
+          KEY_SESSION_CHANNEL.remove(ctx);
+          KEY_SESSION_CHANNEL_LOST.remove(ctx);
+        });
 
     /* Internal Transition Actions */
 
     fb.onInternalTransition(State.Inactive)
         .via(Event.GetSession.class)
-        .execute(
-            ctx -> {
-              Event.GetSession event = (Event.GetSession) ctx.event();
+        .execute(ctx -> {
+          Event.GetSession event = (Event.GetSession) ctx.event();
 
-              completeOnExecutor(
-                  client,
-                  () ->
-                      event.future.completeExceptionally(
-                          new UaException(StatusCodes.Bad_SessionClosed)));
-            });
+          completeOnExecutor(
+              client,
+              () ->
+                  event.future.completeExceptionally(
+                      new UaException(StatusCodes.Bad_SessionClosed)));
+        });
 
     fb.onInternalTransition(State.Inactive)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              Event.CloseSession event = (Event.CloseSession) ctx.event();
+        .execute(ctx -> {
+          Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
-            });
+          completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
+        });
 
     fb.onInternalTransition(State.Inactive)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionClosed, "session is closed"));
+        .execute(ctx ->
+            failChangeIdentity(client, ctx, StatusCodes.Bad_SessionClosed, "session is closed"));
   }
 
   /**
@@ -309,54 +303,51 @@ public class SessionFsmFactory {
     fb.onTransitionTo(State.CreatingWait)
         .from(s -> s != State.CreatingWait)
         .viaAny()
-        .execute(
-            ctx -> {
-              // KEY_SESSION_CHANNEL stays: it leaves with the Session it belongs to, which an
-              // action that runs after this one may still abandon on that channel.
-              KEY_SESSION_CHANNEL_LOST.remove(ctx);
+        .execute(ctx -> {
+          // KEY_SESSION_CHANNEL stays: it leaves with the Session it belongs to, which an
+          // action that runs after this one may still abandon on that channel.
+          KEY_SESSION_CHANNEL_LOST.remove(ctx);
 
-              SessionFuture sessionFuture = new SessionFuture();
-              KEY_SESSION_FUTURE.set(ctx, sessionFuture);
+          SessionFuture sessionFuture = new SessionFuture();
+          KEY_SESSION_FUTURE.set(ctx, sessionFuture);
 
-              Long waitTime = KEY_WAIT_TIME.get(ctx);
-              if (waitTime == null) {
-                waitTime = 1L;
-              } else {
-                waitTime = Math.min(MAX_WAIT_SECONDS, waitTime << 1);
-              }
-              KEY_WAIT_TIME.set(ctx, waitTime);
+          Long waitTime = KEY_WAIT_TIME.get(ctx);
+          if (waitTime == null) {
+            waitTime = 1L;
+          } else {
+            waitTime = Math.min(MAX_WAIT_SECONDS, waitTime << 1);
+          }
+          KEY_WAIT_TIME.set(ctx, waitTime);
 
-              ScheduledFuture<?> waitFuture =
-                  client
-                      .getTransport()
-                      .getConfig()
-                      .getScheduledExecutor()
-                      .schedule(
-                          () -> ctx.fireEvent(new Event.CreatingWaitExpired()),
-                          waitTime,
-                          TimeUnit.SECONDS);
-              KEY_WAIT_FUTURE.set(ctx, waitFuture);
-            });
+          ScheduledFuture<?> waitFuture =
+              client
+                  .getTransport()
+                  .getConfig()
+                  .getScheduledExecutor()
+                  .schedule(
+                      () -> ctx.fireEvent(new Event.CreatingWaitExpired()),
+                      waitTime,
+                      TimeUnit.SECONDS);
+          KEY_WAIT_FUTURE.set(ctx, waitFuture);
+        });
 
     fb.onTransitionFrom(State.CreatingWait)
         .to(State.Inactive)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              ScheduledFuture<?> waitFuture = KEY_WAIT_FUTURE.remove(ctx);
-              if (waitFuture != null) {
-                waitFuture.cancel(false);
-              }
+        .execute(ctx -> {
+          ScheduledFuture<?> waitFuture = KEY_WAIT_FUTURE.remove(ctx);
+          if (waitFuture != null) {
+            waitFuture.cancel(false);
+          }
 
-              KEY_WAIT_TIME.remove(ctx);
+          KEY_WAIT_TIME.remove(ctx);
 
-              handleFailureToOpenSession(
-                  client, ctx, new UaException(StatusCodes.Bad_SessionClosed));
+          handleFailureToOpenSession(client, ctx, new UaException(StatusCodes.Bad_SessionClosed));
 
-              Event.CloseSession event = (Event.CloseSession) ctx.event();
+          Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
-            });
+          completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
+        });
 
     /* Internal Transition Actions */
 
@@ -370,10 +361,9 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.CreatingWait)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
+        .execute(ctx ->
+            failChangeIdentity(
+                client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureCreatingState(
@@ -389,18 +379,17 @@ public class SessionFsmFactory {
     fb.when(State.Creating)
         .on(e -> e instanceof Event.CreateSessionFailure f && f.attempt.isActive())
         .transitionTo(State.CreatingWait)
-        .executeFirst(
-            ctx -> {
-              Event.CreateSessionFailure e = (Event.CreateSessionFailure) ctx.event();
+        .executeFirst(ctx -> {
+          Event.CreateSessionFailure e = (Event.CreateSessionFailure) ctx.event();
 
-              PendingSession pendingSession = e.pendingSession();
-              if (pendingSession != null) {
-                KEY_PENDING_SESSION.set(ctx, pendingSession);
-              }
+          PendingSession pendingSession = e.pendingSession();
+          if (pendingSession != null) {
+            KEY_PENDING_SESSION.set(ctx, pendingSession);
+          }
 
-              notifySessionAttemptFailed(client, ctx, AttemptStep.CREATE_SESSION, e.failure);
-              handleFailureToOpenSession(client, ctx, e.failure);
-            });
+          notifySessionAttemptFailed(client, ctx, AttemptStep.CREATE_SESSION, e.failure);
+          handleFailureToOpenSession(client, ctx, e.failure);
+        });
 
     fb.when(State.Creating)
         .on(Event.CloseSession.class)
@@ -412,15 +401,14 @@ public class SessionFsmFactory {
     fb.onTransitionTo(State.Creating)
         .from(State.Inactive)
         .via(Event.OpenSession.class)
-        .execute(
-            ctx -> {
-              SessionFuture sessionFuture = new SessionFuture();
-              KEY_SESSION_FUTURE.set(ctx, sessionFuture);
+        .execute(ctx -> {
+          SessionFuture sessionFuture = new SessionFuture();
+          KEY_SESSION_FUTURE.set(ctx, sessionFuture);
 
-              handleOpenSessionEvent(ctx);
+          handleOpenSessionEvent(ctx);
 
-              startCreateSession(ctx, client, endpoints);
-            });
+          startCreateSession(ctx, client, endpoints);
+        });
 
     fb.onTransitionTo(State.Creating)
         .from(State.CreatingWait)
@@ -435,16 +423,15 @@ public class SessionFsmFactory {
     fb.onTransitionFrom(State.Creating)
         .to(State.Inactive)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
-                LOGGER.debug(
-                    "Skipping shelved CloseSession in Creating: transport channel is not"
-                        + " connected");
-              }
+        .execute(ctx -> {
+          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
+            LOGGER.debug(
+                "Skipping shelved CloseSession in Creating: transport channel is not"
+                    + " connected");
+          }
 
-              completeCloseWithoutCloseSession(ctx, client);
-            });
+          completeCloseWithoutCloseSession(ctx, client);
+        });
 
     /* Internal Transition Actions */
 
@@ -462,10 +449,9 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Creating)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
+        .execute(ctx ->
+            failChangeIdentity(
+                client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureActivatingState(FsmBuilder<State, Event> fb, OpcUaClient client) {
@@ -481,59 +467,55 @@ public class SessionFsmFactory {
     fb.when(State.Activating)
         .on(Event.ActivateSessionFailure.class)
         .transitionTo(State.CreatingWait)
-        .executeFirst(
-            ctx -> {
-              Event.ActivateSessionFailure e = (Event.ActivateSessionFailure) ctx.event();
+        .executeFirst(ctx -> {
+          Event.ActivateSessionFailure e = (Event.ActivateSessionFailure) ctx.event();
 
-              notifySessionAttemptFailed(client, ctx, AttemptStep.ACTIVATE_SESSION, e.failure);
-              handleFailureToOpenSession(client, ctx, e.failure);
-            });
+          notifySessionAttemptFailed(client, ctx, AttemptStep.ACTIVATE_SESSION, e.failure);
+          handleFailureToOpenSession(client, ctx, e.failure);
+        });
 
     /* External Transition Actions */
 
     fb.onTransitionTo(State.Activating)
         .from(State.Creating)
         .via(Event.CreateSessionSuccess.class)
-        .execute(
-            ctx -> {
-              Event.CreateSessionSuccess event = (Event.CreateSessionSuccess) ctx.event();
+        .execute(ctx -> {
+          Event.CreateSessionSuccess event = (Event.CreateSessionSuccess) ctx.event();
 
-              // Record the Server-side Session on the FSM actor so any later activation, transfer,
-              // or initialization failure closes it best-effort via handleFailureToOpenSession.
-              // The Session is bound to the channel that carried CreateSession, and its first
-              // ActivateSession has to go out on that channel too (Part 4 §5.7.3.1).
-              var pendingSession = new PendingSession(event.response, event.attempt.channel());
-              KEY_PENDING_SESSION.set(ctx, pendingSession);
+          // Record the Server-side Session on the FSM actor so any later activation, transfer,
+          // or initialization failure closes it best-effort via handleFailureToOpenSession.
+          // The Session is bound to the channel that carried CreateSession, and its first
+          // ActivateSession has to go out on that channel too (Part 4 §5.7.3.1).
+          var pendingSession = new PendingSession(event.response, event.attempt.channel());
+          KEY_PENDING_SESSION.set(ctx, pendingSession);
 
-              activateSession(
-                      ctx,
-                      client,
-                      pendingSession,
-                      event.endpoint,
-                      event.clientNonce,
-                      event.clientCertificate)
-                  .whenComplete(
-                      (session, ex) -> {
-                        if (session != null) {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(session)) {
+          activateSession(
+                  ctx,
+                  client,
+                  pendingSession,
+                  event.endpoint,
+                  event.clientNonce,
+                  event.clientCertificate)
+              .whenComplete((session, ex) -> {
+                if (session != null) {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                            LOGGER.debug("Session activated: {}", session);
-                          }
+                    LOGGER.debug("Session activated: {}", session);
+                  }
 
-                          ctx.fireEvent(new Event.ActivateSessionSuccess(session));
-                        } else {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId =
-                                  putSessionId(event.response.getSessionId())) {
+                  ctx.fireEvent(new Event.ActivateSessionSuccess(session));
+                } else {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(event.response.getSessionId())) {
 
-                            LOGGER.debug("ActivateSession failed: {}", ex.getMessage(), ex);
-                          }
+                    LOGGER.debug("ActivateSession failed: {}", ex.getMessage(), ex);
+                  }
 
-                          ctx.fireEvent(new Event.ActivateSessionFailure(ex));
-                        }
-                      });
-            });
+                  ctx.fireEvent(new Event.ActivateSessionFailure(ex));
+                }
+              });
+        });
 
     /* Internal Transition Actions */
 
@@ -551,10 +533,9 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Activating)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
+        .execute(ctx ->
+            failChangeIdentity(
+                client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureTransferringState(FsmBuilder<State, Event> fb, OpcUaClient client) {
@@ -570,47 +551,42 @@ public class SessionFsmFactory {
     fb.when(State.Transferring)
         .on(Event.TransferSubscriptionsFailure.class)
         .transitionTo(State.CreatingWait)
-        .executeFirst(
-            ctx -> {
-              Event.TransferSubscriptionsFailure e =
-                  (Event.TransferSubscriptionsFailure) ctx.event();
+        .executeFirst(ctx -> {
+          Event.TransferSubscriptionsFailure e = (Event.TransferSubscriptionsFailure) ctx.event();
 
-              notifySessionAttemptFailed(
-                  client, ctx, AttemptStep.TRANSFER_SUBSCRIPTIONS, e.failure);
-              handleFailureToOpenSession(client, ctx, e.failure);
-            });
+          notifySessionAttemptFailed(client, ctx, AttemptStep.TRANSFER_SUBSCRIPTIONS, e.failure);
+          handleFailureToOpenSession(client, ctx, e.failure);
+        });
 
     /* External Transition Actions */
 
     fb.onTransitionTo(State.Transferring)
         .from(State.Activating)
         .via(Event.ActivateSessionSuccess.class)
-        .execute(
-            ctx -> {
-              Event.ActivateSessionSuccess event = (Event.ActivateSessionSuccess) ctx.event();
+        .execute(ctx -> {
+          Event.ActivateSessionSuccess event = (Event.ActivateSessionSuccess) ctx.event();
 
-              transferSubscriptions(ctx, client, event.session)
-                  .whenComplete(
-                      (u, ex) -> {
-                        if (u != null) {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+          transferSubscriptions(ctx, client, event.session)
+              .whenComplete((u, ex) -> {
+                if (u != null) {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(event.session)) {
 
-                            LOGGER.debug("TransferSubscriptions succeeded");
-                          }
+                    LOGGER.debug("TransferSubscriptions succeeded");
+                  }
 
-                          ctx.fireEvent(new Event.TransferSubscriptionsSuccess(event.session));
-                        } else {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+                  ctx.fireEvent(new Event.TransferSubscriptionsSuccess(event.session));
+                } else {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(event.session)) {
 
-                            LOGGER.debug("TransferSubscriptions failed: {}", ex.getMessage(), ex);
-                          }
+                    LOGGER.debug("TransferSubscriptions failed: {}", ex.getMessage(), ex);
+                  }
 
-                          ctx.fireEvent(new Event.TransferSubscriptionsFailure(ex));
-                        }
-                      });
-            });
+                  ctx.fireEvent(new Event.TransferSubscriptionsFailure(ex));
+                }
+              });
+        });
 
     /* Internal Transition Actions */
 
@@ -628,10 +604,9 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Transferring)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
+        .execute(ctx ->
+            failChangeIdentity(
+                client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureInitializingState(FsmBuilder<State, Event> fb, OpcUaClient client) {
@@ -644,83 +619,78 @@ public class SessionFsmFactory {
     fb.when(State.Initializing)
         .on(Event.InitializeFailure.class)
         .transitionTo(State.CreatingWait)
-        .executeFirst(
-            ctx -> {
-              Event.InitializeFailure e = (Event.InitializeFailure) ctx.event();
+        .executeFirst(ctx -> {
+          Event.InitializeFailure e = (Event.InitializeFailure) ctx.event();
 
-              notifySessionAttemptFailed(client, ctx, AttemptStep.INITIALIZE, e.failure);
-              handleFailureToOpenSession(client, ctx, e.failure);
-            });
+          notifySessionAttemptFailed(client, ctx, AttemptStep.INITIALIZE, e.failure);
+          handleFailureToOpenSession(client, ctx, e.failure);
+        });
 
     /* External Transition Actions */
 
     fb.onTransitionTo(State.Initializing)
         .from(State.Transferring)
         .via(Event.TransferSubscriptionsSuccess.class)
-        .execute(
-            ctx -> {
-              Event.TransferSubscriptionsSuccess event =
-                  (Event.TransferSubscriptionsSuccess) ctx.event();
+        .execute(ctx -> {
+          Event.TransferSubscriptionsSuccess event =
+              (Event.TransferSubscriptionsSuccess) ctx.event();
 
-              OpcUaSession session = event.session;
+          OpcUaSession session = event.session;
 
-              initialize(ctx, client, session)
-                  .whenComplete(
-                      (u, ex) -> {
-                        if (u != null) {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(session)) {
+          initialize(ctx, client, session)
+              .whenComplete((u, ex) -> {
+                if (u != null) {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                            LOGGER.debug("Initialization succeeded: {}", session);
-                          }
+                    LOGGER.debug("Initialization succeeded: {}", session);
+                  }
 
-                          ctx.fireEvent(new Event.InitializeSuccess(session));
-                        } else {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(session)) {
+                  ctx.fireEvent(new Event.InitializeSuccess(session));
+                } else {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                            LOGGER.warn("Initialization failed: {}", session, ex);
-                          }
+                    LOGGER.warn("Initialization failed: {}", session, ex);
+                  }
 
-                          ctx.fireEvent(new Event.InitializeFailure(ex));
-                        }
-                      });
-            });
+                  ctx.fireEvent(new Event.InitializeFailure(ex));
+                }
+              });
+        });
 
     fb.onTransitionTo(State.Initializing)
         .from(State.Reactivating)
         .via(Event.ReactivateSessionSuccess.class)
-        .execute(
-            ctx -> {
-              Event.ReactivateSessionSuccess event = (Event.ReactivateSessionSuccess) ctx.event();
+        .execute(ctx -> {
+          Event.ReactivateSessionSuccess event = (Event.ReactivateSessionSuccess) ctx.event();
 
-              // A successful ActivateSession binds the Session to the channel that carried it.
-              setSessionChannel(ctx, event.attempt.channel());
+          // A successful ActivateSession binds the Session to the channel that carried it.
+          setSessionChannel(ctx, event.attempt.channel());
 
-              OpcUaSession session = event.session;
+          OpcUaSession session = event.session;
 
-              initialize(ctx, client, session)
-                  .whenComplete(
-                      (u, ex) -> {
-                        if (u != null) {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(session)) {
+          initialize(ctx, client, session)
+              .whenComplete((u, ex) -> {
+                if (u != null) {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                            LOGGER.debug("Initialization succeeded: {}", session);
-                          }
+                    LOGGER.debug("Initialization succeeded: {}", session);
+                  }
 
-                          ctx.fireEvent(new Event.InitializeSuccess(session));
-                        } else {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(session)) {
+                  ctx.fireEvent(new Event.InitializeSuccess(session));
+                } else {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                            LOGGER.warn("Initialization failed: {}", session, ex);
-                          }
+                    LOGGER.warn("Initialization failed: {}", session, ex);
+                  }
 
-                          ctx.fireEvent(new Event.InitializeFailure(ex));
-                        }
-                      });
-            });
+                  ctx.fireEvent(new Event.InitializeFailure(ex));
+                }
+              });
+        });
 
     /* Internal Transition Actions */
 
@@ -738,10 +708,9 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Initializing)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
+        .execute(ctx ->
+            failChangeIdentity(
+                client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureActiveState(
@@ -760,10 +729,9 @@ public class SessionFsmFactory {
     fb.when(State.Active).on(Event.CloseSession.class).transitionTo(State.Inactive);
 
     fb.when(State.Active)
-        .on(
-            e ->
-                e.getClass() == Event.KeepAliveFailure.class
-                    || e.getClass() == Event.ConnectionLost.class)
+        .on(e ->
+            e.getClass() == Event.KeepAliveFailure.class
+                || e.getClass() == Event.ConnectionLost.class)
         .transitionTo(State.ReactivatingWait);
 
     fb.addTransition(new SessionFault(State.Active));
@@ -773,124 +741,121 @@ public class SessionFsmFactory {
     fb.onTransitionTo(State.Active)
         .from(State.Initializing)
         .via(Event.InitializeSuccess.class)
-        .execute(
-            ctx -> {
-              Event.InitializeSuccess event = (Event.InitializeSuccess) ctx.event();
+        .execute(ctx -> {
+          Event.InitializeSuccess event = (Event.InitializeSuccess) ctx.event();
 
-              // reset the wait time
-              KEY_WAIT_TIME.remove(ctx);
+          // reset the wait time
+          KEY_WAIT_TIME.remove(ctx);
 
-              // The Server is free to revise the requested session timeout downwards, and it
-              // terminates the Session if the Client issues no request within the revised
-              // interval (Part 4 §5.7.2.2). Keep-alives scheduled from the configured interval
-              // alone would let the Session expire between them, so bound the interval at half
-              // the revised timeout, leaving room for one keep-alive to be missed. The clamp only
-              // ever lowers the interval; a configured value that is already safe is untouched.
-              long configuredInterval = client.getConfig().getKeepAliveInterval().longValue();
-              long revisedTimeout = event.session.getSessionTimeout().longValue();
+          // The Server is free to revise the requested session timeout downwards, and it
+          // terminates the Session if the Client issues no request within the revised
+          // interval (Part 4 §5.7.2.2). Keep-alives scheduled from the configured interval
+          // alone would let the Session expire between them, so bound the interval at half
+          // the revised timeout, leaving room for one keep-alive to be missed. The clamp only
+          // ever lowers the interval; a configured value that is already safe is untouched.
+          long configuredInterval = client.getConfig().getKeepAliveInterval().longValue();
+          long revisedTimeout = event.session.getSessionTimeout().longValue();
 
-              long keepAliveInterval =
-                  Math.min(
-                      configuredInterval, Math.max(MIN_KEEP_ALIVE_INTERVAL, revisedTimeout / 2));
+          long keepAliveInterval =
+              Math.min(configuredInterval, Math.max(MIN_KEEP_ALIVE_INTERVAL, revisedTimeout / 2));
 
-              if (keepAliveInterval != configuredInterval) {
-                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                    MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+          if (keepAliveInterval != configuredInterval) {
+            try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                MDCCloseable ignoredSessionId = putSessionId(event.session)) {
 
-                  LOGGER.warn(
-                      "Server revised the session timeout to {}ms; the configured keep-alive"
-                          + " interval of {}ms leaves too little margin before the Session"
-                          + " expires, using {}ms instead.",
-                      revisedTimeout,
-                      configuredInterval,
-                      keepAliveInterval);
-                }
-              }
+              LOGGER.warn(
+                  "Server revised the session timeout to {}ms; the configured keep-alive"
+                      + " interval of {}ms leaves too little margin before the Session"
+                      + " expires, using {}ms instead.",
+                  revisedTimeout,
+                  configuredInterval,
+                  keepAliveInterval);
+            }
+          }
 
-              // A new counter instance per epoch, so a keep-alive sent on a previous epoch can
-              // recognize that the one it captured is no longer the current one.
-              KEY_KEEP_ALIVE_FAILURE_COUNT.set(ctx, new AtomicLong(0L));
+          // A new counter instance per epoch, so a keep-alive sent on a previous epoch can
+          // recognize that the one it captured is no longer the current one.
+          KEY_KEEP_ALIVE_FAILURE_COUNT.set(ctx, new AtomicLong(0L));
 
-              ScheduledFuture<?> scheduledFuture =
-                  client
-                      .getTransport()
-                      .getConfig()
-                      .getScheduledExecutor()
-                      .scheduleWithFixedDelay(
-                          () -> ctx.fireEvent(new Event.KeepAlive(event.session)),
-                          keepAliveInterval,
-                          keepAliveInterval,
-                          TimeUnit.MILLISECONDS);
-              KEY_KEEP_ALIVE_SCHEDULED_FUTURE.set(ctx, scheduledFuture);
+          ScheduledFuture<?> scheduledFuture =
+              client
+                  .getTransport()
+                  .getConfig()
+                  .getScheduledExecutor()
+                  .scheduleWithFixedDelay(
+                      () -> ctx.fireEvent(new Event.KeepAlive(event.session)),
+                      keepAliveInterval,
+                      keepAliveInterval,
+                      TimeUnit.MILLISECONDS);
+          KEY_KEEP_ALIVE_SCHEDULED_FUTURE.set(ctx, scheduledFuture);
 
-              KEY_SESSION.set(ctx, event.session);
+          KEY_SESSION.set(ctx, event.session);
 
-              // The Session is established; it's reachable via KEY_SESSION from here on. A new
-              // Session stays bound to the channel that carried its CreateSession and its first
-              // ActivateSession.
-              PendingSession pendingSession = KEY_PENDING_SESSION.remove(ctx);
-              if (pendingSession != null) {
-                setSessionChannel(ctx, pendingSession.channel());
-              }
+          // The Session is established; it's reachable via KEY_SESSION from here on. A new
+          // Session stays bound to the channel that carried its CreateSession and its first
+          // ActivateSession.
+          PendingSession pendingSession = KEY_PENDING_SESSION.remove(ctx);
+          if (pendingSession != null) {
+            setSessionChannel(ctx, pendingSession.channel());
+          }
 
-              SessionFuture sessionFuture = KEY_SESSION_FUTURE.get(ctx);
+          SessionFuture sessionFuture = KEY_SESSION_FUTURE.get(ctx);
 
-              KEY_SESSION_CHANNEL_LOST.remove(ctx);
+          KEY_SESSION_CHANNEL_LOST.remove(ctx);
 
-              OpcClientTransport transport = client.getTransport();
+          OpcClientTransport transport = client.getTransport();
 
-              if (transport instanceof ChannelStateObservable observable) {
-                ChannelStateObservable.TransitionListener listener =
-                    connected -> {
-                      if (!connected) {
-                        try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                            MDCCloseable ignoredSessionId = putSessionId(event.session)) {
-                          LOGGER.debug("Client transport reported connection lost");
-                        }
+          if (transport instanceof ChannelStateObservable observable) {
+            ChannelStateObservable.TransitionListener listener =
+                connected -> {
+                  if (!connected) {
+                    try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                        MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+                      LOGGER.debug("Client transport reported connection lost");
+                    }
 
-                        ctx.fireEvent(new Event.ConnectionLost());
-                      }
-                    };
+                    ctx.fireEvent(new Event.ConnectionLost());
+                  }
+                };
 
-                observable.addTransitionListener(listener);
-                KEY_CHANNEL_STATE_TRANSITION_LISTENER.set(ctx, listener);
-              }
+            observable.addTransitionListener(listener);
+            KEY_CHANNEL_STATE_TRANSITION_LISTENER.set(ctx, listener);
+          }
 
-              // Check for channel loss only after registering the TransitionListener above, so a
-              // drop cannot slip between the liveness check and listener registration.
-              if (transport instanceof ChannelBoundTransport) {
-                Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
-                if (sessionChannel == null || !sessionChannel.isActive()) {
-                  KEY_SESSION_CHANNEL.remove(ctx);
-                  KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
-                }
-              } else if (transport instanceof CurrentChannelProvider channelProvider) {
-                // Best effort for a transport that doesn't report which channel carried the
-                // activation: take the channel it has now as the Session's.
-                Channel currentChannel = channelProvider.getCurrentChannel();
-                if (currentChannel != null && currentChannel.isActive()) {
-                  KEY_SESSION_CHANNEL.set(ctx, currentChannel);
-                } else {
-                  KEY_SESSION_CHANNEL.remove(ctx);
-                  KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
-                }
-              } else if (transport instanceof ChannelStateObservable observable
-                  && observable.getChannelState()
-                      != ChannelStateObservable.ChannelState.CONNECTED) {
-                KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
-              }
+          // Check for channel loss only after registering the TransitionListener above, so a
+          // drop cannot slip between the liveness check and listener registration.
+          if (transport instanceof ChannelBoundTransport) {
+            Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
+            if (sessionChannel == null || !sessionChannel.isActive()) {
+              KEY_SESSION_CHANNEL.remove(ctx);
+              KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+            }
+          } else if (transport instanceof CurrentChannelProvider channelProvider) {
+            // Best effort for a transport that doesn't report which channel carried the
+            // activation: take the channel it has now as the Session's.
+            Channel currentChannel = channelProvider.getCurrentChannel();
+            if (currentChannel != null && currentChannel.isActive()) {
+              KEY_SESSION_CHANNEL.set(ctx, currentChannel);
+            } else {
+              KEY_SESSION_CHANNEL.remove(ctx);
+              KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+            }
+          } else if (transport instanceof ChannelStateObservable observable
+              && observable.getChannelState() != ChannelStateObservable.ChannelState.CONNECTED) {
+            KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+          }
 
-              if (transport instanceof ChannelStateObservable
-                  && Boolean.TRUE.equals(KEY_SESSION_CHANNEL_LOST.get(ctx))) {
-                // If the channel went inactive between the SecureChannel handshake and registering
-                // the listener above, the transport already emitted connected=false before the
-                // listener was attached. Fire ConnectionLost synthetically so recovery starts
-                // immediately instead of waiting for the next request or keep-alive to fail.
-                ctx.fireEvent(new Event.ConnectionLost());
-              }
+          if (transport instanceof ChannelStateObservable
+              && Boolean.TRUE.equals(KEY_SESSION_CHANNEL_LOST.get(ctx))) {
+            // If the channel went inactive between the SecureChannel handshake and registering
+            // the listener above, the transport already emitted connected=false before the
+            // listener was attached. Fire ConnectionLost synthetically so recovery starts
+            // immediately instead of waiting for the next request or keep-alive to fail.
+            ctx.fireEvent(new Event.ConnectionLost());
+          }
 
-              completeOnExecutor(client, () -> sessionFuture.future.complete(event.session));
-            });
+          completeOnExecutor(client, () -> sessionFuture.future.complete(event.session));
+        });
 
     fb.onTransitionTo(State.Active)
         .from(State.Initializing)
@@ -902,80 +867,75 @@ public class SessionFsmFactory {
     fb.onTransitionFrom(SessionFsmFactory::isSessionActive)
         .to(s -> !isSessionActive(s))
         .viaAny()
-        .execute(
-            ctx -> {
-              activeSessionFutureRef.set(null);
+        .execute(ctx -> {
+          activeSessionFutureRef.set(null);
 
-              ScheduledFuture<?> scheduledFuture = KEY_KEEP_ALIVE_SCHEDULED_FUTURE.remove(ctx);
+          ScheduledFuture<?> scheduledFuture = KEY_KEEP_ALIVE_SCHEDULED_FUTURE.remove(ctx);
 
-              if (scheduledFuture != null) {
-                scheduledFuture.cancel(false);
-              }
+          if (scheduledFuture != null) {
+            scheduledFuture.cancel(false);
+          }
 
-              ChannelStateObservable.TransitionListener transitionListener =
-                  KEY_CHANNEL_STATE_TRANSITION_LISTENER.remove(ctx);
+          ChannelStateObservable.TransitionListener transitionListener =
+              KEY_CHANNEL_STATE_TRANSITION_LISTENER.remove(ctx);
 
-              if (transitionListener != null
-                  && client.getTransport() instanceof ChannelStateObservable observable) {
-                observable.removeTransitionListener(transitionListener);
-              }
-            });
+          if (transitionListener != null
+              && client.getTransport() instanceof ChannelStateObservable observable) {
+            observable.removeTransitionListener(transitionListener);
+          }
+        });
 
     // onSessionActive() callbacks: fired only when entering Active from outside {Active,
     // ChangingIdentity}.
     fb.onTransitionTo(State.Active)
         .from(s -> !isSessionActive(s))
         .viaAny()
-        .execute(
-            ctx -> {
-              SessionFuture sf = KEY_SESSION_FUTURE.get(ctx);
-              activeSessionFutureRef.set(sf != null ? sf.future : null);
+        .execute(ctx -> {
+          SessionFuture sf = KEY_SESSION_FUTURE.get(ctx);
+          activeSessionFutureRef.set(sf != null ? sf.future : null);
 
-              OpcUaSession session = KEY_SESSION.get(ctx);
+          OpcUaSession session = KEY_SESSION.get(ctx);
 
-              notifySessionActivityListeners(ctx, listener -> listener.onSessionActive(session));
-            });
+          notifySessionActivityListeners(ctx, listener -> listener.onSessionActive(session));
+        });
 
     // onSessionInactive() callbacks: fired only when leaving {Active, ChangingIdentity}.
     fb.onTransitionFrom(SessionFsmFactory::isSessionActive)
         .to(s -> !isSessionActive(s))
         .viaAny()
-        .execute(
-            ctx -> {
-              OpcUaSession session = KEY_SESSION.get(ctx);
+        .execute(ctx -> {
+          OpcUaSession session = KEY_SESSION.get(ctx);
 
-              notifySessionActivityListeners(ctx, listener -> listener.onSessionInactive(session));
-            });
+          notifySessionActivityListeners(ctx, listener -> listener.onSessionInactive(session));
+        });
 
     fb.onTransitionFrom(SessionFsmFactory::isSessionActive)
         .to(State.ReactivatingWait)
         .via(Event.ConnectionLost.class)
-        .execute(
-            ctx -> {
-              KEY_SESSION_CHANNEL.remove(ctx);
-              KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
-            });
+        .execute(ctx -> {
+          KEY_SESSION_CHANNEL.remove(ctx);
+          KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+        });
 
     // Registered after onSessionInactive() so listeners still receive the departing Session.
     fb.onTransitionFrom(State.Active)
         .to(State.Inactive)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              OpcUaSession session = KEY_SESSION.remove(ctx);
+        .execute(ctx -> {
+          OpcUaSession session = KEY_SESSION.remove(ctx);
 
-              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                  MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
+          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+              MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
 
-                LOGGER.debug(
-                    "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
-                    session != null ? session.getSessionId() : null);
-              }
+            LOGGER.debug(
+                "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
+                session != null ? session.getSessionId() : null);
+          }
 
-              Event.CloseSession event = (Event.CloseSession) ctx.event();
+          Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
-            });
+          completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
+        });
 
     /* Internal Transition Actions */
 
@@ -1002,28 +962,21 @@ public class SessionFsmFactory {
         .transitionTo(State.Active);
 
     fb.when(State.ChangingIdentity)
-        .on(
-            e ->
-                e instanceof Event.ChangeIdentityFailure f
-                    && f.attempt.isActive()
-                    && !f.recoverSession)
+        .on(e ->
+            e instanceof Event.ChangeIdentityFailure f && f.attempt.isActive() && !f.recoverSession)
         .transitionTo(State.Active);
 
     fb.when(State.ChangingIdentity)
-        .on(
-            e ->
-                e instanceof Event.ChangeIdentityFailure f
-                    && f.attempt.isActive()
-                    && f.recoverSession
-                    && isTransportDisconnectedForGood(client))
+        .on(e ->
+            e instanceof Event.ChangeIdentityFailure f
+                && f.attempt.isActive()
+                && f.recoverSession
+                && isTransportDisconnectedForGood(client))
         .transitionTo(State.Inactive);
 
     fb.when(State.ChangingIdentity)
-        .on(
-            e ->
-                e instanceof Event.ChangeIdentityFailure f
-                    && f.attempt.isActive()
-                    && f.recoverSession)
+        .on(e ->
+            e instanceof Event.ChangeIdentityFailure f && f.attempt.isActive() && f.recoverSession)
         .transitionTo(State.CreatingWait);
 
     fb.when(State.ChangingIdentity)
@@ -1034,10 +987,9 @@ public class SessionFsmFactory {
     fb.when(State.ChangingIdentity).on(Event.CloseSession.class).transitionTo(State.Inactive);
 
     fb.when(State.ChangingIdentity)
-        .on(
-            e ->
-                e.getClass() == Event.KeepAliveFailure.class
-                    || e.getClass() == Event.ConnectionLost.class)
+        .on(e ->
+            e.getClass() == Event.KeepAliveFailure.class
+                || e.getClass() == Event.ConnectionLost.class)
         .transitionTo(State.ReactivatingWait);
 
     fb.addTransition(new SessionFault(State.ChangingIdentity));
@@ -1047,197 +999,181 @@ public class SessionFsmFactory {
     fb.onTransitionTo(State.ChangingIdentity)
         .from(State.Active)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx -> {
-              Event.ChangeIdentity event = (Event.ChangeIdentity) ctx.event();
-              var attempt = new SessionFsm.ChangeIdentityAttempt(event);
-              KEY_CHANGE_IDENTITY_ATTEMPT.set(ctx, attempt);
+        .execute(ctx -> {
+          Event.ChangeIdentity event = (Event.ChangeIdentity) ctx.event();
+          var attempt = new SessionFsm.ChangeIdentityAttempt(event);
+          KEY_CHANGE_IDENTITY_ATTEMPT.set(ctx, attempt);
 
-              OpcUaSession session = KEY_SESSION.get(ctx);
-              assert session != null;
+          OpcUaSession session = KEY_SESSION.get(ctx);
+          assert session != null;
 
-              IdentityProvider currentProvider = getIdentityProvider(ctx, client);
+          IdentityProvider currentProvider = getIdentityProvider(ctx, client);
 
-              startChangeIdentity(ctx, client, session, currentProvider, attempt);
-            });
+          startChangeIdentity(ctx, client, session, currentProvider, attempt);
+        });
 
     fb.onTransitionFrom(State.ChangingIdentity)
         .to(State.Active)
         .via(Event.ChangeIdentitySuccess.class)
-        .execute(
-            ctx -> {
-              Event.ChangeIdentitySuccess event = (Event.ChangeIdentitySuccess) ctx.event();
-              event.attempt.deactivate();
-              KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+        .execute(ctx -> {
+          Event.ChangeIdentitySuccess event = (Event.ChangeIdentitySuccess) ctx.event();
+          event.attempt.deactivate();
+          KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
 
-              KEY_IDENTITY_PROVIDER.set(ctx, event.attempt.event.identityProvider);
+          KEY_IDENTITY_PROVIDER.set(ctx, event.attempt.event.identityProvider);
 
-              OpcUaSession session = event.session;
-              session.setLastActivateSessionServiceResult(event.serviceResult);
-              session.setServerNonce(event.serverNonce);
+          OpcUaSession session = event.session;
+          session.setLastActivateSessionServiceResult(event.serviceResult);
+          session.setServerNonce(event.serverNonce);
 
-              if (event.receiverEphemeralPublicKey != null
-                  && event.receiverEphemeralPublicKey.isNotNull()) {
-                session.setUserTokenReceiverEphemeralPublicKey(
-                    event.receiverEphemeralPublicKey, event.receiverEphemeralPublicKeyPolicy);
-              } else {
-                session.clearUserTokenReceiverEphemeralPublicKey();
-              }
+          if (event.receiverEphemeralPublicKey != null
+              && event.receiverEphemeralPublicKey.isNotNull()) {
+            session.setUserTokenReceiverEphemeralPublicKey(
+                event.receiverEphemeralPublicKey, event.receiverEphemeralPublicKeyPolicy);
+          } else {
+            session.clearUserTokenReceiverEphemeralPublicKey();
+          }
 
-              notifySessionActivityListeners(
-                  ctx, listener -> listener.onSessionIdentityChanged(session));
+          notifySessionActivityListeners(
+              ctx, listener -> listener.onSessionIdentityChanged(session));
 
-              completeOnExecutor(client, () -> event.attempt.event.future.complete(session));
-            });
+          completeOnExecutor(client, () -> event.attempt.event.future.complete(session));
+        });
 
     fb.onTransitionFrom(State.ChangingIdentity)
         .to(State.Active)
         .via(Event.ChangeIdentityFailure.class)
-        .execute(
-            ctx -> {
-              Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
-              event.attempt.deactivate();
-              KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+        .execute(ctx -> {
+          Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
+          event.attempt.deactivate();
+          KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
 
-              completeOnExecutor(
-                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
-            });
+          completeOnExecutor(
+              client, () -> event.attempt.event.future.completeExceptionally(event.failure));
+        });
 
     fb.onTransitionFrom(State.ChangingIdentity)
         .to(State.Inactive)
         .via(Event.ChangeIdentityFailure.class)
-        .execute(
-            ctx -> {
-              Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
-              event.attempt.deactivate();
-              KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
-              KEY_WAIT_TIME.remove(ctx);
-              KEY_SESSION.remove(ctx);
-              KEY_SESSION_FUTURE.remove(ctx);
+        .execute(ctx -> {
+          Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
+          event.attempt.deactivate();
+          KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+          KEY_WAIT_TIME.remove(ctx);
+          KEY_SESSION.remove(ctx);
+          KEY_SESSION_FUTURE.remove(ctx);
 
-              completeOnExecutor(
-                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
-            });
+          completeOnExecutor(
+              client, () -> event.attempt.event.future.completeExceptionally(event.failure));
+        });
 
     fb.onTransitionFrom(State.ChangingIdentity)
         .to(State.CreatingWait)
         .via(Event.ChangeIdentityFailure.class)
-        .execute(
-            ctx -> {
-              Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
-              event.attempt.deactivate();
-              KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
-              KEY_WAIT_TIME.remove(ctx);
+        .execute(ctx -> {
+          Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
+          event.attempt.deactivate();
+          KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+          KEY_WAIT_TIME.remove(ctx);
 
-              // Registered after onSessionInactive(), so listeners already received the departing
-              // Session. Abandon it best-effort without deleting Subscriptions so the replacement
-              // Session created under the retained provider can transfer them.
-              abandonEstablishedSession(ctx, client);
+          // Registered after onSessionInactive(), so listeners already received the departing
+          // Session. Abandon it best-effort without deleting Subscriptions so the replacement
+          // Session created under the retained provider can transfer them.
+          abandonEstablishedSession(ctx, client);
 
-              completeOnExecutor(
-                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
-            });
+          completeOnExecutor(
+              client, () -> event.attempt.event.future.completeExceptionally(event.failure));
+        });
 
     fb.onTransitionFrom(State.ChangingIdentity)
         .to(State.Closing)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx ->
-                abortChangeIdentity(
-                    client,
-                    ctx,
-                    new UaException(
-                        StatusCodes.Bad_SessionClosed, "session closed while changing identity")));
+        .execute(ctx ->
+            abortChangeIdentity(
+                client,
+                ctx,
+                new UaException(
+                    StatusCodes.Bad_SessionClosed, "session closed while changing identity")));
 
     fb.onTransitionFrom(State.ChangingIdentity)
         .to(State.Inactive)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              abortChangeIdentity(
-                  client,
-                  ctx,
-                  new UaException(
-                      StatusCodes.Bad_SessionClosed, "session closed while changing identity"));
+        .execute(ctx -> {
+          abortChangeIdentity(
+              client,
+              ctx,
+              new UaException(
+                  StatusCodes.Bad_SessionClosed, "session closed while changing identity"));
 
-              OpcUaSession session = KEY_SESSION.remove(ctx);
-              KEY_SESSION_FUTURE.remove(ctx);
+          OpcUaSession session = KEY_SESSION.remove(ctx);
+          KEY_SESSION_FUTURE.remove(ctx);
 
-              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                  MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
+          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+              MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
 
-                LOGGER.debug(
-                    "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
-                    session != null ? session.getSessionId() : null);
-              }
+            LOGGER.debug(
+                "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
+                session != null ? session.getSessionId() : null);
+          }
 
-              Event.CloseSession event = (Event.CloseSession) ctx.event();
+          Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
-            });
+          completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
+        });
 
     fb.onTransitionFrom(State.ChangingIdentity)
         .to(State.ReactivatingWait)
         .viaAny()
-        .execute(
-            ctx -> {
-              UaException failure;
-              if (ctx.event() instanceof Event.ServiceFault fault) {
-                failure =
-                    new UaException(
-                        fault.statusCode, "session service fault while changing identity");
-              } else if (ctx.event() instanceof Event.KeepAliveFailure) {
-                failure =
-                    new UaException(
-                        StatusCodes.Bad_ConnectionClosed,
-                        "keep-alive failed while changing identity");
-              } else {
-                failure =
-                    new UaException(
-                        StatusCodes.Bad_ConnectionClosed,
-                        "connection lost while changing identity");
-              }
+        .execute(ctx -> {
+          UaException failure;
+          if (ctx.event() instanceof Event.ServiceFault fault) {
+            failure =
+                new UaException(fault.statusCode, "session service fault while changing identity");
+          } else if (ctx.event() instanceof Event.KeepAliveFailure) {
+            failure =
+                new UaException(
+                    StatusCodes.Bad_ConnectionClosed, "keep-alive failed while changing identity");
+          } else {
+            failure =
+                new UaException(
+                    StatusCodes.Bad_ConnectionClosed, "connection lost while changing identity");
+          }
 
-              abortChangeIdentity(client, ctx, failure);
-            });
+          abortChangeIdentity(client, ctx, failure);
+        });
 
     /* Internal Transition Actions */
 
     fb.onInternalTransition(State.ChangingIdentity)
         .via(e -> e instanceof Event.ChangeIdentityPreNegotiationSuccess s && s.attempt.isActive())
-        .execute(
-            ctx -> {
-              Event.ChangeIdentityPreNegotiationSuccess event =
-                  (Event.ChangeIdentityPreNegotiationSuccess) ctx.event();
+        .execute(ctx -> {
+          Event.ChangeIdentityPreNegotiationSuccess event =
+              (Event.ChangeIdentityPreNegotiationSuccess) ctx.event();
 
-              // Commit step 1's rotated serverNonce and negotiated EphemeralKey on the FSM actor
-              // while this attempt still owns the Session, so a delayed completion after an abort
-              // cannot overwrite a recovered Session's state.
-              event.session.setServerNonce(event.serverNonce);
-              event.session.setUserTokenReceiverEphemeralPublicKey(
-                  event.receiverEphemeralPublicKey, event.targetEnhancedPolicy);
+          // Commit step 1's rotated serverNonce and negotiated EphemeralKey on the FSM actor
+          // while this attempt still owns the Session, so a delayed completion after an abort
+          // cannot overwrite a recovered Session's state.
+          event.session.setServerNonce(event.serverNonce);
+          event.session.setUserTokenReceiverEphemeralPublicKey(
+              event.receiverEphemeralPublicKey, event.targetEnhancedPolicy);
 
-              sendChangeIdentityActivateSession(
-                  ctx,
-                  client,
-                  event.session,
-                  event.endpoint,
-                  Optional.ofNullable(event.currentEnhancedPolicy),
-                  event.attempt,
-                  event.serverNonce,
-                  Optional.of(event.targetEnhancedPolicy),
-                  Optional.of(event.receiverEphemeralPublicKey));
-            });
+          sendChangeIdentityActivateSession(
+              ctx,
+              client,
+              event.session,
+              event.endpoint,
+              Optional.ofNullable(event.currentEnhancedPolicy),
+              event.attempt,
+              event.serverNonce,
+              Optional.of(event.targetEnhancedPolicy),
+              Optional.of(event.receiverEphemeralPublicKey));
+        });
 
     fb.onInternalTransition(State.ChangingIdentity)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client,
-                    ctx,
-                    StatusCodes.Bad_InvalidState,
-                    "identity change already in progress"));
+        .execute(ctx ->
+            failChangeIdentity(
+                client, ctx, StatusCodes.Bad_InvalidState, "identity change already in progress"));
 
     fb.onInternalTransition(State.ChangingIdentity)
         .via(Event.KeepAlive.class)
@@ -1262,78 +1198,71 @@ public class SessionFsmFactory {
     fb.onTransitionTo(State.Closing)
         .from(s -> s == State.Active || s == State.ChangingIdentity || s == State.ReactivatingWait)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              SessionFsm.CloseFuture closeFuture = new SessionFsm.CloseFuture();
-              KEY_CLOSE_FUTURE.set(ctx, closeFuture);
+        .execute(ctx -> {
+          SessionFsm.CloseFuture closeFuture = new SessionFsm.CloseFuture();
+          KEY_CLOSE_FUTURE.set(ctx, closeFuture);
 
-              Event.CloseSession closeSession = (Event.CloseSession) ctx.event();
-              complete(closeSession.future).with(closeFuture.future);
+          Event.CloseSession closeSession = (Event.CloseSession) ctx.event();
+          complete(closeSession.future).with(closeFuture.future);
 
-              OpcUaSession session = KEY_SESSION.get(ctx);
-              Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
+          OpcUaSession session = KEY_SESSION.get(ctx);
+          Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
 
-              closeSession(ctx, client, session, sessionChannel)
-                  .whenComplete(
-                      (u, ex) -> {
-                        try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                            MDCCloseable ignoredSessionId = putSessionId(session)) {
+          closeSession(ctx, client, session, sessionChannel)
+              .whenComplete((u, ex) -> {
+                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                    MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                          if (u != null) {
-                            LOGGER.debug("Session closed: {}", session);
-                          } else {
-                            LOGGER.debug("CloseSession failed: {}", ex.getMessage(), ex);
-                          }
-                        }
+                  if (u != null) {
+                    LOGGER.debug("Session closed: {}", session);
+                  } else {
+                    LOGGER.debug("CloseSession failed: {}", ex.getMessage(), ex);
+                  }
+                }
 
-                        ctx.fireEvent(new Event.CloseSessionSuccess());
-                      });
-            });
+                ctx.fireEvent(new Event.CloseSessionSuccess());
+              });
+        });
 
     fb.onTransitionFrom(State.Closing)
         .to(State.Inactive)
         .via(Event.CloseSessionSuccess.class)
-        .execute(
-            ctx -> {
-              KEY_SESSION.remove(ctx);
+        .execute(ctx -> {
+          KEY_SESSION.remove(ctx);
 
-              SessionFsm.CloseFuture closeFuture = KEY_CLOSE_FUTURE.get(ctx);
+          SessionFsm.CloseFuture closeFuture = KEY_CLOSE_FUTURE.get(ctx);
 
-              if (closeFuture != null) {
-                completeOnExecutor(client, () -> closeFuture.future.complete(Unit.VALUE));
-              }
-            });
+          if (closeFuture != null) {
+            completeOnExecutor(client, () -> closeFuture.future.complete(Unit.VALUE));
+          }
+        });
 
     /* Internal Transition Actions */
 
     fb.onInternalTransition(State.Closing)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              Event.CloseSession event = (Event.CloseSession) ctx.event();
+        .execute(ctx -> {
+          Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              SessionFsm.CloseFuture closeFuture = KEY_CLOSE_FUTURE.get(ctx);
+          SessionFsm.CloseFuture closeFuture = KEY_CLOSE_FUTURE.get(ctx);
 
-              if (closeFuture != null) {
-                complete(event.future).with(closeFuture.future);
-              }
-            });
+          if (closeFuture != null) {
+            complete(event.future).with(closeFuture.future);
+          }
+        });
 
     fb.onInternalTransition(State.Closing)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionClosed, "session is closing"));
+        .execute(ctx ->
+            failChangeIdentity(client, ctx, StatusCodes.Bad_SessionClosed, "session is closing"));
 
     fb.onInternalTransition(State.Closing)
-        .via(
-            e ->
-                e.getClass() != Event.CloseSession.class
-                    && e.getClass() != Event.ChangeIdentity.class
-                    && e.getClass() != Event.ChangeIdentityPreNegotiationSuccess.class
-                    && e.getClass() != Event.ChangeIdentitySuccess.class
-                    && e.getClass() != Event.ChangeIdentityFailure.class)
+        .via(e ->
+            e.getClass() != Event.CloseSession.class
+                && e.getClass() != Event.ChangeIdentity.class
+                && e.getClass() != Event.ChangeIdentityPreNegotiationSuccess.class
+                && e.getClass() != Event.ChangeIdentitySuccess.class
+                && e.getClass() != Event.ChangeIdentityFailure.class)
         .execute(ctx -> ctx.shelveEvent(ctx.event()));
   }
 
@@ -1359,66 +1288,62 @@ public class SessionFsmFactory {
     fb.onTransitionTo(State.ReactivatingWait)
         .from(s -> s != State.ReactivatingWait)
         .viaAny()
-        .execute(
-            ctx -> {
-              SessionFuture sessionFuture = new SessionFuture();
-              KEY_SESSION_FUTURE.set(ctx, sessionFuture);
+        .execute(ctx -> {
+          SessionFuture sessionFuture = new SessionFuture();
+          KEY_SESSION_FUTURE.set(ctx, sessionFuture);
 
-              Long waitTime = KEY_WAIT_TIME.get(ctx);
-              if (waitTime == null) {
-                waitTime = 1L;
-              } else {
-                waitTime = Math.min(MAX_WAIT_SECONDS, waitTime << 1);
-              }
-              KEY_WAIT_TIME.set(ctx, waitTime);
+          Long waitTime = KEY_WAIT_TIME.get(ctx);
+          if (waitTime == null) {
+            waitTime = 1L;
+          } else {
+            waitTime = Math.min(MAX_WAIT_SECONDS, waitTime << 1);
+          }
+          KEY_WAIT_TIME.set(ctx, waitTime);
 
-              ScheduledFuture<?> waitFuture =
-                  client
-                      .getTransport()
-                      .getConfig()
-                      .getScheduledExecutor()
-                      .schedule(
-                          () -> ctx.fireEvent(new Event.ReactivatingWaitExpired()),
-                          waitTime,
-                          TimeUnit.SECONDS);
-              KEY_WAIT_FUTURE.set(ctx, waitFuture);
-            });
+          ScheduledFuture<?> waitFuture =
+              client
+                  .getTransport()
+                  .getConfig()
+                  .getScheduledExecutor()
+                  .schedule(
+                      () -> ctx.fireEvent(new Event.ReactivatingWaitExpired()),
+                      waitTime,
+                      TimeUnit.SECONDS);
+          KEY_WAIT_FUTURE.set(ctx, waitFuture);
+        });
 
     fb.onTransitionFrom(State.ReactivatingWait)
         .to(s -> s == State.Closing || s == State.Inactive)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              ScheduledFuture<?> waitFuture = KEY_WAIT_FUTURE.remove(ctx);
-              if (waitFuture != null) {
-                waitFuture.cancel(false);
-              }
+        .execute(ctx -> {
+          ScheduledFuture<?> waitFuture = KEY_WAIT_FUTURE.remove(ctx);
+          if (waitFuture != null) {
+            waitFuture.cancel(false);
+          }
 
-              KEY_WAIT_TIME.remove(ctx);
+          KEY_WAIT_TIME.remove(ctx);
 
-              handleFailureToOpenSession(
-                  client, ctx, new UaException(StatusCodes.Bad_SessionClosed));
-            });
+          handleFailureToOpenSession(client, ctx, new UaException(StatusCodes.Bad_SessionClosed));
+        });
 
     fb.onTransitionFrom(State.ReactivatingWait)
         .to(State.Inactive)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              OpcUaSession session = KEY_SESSION.remove(ctx);
+        .execute(ctx -> {
+          OpcUaSession session = KEY_SESSION.remove(ctx);
 
-              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                  MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
+          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+              MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
 
-                LOGGER.debug(
-                    "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
-                    session != null ? session.getSessionId() : null);
-              }
+            LOGGER.debug(
+                "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
+                session != null ? session.getSessionId() : null);
+          }
 
-              Event.CloseSession event = (Event.CloseSession) ctx.event();
+          Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
-            });
+          completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
+        });
 
     /* Internal Transition Actions */
 
@@ -1432,10 +1357,9 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.ReactivatingWait)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
+        .execute(ctx ->
+            failChangeIdentity(
+                client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureReactivatingState(FsmBuilder<State, Event> fb, OpcUaClient client) {
@@ -1450,16 +1374,13 @@ public class SessionFsmFactory {
     // Bad_ConnectionClosed, are connectivity problems; Part 4 §5.7.2.1 says to keep trying to
     // reactivate over a new connection, so those stay on the ReactivatingWait retry loop.
     Predicate<Event> isReactivateSessionFailureFatal =
-        isReactivateSessionFailure.and(
-            e -> {
-              Event.ReactivateSessionFailure event = (Event.ReactivateSessionFailure) e;
-              return UaException.extract(event.failure)
-                  .map(
-                      ex ->
-                          ex instanceof UaServiceFaultException
-                              || SESSION_ERROR.test(ex.getStatusCode()))
-                  .orElse(false);
-            });
+        isReactivateSessionFailure.and(e -> {
+          Event.ReactivateSessionFailure event = (Event.ReactivateSessionFailure) e;
+          return UaException.extract(event.failure)
+              .map(ex ->
+                  ex instanceof UaServiceFaultException || SESSION_ERROR.test(ex.getStatusCode()))
+              .orElse(false);
+        });
 
     // Neither retrying the reactivation nor creating a new Session can succeed while the transport
     // is disconnected for good, and both routes retry indefinitely, so this has to be evaluated
@@ -1473,28 +1394,27 @@ public class SessionFsmFactory {
     fb.when(State.Reactivating)
         .on(isReactivateSessionFailureTerminal)
         .transitionTo(State.Inactive)
-        .executeFirst(
-            ctx -> {
-              KEY_WAIT_TIME.remove(ctx);
+        .executeFirst(ctx -> {
+          KEY_WAIT_TIME.remove(ctx);
 
-              Event.ReactivateSessionFailure e = (Event.ReactivateSessionFailure) ctx.event();
+          Event.ReactivateSessionFailure e = (Event.ReactivateSessionFailure) ctx.event();
 
-              OpcUaSession session = KEY_SESSION.remove(ctx);
+          OpcUaSession session = KEY_SESSION.remove(ctx);
 
-              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
-                LOGGER.warn(
-                    "Transport is disconnected and will not reconnect on its own; abandoning"
-                        + " Session {}.",
-                    session != null ? session.getSessionId() : null);
-              }
+          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
+            LOGGER.warn(
+                "Transport is disconnected and will not reconnect on its own; abandoning"
+                    + " Session {}.",
+                session != null ? session.getSessionId() : null);
+          }
 
-              // The Session can't be closed on the Server without a channel to send the request
-              // over; it is left to expire when the Session timeout elapses (Part 4 §5.6.2).
-              handleFailureToOpenSession(client, ctx, e.failure);
+          // The Session can't be closed on the Server without a channel to send the request
+          // over; it is left to expire when the Session timeout elapses (Part 4 §5.6.2).
+          handleFailureToOpenSession(client, ctx, e.failure);
 
-              // Not reported to onSessionAttemptFailed(): no attempt follows, and only the
-              // application disconnecting the transport gets the FSM here.
-            });
+          // Not reported to onSessionAttemptFailed(): no attempt follows, and only the
+          // application disconnecting the transport gets the FSM here.
+        });
 
     fb.addTransition(
         new RetryDeclined(client, State.Reactivating, Event.ReactivateSessionFailure.class));
@@ -1502,35 +1422,33 @@ public class SessionFsmFactory {
     fb.when(State.Reactivating)
         .on(isReactivateSessionFailureFatal)
         .transitionTo(State.CreatingWait)
-        .executeFirst(
-            ctx -> {
-              KEY_WAIT_TIME.remove(ctx);
+        .executeFirst(ctx -> {
+          KEY_WAIT_TIME.remove(ctx);
 
-              Event.ReactivateSessionFailure e = (Event.ReactivateSessionFailure) ctx.event();
+          Event.ReactivateSessionFailure e = (Event.ReactivateSessionFailure) ctx.event();
 
-              notifySessionAttemptFailed(client, ctx, AttemptStep.REACTIVATE_SESSION, e.failure);
-              handleFailureToOpenSession(client, ctx, e.failure);
+          notifySessionAttemptFailed(client, ctx, AttemptStep.REACTIVATE_SESSION, e.failure);
+          handleFailureToOpenSession(client, ctx, e.failure);
 
-              // Reactivation is being abandoned in favor of creating a new Session. The old one may
-              // still exist on the Server (the fault might have been e.g.
-              // Bad_IdentityTokenRejected rather than Bad_SessionIdInvalid), so close it
-              // best-effort without deleting its Subscriptions: the replacement Session will try
-              // to transfer them. A fault in response to this is expected and ignored.
-              abandonEstablishedSession(ctx, client);
-            });
+          // Reactivation is being abandoned in favor of creating a new Session. The old one may
+          // still exist on the Server (the fault might have been e.g.
+          // Bad_IdentityTokenRejected rather than Bad_SessionIdInvalid), so close it
+          // best-effort without deleting its Subscriptions: the replacement Session will try
+          // to transfer them. A fault in response to this is expected and ignored.
+          abandonEstablishedSession(ctx, client);
+        });
 
     // If reactivating fails for any other reason, move back to ReactivatingWait and keep trying to
     // reactivate
     fb.when(State.Reactivating)
         .on(isReactivateSessionFailure)
         .transitionTo(State.ReactivatingWait)
-        .executeFirst(
-            ctx -> {
-              Event.ReactivateSessionFailure e = (Event.ReactivateSessionFailure) ctx.event();
+        .executeFirst(ctx -> {
+          Event.ReactivateSessionFailure e = (Event.ReactivateSessionFailure) ctx.event();
 
-              notifySessionAttemptFailed(client, ctx, AttemptStep.REACTIVATE_SESSION, e.failure);
-              handleFailureToOpenSession(client, ctx, e.failure);
-            });
+          notifySessionAttemptFailed(client, ctx, AttemptStep.REACTIVATE_SESSION, e.failure);
+          handleFailureToOpenSession(client, ctx, e.failure);
+        });
 
     fb.when(State.Reactivating)
         .on(e -> e instanceof Event.ReactivateSessionSuccess s && s.attempt.isActive())
@@ -1544,38 +1462,36 @@ public class SessionFsmFactory {
     fb.onTransitionTo(State.Reactivating)
         .from(State.ReactivatingWait)
         .via(Event.ReactivatingWaitExpired.class)
-        .execute(
-            ctx -> {
-              OpcUaSession currentSession = KEY_SESSION.get(ctx);
-              var attempt = new SessionFsm.SessionAttempt();
-              KEY_SESSION_ATTEMPT.set(ctx, attempt);
+        .execute(ctx -> {
+          OpcUaSession currentSession = KEY_SESSION.get(ctx);
+          var attempt = new SessionFsm.SessionAttempt();
+          KEY_SESSION_ATTEMPT.set(ctx, attempt);
 
-              reactivateSession(ctx, client, attempt)
-                  .whenComplete(
-                      (session, ex) -> {
-                        if (!attempt.isActive()) {
-                          return;
-                        }
+          reactivateSession(ctx, client, attempt)
+              .whenComplete((session, ex) -> {
+                if (!attempt.isActive()) {
+                  return;
+                }
 
-                        if (session != null) {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(session)) {
+                if (session != null) {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                            LOGGER.debug("Session reactivated: {}", session);
-                          }
+                    LOGGER.debug("Session reactivated: {}", session);
+                  }
 
-                          ctx.fireEvent(new Event.ReactivateSessionSuccess(attempt, session));
-                        } else {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(currentSession)) {
+                  ctx.fireEvent(new Event.ReactivateSessionSuccess(attempt, session));
+                } else {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(currentSession)) {
 
-                            LOGGER.debug("Reactivation failed: {}", ex.getMessage(), ex);
-                          }
+                    LOGGER.debug("Reactivation failed: {}", ex.getMessage(), ex);
+                  }
 
-                          ctx.fireEvent(new Event.ReactivateSessionFailure(attempt, ex));
-                        }
-                      });
-            });
+                  ctx.fireEvent(new Event.ReactivateSessionFailure(attempt, ex));
+                }
+              });
+        });
 
     fb.onTransitionFrom(State.Reactivating)
         .to(s -> s != State.Reactivating)
@@ -1585,20 +1501,19 @@ public class SessionFsmFactory {
     fb.onTransitionFrom(State.Reactivating)
         .to(State.Inactive)
         .via(Event.CloseSession.class)
-        .execute(
-            ctx -> {
-              OpcUaSession session = KEY_SESSION.remove(ctx);
+        .execute(ctx -> {
+          OpcUaSession session = KEY_SESSION.remove(ctx);
 
-              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                  MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
+          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+              MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
 
-                LOGGER.debug(
-                    "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
-                    session != null ? session.getSessionId() : null);
-              }
+            LOGGER.debug(
+                "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
+                session != null ? session.getSessionId() : null);
+          }
 
-              completeCloseWithoutCloseSession(ctx, client);
-            });
+          completeCloseWithoutCloseSession(ctx, client);
+        });
 
     /* Internal Transition Actions */
 
@@ -1616,10 +1531,9 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Reactivating)
         .via(Event.ChangeIdentity.class)
-        .execute(
-            ctx ->
-                failChangeIdentity(
-                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
+        .execute(ctx ->
+            failChangeIdentity(
+                client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static boolean isSessionActive(State state) {
@@ -1679,72 +1593,71 @@ public class SessionFsmFactory {
     AtomicLong failureCount = KEY_KEEP_ALIVE_FAILURE_COUNT.get(ctx);
 
     sendKeepAlive(client, event.session)
-        .whenComplete(
-            (response, ex) -> {
-              if (!isSessionActive(ctx.currentState())
-                  || KEY_SESSION.get(ctx) != event.session
-                  || KEY_KEEP_ALIVE_FAILURE_COUNT.get(ctx) != failureCount) {
+        .whenComplete((response, ex) -> {
+          if (!isSessionActive(ctx.currentState())
+              || KEY_SESSION.get(ctx) != event.session
+              || KEY_KEEP_ALIVE_FAILURE_COUNT.get(ctx) != failureCount) {
 
-                // The epoch this keep-alive was sent on is over; whatever it observed is
-                // no longer relevant to the Session the FSM has now.
-                return;
-              }
+            // The epoch this keep-alive was sent on is over; whatever it observed is
+            // no longer relevant to the Session the FSM has now.
+            return;
+          }
 
-              if (response != null) {
-                DataValue[] results = response.getResults();
+          if (response != null) {
+            DataValue[] results = response.getResults();
 
-                if (results != null && results.length > 0) {
-                  Object value = results[0].value().value();
-                  if (value instanceof Integer i) {
-                    ServerState state = ServerState.from(i);
+            if (results != null && results.length > 0) {
+              Object value = results[0].value().value();
+              if (value instanceof Integer i) {
+                ServerState state = ServerState.from(i);
 
-                    try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                        MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                    MDCCloseable ignoredSessionId = putSessionId(event.session)) {
 
-                      LOGGER.debug("ServerState: {}", state);
-                    }
-                  }
-                }
-
-                failureCount.set(0L);
-              } else {
-                long keepAliveFailureCount = failureCount.incrementAndGet();
-
-                long keepAliveFailuresAllowed =
-                    client.getConfig().getKeepAliveFailuresAllowed().longValue();
-
-                if (keepAliveFailureCount > keepAliveFailuresAllowed) {
-                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                      MDCCloseable ignoredSessionId = putSessionId(event.session)) {
-
-                    LOGGER.warn(
-                        "Keep Alive failureCount={} exceeds failuresAllowed={}",
-                        keepAliveFailureCount,
-                        keepAliveFailuresAllowed);
-                  }
-
-                  ctx.fireEvent(new Event.KeepAliveFailure());
-
-                  // Close the underlying channel to force a reconnect.
-                  // This is useful if the server has gone offline in an "unclean"
-                  // manner to avoid having to wait for the underlying TCP stack's keep
-                  // alive to kick in.
-                  OpcClientTransport transport = client.getTransport();
-                  if (transport instanceof CurrentChannelProvider channelProvider) {
-                    Channel channel = channelProvider.getCurrentChannel();
-                    if (channel != null) {
-                      channel.close();
-                    }
-                  }
-                } else {
-                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                      MDCCloseable ignoredSessionId = putSessionId(event.session)) {
-
-                    LOGGER.debug("Keep Alive failureCount={}", keepAliveFailureCount, ex);
-                  }
+                  LOGGER.debug("ServerState: {}", state);
                 }
               }
-            });
+            }
+
+            failureCount.set(0L);
+          } else {
+            long keepAliveFailureCount = failureCount.incrementAndGet();
+
+            long keepAliveFailuresAllowed =
+                client.getConfig().getKeepAliveFailuresAllowed().longValue();
+
+            if (keepAliveFailureCount > keepAliveFailuresAllowed) {
+              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                  MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+
+                LOGGER.warn(
+                    "Keep Alive failureCount={} exceeds failuresAllowed={}",
+                    keepAliveFailureCount,
+                    keepAliveFailuresAllowed);
+              }
+
+              ctx.fireEvent(new Event.KeepAliveFailure());
+
+              // Close the underlying channel to force a reconnect.
+              // This is useful if the server has gone offline in an "unclean"
+              // manner to avoid having to wait for the underlying TCP stack's keep
+              // alive to kick in.
+              OpcClientTransport transport = client.getTransport();
+              if (transport instanceof CurrentChannelProvider channelProvider) {
+                Channel channel = channelProvider.getCurrentChannel();
+                if (channel != null) {
+                  channel.close();
+                }
+              }
+            } else {
+              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                  MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+
+                LOGGER.debug("Keep Alive failureCount={}", keepAliveFailureCount, ex);
+              }
+            }
+          }
+        });
   }
 
   /**
@@ -2112,19 +2025,17 @@ public class SessionFsmFactory {
 
     String instanceId = ctx.getUserContext().toString();
 
-    sessionActivityListeners.executor.execute(
-        () -> {
-          for (SessionActivityListener listener :
-              sessionActivityListeners.sessionActivityListeners) {
-            try {
-              notification.accept(listener);
-            } catch (Throwable t) {
-              try (MDCCloseable ignored = MDC.putCloseable("instance-id", instanceId)) {
-                LOGGER.warn("SessionActivityListener failed: {}", listener, t);
-              }
-            }
+    sessionActivityListeners.executor.execute(() -> {
+      for (SessionActivityListener listener : sessionActivityListeners.sessionActivityListeners) {
+        try {
+          notification.accept(listener);
+        } catch (Throwable t) {
+          try (MDCCloseable ignored = MDC.putCloseable("instance-id", instanceId)) {
+            LOGGER.warn("SessionActivityListener failed: {}", listener, t);
           }
-        });
+        }
+      }
+    });
   }
 
   private static CompletableFuture<Unit> closeSession(
@@ -2319,30 +2230,29 @@ public class SessionFsmFactory {
     KEY_SESSION_ATTEMPT.set(ctx, attempt);
 
     createSession(ctx, client, endpoints, attempt)
-        .thenAccept(
-            event -> {
-              if (!attempt.isActive()) {
-                return;
-              }
+        .thenAccept(event -> {
+          if (!attempt.isActive()) {
+            return;
+          }
 
-              if (event instanceof Event.CreateSessionSuccess success) {
-                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                    MDCCloseable ignoredSessionId = putSessionId(success.response.getSessionId())) {
+          if (event instanceof Event.CreateSessionSuccess success) {
+            try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                MDCCloseable ignoredSessionId = putSessionId(success.response.getSessionId())) {
 
-                  LOGGER.debug("CreateSession succeeded: {}", success.response.getSessionId());
-                }
-              } else if (event instanceof Event.CreateSessionFailure failure) {
-                try (MDCCloseable ignored = putInstanceId(ctx)) {
+              LOGGER.debug("CreateSession succeeded: {}", success.response.getSessionId());
+            }
+          } else if (event instanceof Event.CreateSessionFailure failure) {
+            try (MDCCloseable ignored = putInstanceId(ctx)) {
 
-                  LOGGER.debug(
-                      "CreateSession failed: {}",
-                      failure.failure != null ? failure.failure.getMessage() : null,
-                      failure.failure);
-                }
-              }
+              LOGGER.debug(
+                  "CreateSession failed: {}",
+                  failure.failure != null ? failure.failure.getMessage() : null,
+                  failure.failure);
+            }
+          }
 
-              ctx.fireEvent(event);
-            });
+          ctx.fireEvent(event);
+        });
   }
 
   @SuppressWarnings("Duplicates")
@@ -2384,39 +2294,37 @@ public class SessionFsmFactory {
 
       return responseFuture
           .thenApply(CreateSessionResponse.class::cast)
-          .thenCompose(
-              response -> {
-                if (!attempt.isActive()) {
-                  return failedFuture(new UaException(StatusCodes.Bad_SessionClosed));
-                }
+          .thenCompose(response -> {
+            if (!attempt.isActive()) {
+              return failedFuture(new UaException(StatusCodes.Bad_SessionClosed));
+            }
 
-                // The Session now exists on the Server; remember it before verification runs so
-                // any refusal (UaException or unexpected runtime failure) closes it via
-                // handleFailureToOpenSession (OPC 10000-4 §5.7.2.1).
-                if (response != null) {
-                  pendingResponse.set(response);
-                }
+            // The Session now exists on the Server; remember it before verification runs so
+            // any refusal (UaException or unexpected runtime failure) closes it via
+            // handleFailureToOpenSession (OPC 10000-4 §5.7.2.1).
+            if (response != null) {
+              pendingResponse.set(response);
+            }
 
-                return verifyCreateSessionResponse(client, created.get(), response);
-              })
-          .handle(
-              (csr, ex) -> {
-                CreateSessionAttempt built = created.get();
-                if (csr != null && built != null) {
-                  return new Event.CreateSessionSuccess(
-                      attempt,
-                      csr,
-                      built.endpoints().endpoint(),
-                      built.clientNonce(),
-                      built.clientCertificate());
-                }
-                Throwable failure =
-                    ex != null
-                        ? ex
-                        : new UaException(
-                            StatusCodes.Bad_UnexpectedError, "CreateSession returned null");
-                return new Event.CreateSessionFailure(attempt, failure, pendingResponse.get());
-              });
+            return verifyCreateSessionResponse(client, created.get(), response);
+          })
+          .handle((csr, ex) -> {
+            CreateSessionAttempt built = created.get();
+            if (csr != null && built != null) {
+              return new Event.CreateSessionSuccess(
+                  attempt,
+                  csr,
+                  built.endpoints().endpoint(),
+                  built.clientNonce(),
+                  built.clientCertificate());
+            }
+            Throwable failure =
+                ex != null
+                    ? ex
+                    : new UaException(
+                        StatusCodes.Bad_UnexpectedError, "CreateSession returned null");
+            return new Event.CreateSessionFailure(attempt, failure, pendingResponse.get());
+          });
     } catch (Exception e) {
       return completedFuture(new Event.CreateSessionFailure(attempt, e, null));
     }
@@ -2677,6 +2585,9 @@ public class SessionFsmFactory {
   /**
    * Validate the Session endpoints against the endpoints from discovery.
    *
+   * <p>Both lists must contain the same distinct endpoints. Order and repeated equivalent endpoints
+   * are ignored.
+   *
    * <p>Client shall compare only the following parameters:
    *
    * <ul>
@@ -2712,29 +2623,30 @@ public class SessionFsmFactory {
     List<EndpointDescription> filteredSessionEndpoints =
         sessionEndpoints.stream()
             .filter(e -> Objects.equals(transportProfileUri, e.getTransportProfileUri()))
-            .collect(Collectors.toList());
+            .toList();
 
     if (filteredDiscoveryEndpoints.isEmpty()) {
       return;
     }
 
-    if (filteredDiscoveryEndpoints.size() != filteredSessionEndpoints.size()) {
+    // Compare both ways. A one-way check would accept a list that has extra distinct endpoints.
+    boolean endpointsMatch =
+        containsAllEquivalent(filteredSessionEndpoints, filteredDiscoveryEndpoints)
+            && containsAllEquivalent(filteredDiscoveryEndpoints, filteredSessionEndpoints);
+
+    if (!endpointsMatch) {
       throw new SessionEndpointMismatchException();
     }
+  }
 
-    for (EndpointDescription discoveryEndpoint : filteredDiscoveryEndpoints) {
-      boolean matched = false;
-      for (EndpointDescription sessionEndpoint : filteredSessionEndpoints) {
-        if (checkEndpointEquivalence(sessionEndpoint, discoveryEndpoint)) {
-          filteredSessionEndpoints.remove(sessionEndpoint);
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) {
-        throw new SessionEndpointMismatchException();
-      }
-    }
+  /** Return {@code true} if {@code endpoints} has an equivalent for each {@code expected} one. */
+  private static boolean containsAllEquivalent(
+      List<EndpointDescription> endpoints, List<EndpointDescription> expected) {
+
+    return expected.stream()
+        .allMatch(expectedEndpoint ->
+            endpoints.stream()
+                .anyMatch(endpoint -> checkEndpointEquivalence(endpoint, expectedEndpoint)));
   }
 
   private static boolean checkEndpointEquivalence(
@@ -2802,11 +2714,10 @@ public class SessionFsmFactory {
                 encodingContext,
                 response.getResponseHeader().getAdditionalHeader(),
                 userTokenSecurityPolicy)
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_SecurityChecksFailed,
-                        "server did not return enhanced user-token key material"));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_SecurityChecksFailed,
+                    "server did not return enhanced user-token key material"));
 
     /*
      * The signed ephemeral key is only meaningful if it is anchored to the endpoint certificate the
@@ -3006,49 +2917,48 @@ public class SessionFsmFactory {
 
       return sendOnSessionChannel(client.getTransport(), pendingSession.channel(), request)
           .thenApply(ActivateSessionResponse.class::cast)
-          .thenCompose(
-              asr -> {
-                try {
-                  ByteString asrNonce = asr.getServerNonce();
+          .thenCompose(asr -> {
+            try {
+              ByteString asrNonce = asr.getServerNonce();
 
-                  // TODO check for repeated nonce?
+              // TODO check for repeated nonce?
 
-                  OpcUaSession session =
-                      new OpcUaSession(
-                          csr.getAuthenticationToken(),
-                          csr.getSessionId(),
-                          client.getConfig().getSessionName().get(),
-                          csr.getRevisedSessionTimeout(),
-                          csr.getMaxRequestMessageSize(),
-                          csr.getServerCertificate(),
-                          csr.getServerSoftwareCertificates(),
-                          endpoint,
-                          clientCertificate);
+              OpcUaSession session =
+                  new OpcUaSession(
+                      csr.getAuthenticationToken(),
+                      csr.getSessionId(),
+                      client.getConfig().getSessionName().get(),
+                      csr.getRevisedSessionTimeout(),
+                      csr.getMaxRequestMessageSize(),
+                      csr.getServerCertificate(),
+                      csr.getServerSoftwareCertificates(),
+                      endpoint,
+                      clientCertificate);
 
-                  session.setLastActivateSessionServiceResult(
-                      asr.getResponseHeader().getServiceResult());
-                  session.setClientNonce(clientNonce);
-                  session.setServerNonce(asrNonce);
+              session.setLastActivateSessionServiceResult(
+                  asr.getResponseHeader().getServiceResult());
+              session.setClientNonce(clientNonce);
+              session.setServerNonce(asrNonce);
 
-                  // OPC 10000-6 §6.8.2: EphemeralKeys are single-use. Store only a freshly rotated
-                  // key returned by the Server; never re-cache the CreateSession key that this
-                  // ActivateSession just consumed.
-                  Optional<ByteString> refreshedKey =
-                      verifyActivateSessionEnhancedUserTokenKey(
-                          client.getStaticEncodingContext(),
-                          endpoint,
-                          asr,
-                          userTokenSecurityPolicy.orElse(null));
-                  if (userTokenSecurityPolicy.isPresent() && refreshedKey.isPresent()) {
-                    session.setUserTokenReceiverEphemeralPublicKey(
-                        refreshedKey.get(), userTokenSecurityPolicy.get());
-                  }
+              // OPC 10000-6 §6.8.2: EphemeralKeys are single-use. Store only a freshly rotated
+              // key returned by the Server; never re-cache the CreateSession key that this
+              // ActivateSession just consumed.
+              Optional<ByteString> refreshedKey =
+                  verifyActivateSessionEnhancedUserTokenKey(
+                      client.getStaticEncodingContext(),
+                      endpoint,
+                      asr,
+                      userTokenSecurityPolicy.orElse(null));
+              if (userTokenSecurityPolicy.isPresent() && refreshedKey.isPresent()) {
+                session.setUserTokenReceiverEphemeralPublicKey(
+                    refreshedKey.get(), userTokenSecurityPolicy.get());
+              }
 
-                  return completedFuture(session);
-                } catch (Exception ex) {
-                  return SessionFsmFactory.<OpcUaSession>failedActivation(ex);
-                }
-              });
+              return completedFuture(session);
+            } catch (Exception ex) {
+              return SessionFsmFactory.<OpcUaSession>failedActivation(ex);
+            }
+          });
     } catch (Exception ex) {
       return failedFuture(ex);
     }
@@ -3164,37 +3074,36 @@ public class SessionFsmFactory {
 
       return responseFuture
           .thenApply(ActivateSessionResponse.class::cast)
-          .thenCompose(
-              asr -> {
-                if (!attempt.isActive()) {
-                  return failedFuture(new UaException(StatusCodes.Bad_SessionClosed));
-                }
+          .thenCompose(asr -> {
+            if (!attempt.isActive()) {
+              return failedFuture(new UaException(StatusCodes.Bad_SessionClosed));
+            }
 
-                try {
-                  session.setLastActivateSessionServiceResult(
-                      asr.getResponseHeader().getServiceResult());
-                  session.setServerNonce(asr.getServerNonce());
+            try {
+              session.setLastActivateSessionServiceResult(
+                  asr.getResponseHeader().getServiceResult());
+              session.setServerNonce(asr.getServerNonce());
 
-                  // OPC 10000-6 §6.8.2: store only a freshly rotated key returned by the Server;
-                  // never retain a consumed single-use key when the Server omits a replacement.
-                  Optional<ByteString> refreshedKey =
-                      verifyActivateSessionEnhancedUserTokenKey(
-                          client.getStaticEncodingContext(),
-                          endpoint,
-                          asr,
-                          userTokenSecurityPolicy.orElse(null));
-                  if (userTokenSecurityPolicy.isPresent() && refreshedKey.isPresent()) {
-                    session.setUserTokenReceiverEphemeralPublicKey(
-                        refreshedKey.get(), userTokenSecurityPolicy.get());
-                  } else {
-                    session.clearUserTokenReceiverEphemeralPublicKey();
-                  }
+              // OPC 10000-6 §6.8.2: store only a freshly rotated key returned by the Server;
+              // never retain a consumed single-use key when the Server omits a replacement.
+              Optional<ByteString> refreshedKey =
+                  verifyActivateSessionEnhancedUserTokenKey(
+                      client.getStaticEncodingContext(),
+                      endpoint,
+                      asr,
+                      userTokenSecurityPolicy.orElse(null));
+              if (userTokenSecurityPolicy.isPresent() && refreshedKey.isPresent()) {
+                session.setUserTokenReceiverEphemeralPublicKey(
+                    refreshedKey.get(), userTokenSecurityPolicy.get());
+              } else {
+                session.clearUserTokenReceiverEphemeralPublicKey();
+              }
 
-                  return completedFuture(session);
-                } catch (Exception ex) {
-                  return SessionFsmFactory.<OpcUaSession>failedActivation(ex);
-                }
-              });
+              return completedFuture(session);
+            } catch (Exception ex) {
+              return SessionFsmFactory.<OpcUaSession>failedActivation(ex);
+            }
+          });
     } catch (Exception ex) {
       return failedFuture(ex);
     }
@@ -3210,11 +3119,10 @@ public class SessionFsmFactory {
     SecurityPolicy policy = userTokenSecurityPolicy.get();
     return session
         .getUserTokenReceiverEphemeralPublicKey(policy)
-        .or(
-            () ->
-                session.getUserTokenReceiverEphemeralPublicKeyPolicy().isEmpty()
-                    ? session.getUserTokenReceiverEphemeralPublicKey()
-                    : Optional.empty());
+        .or(() ->
+            session.getUserTokenReceiverEphemeralPublicKeyPolicy().isEmpty()
+                ? session.getUserTokenReceiverEphemeralPublicKey()
+                : Optional.empty());
   }
 
   private static void startChangeIdentity(
@@ -3358,48 +3266,45 @@ public class SessionFsmFactory {
 
     responseFuture
         .thenApply(ActivateSessionResponse.class::cast)
-        .whenComplete(
-            (asr, ex) -> {
-              if (!attempt.isActive()) {
-                return;
-              }
+        .whenComplete((asr, ex) -> {
+          if (!attempt.isActive()) {
+            return;
+          }
 
-              if (ex != null) {
-                Throwable cause = unwrapCompletionException(ex);
-                boolean recoverSession =
-                    !isIdentityChangeNotApplied(cause) || burnedCurrentEnhancedKey;
-                fireChangeIdentityFailure(ctx, session, attempt, cause, recoverSession);
-                return;
-              }
+          if (ex != null) {
+            Throwable cause = unwrapCompletionException(ex);
+            boolean recoverSession = !isIdentityChangeNotApplied(cause) || burnedCurrentEnhancedKey;
+            fireChangeIdentityFailure(ctx, session, attempt, cause, recoverSession);
+            return;
+          }
 
-              try {
-                ByteString nextServerNonce = asr.getServerNonce();
-                ByteString negotiatedKey =
-                    verifyActivateSessionEnhancedUserTokenKey(
-                            client.getStaticEncodingContext(), endpoint, asr, targetEnhancedPolicy)
-                        .orElseThrow(
-                            () ->
-                                new UaException(
-                                    StatusCodes.Bad_SecurityChecksFailed,
-                                    "server did not return enhanced user-token key material"));
+          try {
+            ByteString nextServerNonce = asr.getServerNonce();
+            ByteString negotiatedKey =
+                verifyActivateSessionEnhancedUserTokenKey(
+                        client.getStaticEncodingContext(), endpoint, asr, targetEnhancedPolicy)
+                    .orElseThrow(() ->
+                        new UaException(
+                            StatusCodes.Bad_SecurityChecksFailed,
+                            "server did not return enhanced user-token key material"));
 
-                // Do not mutate session.serverNonce or receiverEphemeralPublicKey on the transport
-                // callback thread; commit them via the FSM actor while this attempt is active.
-                ctx.fireEvent(
-                    new Event.ChangeIdentityPreNegotiationSuccess(
-                        attempt,
-                        session,
-                        endpoint,
-                        currentEnhancedPolicy.orElse(null),
-                        nextServerNonce,
-                        targetEnhancedPolicy,
-                        negotiatedKey));
-              } catch (Exception verifyEx) {
-                // The Server already accepted step 1 and rotated serverNonce, so recover the
-                // Session rather than leaving it Active with a stale nonce or invalid key.
-                fireChangeIdentityFailure(ctx, session, attempt, verifyEx, true);
-              }
-            });
+            // Do not mutate session.serverNonce or receiverEphemeralPublicKey on the transport
+            // callback thread; commit them via the FSM actor while this attempt is active.
+            ctx.fireEvent(
+                new Event.ChangeIdentityPreNegotiationSuccess(
+                    attempt,
+                    session,
+                    endpoint,
+                    currentEnhancedPolicy.orElse(null),
+                    nextServerNonce,
+                    targetEnhancedPolicy,
+                    negotiatedKey));
+          } catch (Exception verifyEx) {
+            // The Server already accepted step 1 and rotated serverNonce, so recover the
+            // Session rather than leaving it Active with a stale nonce or invalid key.
+            fireChangeIdentityFailure(ctx, session, attempt, verifyEx, true);
+          }
+        });
   }
 
   private static void sendChangeIdentityActivateSession(
@@ -3480,71 +3385,69 @@ public class SessionFsmFactory {
 
     responseFuture
         .thenApply(ActivateSessionResponse.class::cast)
-        .whenComplete(
-            (asr, ex) -> {
-              if (!attempt.isActive()) {
-                return;
-              }
+        .whenComplete((asr, ex) -> {
+          if (!attempt.isActive()) {
+            return;
+          }
 
-              if (ex != null) {
-                Throwable cause = unwrapCompletionException(ex);
-                boolean recoverSession;
-                if (!isIdentityChangeNotApplied(cause)) {
-                  // Ambiguous outcome (for example, a transport timeout or post-commit response
-                  // encoding fault like Bad_ResponseTooLarge) or a session-level fault: recover
-                  // the Session under the retained provider before exposing it as Active again.
-                  recoverSession = true;
-                } else {
-                  // Definitive pre-commit refusal, or never sent because the Session's channel was
-                  // already gone: the Server retained currentProvider. Recover to a fresh Session
-                  // only if currentProvider itself requires an enhanced EphemeralKey that was just
-                  // consumed, since this Session can no longer reactivate or pre-negotiate under
-                  // currentProvider.
-                  recoverSession =
-                      retainedEnhancedPolicy.isPresent()
-                          && resolveReceiverEphemeralPublicKey(session, retainedEnhancedPolicy)
-                              .isEmpty();
-                }
+          if (ex != null) {
+            Throwable cause = unwrapCompletionException(ex);
+            boolean recoverSession;
+            if (!isIdentityChangeNotApplied(cause)) {
+              // Ambiguous outcome (for example, a transport timeout or post-commit response
+              // encoding fault like Bad_ResponseTooLarge) or a session-level fault: recover
+              // the Session under the retained provider before exposing it as Active again.
+              recoverSession = true;
+            } else {
+              // Definitive pre-commit refusal, or never sent because the Session's channel was
+              // already gone: the Server retained currentProvider. Recover to a fresh Session
+              // only if currentProvider itself requires an enhanced EphemeralKey that was just
+              // consumed, since this Session can no longer reactivate or pre-negotiate under
+              // currentProvider.
+              recoverSession =
+                  retainedEnhancedPolicy.isPresent()
+                      && resolveReceiverEphemeralPublicKey(session, retainedEnhancedPolicy)
+                          .isEmpty();
+            }
 
-                fireChangeIdentityFailure(ctx, session, attempt, cause, recoverSession);
-                return;
-              }
+            fireChangeIdentityFailure(ctx, session, attempt, cause, recoverSession);
+            return;
+          }
 
-              try {
-                Optional<ByteString> refreshedKey =
-                    verifyActivateSessionEnhancedUserTokenKey(
-                        client.getStaticEncodingContext(),
-                        endpoint,
-                        asr,
-                        newEnhancedPolicy.orElse(null));
+          try {
+            Optional<ByteString> refreshedKey =
+                verifyActivateSessionEnhancedUserTokenKey(
+                    client.getStaticEncodingContext(),
+                    endpoint,
+                    asr,
+                    newEnhancedPolicy.orElse(null));
 
-                // OPC 10000-6 §6.8.2: never restore the consumed single-use key when the Server
-                // omits a replacement.
-                ByteString nextKey =
-                    newEnhancedPolicy.isPresent() ? refreshedKey.orElse(null) : null;
-                SecurityPolicy nextPolicy = nextKey != null ? newEnhancedPolicy.orElse(null) : null;
+            // OPC 10000-6 §6.8.2: never restore the consumed single-use key when the Server
+            // omits a replacement.
+            ByteString nextKey = newEnhancedPolicy.isPresent() ? refreshedKey.orElse(null) : null;
+            SecurityPolicy nextPolicy = nextKey != null ? newEnhancedPolicy.orElse(null) : null;
 
-                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                    MDCCloseable ignoredSessionId = putSessionId(session)) {
+            try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                  LOGGER.debug("Session identity changed: {}", session);
-                }
+              LOGGER.debug("Session identity changed: {}", session);
+            }
 
-                ctx.fireEvent(
-                    new Event.ChangeIdentitySuccess(
-                        attempt,
-                        session,
-                        asr.getResponseHeader().getServiceResult(),
-                        asr.getServerNonce(),
-                        nextKey,
-                        nextPolicy));
-              } catch (Exception verifyEx) {
-                // The Server already accepted the identity change and rotated serverNonce, but
-                // local response verification failed. Recover under the retained previous provider
-                // so subsequent calls cannot run under the new identity.
-                fireChangeIdentityFailure(ctx, session, attempt, verifyEx, true);
-              }
-            });
+            ctx.fireEvent(
+                new Event.ChangeIdentitySuccess(
+                    attempt,
+                    session,
+                    asr.getResponseHeader().getServiceResult(),
+                    asr.getServerNonce(),
+                    nextKey,
+                    nextPolicy));
+          } catch (Exception verifyEx) {
+            // The Server already accepted the identity change and rotated serverNonce, but
+            // local response verification failed. Recover under the retained previous provider
+            // so subsequent calls cannot run under the new identity.
+            fireChangeIdentityFailure(ctx, session, attempt, verifyEx, true);
+          }
+        });
   }
 
   /**
@@ -3598,17 +3501,16 @@ public class SessionFsmFactory {
   private static boolean isDefinitiveIdentityChangeRefusal(Throwable failure) {
     return UaException.extract(failure)
         .filter(UaServiceFaultException.class::isInstance)
-        .map(
-            ex -> {
-              long code = ex.getStatusCode().value();
-              return code == StatusCodes.Bad_IdentityTokenInvalid
-                  || code == StatusCodes.Bad_IdentityTokenRejected
-                  || code == StatusCodes.Bad_UserAccessDenied
-                  || code == StatusCodes.Bad_UserSignatureInvalid
-                  || code == StatusCodes.Bad_IdentityChangeNotSupported
-                  || code == StatusCodes.Bad_ApplicationSignatureInvalid
-                  || code == StatusCodes.Bad_SecurityPolicyRejected;
-            })
+        .map(ex -> {
+          long code = ex.getStatusCode().value();
+          return code == StatusCodes.Bad_IdentityTokenInvalid
+              || code == StatusCodes.Bad_IdentityTokenRejected
+              || code == StatusCodes.Bad_UserAccessDenied
+              || code == StatusCodes.Bad_UserSignatureInvalid
+              || code == StatusCodes.Bad_IdentityChangeNotSupported
+              || code == StatusCodes.Bad_ApplicationSignatureInvalid
+              || code == StatusCodes.Bad_SecurityPolicyRejected;
+        })
         .orElse(false);
   }
 
@@ -3723,129 +3625,127 @@ public class SessionFsmFactory {
         .getTransport()
         .sendRequestMessage(request)
         .thenApply(TransferSubscriptionsResponse.class::cast)
-        .whenComplete(
-            (tsr, ex) -> {
-              if (tsr != null) {
-                TransferResult[] results = requireNonNull(tsr.getResults());
+        .whenComplete((tsr, ex) -> {
+          if (tsr != null) {
+            TransferResult[] results = requireNonNull(tsr.getResults());
 
-                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                    MDCCloseable ignoredSessionId = putSessionId(session)) {
+            try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                  LOGGER.debug(
-                      "TransferSubscriptions supported: {}",
-                      tsr.getResponseHeader().getServiceResult());
+              LOGGER.debug(
+                  "TransferSubscriptions supported: {}",
+                  tsr.getResponseHeader().getServiceResult());
 
-                  if (LOGGER.isDebugEnabled()) {
-                    try {
-                      Stream<UInteger> subscriptionIds = Stream.of(subscriptionIdsArray);
-                      Stream<StatusCode> statusCodes =
-                          Stream.of(results).map(TransferResult::getStatusCode);
+              if (LOGGER.isDebugEnabled()) {
+                try {
+                  Stream<UInteger> subscriptionIds = Stream.of(subscriptionIdsArray);
+                  Stream<StatusCode> statusCodes =
+                      Stream.of(results).map(TransferResult::getStatusCode);
 
-                      //noinspection UnstableApiUsage
-                      String[] ss =
-                          Streams.zip(
-                                  subscriptionIds,
-                                  statusCodes,
-                                  (i, s) -> {
-                                    assert s != null;
-                                    return String.format(
-                                        "id=%s/%s",
-                                        i,
-                                        StatusCodes.lookup(s.value())
-                                            .map(sa -> sa[0])
-                                            .orElse(s.toString()));
-                                  })
-                              .toArray(String[]::new);
+                  //noinspection UnstableApiUsage
+                  String[] ss =
+                      Streams.zip(
+                              subscriptionIds,
+                              statusCodes,
+                              (i, s) -> {
+                                assert s != null;
+                                return String.format(
+                                    "id=%s/%s",
+                                    i,
+                                    StatusCodes.lookup(s.value())
+                                        .map(sa -> sa[0])
+                                        .orElse(s.toString()));
+                              })
+                          .toArray(String[]::new);
 
-                      LOGGER.debug("TransferSubscriptions results: {}", Arrays.toString(ss));
-                    } catch (Throwable t) {
-                      LOGGER.error("error logging TransferSubscription results", t);
-                    }
-                  }
-                }
-
-                // Part 4 §5.14.7.1: a successful TransferResult carries "the sequence numbers
-                // of the NotificationMessages that are available for retransmission", which is
-                // what tells the client which NotificationMessages the Republish loop Part 4
-                // §6.7 requires before Publish resumes can still collect. Recorded here, inline,
-                // rather than dispatched: the loop runs when this Session becomes Active, and
-                // the list has to be in place before it does. Indexed against the
-                // SubscriptionIds the request was built from, which is what the results are a
-                // "list of results for the subscriptions to transfer" of.
-                for (int i = 0; i < results.length && i < subscriptionIdsArray.length; i++) {
-                  TransferResult result = results[i];
-
-                  if (result.getStatusCode().isGood()) {
-                    client
-                        .getPublishingManager()
-                        .notifySubscriptionTransferred(
-                            session, subscriptionIdsArray[i], result.getAvailableSequenceNumbers());
-                  }
-                }
-
-                // Bounded by the requested Subscriptions as well: Part 4 §5.14.7.2 defines results
-                // as one per requested SubscriptionId, but a Server returning a longer list must
-                // not reach past the end of them.
-                for (int i = 0; i < results.length && i < transferable.size(); i++) {
-                  TransferResult result = results[i];
-
-                  if (!result.getStatusCode().isGood()) {
-                    handleTransferFailure(
-                        ctx, session, transferable.get(i).subscription(), result.getStatusCode());
-                  }
-                }
-
-                // Failed Subscriptions must be reset and unregistered before this completion can
-                // move the FSM through Initializing and into Active. Otherwise reconnect recovery
-                // can still see them and issue Republish requests for SubscriptionIds that were
-                // not transferred to this Session.
-                transferFuture.complete(Unit.VALUE);
-              } else {
-                StatusCode statusCode =
-                    UaException.extract(ex).map(UaException::getStatusCode).orElse(StatusCode.BAD);
-
-                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                    MDCCloseable ignoredSessionId = putSessionId(session)) {
-
-                  LOGGER.debug("TransferSubscriptions not supported: {}", statusCode);
-                }
-
-                for (OpcUaSubscription subscription : subscriptions) {
-                  handleTransferFailure(ctx, session, subscription, statusCode);
-                }
-
-                // Bad_ServiceUnsupported is the correct response when transfers aren't
-                // supported but server implementations interpret the spec differently.
-                if (statusCode.value() == StatusCodes.Bad_NotImplemented
-                    || statusCode.value() == StatusCodes.Bad_NotSupported
-                    || statusCode.value() == StatusCodes.Bad_OutOfService
-                    || statusCode.value() == StatusCodes.Bad_ServiceUnsupported) {
-
-                  // One of the expected responses; continue moving through the FSM.
-
-                  transferFuture.complete(Unit.VALUE);
-                } else {
-                  // An unexpected response; complete exceptionally and start over.
-                  // Subsequent runs through the FSM will not attempt transfer because
-                  // transferFailed() has been called for all the existing subscriptions.
-                  // This will prevent us from getting stuck in a "loop" attempting to
-                  // reconnect to a defective server that responds with a channel-level
-                  // Error message to subscription transfer requests instead of an
-                  // application-level ServiceFault.
-
-                  transferFuture.completeExceptionally(ex);
+                  LOGGER.debug("TransferSubscriptions results: {}", Arrays.toString(ss));
+                } catch (Throwable t) {
+                  LOGGER.error("error logging TransferSubscription results", t);
                 }
               }
-            })
+            }
+
+            // Part 4 §5.14.7.1: a successful TransferResult carries "the sequence numbers
+            // of the NotificationMessages that are available for retransmission", which is
+            // what tells the client which NotificationMessages the Republish loop Part 4
+            // §6.7 requires before Publish resumes can still collect. Recorded here, inline,
+            // rather than dispatched: the loop runs when this Session becomes Active, and
+            // the list has to be in place before it does. Indexed against the
+            // SubscriptionIds the request was built from, which is what the results are a
+            // "list of results for the subscriptions to transfer" of.
+            for (int i = 0; i < results.length && i < subscriptionIdsArray.length; i++) {
+              TransferResult result = results[i];
+
+              if (result.getStatusCode().isGood()) {
+                client
+                    .getPublishingManager()
+                    .notifySubscriptionTransferred(
+                        session, subscriptionIdsArray[i], result.getAvailableSequenceNumbers());
+              }
+            }
+
+            // Bounded by the requested Subscriptions as well: Part 4 §5.14.7.2 defines results
+            // as one per requested SubscriptionId, but a Server returning a longer list must
+            // not reach past the end of them.
+            for (int i = 0; i < results.length && i < transferable.size(); i++) {
+              TransferResult result = results[i];
+
+              if (!result.getStatusCode().isGood()) {
+                handleTransferFailure(
+                    ctx, session, transferable.get(i).subscription(), result.getStatusCode());
+              }
+            }
+
+            // Failed Subscriptions must be reset and unregistered before this completion can
+            // move the FSM through Initializing and into Active. Otherwise reconnect recovery
+            // can still see them and issue Republish requests for SubscriptionIds that were
+            // not transferred to this Session.
+            transferFuture.complete(Unit.VALUE);
+          } else {
+            StatusCode statusCode =
+                UaException.extract(ex).map(UaException::getStatusCode).orElse(StatusCode.BAD);
+
+            try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                MDCCloseable ignoredSessionId = putSessionId(session)) {
+
+              LOGGER.debug("TransferSubscriptions not supported: {}", statusCode);
+            }
+
+            for (OpcUaSubscription subscription : subscriptions) {
+              handleTransferFailure(ctx, session, subscription, statusCode);
+            }
+
+            // Bad_ServiceUnsupported is the correct response when transfers aren't
+            // supported but server implementations interpret the spec differently.
+            if (statusCode.value() == StatusCodes.Bad_NotImplemented
+                || statusCode.value() == StatusCodes.Bad_NotSupported
+                || statusCode.value() == StatusCodes.Bad_OutOfService
+                || statusCode.value() == StatusCodes.Bad_ServiceUnsupported) {
+
+              // One of the expected responses; continue moving through the FSM.
+
+              transferFuture.complete(Unit.VALUE);
+            } else {
+              // An unexpected response; complete exceptionally and start over.
+              // Subsequent runs through the FSM will not attempt transfer because
+              // transferFailed() has been called for all the existing subscriptions.
+              // This will prevent us from getting stuck in a "loop" attempting to
+              // reconnect to a defective server that responds with a channel-level
+              // Error message to subscription transfer requests instead of an
+              // application-level ServiceFault.
+
+              transferFuture.completeExceptionally(ex);
+            }
+          }
+        })
         // The whenComplete above has its own result future discarded, so a response its handling
         // can't make sense of - e.g. a Good response carrying no results at all - would otherwise
         // leave transferFuture uncompleted and the FSM parked in Transferring with no event
         // pending and no timeout. A no-op when the callback completed transferFuture itself.
-        .exceptionally(
-            ex -> {
-              transferFuture.completeExceptionally(ex);
-              return null;
-            });
+        .exceptionally(ex -> {
+          transferFuture.completeExceptionally(ex);
+          return null;
+        });
 
     return transferFuture;
   }
@@ -3904,19 +3804,16 @@ public class SessionFsmFactory {
 
       return initializer
           .initialize(client, session)
-          .exceptionally(
-              ex -> {
-                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                    MDCCloseable ignoredSessionId = putSessionId(session)) {
+          .exceptionally(ex -> {
+            try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                MDCCloseable ignoredSessionId = putSessionId(session)) {
 
-                  LOGGER.error(
-                      "Uncaught initialization error: {}",
-                      initializer.getClass().getSimpleName(),
-                      ex);
-                }
+              LOGGER.error(
+                  "Uncaught initialization error: {}", initializer.getClass().getSimpleName(), ex);
+            }
 
-                return Unit.VALUE;
-              })
+            return Unit.VALUE;
+          })
           .thenCompose(u -> runSequentially(ctx, client, session, initializers));
     }
   }
@@ -4029,11 +3926,10 @@ public class SessionFsmFactory {
           getRequiredCertificateIdentity(client, securityPolicy)
               .map(CertificateIdentity::keyPair)
               .map(KeyPair::getPrivate)
-              .orElseThrow(
-                  () ->
-                      new UaException(
-                          StatusCodes.Bad_ConfigurationError,
-                          "client certificate identity is required for session signature"));
+              .orElseThrow(() ->
+                  new UaException(
+                      StatusCodes.Bad_ConfigurationError,
+                      "client certificate identity is required for session signature"));
       ByteString clientCertificate = getClientCertificate(client, securityPolicy);
       ByteString serverChannelCertificate = resolveServerChannelCertificateBytes(client, endpoint);
       ByteString signedServerCertificate =

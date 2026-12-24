@@ -114,15 +114,14 @@ public class ServerRedundancyTypeNode extends BaseObjectTypeNode implements Serv
   public CompletableFuture<? extends RedundancySupport> readRedundancySupportAsync() {
     return getRedundancySupportNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return RedundancySupport.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return RedundancySupport.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

@@ -451,14 +451,13 @@ public abstract class UaNode implements UaServerNode {
             && matrix.getElements() instanceof ExtensionObject[]) {
 
           v =
-              matrix.transform(
-                  e -> {
-                    if (e instanceof ExtensionObject xo) {
-                      return xo.decode(encodingContext);
-                    } else {
-                      return e;
-                    }
-                  });
+              matrix.transform(e -> {
+                if (e instanceof ExtensionObject xo) {
+                  return xo.decode(encodingContext);
+                } else {
+                  return e;
+                }
+              });
         }
 
         return Optional.ofNullable(property.getJavaType().cast(v));
@@ -485,56 +484,54 @@ public abstract class UaNode implements UaServerNode {
 
     VariableNode node =
         getPropertyNode(property)
-            .orElseGet(
-                () -> {
-                  String browseName = property.getBrowseName();
+            .orElseGet(() -> {
+              String browseName = property.getBrowseName();
 
-                  NodeId propertyNodeId =
-                      new NodeId(
-                          getNodeId().getNamespaceIndex(),
-                          String.format(
-                              "%s.%s", getNodeId().getIdentifier().toString(), browseName));
+              NodeId propertyNodeId =
+                  new NodeId(
+                      getNodeId().getNamespaceIndex(),
+                      String.format("%s.%s", getNodeId().getIdentifier().toString(), browseName));
 
-                  PropertyTypeNode propertyNode =
-                      new PropertyTypeNode(
-                          context,
-                          propertyNodeId,
-                          new QualifiedName(namespaceIndex, browseName),
-                          LocalizedText.english(browseName),
-                          LocalizedText.NULL_VALUE,
-                          uint(0),
-                          uint(0),
-                          null,
-                          null,
-                          null,
-                          UaVariableNode.INITIAL_VALUE,
-                          NodeIds.BaseDataType,
-                          ValueRanks.Scalar,
-                          null);
+              PropertyTypeNode propertyNode =
+                  new PropertyTypeNode(
+                      context,
+                      propertyNodeId,
+                      new QualifiedName(namespaceIndex, browseName),
+                      LocalizedText.english(browseName),
+                      LocalizedText.NULL_VALUE,
+                      uint(0),
+                      uint(0),
+                      null,
+                      null,
+                      null,
+                      UaVariableNode.INITIAL_VALUE,
+                      NodeIds.BaseDataType,
+                      ValueRanks.Scalar,
+                      null);
 
-                  NodeId dataType =
-                      property
-                          .getDataType()
-                          .toNodeId(context.getNamespaceTable())
-                          .orElse(NodeId.NULL_VALUE);
+              NodeId dataType =
+                  property
+                      .getDataType()
+                      .toNodeId(context.getNamespaceTable())
+                      .orElse(NodeId.NULL_VALUE);
 
-                  propertyNode.setDataType(dataType);
-                  propertyNode.setValueRank(property.getValueRank());
-                  propertyNode.setArrayDimensions(property.getArrayDimensions());
+              propertyNode.setDataType(dataType);
+              propertyNode.setValueRank(property.getValueRank());
+              propertyNode.setArrayDimensions(property.getArrayDimensions());
 
-                  propertyNode.addReference(
-                      new Reference(
-                          propertyNode.getNodeId(),
-                          NodeIds.HasTypeDefinition,
-                          NodeIds.PropertyType.expanded(),
-                          true));
+              propertyNode.addReference(
+                  new Reference(
+                      propertyNode.getNodeId(),
+                      NodeIds.HasTypeDefinition,
+                      NodeIds.PropertyType.expanded(),
+                      true));
 
-                  addProperty(propertyNode);
+              addProperty(propertyNode);
 
-                  context.getNodeManager().addNode(propertyNode);
+              context.getNodeManager().addNode(propertyNode);
 
-                  return propertyNode;
-                });
+              return propertyNode;
+            });
 
     node.setValue(new DataValue(new Variant(value)));
   }
@@ -646,16 +643,15 @@ public abstract class UaNode implements UaServerNode {
         .filter(referencePredicate)
         .flatMap(r -> getManagedNode(r.getTargetNodeId()).stream())
         .filter(nodePredicate)
-        .filter(
-            n -> {
-              String nodeBrowseName = n.getBrowseName().name();
+        .filter(n -> {
+          String nodeBrowseName = n.getBrowseName().name();
 
-              UShort index = n.getBrowseName().namespaceIndex();
-              String nodeBrowseNameUri = context.getServer().getNamespaceTable().get(index);
+          UShort index = n.getBrowseName().namespaceIndex();
+          String nodeBrowseNameUri = context.getServer().getNamespaceTable().get(index);
 
-              return Objects.equals(browseName, nodeBrowseName)
-                  && Objects.equals(namespaceUri, nodeBrowseNameUri);
-            })
+          return Objects.equals(browseName, nodeBrowseName)
+              && Objects.equals(namespaceUri, nodeBrowseNameUri);
+        })
         .findFirst();
   }
 
@@ -679,10 +675,8 @@ public abstract class UaNode implements UaServerNode {
             getReferences().stream()
                 .filter(Reference.HAS_COMPONENT_PREDICATE)
                 .flatMap(r -> getManagedNode(r.getTargetNodeId()).stream())
-                .filter(
-                    n ->
-                        n.getNodeClass() == NodeClass.Object
-                            && n.getBrowseName().equals(browseName))
+                .filter(n ->
+                    n.getNodeClass() == NodeClass.Object && n.getBrowseName().equals(browseName))
                 .findFirst()
                 .orElse(null);
 
@@ -709,10 +703,8 @@ public abstract class UaNode implements UaServerNode {
             getReferences().stream()
                 .filter(Reference.HAS_COMPONENT_PREDICATE)
                 .flatMap(r -> getManagedNode(r.getTargetNodeId()).stream())
-                .filter(
-                    n ->
-                        n.getNodeClass() == NodeClass.Variable
-                            && n.getBrowseName().equals(browseName))
+                .filter(n ->
+                    n.getNodeClass() == NodeClass.Variable && n.getBrowseName().equals(browseName))
                 .findFirst()
                 .orElse(null);
 

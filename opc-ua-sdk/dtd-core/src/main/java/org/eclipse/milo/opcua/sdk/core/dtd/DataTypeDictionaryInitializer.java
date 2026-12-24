@@ -34,10 +34,9 @@ public abstract class DataTypeDictionaryInitializer {
 
         binaryDictionary
             .getTypes()
-            .forEach(
-                type ->
-                    dataTypeManager.registerType(
-                        type.getDataTypeId(), type.getCodec(), type.getEncodingId(), null, null));
+            .forEach(type ->
+                dataTypeManager.registerType(
+                    type.getDataTypeId(), type.getCodec(), type.getEncodingId(), null, null));
       } catch (Exception e) {
         throw new RuntimeException(e);
       }

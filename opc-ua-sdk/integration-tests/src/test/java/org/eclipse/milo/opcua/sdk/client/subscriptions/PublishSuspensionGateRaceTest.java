@@ -407,14 +407,13 @@ public class PublishSuspensionGateRaceTest {
                       .setMaxPendingPublishRequests(uint(MAX_PENDING_PUBLISH_REQUESTS)));
       client.connect();
 
-      client.addFaultListener(
-          serviceFault -> {
-            if (serviceFault.getResponseHeader().getServiceResult().value()
-                == StatusCodes.Bad_UnexpectedError) {
+      client.addFaultListener(serviceFault -> {
+        if (serviceFault.getResponseHeader().getServiceResult().value()
+            == StatusCodes.Bad_UnexpectedError) {
 
-              refillFaultObserved.countDown();
-            }
-          });
+          refillFaultObserved.countDown();
+        }
+      });
 
       client.addSessionActivityListener(
           new SessionActivityListener() {
@@ -568,16 +567,15 @@ public class PublishSuspensionGateRaceTest {
      * value identifies the NotificationMessage it came from.
      */
     void enqueueDataChange(long sequenceNumber) {
-      scriptable.enqueue(
-          request ->
-              CompletableFuture.completedFuture(
-                  scriptable.buildPublishResponse(
-                      request,
-                      subscriptionId,
-                      sequenceNumber,
-                      notificationData(sequenceNumber),
-                      new UInteger[] {uint(sequenceNumber)},
-                      false)));
+      scriptable.enqueue(request ->
+          CompletableFuture.completedFuture(
+              scriptable.buildPublishResponse(
+                  request,
+                  subscriptionId,
+                  sequenceNumber,
+                  notificationData(sequenceNumber),
+                  new UInteger[] {uint(sequenceNumber)},
+                  false)));
     }
 
     /**

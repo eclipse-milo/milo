@@ -94,58 +94,57 @@ class SymmetricReferenceBrowseTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          Map<String, UaFolderNode> folders = new HashMap<>();
+    namespace.configure((context, nodeManager) -> {
+      Map<String, UaFolderNode> folders = new HashMap<>();
 
-          for (String name : List.of("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L")) {
-            var folder =
-                new UaFolderNode(
-                    context, nodeId(name), newQualifiedName(name), LocalizedText.english(name));
+      for (String name : List.of("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L")) {
+        var folder =
+            new UaFolderNode(
+                context, nodeId(name), newQualifiedName(name), LocalizedText.english(name));
 
-            nodeManager.addNode(folder);
-            folders.put(name, folder);
-            names.put(folder.getNodeId(), name);
-          }
+        nodeManager.addNode(folder);
+        folders.put(name, folder);
+        names.put(folder.getNodeId(), name);
+      }
 
-          // A AssociatedWith B, symmetric, stored from A.
-          link(folders.get("A"), NodeIds.AssociatedWith, folders.get("B"));
+      // A AssociatedWith B, symmetric, stored from A.
+      link(folders.get("A"), NodeIds.AssociatedWith, folders.get("B"));
 
-          // C RepresentsSameHardwareAs D, a symmetric subtype of RepresentsSameEntityAs.
-          link(folders.get("C"), NodeIds.RepresentsSameHardwareAs, folders.get("D"));
+      // C RepresentsSameHardwareAs D, a symmetric subtype of RepresentsSameEntityAs.
+      link(folders.get("C"), NodeIds.RepresentsSameHardwareAs, folders.get("D"));
 
-          // E AssociatedWith F, stored from both ends.
-          link(folders.get("E"), NodeIds.AssociatedWith, folders.get("F"));
-          link(folders.get("F"), NodeIds.AssociatedWith, folders.get("E"));
+      // E AssociatedWith F, stored from both ends.
+      link(folders.get("E"), NodeIds.AssociatedWith, folders.get("F"));
+      link(folders.get("F"), NodeIds.AssociatedWith, folders.get("E"));
 
-          // G HasEffect H, not symmetric, the control.
-          link(folders.get("G"), NodeIds.HasEffect, folders.get("H"));
+      // G HasEffect H, not symmetric, the control.
+      link(folders.get("G"), NodeIds.HasEffect, folders.get("H"));
 
-          // I AssociatedWith J, stored from both ends, with I's target written with its namespace
-          // URI. The inverse copy that J's Reference gives I has a namespace index instead.
-          UaFolderNode i = folders.get("I");
-          i.addReference(
-              new Reference(
-                  i.getNodeId(),
-                  NodeIds.AssociatedWith,
-                  nodeId("J").expanded(server.getNamespaceTable()),
-                  true));
-          link(folders.get("J"), NodeIds.AssociatedWith, i);
+      // I AssociatedWith J, stored from both ends, with I's target written with its namespace
+      // URI. The inverse copy that J's Reference gives I has a namespace index instead.
+      UaFolderNode i = folders.get("I");
+      i.addReference(
+          new Reference(
+              i.getNodeId(),
+              NodeIds.AssociatedWith,
+              nodeId("J").expanded(server.getNamespaceTable()),
+              true));
+      link(folders.get("J"), NodeIds.AssociatedWith, i);
 
-          // K AssociatedWith L, stored from both ends, with K's target written with this Server's
-          // URI. The inverse copy that L's Reference gives K has a server index instead.
-          UaFolderNode k = folders.get("K");
-          k.addReference(
-              new Reference(
-                  k.getNodeId(),
-                  NodeIds.AssociatedWith,
-                  new ExpandedNodeId(
-                      ServerReference.of(server.getConfig().getApplicationUri()),
-                      NamespaceReference.of(namespace.getNamespaceIndex()),
-                      nodeId("L").getIdentifier()),
-                  true));
-          link(folders.get("L"), NodeIds.AssociatedWith, k);
-        });
+      // K AssociatedWith L, stored from both ends, with K's target written with this Server's
+      // URI. The inverse copy that L's Reference gives K has a server index instead.
+      UaFolderNode k = folders.get("K");
+      k.addReference(
+          new Reference(
+              k.getNodeId(),
+              NodeIds.AssociatedWith,
+              new ExpandedNodeId(
+                  ServerReference.of(server.getConfig().getApplicationUri()),
+                  NamespaceReference.of(namespace.getNamespaceIndex()),
+                  nodeId("L").getIdentifier()),
+              true));
+      link(folders.get("L"), NodeIds.AssociatedWith, k);
+    });
   }
 
   Stream<Arguments> browses() {

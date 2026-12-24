@@ -123,14 +123,13 @@ public class WiresharkKeyLogWriterTest {
     }
 
     for (SecurityKeyset keyset : keysets) {
-      executor.submit(
-          () -> {
-            try {
-              writer.onSecurityKeysCreated(keyset);
-            } finally {
-              latch.countDown();
-            }
-          });
+      executor.submit(() -> {
+        try {
+          writer.onSecurityKeysCreated(keyset);
+        } finally {
+          latch.countDown();
+        }
+      });
     }
 
     latch.await();
@@ -211,11 +210,10 @@ public class WiresharkKeyLogWriterTest {
 
     try {
       Future<?> closing =
-          closer.submit(
-              () -> {
-                writer.close();
-                return null;
-              });
+          closer.submit(() -> {
+            writer.close();
+            return null;
+          });
       assertTrue(file.stalled.await(5, TimeUnit.SECONDS), "close() did not reach the file");
 
       assertTimeoutPreemptively(

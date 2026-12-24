@@ -86,13 +86,12 @@ class UaNodeAttributeLockingTest {
     var monitorHeld = new CountDownLatch(1);
     var release = new CountDownLatch(1);
     Thread holder =
-        new Thread(
-            () -> {
-              synchronized (node) {
-                monitorHeld.countDown();
-                awaitUninterruptibly(release);
-              }
-            });
+        new Thread(() -> {
+          synchronized (node) {
+            monitorHeld.countDown();
+            awaitUninterruptibly(release);
+          }
+        });
     holder.start();
 
     try {
@@ -195,11 +194,10 @@ class UaNodeAttributeLockingTest {
 
     var observerRunning = new CountDownLatch(1);
     var release = new CountDownLatch(1);
-    node.addAttributeObserver(
-        (n, attributeId, value) -> {
-          observerRunning.countDown();
-          awaitUninterruptibly(release);
-        });
+    node.addAttributeObserver((n, attributeId, value) -> {
+      observerRunning.countDown();
+      awaitUninterruptibly(release);
+    });
 
     Thread writer = new Thread(() -> node.setAttribute(AttributeId.DataType, NodeIds.Double));
     writer.start();

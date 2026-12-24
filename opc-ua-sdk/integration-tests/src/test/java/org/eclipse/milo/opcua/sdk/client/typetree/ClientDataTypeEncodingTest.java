@@ -130,11 +130,10 @@ class ClientDataTypeEncodingTest {
 
   static Stream<Arguments> encodingCases() {
     return Stream.of(StructureType.Structure, StructureType.Union)
-        .flatMap(
-            type ->
-                Stream.of(
-                    Arguments.of(type, null, new NodeId(1, 5001)),
-                    Arguments.of(type, NodeId.NULL_VALUE, new NodeId(1, 5001)),
-                    Arguments.of(type, new NodeId(1, 5002), new NodeId(1, 5002))));
+        .flatMap(type ->
+            Stream.of(
+                Arguments.of(type, null, new NodeId(1, 5001)),
+                Arguments.of(type, NodeId.NULL_VALUE, new NodeId(1, 5001)),
+                Arguments.of(type, new NodeId(1, 5002), new NodeId(1, 5002))));
   }
 }

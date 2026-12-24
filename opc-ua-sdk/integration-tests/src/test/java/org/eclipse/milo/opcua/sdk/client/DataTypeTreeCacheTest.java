@@ -56,17 +56,16 @@ public class DataTypeTreeCacheTest extends AbstractClientServerTest {
     var buildStarted = new CountDownLatch(1);
     var buildRelease = new CountDownLatch(1);
 
-    client.setDataTypeTreeFactory(
-        c -> {
-          buildStarted.countDown();
-          try {
-            buildRelease.await();
-          } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new UaException(StatusCodes.Bad_UnexpectedError, e);
-          }
-          return DataTypeTreeBuilder.build(c);
-        });
+    client.setDataTypeTreeFactory(c -> {
+      buildStarted.countDown();
+      try {
+        buildRelease.await();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new UaException(StatusCodes.Bad_UnexpectedError, e);
+      }
+      return DataTypeTreeBuilder.build(c);
+    });
 
     ExecutorService executor = Executors.newCachedThreadPool();
     try {
@@ -75,11 +74,10 @@ public class DataTypeTreeCacheTest extends AbstractClientServerTest {
       assertTrue(buildStarted.await(5, TimeUnit.SECONDS));
 
       var resetDone = new CountDownLatch(1);
-      executor.submit(
-          () -> {
-            client.resetDataTypeTree();
-            resetDone.countDown();
-          });
+      executor.submit(() -> {
+        client.resetDataTypeTree();
+        resetDone.countDown();
+      });
 
       assertTrue(
           resetDone.await(2, TimeUnit.SECONDS),
@@ -97,13 +95,12 @@ public class DataTypeTreeCacheTest extends AbstractClientServerTest {
   void failedBuildIsNotCached() throws Exception {
     var attempts = new AtomicInteger(0);
 
-    client.setDataTypeTreeFactory(
-        c -> {
-          if (attempts.incrementAndGet() == 1) {
-            throw new UaException(StatusCodes.Bad_SessionClosed, "simulated session loss");
-          }
-          return DataTypeTreeBuilder.build(c);
-        });
+    client.setDataTypeTreeFactory(c -> {
+      if (attempts.incrementAndGet() == 1) {
+        throw new UaException(StatusCodes.Bad_SessionClosed, "simulated session loss");
+      }
+      return DataTypeTreeBuilder.build(c);
+    });
 
     assertThrows(UaException.class, () -> client.getDataTypeTree());
 

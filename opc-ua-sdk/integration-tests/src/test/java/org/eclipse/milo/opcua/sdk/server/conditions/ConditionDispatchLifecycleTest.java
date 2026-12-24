@@ -206,10 +206,8 @@ class ConditionDispatchLifecycleTest extends AbstractClientServerTest {
                     .browseName(newQualifiedName(name))
                     .target(testNamespace.getNodeManager())
                     .methodInstantiation(MethodInstantiation.SHARE)
-                    .includeOptionals(
-                        d ->
-                            Set.of("ShelvingState", "LastTransition")
-                                .contains(d.browseName().name()))
+                    .includeOptionals(d ->
+                        Set.of("ShelvingState", "LastTransition").contains(d.browseName().name()))
                     .build())
             .root();
     node.setEventType(NodeIds.AlarmConditionType);

@@ -292,21 +292,20 @@ public class OpcUaServer extends AbstractServiceHandler {
     SubscriptionServiceSet subscriptionServiceSet = serviceSets.createSubscriptionServiceSet(this);
     ViewServiceSet viewServiceSet = serviceSets.createViewServiceSet(this);
 
-    paths.forEach(
-        path -> {
-          addServiceSet(path, discoveryServiceSet);
+    paths.forEach(path -> {
+      addServiceSet(path, discoveryServiceSet);
 
-          if (!path.endsWith("/discovery")) {
-            addServiceSet(path, attributeServiceSet);
-            addServiceSet(path, methodServiceSet);
-            addServiceSet(path, monitoredItemServiceSet);
-            addServiceSet(path, nodeManagementServiceSet);
-            addServiceSet(path, queryServiceSet);
-            addServiceSet(path, sessionServiceSet);
-            addServiceSet(path, subscriptionServiceSet);
-            addServiceSet(path, viewServiceSet);
-          }
-        });
+      if (!path.endsWith("/discovery")) {
+        addServiceSet(path, attributeServiceSet);
+        addServiceSet(path, methodServiceSet);
+        addServiceSet(path, monitoredItemServiceSet);
+        addServiceSet(path, nodeManagementServiceSet);
+        addServiceSet(path, queryServiceSet);
+        addServiceSet(path, sessionServiceSet);
+        addServiceSet(path, subscriptionServiceSet);
+        addServiceSet(path, viewServiceSet);
+      }
+    });
 
     ObjectTypeInitializer.initialize(namespaceTable, objectTypeManager);
 
@@ -1178,20 +1177,19 @@ public class OpcUaServer extends AbstractServiceHandler {
 
   private boolean hasNoneEndpoint(String transportProfileUri, String path) {
     NoneEndpointKey[] keys =
-        noneEndpointKeys.get(
-            () -> {
-              var set = new HashSet<NoneEndpointKey>();
-              for (ResolvedEndpoint resolved : getResolvedEndpoints()) {
-                EndpointDescription e = resolved.endpointDescription();
-                if (Objects.equals(e.getSecurityPolicyUri(), SecurityPolicy.None.getUri())
-                    && e.getTransportProfileUri() != null) {
-                  set.add(
-                      new NoneEndpointKey(
-                          e.getTransportProfileUri(), EndpointUtil.getPath(e.getEndpointUrl())));
-                }
-              }
-              return set.toArray(NoneEndpointKey[]::new);
-            });
+        noneEndpointKeys.get(() -> {
+          var set = new HashSet<NoneEndpointKey>();
+          for (ResolvedEndpoint resolved : getResolvedEndpoints()) {
+            EndpointDescription e = resolved.endpointDescription();
+            if (Objects.equals(e.getSecurityPolicyUri(), SecurityPolicy.None.getUri())
+                && e.getTransportProfileUri() != null) {
+              set.add(
+                  new NoneEndpointKey(
+                      e.getTransportProfileUri(), EndpointUtil.getPath(e.getEndpointUrl())));
+            }
+          }
+          return set.toArray(NoneEndpointKey[]::new);
+        });
     if (keys == null) {
       return false;
     }
@@ -1204,53 +1202,51 @@ public class OpcUaServer extends AbstractServiceHandler {
   }
 
   private EndpointSelectionIndex getEndpointSelectionIndex() {
-    return endpointSelectionIndex.get(
-        () -> {
-          var index = EndpointSelectionIndex.build(getResolvedEndpoints());
-          try {
-            index.validate();
-          } catch (UaException e) {
-            logger.error("Colliding endpoints will not be selectable: {}", e.getMessage());
-          }
-          return index;
-        });
+    return endpointSelectionIndex.get(() -> {
+      var index = EndpointSelectionIndex.build(getResolvedEndpoints());
+      try {
+        index.validate();
+      } catch (UaException e) {
+        logger.error("Colliding endpoints will not be selectable: {}", e.getMessage());
+      }
+      return index;
+    });
   }
 
   private List<ResolvedEndpoint> getResolvedEndpoints() {
-    return resolvedEndpoints.get(
-        () -> {
-          // Resolve (validate + select certificate) each configured endpoint first. Endpoints that
-          // cannot be satisfied are omitted here so that the ApplicationDescription advertised in
-          // every EndpointDescription, and the discovery URLs returned by GetEndpoints, are derived
-          // from the same set of endpoints that actually resolved -- never from raw config that
-          // includes unsatisfiable endpoints.
-          Set<EndpointConfig> configs = config.getEndpoints();
+    return resolvedEndpoints.get(() -> {
+      // Resolve (validate + select certificate) each configured endpoint first. Endpoints that
+      // cannot be satisfied are omitted here so that the ApplicationDescription advertised in
+      // every EndpointDescription, and the discovery URLs returned by GetEndpoints, are derived
+      // from the same set of endpoints that actually resolved -- never from raw config that
+      // includes unsatisfiable endpoints.
+      Set<EndpointConfig> configs = config.getEndpoints();
 
-          List<ResolvedCertificate> resolved =
-              configs.stream().map(this::resolveCertificate).flatMap(Optional::stream).toList();
+      List<ResolvedCertificate> resolved =
+          configs.stream().map(this::resolveCertificate).flatMap(Optional::stream).toList();
 
-          int omittedCount = configs.size() - resolved.size();
-          if (omittedCount > 0) {
-            logger.warn(
-                "Omitted {} of {} configured endpoint(s) from advertisement; see preceding "
-                    + "per-endpoint warnings for the specific reasons.",
-                omittedCount,
-                configs.size());
-          }
+      int omittedCount = configs.size() - resolved.size();
+      if (omittedCount > 0) {
+        logger.warn(
+            "Omitted {} of {} configured endpoint(s) from advertisement; see preceding "
+                + "per-endpoint warnings for the specific reasons.",
+            omittedCount,
+            configs.size());
+      }
 
-          List<String> resolvedEndpointUrls =
-              resolved.stream().map(r -> r.endpointConfig().getEndpointUrl()).distinct().toList();
+      List<String> resolvedEndpointUrls =
+          resolved.stream().map(r -> r.endpointConfig().getEndpointUrl()).distinct().toList();
 
-          ApplicationDescription applicationDescription =
-              buildApplicationDescription(resolvedEndpointUrls);
-          UserTokenPolicyIds userTokenPolicyIds =
-              UserTokenPolicyIds.assign(
-                  resolved.stream().map(ResolvedCertificate::endpointConfig).toList());
+      ApplicationDescription applicationDescription =
+          buildApplicationDescription(resolvedEndpointUrls);
+      UserTokenPolicyIds userTokenPolicyIds =
+          UserTokenPolicyIds.assign(
+              resolved.stream().map(ResolvedCertificate::endpointConfig).toList());
 
-          return resolved.stream()
-              .map(r -> buildResolvedEndpoint(r, applicationDescription, userTokenPolicyIds))
-              .toList();
-        });
+      return resolved.stream()
+          .map(r -> buildResolvedEndpoint(r, applicationDescription, userTokenPolicyIds))
+          .toList();
+    });
   }
 
   /**
@@ -1349,11 +1345,9 @@ public class OpcUaServer extends AbstractServiceHandler {
     CertificateGroup certificateGroup =
         certificateManager
             .getCertificateGroup(certificateGroupId)
-            .orElseThrow(
-                () ->
-                    new EndpointResolutionException(
-                        "certificate group not registered: "
-                            + certificateGroupId.toParseableString()));
+            .orElseThrow(() ->
+                new EndpointResolutionException(
+                    "certificate group not registered: " + certificateGroupId.toParseableString()));
 
     NodeId certificateTypeId =
         endpoint
@@ -1658,16 +1652,15 @@ public class OpcUaServer extends AbstractServiceHandler {
           if (serviceHandler instanceof AsyncServiceHandler asyncServiceHandler) {
             asyncServiceHandler
                 .handleAsync(context, requestMessage)
-                .whenComplete(
-                    (r, ex) -> {
-                      if (ex != null) {
-                        handlerFailed(future, path, context, requestMessage, service, ex);
-                      } else {
-                        logServiceRequestCompleted(path, requestMessage, service, context);
+                .whenComplete((r, ex) -> {
+                  if (ex != null) {
+                    handlerFailed(future, path, context, requestMessage, service, ex);
+                  } else {
+                    logServiceRequestCompleted(path, requestMessage, service, context);
 
-                        future.complete(r);
-                      }
-                    });
+                    future.complete(r);
+                  }
+                });
           } else {
             UaResponseMessageType response = serviceHandler.handle(context, requestMessage);
 
@@ -1937,10 +1930,9 @@ public class OpcUaServer extends AbstractServiceHandler {
       // be discarded, so skip it entirely in that common case.
       boolean scopeNeeded =
           toNotify.stream()
-              .anyMatch(
-                  l ->
-                      l instanceof MonitoredItem item
-                          && !NodeIds.Server.equals(item.getReadValueId().getNodeId()));
+              .anyMatch(l ->
+                  l instanceof MonitoredItem item
+                      && !NodeIds.Server.equals(item.getReadValueId().getNodeId()));
 
       Set<NodeId> notifierScope =
           scopeNeeded ? EventNotifierScope.resolve(server, event) : Set.of();

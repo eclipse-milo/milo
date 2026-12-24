@@ -126,13 +126,12 @@ class JsonStructureFieldOrderTest {
         """;
     var decoder = new OpcUaJsonDecoder(context, json);
     var codec =
-        codec(
-            d ->
-                probe(
-                    d.decodeStruct("Missing", new XVType.Codec()),
-                    d.decodeStruct("Child", new XVType.Codec()),
-                    Arrays.asList(d.decodeStructArray("Children", XVType.TYPE_ID)),
-                    d.decodeInt32("Value")));
+        codec(d ->
+            probe(
+                d.decodeStruct("Missing", new XVType.Codec()),
+                d.decodeStruct("Child", new XVType.Codec()),
+                Arrays.asList(d.decodeStructArray("Children", XVType.TYPE_ID)),
+                d.decodeInt32("Value")));
     assertEquals(
         probe(
             null,
@@ -153,15 +152,14 @@ class JsonStructureFieldOrderTest {
       })
   void readsMaskInAnyPositionAndPreservesPresentDefault(String json) {
     var codec =
-        codec(
-            d -> {
-              long mask = d.decodeUInt32("EncodingMask").longValue();
-              return probe(
-                  d.decodeInt32("X"),
-                  (mask & 1) != 0 ? d.decodeInt32("O1") : null,
-                  d.decodeSByte("Y"),
-                  (mask & 2) != 0 ? d.decodeInt32("O2") : null);
-            });
+        codec(d -> {
+          long mask = d.decodeUInt32("EncodingMask").longValue();
+          return probe(
+              d.decodeInt32("X"),
+              (mask & 1) != 0 ? d.decodeInt32("O1") : null,
+              d.decodeSByte("Y"),
+              (mask & 2) != 0 ? d.decodeInt32("O2") : null);
+        });
     assertEquals(
         probe(1, null, (byte) 2, 0), new OpcUaJsonDecoder(context, json).decodeStruct(null, codec));
     assertEquals(
@@ -174,11 +172,10 @@ class JsonStructureFieldOrderTest {
   @ValueSource(strings = {"{\"SwitchField\":1,\"Value\":7}", "{\"Value\":7,\"SwitchField\":1}"})
   void readsUnionSelectorAfterPayload(String json) {
     var codec =
-        codec(
-            d -> {
-              int selector = d.decodeUInt32("SwitchField").intValue();
-              return probe(selector, selector == 1 ? d.decodeInt32("Value") : null);
-            });
+        codec(d -> {
+          int selector = d.decodeUInt32("SwitchField").intValue();
+          return probe(selector, selector == 1 ? d.decodeInt32("Value") : null);
+        });
     assertEquals(probe(1, 7), new OpcUaJsonDecoder(context, json).decodeStruct(null, codec));
     assertEquals(
         probe(1, 0),
@@ -195,16 +192,15 @@ class JsonStructureFieldOrderTest {
          "Large":1.7976931348623157e308,"Zero":-0}
         """;
     var codec =
-        codec(
-            d ->
-                probe(
-                    d.decodeDouble("Zero"),
-                    d.decodeDouble("Large"),
-                    d.decodeDouble("Small"),
-                    d.decodeInt32("Int32"),
-                    d.decodeUInt32("UInt32"),
-                    d.decodeInt64("Int64"),
-                    d.decodeUInt64("UInt64")));
+        codec(d ->
+            probe(
+                d.decodeDouble("Zero"),
+                d.decodeDouble("Large"),
+                d.decodeDouble("Small"),
+                d.decodeInt32("Int32"),
+                d.decodeUInt32("UInt32"),
+                d.decodeInt64("Int64"),
+                d.decodeUInt64("UInt64")));
     assertEquals(
         probe(
             -0.0,

@@ -895,20 +895,17 @@ public class TypeModelCompiler {
       BrowsePath childPath = prefix.concat(e.childPath());
       if (incomingWins.contains(childPath)) {
         // The folded declaration won at this path, so its edge replaces the loser's.
-        target.edges.removeIf(
-            w ->
-                w.parentPath().equals(parentPath)
-                    && w.childPath().equals(childPath)
-                    && isReferenceSubtypeOfOrEqual(e.referenceTypeId(), w.referenceTypeId()));
+        target.edges.removeIf(w ->
+            w.parentPath().equals(parentPath)
+                && w.childPath().equals(childPath)
+                && isReferenceSubtypeOfOrEqual(e.referenceTypeId(), w.referenceTypeId()));
       } else if (overriddenPaths.contains(childPath)) {
         boolean replaced =
             preexistingEdges.stream()
-                .anyMatch(
-                    w ->
-                        w.parentPath().equals(parentPath)
-                            && w.childPath().equals(childPath)
-                            && isReferenceSubtypeOfOrEqual(
-                                w.referenceTypeId(), e.referenceTypeId()));
+                .anyMatch(w ->
+                    w.parentPath().equals(parentPath)
+                        && w.childPath().equals(childPath)
+                        && isReferenceSubtypeOfOrEqual(w.referenceTypeId(), e.referenceTypeId()));
         if (replaced) {
           continue;
         }
@@ -921,10 +918,9 @@ public class TypeModelCompiler {
       if (overriddenPaths.contains(rowPath) && isSingularReference(r.row().referenceTypeId())) {
         if (incomingWins.contains(rowPath)) {
           // The folded declaration won at this path, so its singular rows replace the loser's.
-          target.rows.removeIf(
-              t ->
-                  t.row().sourcePath().equals(rowPath)
-                      && sameSingularFamily(t.row().referenceTypeId(), r.row().referenceTypeId()));
+          target.rows.removeIf(t ->
+              t.row().sourcePath().equals(rowPath)
+                  && sameSingularFamily(t.row().referenceTypeId(), r.row().referenceTypeId()));
         } else {
           continue;
         }
@@ -1391,11 +1387,9 @@ public class TypeModelCompiler {
 
     List<NodeId> interfaceIds =
         typeRefs.stream()
-            .filter(
-                r ->
-                    r.isForward()
-                        && isReferenceSubtypeOfOrEqual(
-                            r.getReferenceTypeId(), NodeIds.HasInterface))
+            .filter(r ->
+                r.isForward()
+                    && isReferenceSubtypeOfOrEqual(r.getReferenceTypeId(), NodeIds.HasInterface))
             .map(r -> r.getTargetNodeId().toNodeId(namespaceTable).orElse(null))
             .filter(Objects::nonNull)
             .sorted(NODE_ID_ORDER)

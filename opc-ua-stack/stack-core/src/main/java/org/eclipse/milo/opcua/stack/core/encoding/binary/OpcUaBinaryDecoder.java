@@ -1342,10 +1342,9 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     NodeId localDataTypeId =
         dataTypeId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_DecodingError, "namespace not registered: " + dataTypeId));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_DecodingError, "namespace not registered: " + dataTypeId));
 
     return decodeStruct(field, localDataTypeId);
   }
@@ -1771,11 +1770,10 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     NodeId localDataTypeId =
         dataTypeId
             .toNodeId(context.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaSerializationException(
-                        StatusCodes.Bad_DecodingError,
-                        "decodeStructMatrix: namespace not registered: " + dataTypeId));
+            .orElseThrow(() ->
+                new UaSerializationException(
+                    StatusCodes.Bad_DecodingError,
+                    "decodeStructMatrix: namespace not registered: " + dataTypeId));
 
     return decodeStructMatrix(field, localDataTypeId);
   }

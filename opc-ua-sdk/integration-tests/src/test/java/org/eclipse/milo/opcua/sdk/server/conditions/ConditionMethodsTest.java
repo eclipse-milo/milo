@@ -68,52 +68,51 @@ public class ConditionMethodsTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          var source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("ConditionMethodsTest/Source"),
-                  newQualifiedName("ConditionMethodsTest/Source"),
-                  LocalizedText.english("ConditionMethodsTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
+    namespace.configure((context, nodeManager) -> {
+      var source =
+          new UaObjectNode(
+              context,
+              newNodeId("ConditionMethodsTest/Source"),
+              newQualifiedName("ConditionMethodsTest/Source"),
+              LocalizedText.english("ConditionMethodsTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(source);
+      nodeManager.addNode(source);
 
-          try {
-            condition =
-                AcknowledgeableCondition.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("ConditionMethodsTest/Condition"))
-                            .browseName(newQualifiedName("TestCondition"))
-                            .conditionSource(source)
-                            .severity(ushort(TEST_SEVERITY))
-                            .withConfirm());
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+      try {
+        condition =
+            AcknowledgeableCondition.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("ConditionMethodsTest/Condition"))
+                        .browseName(newQualifiedName("TestCondition"))
+                        .conditionSource(source)
+                        .severity(ushort(TEST_SEVERITY))
+                        .withConfirm());
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          server.getConditionManager().register(condition);
-          conditionId = condition.getConditionId();
-        });
+      server.getConditionManager().register(condition);
+      conditionId = condition.getConditionId();
+    });
   }
 
   @BeforeEach

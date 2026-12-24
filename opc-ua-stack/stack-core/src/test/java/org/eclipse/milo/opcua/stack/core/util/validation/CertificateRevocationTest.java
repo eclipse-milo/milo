@@ -221,10 +221,9 @@ class CertificateRevocationTest {
       PKIXCertPathBuilderResult path =
           buildTrustedCertPath(List.of(selfSigned), Set.of(selfSigned), Set.of());
 
-      assertDoesNotThrow(
-          () ->
-              validateTrustedCertPath(
-                  path.getCertPath(), path.getTrustAnchor(), List.of(), policy(requireCrls), true));
+      assertDoesNotThrow(() ->
+          validateTrustedCertPath(
+              path.getCertPath(), path.getTrustAnchor(), List.of(), policy(requireCrls), true));
     }
 
     // Part 4 §6.1.3: once a revocation list establishes that a certificate is revoked, the failure
@@ -442,9 +441,8 @@ class CertificateRevocationTest {
       return output.stream()
           .filter(l -> l.startsWith(prefix))
           .findFirst()
-          .orElseThrow(
-              () ->
-                  new AssertionError("no '" + prefix + "' line in:\n" + String.join("\n", output)));
+          .orElseThrow(() ->
+              new AssertionError("no '" + prefix + "' line in:\n" + String.join("\n", output)));
     }
   }
 

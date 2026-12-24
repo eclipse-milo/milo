@@ -43,16 +43,15 @@ public class FutureUtils {
     CompletableFuture[] fa = futures.toArray(new CompletableFuture[0]);
 
     return CompletableFuture.allOf(fa)
-        .thenApply(
-            v -> {
-              List<T> results = new ArrayList<>(futures.size());
+        .thenApply(v -> {
+          List<T> results = new ArrayList<>(futures.size());
 
-              for (CompletableFuture<T> cf : futures) {
-                results.add(cf.join());
-              }
+          for (CompletableFuture<T> cf : futures) {
+            results.add(cf.join());
+          }
 
-              return results;
-            });
+          return results;
+        });
   }
 
   public static <T> CompletableFuture<List<T>> sequence(CompletableFuture<T>... futures) {
@@ -61,16 +60,15 @@ public class FutureUtils {
     }
 
     return CompletableFuture.allOf(futures)
-        .thenApply(
-            v -> {
-              List<T> results = new ArrayList<>(futures.length);
+        .thenApply(v -> {
+          List<T> results = new ArrayList<>(futures.length);
 
-              for (CompletableFuture<T> cf : futures) {
-                results.add(cf.join());
-              }
+          for (CompletableFuture<T> cf : futures) {
+            results.add(cf.join());
+          }
 
-              return results;
-            });
+          return results;
+        });
   }
 
   /**
@@ -158,9 +156,8 @@ public class FutureUtils {
   public static <T> CompletableFuture<List<T>> flatSequence(
       List<CompletableFuture<List<T>>> futures) {
     return FutureUtils.sequence(futures)
-        .thenApply(
-            listOfListOfT ->
-                listOfListOfT.stream().flatMap(Collection::stream).collect(Collectors.toList()));
+        .thenApply(listOfListOfT ->
+            listOfListOfT.stream().flatMap(Collection::stream).collect(Collectors.toList()));
   }
 
   /**
@@ -200,11 +197,10 @@ public class FutureUtils {
      * @return the original, to-be-completed future provided to this {@link CompletionBuilder}.
      */
     public CompletableFuture<T> with(CompletableFuture<T> future) {
-      future.whenComplete(
-          (v, ex) -> {
-            if (ex != null) toComplete.completeExceptionally(ex);
-            else toComplete.complete(v);
-          });
+      future.whenComplete((v, ex) -> {
+        if (ex != null) toComplete.completeExceptionally(ex);
+        else toComplete.complete(v);
+      });
 
       return toComplete;
     }

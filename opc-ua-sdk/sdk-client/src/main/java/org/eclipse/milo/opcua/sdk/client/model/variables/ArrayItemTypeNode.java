@@ -434,15 +434,14 @@ public class ArrayItemTypeNode extends DataItemTypeNode implements ArrayItemType
   public CompletableFuture<? extends AxisScaleEnumeration> readAxisScaleTypeAsync() {
     return getAxisScaleTypeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return AxisScaleEnumeration.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return AxisScaleEnumeration.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

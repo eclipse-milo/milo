@@ -47,17 +47,15 @@ public class ReadExample implements ClientExample {
 
     // asynchronous read request
     readServerStateAndTime(client)
-        .thenAccept(
-            values -> {
-              DataValue v0 = values.get(0);
-              DataValue v1 = values.get(1);
+        .thenAccept(values -> {
+          DataValue v0 = values.get(0);
+          DataValue v1 = values.get(1);
 
-              logger.info(
-                  "State={}", ServerState.from((Integer) requireNonNull(v0.value().value())));
-              logger.info("CurrentTime={}", v1.value().value());
+          logger.info("State={}", ServerState.from((Integer) requireNonNull(v0.value().value())));
+          logger.info("CurrentTime={}", v1.value().value());
 
-              future.complete(client);
-            });
+          future.complete(client);
+        });
   }
 
   private CompletableFuture<List<DataValue>> readServerStateAndTime(OpcUaClient client) {

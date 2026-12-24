@@ -52,24 +52,21 @@ public class SessionFsm {
     this.activeSessionFutureRef = activeSessionFutureRef;
 
     sessionInitializers =
-        fsm.getFromContext(
-            ctx -> {
-              KEY_SESSION_INITIALIZERS.set(ctx, new SessionInitializers());
-              return KEY_SESSION_INITIALIZERS.get(ctx).sessionInitializers;
-            });
+        fsm.getFromContext(ctx -> {
+          KEY_SESSION_INITIALIZERS.set(ctx, new SessionInitializers());
+          return KEY_SESSION_INITIALIZERS.get(ctx).sessionInitializers;
+        });
 
     sessionActivityListeners =
-        fsm.getFromContext(
-            ctx -> {
-              KEY_SESSION_ACTIVITY_LISTENERS.set(ctx, new SessionActivityListeners(executor));
-              return KEY_SESSION_ACTIVITY_LISTENERS.get(ctx).sessionActivityListeners;
-            });
-
-    fsm.getFromContext(
-        ctx -> {
-          KEY_IDENTITY_PROVIDER.set(ctx, initialIdentityProvider);
-          return null;
+        fsm.getFromContext(ctx -> {
+          KEY_SESSION_ACTIVITY_LISTENERS.set(ctx, new SessionActivityListeners(executor));
+          return KEY_SESSION_ACTIVITY_LISTENERS.get(ctx).sessionActivityListeners;
         });
+
+    fsm.getFromContext(ctx -> {
+      KEY_IDENTITY_PROVIDER.set(ctx, initialIdentityProvider);
+      return null;
+    });
   }
 
   public CompletableFuture<OpcUaSession> openSession() {
@@ -116,20 +113,19 @@ public class SessionFsm {
     }
 
     CompletableFuture<OpcUaSession> future =
-        fsm.getFromContext(
-            ctx -> {
-              State state = ctx.currentState();
+        fsm.getFromContext(ctx -> {
+          State state = ctx.currentState();
 
-              if (state == State.Active || state == State.ChangingIdentity) {
-                SessionFuture sf = KEY_SESSION_FUTURE.get(ctx);
+          if (state == State.Active || state == State.ChangingIdentity) {
+            SessionFuture sf = KEY_SESSION_FUTURE.get(ctx);
 
-                assert sf != null;
+            assert sf != null;
 
-                return sf.future;
-              } else {
-                return null;
-              }
-            });
+            return sf.future;
+          } else {
+            return null;
+          }
+        });
 
     if (future != null) {
       return future;

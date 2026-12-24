@@ -487,11 +487,10 @@ public final class AliasManager extends AbstractLifecycle {
           server
               .getAddressSpaceManager()
               .getManagedNode(categoryId)
-              .orElseThrow(
-                  () ->
-                      new UaException(
-                          StatusCodes.Bad_NodeIdUnknown,
-                          "category not found: " + categoryId.toParseableString()));
+              .orElseThrow(() ->
+                  new UaException(
+                      StatusCodes.Bad_NodeIdUnknown,
+                      "category not found: " + categoryId.toParseableString()));
 
       if (!aliasTypes.isAliasNameCategoryInstance(categoryId)) {
         throw new UaException(
@@ -766,11 +765,10 @@ public final class AliasManager extends AbstractLifecycle {
           server
               .getAddressSpaceManager()
               .getManagedNode(existingAliasId)
-              .orElseThrow(
-                  () ->
-                      new UaException(
-                          StatusCodes.Bad_NodeIdUnknown,
-                          "alias not found: " + existingAliasId.toParseableString()));
+              .orElseThrow(() ->
+                  new UaException(
+                      StatusCodes.Bad_NodeIdUnknown,
+                      "alias not found: " + existingAliasId.toParseableString()));
 
       // One Reference scan covers the whole batch; testing each target against a fresh scan
       // would repeat the aggregated AddressSpace query per target.
@@ -920,11 +918,10 @@ public final class AliasManager extends AbstractLifecycle {
           server
               .getAddressSpaceManager()
               .getManagedNode(aliasNodeId)
-              .orElseThrow(
-                  () ->
-                      new UaException(
-                          StatusCodes.Bad_NotFound,
-                          "alias not found: " + aliasNodeId.toParseableString()));
+              .orElseThrow(() ->
+                  new UaException(
+                      StatusCodes.Bad_NotFound,
+                      "alias not found: " + aliasNodeId.toParseableString()));
 
       if (targets == null) {
         try {
@@ -1765,21 +1762,19 @@ public final class AliasManager extends AbstractLifecycle {
         target
             .nodeId()
             .toNodeId(server.getNamespaceTable())
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_NodeIdUnknown,
-                        "target not resolvable: " + target.nodeId().toParseableString()));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_NodeIdUnknown,
+                    "target not resolvable: " + target.nodeId().toParseableString()));
 
     UaNode targetNode =
         server
             .getAddressSpaceManager()
             .getManagedNode(targetNodeId)
-            .orElseThrow(
-                () ->
-                    new UaException(
-                        StatusCodes.Bad_NodeIdUnknown,
-                        "target not found: " + targetNodeId.toParseableString()));
+            .orElseThrow(() ->
+                new UaException(
+                    StatusCodes.Bad_NodeIdUnknown,
+                    "target not found: " + targetNodeId.toParseableString()));
 
     if (constraint.requireVariable() && targetNode.getNodeClass() != NodeClass.Variable) {
       throw new UaException(
@@ -1832,9 +1827,8 @@ public final class AliasManager extends AbstractLifecycle {
       reference
           .getTargetNodeId()
           .toNodeId(server.getNamespaceTable())
-          .filter(
-              id ->
-                  aliasTypes.isAliasNameInstance(id) || aliasTypes.isAliasNameCategoryInstance(id))
+          .filter(id ->
+              aliasTypes.isAliasNameInstance(id) || aliasTypes.isAliasNameCategoryInstance(id))
           .ifPresent(found::add);
     }
     return found;
@@ -1886,9 +1880,8 @@ public final class AliasManager extends AbstractLifecycle {
       reference
           .getTargetNodeId()
           .toNodeId(server.getNamespaceTable())
-          .ifPresent(
-              targetId ->
-                  associations.add(new ResolvedTarget(targetId, reference.getReferenceTypeId())));
+          .ifPresent(targetId ->
+              associations.add(new ResolvedTarget(targetId, reference.getReferenceTypeId())));
     }
 
     return associations;

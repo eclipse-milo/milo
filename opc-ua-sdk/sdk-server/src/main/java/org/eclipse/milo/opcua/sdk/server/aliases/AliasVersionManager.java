@@ -110,19 +110,18 @@ class AliasVersionManager {
 
     store
         .load()
-        .forEach(
-            (storeKey, value) -> {
-              Optional<NodeId> categoryId = storeKey.toNodeId(server.getNamespaceTable());
+        .forEach((storeKey, value) -> {
+          Optional<NodeId> categoryId = storeKey.toNodeId(server.getNamespaceTable());
 
-              if (categoryId.isPresent()) {
-                loaded.put(categoryId.get(), value);
-              } else {
-                logger.warn(
-                    "Ignoring persisted LastChange with unregistered namespace: key={}, value={}",
-                    storeKey.toParseableString(),
-                    value);
-              }
-            });
+          if (categoryId.isPresent()) {
+            loaded.put(categoryId.get(), value);
+          } else {
+            logger.warn(
+                "Ignoring persisted LastChange with unregistered namespace: key={}, value={}",
+                storeKey.toParseableString(),
+                value);
+          }
+        });
 
     versions.putAll(loaded);
 
@@ -205,18 +204,17 @@ class AliasVersionManager {
    * memory, and a secondary failure must not mask the mutation's own outcome.
    */
   void publishPending() {
-    pending.forEach(
-        (categoryId, value) -> {
-          try {
-            writeLastChangeProperty(categoryId, value);
-          } catch (RuntimeException e) {
-            logger.warn(
-                "Failed to write LastChange Property: category={}, value={}",
-                categoryId.toParseableString(),
-                value,
-                e);
-          }
-        });
+    pending.forEach((categoryId, value) -> {
+      try {
+        writeLastChangeProperty(categoryId, value);
+      } catch (RuntimeException e) {
+        logger.warn(
+            "Failed to write LastChange Property: category={}, value={}",
+            categoryId.toParseableString(),
+            value,
+            e);
+      }
+    });
 
     pending.clear();
   }
@@ -321,15 +319,14 @@ class AliasVersionManager {
         Optional<NodeId> parentId =
             reference.getTargetNodeId().toNodeId(server.getNamespaceTable());
 
-        parentId.ifPresent(
-            id -> {
-              if (NodeIds.Aliases.equals(id)) {
-                // The standard root: include it, but never walk beyond it.
-                affected.add(id);
-              } else if (aliasTypes.isAliasNameCategoryInstance(id) && affected.add(id)) {
-                queue.push(id);
-              }
-            });
+        parentId.ifPresent(id -> {
+          if (NodeIds.Aliases.equals(id)) {
+            // The standard root: include it, but never walk beyond it.
+            affected.add(id);
+          } else if (aliasTypes.isAliasNameCategoryInstance(id) && affected.add(id)) {
+            queue.push(id);
+          }
+        });
       }
     }
   }
@@ -343,20 +340,18 @@ class AliasVersionManager {
   private void writeLastChangeProperty(NodeId categoryId, UInteger value) {
     Optional<UaNode> node = server.getAddressSpaceManager().getManagedNode(categoryId);
 
-    node.ifPresent(
-        categoryNode -> {
-          if (categoryNode instanceof AliasNameCategoryTypeNode typedNode) {
-            // setLastChange would create the Property if absent; only write where it exists.
-            if (typedNode.getLastChangeNode() != null) {
-              typedNode.setLastChange(value);
-            }
-          } else {
-            Optional<VariableNode> propertyNode =
-                categoryNode.getPropertyNode(AliasNameCategoryType.LAST_CHANGE);
+    node.ifPresent(categoryNode -> {
+      if (categoryNode instanceof AliasNameCategoryTypeNode typedNode) {
+        // setLastChange would create the Property if absent; only write where it exists.
+        if (typedNode.getLastChangeNode() != null) {
+          typedNode.setLastChange(value);
+        }
+      } else {
+        Optional<VariableNode> propertyNode =
+            categoryNode.getPropertyNode(AliasNameCategoryType.LAST_CHANGE);
 
-            propertyNode.ifPresent(
-                property -> property.setValue(new DataValue(new Variant(value))));
-          }
-        });
+        propertyNode.ifPresent(property -> property.setValue(new DataValue(new Variant(value))));
+      }
+    });
   }
 }

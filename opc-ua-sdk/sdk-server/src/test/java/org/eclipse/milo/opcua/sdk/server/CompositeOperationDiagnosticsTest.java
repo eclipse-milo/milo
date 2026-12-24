@@ -94,16 +94,14 @@ class CompositeOperationDiagnosticsTest {
 
   static Stream<Arguments> cases() {
     return composites()
-        .flatMap(
-            composite ->
-                services()
-                    .map(
-                        service ->
-                            Arguments.of(
-                                composite.get()[0],
-                                composite.get()[1],
-                                service.get()[0],
-                                service.get()[1])));
+        .flatMap(composite ->
+            services()
+                .map(service ->
+                    Arguments.of(
+                        composite.get()[0],
+                        composite.get()[1],
+                        service.get()[0],
+                        service.get()[1])));
   }
 
   static Stream<Arguments> composites() {

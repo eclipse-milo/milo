@@ -84,33 +84,28 @@ public interface CertificateGroup {
   default List<CertificateIdentity> getCertificateIdentities() {
     return getCertificateEntries().stream()
         .filter(entry -> entry.certificateChain() != null && entry.certificateChain().length > 0)
-        .flatMap(
-            entry ->
-                getKeyPair(entry.certificateTypeId())
-                    .filter(
-                        keyPair -> {
-                          boolean matches =
-                              keyPair
-                                  .getPublic()
-                                  .equals(entry.certificateChain()[0].getPublicKey());
-                          if (!matches) {
-                            // A rotation raced between the chain and key-pair reads; omit the
-                            // entry so callers never observe a mispaired identity. The condition
-                            // is transient and self-healing on the next read.
-                            LoggerFactory.getLogger(CertificateGroup.class)
-                                .warn(
-                                    "Omitting certificate identity for certificateTypeId={}: key"
-                                        + " pair public key does not match leaf certificate public"
-                                        + " key (likely a concurrent certificate rotation)",
-                                    entry.certificateTypeId());
-                          }
-                          return matches;
-                        })
-                    .map(
-                        keyPair ->
-                            new CertificateIdentity(
-                                this, entry.certificateTypeId(), keyPair, entry.certificateChain()))
-                    .stream())
+        .flatMap(entry ->
+            getKeyPair(entry.certificateTypeId())
+                .filter(keyPair -> {
+                  boolean matches =
+                      keyPair.getPublic().equals(entry.certificateChain()[0].getPublicKey());
+                  if (!matches) {
+                    // A rotation raced between the chain and key-pair reads; omit the
+                    // entry so callers never observe a mispaired identity. The condition
+                    // is transient and self-healing on the next read.
+                    LoggerFactory.getLogger(CertificateGroup.class)
+                        .warn(
+                            "Omitting certificate identity for certificateTypeId={}: key"
+                                + " pair public key does not match leaf certificate public"
+                                + " key (likely a concurrent certificate rotation)",
+                            entry.certificateTypeId());
+                  }
+                  return matches;
+                })
+                .map(keyPair ->
+                    new CertificateIdentity(
+                        this, entry.certificateTypeId(), keyPair, entry.certificateChain()))
+                .stream())
         .sorted(CertificateIdentityOrdering.STABLE)
         .toList();
   }

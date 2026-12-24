@@ -60,11 +60,10 @@ class OpcTcpServerTransportTest {
     OpcTcpServerTransportConfig config =
         OpcTcpServerTransportConfig.newBuilder()
             .setEventLoop(eventLoop)
-            .setChannelPipelineCustomizer(
-                pipeline -> {
-                  acceptedChannel.set(pipeline.channel());
-                  channelAccepted.countDown();
-                })
+            .setChannelPipelineCustomizer(pipeline -> {
+              acceptedChannel.set(pipeline.channel());
+              channelAccepted.countDown();
+            })
             .build();
 
     var transport = new OpcTcpServerTransport(config);
@@ -96,14 +95,13 @@ class OpcTcpServerTransportTest {
     OpcTcpServerTransportConfig config =
         OpcTcpServerTransportConfig.newBuilder()
             .setEventLoop(eventLoop)
-            .setChannelPipelineCustomizer(
-                pipeline ->
-                    handlersSeenByCustomizer.complete(
-                        pipeline.toMap().values().stream()
-                            // The initializer running this customizer is still in the pipeline.
-                            .filter(handler -> !(handler instanceof ChannelInitializer))
-                            .<Class<?>>map(ChannelHandler::getClass)
-                            .toList()))
+            .setChannelPipelineCustomizer(pipeline ->
+                handlersSeenByCustomizer.complete(
+                    pipeline.toMap().values().stream()
+                        // The initializer running this customizer is still in the pipeline.
+                        .filter(handler -> !(handler instanceof ChannelInitializer))
+                        .<Class<?>>map(ChannelHandler::getClass)
+                        .toList()))
             .build();
 
     var transport = new OpcTcpServerTransport(config);

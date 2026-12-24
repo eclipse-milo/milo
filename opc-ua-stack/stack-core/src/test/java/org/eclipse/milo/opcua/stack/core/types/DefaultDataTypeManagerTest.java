@@ -206,17 +206,15 @@ class DefaultDataTypeManagerTest {
   void concurrentAcquisitionsRetainRegistrationUntilLastRelease() throws Exception {
     var start = new CountDownLatch(1);
     var first =
-        executor.submit(
-            () -> {
-              start.await();
-              return acquire();
-            });
+        executor.submit(() -> {
+          start.await();
+          return acquire();
+        });
     var second =
-        executor.submit(
-            () -> {
-              start.await();
-              return acquire();
-            });
+        executor.submit(() -> {
+          start.await();
+          return acquire();
+        });
     start.countDown();
     var firstHandle = first.get(5, TimeUnit.SECONDS);
     var secondHandle = second.get(5, TimeUnit.SECONDS);
@@ -233,26 +231,23 @@ class DefaultDataTypeManagerTest {
     var initial = acquire();
     var start = new CountDownLatch(1);
     var release =
-        executor.submit(
-            () -> {
-              start.await();
-              initial.close();
-              return null;
-            });
+        executor.submit(() -> {
+          start.await();
+          initial.close();
+          return null;
+        });
     var replacement =
-        executor.submit(
-            () -> {
-              start.await();
-              register(codec);
-              return null;
-            });
+        executor.submit(() -> {
+          start.await();
+          register(codec);
+          return null;
+        });
     var acquisition =
-        executor.submit(
-            () -> {
-              start.await();
-              acquire().close();
-              return null;
-            });
+        executor.submit(() -> {
+          start.await();
+          acquire().close();
+          return null;
+        });
     start.countDown();
     release.get(5, TimeUnit.SECONDS);
     replacement.get(5, TimeUnit.SECONDS);
@@ -267,19 +262,17 @@ class DefaultDataTypeManagerTest {
     var retained = acquire();
     var start = new CountDownLatch(1);
     var first =
-        executor.submit(
-            () -> {
-              start.await();
-              released.close();
-              return null;
-            });
+        executor.submit(() -> {
+          start.await();
+          released.close();
+          return null;
+        });
     var second =
-        executor.submit(
-            () -> {
-              start.await();
-              released.close();
-              return null;
-            });
+        executor.submit(() -> {
+          start.await();
+          released.close();
+          return null;
+        });
     start.countDown();
     first.get(5, TimeUnit.SECONDS);
     second.get(5, TimeUnit.SECONDS);
@@ -345,40 +338,38 @@ class DefaultDataTypeManagerTest {
     var start = new CountDownLatch(1);
     var writerDone = new java.util.concurrent.atomic.AtomicBoolean(false);
     var writer =
-        executor.submit(
-            () -> {
-              start.await();
-              try {
-                for (int i = 1; i <= iterations; i++) {
-                  register(codecs[i]);
-                }
-              } finally {
-                writerDone.set(true);
-              }
-              return null;
-            });
+        executor.submit(() -> {
+          start.await();
+          try {
+            for (int i = 1; i <= iterations; i++) {
+              register(codecs[i]);
+            }
+          } finally {
+            writerDone.set(true);
+          }
+          return null;
+        });
     var reader =
-        executor.submit(
-            () -> {
-              start.await();
-              while (!writerDone.get()) {
-                int vType = versions.get(manager.getCodec(TYPE));
-                int vBinary = versions.get(manager.getCodec(BINARY));
-                int vXml = versions.get(manager.getCodec(XML));
-                int vJson = versions.get(manager.getCodec(JSON));
-                assertTrue(
-                    vType <= vBinary && vBinary <= vXml && vXml <= vJson,
-                    "Observed out-of-order codec versions: type="
-                        + vType
-                        + " binary="
-                        + vBinary
-                        + " xml="
-                        + vXml
-                        + " json="
-                        + vJson);
-              }
-              return null;
-            });
+        executor.submit(() -> {
+          start.await();
+          while (!writerDone.get()) {
+            int vType = versions.get(manager.getCodec(TYPE));
+            int vBinary = versions.get(manager.getCodec(BINARY));
+            int vXml = versions.get(manager.getCodec(XML));
+            int vJson = versions.get(manager.getCodec(JSON));
+            assertTrue(
+                vType <= vBinary && vBinary <= vXml && vXml <= vJson,
+                "Observed out-of-order codec versions: type="
+                    + vType
+                    + " binary="
+                    + vBinary
+                    + " xml="
+                    + vXml
+                    + " json="
+                    + vJson);
+          }
+          return null;
+        });
 
     start.countDown();
     writer.get(10, TimeUnit.SECONDS);

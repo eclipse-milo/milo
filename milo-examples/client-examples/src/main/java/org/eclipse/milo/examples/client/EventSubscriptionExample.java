@@ -78,23 +78,22 @@ public class EventSubscriptionExample implements ClientExample {
 
     var monitoredItem = OpcUaMonitoredItem.newEventItem(NodeIds.Server, eventFilter);
 
-    monitoredItem.setEventValueListener(
-        (item, vs) -> {
-          logger.info("Event Received from {}", item.getReadValueId().getNodeId());
+    monitoredItem.setEventValueListener((item, vs) -> {
+      logger.info("Event Received from {}", item.getReadValueId().getNodeId());
 
-          for (int i = 0; i < vs.length; i++) {
-            logger.info("\tvariant[{}]: {}", i, vs[i].value());
-          }
+      for (int i = 0; i < vs.length; i++) {
+        logger.info("\tvariant[{}]: {}", i, vs[i].value());
+      }
 
-          if (eventCount.incrementAndGet() == 3) {
-            try {
-              subscription.delete();
-            } catch (UaException e) {
-              throw new RuntimeException(e);
-            }
-            future.complete(client);
-          }
-        });
+      if (eventCount.incrementAndGet() == 3) {
+        try {
+          subscription.delete();
+        } catch (UaException e) {
+          throw new RuntimeException(e);
+        }
+        future.complete(client);
+      }
+    });
 
     subscription.addMonitoredItem(monitoredItem);
     subscription.synchronizeMonitoredItems();

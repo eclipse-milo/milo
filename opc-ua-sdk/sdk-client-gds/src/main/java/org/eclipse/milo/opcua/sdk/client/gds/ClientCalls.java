@@ -73,48 +73,46 @@ final class ClientCalls {
 
     return client
         .callAsync(List.of(request))
-        .thenCompose(
-            response -> {
-              CallMethodResult[] results =
-                  requireNonNullElse(response.getResults(), new CallMethodResult[0]);
+        .thenCompose(response -> {
+          CallMethodResult[] results =
+              requireNonNullElse(response.getResults(), new CallMethodResult[0]);
 
-              if (results.length != 1) {
-                return failedFuture(
-                    new UaException(
-                        StatusCodes.Bad_UnexpectedError,
-                        methodName + ": expected 1 result, received " + results.length));
-              }
+          if (results.length != 1) {
+            return failedFuture(
+                new UaException(
+                    StatusCodes.Bad_UnexpectedError,
+                    methodName + ": expected 1 result, received " + results.length));
+          }
 
-              CallMethodResult result = results[0];
-              StatusCode statusCode = result.getStatusCode();
+          CallMethodResult result = results[0];
+          StatusCode statusCode = result.getStatusCode();
 
-              if (!statusCode.isGood()) {
-                ResponseDiagnostics diagnostics =
-                    ResponseDiagnostics.of(response.getResponseHeader());
+          if (!statusCode.isGood()) {
+            ResponseDiagnostics diagnostics = ResponseDiagnostics.of(response.getResponseHeader());
 
-                DiagnosticInfo[] operationDiagnostics = response.getDiagnosticInfos();
-                Diagnostic diagnostic =
-                    operationDiagnostics != null && operationDiagnostics.length > 0
-                        ? diagnostics.resolve(operationDiagnostics[0])
-                        : null;
+            DiagnosticInfo[] operationDiagnostics = response.getDiagnosticInfos();
+            Diagnostic diagnostic =
+                operationDiagnostics != null && operationDiagnostics.length > 0
+                    ? diagnostics.resolve(operationDiagnostics[0])
+                    : null;
 
-                return failedFuture(
-                    new UaMethodException(
-                        statusCode,
-                        diagnostic,
-                        result.getInputArgumentResults(),
-                        diagnostics.resolve(result.getInputArgumentDiagnosticInfos())));
-              }
+            return failedFuture(
+                new UaMethodException(
+                    statusCode,
+                    diagnostic,
+                    result.getInputArgumentResults(),
+                    diagnostics.resolve(result.getInputArgumentDiagnosticInfos())));
+          }
 
-              try {
-                Variant[] outputs = requireNonNullElse(result.getOutputArguments(), new Variant[0]);
+          try {
+            Variant[] outputs = requireNonNullElse(result.getOutputArguments(), new Variant[0]);
 
-                return completedFuture(
-                    decoder.decode(MethodOutputs.of(methodName, outputs, requiredOutputs)));
-              } catch (UaException e) {
-                return failedFuture(e);
-              }
-            });
+            return completedFuture(
+                decoder.decode(MethodOutputs.of(methodName, outputs, requiredOutputs)));
+          } catch (UaException e) {
+            return failedFuture(e);
+          }
+        });
   }
 
   /**
@@ -129,75 +127,72 @@ final class ClientCalls {
 
     List<BrowsePath> browsePaths =
         propertyNames.stream()
-            .map(
-                name ->
-                    new BrowsePath(
-                        objectId,
-                        new RelativePath(
-                            new RelativePathElement[] {
-                              new RelativePathElement(
-                                  NodeIds.HasProperty, false, false, new QualifiedName(0, name))
-                            })))
+            .map(name ->
+                new BrowsePath(
+                    objectId,
+                    new RelativePath(
+                        new RelativePathElement[] {
+                          new RelativePathElement(
+                              NodeIds.HasProperty, false, false, new QualifiedName(0, name))
+                        })))
             .toList();
 
     return client
         .translateBrowsePathsAsync(browsePaths)
-        .thenCompose(
-            response -> {
-              BrowsePathResult[] results =
-                  requireNonNullElse(response.getResults(), new BrowsePathResult[0]);
+        .thenCompose(response -> {
+          BrowsePathResult[] results =
+              requireNonNullElse(response.getResults(), new BrowsePathResult[0]);
 
-              if (results.length != propertyNames.size()) {
-                return failedFuture(
-                    new UaException(
-                        StatusCodes.Bad_UnexpectedError,
-                        "TranslateBrowsePaths: expected "
-                            + propertyNames.size()
-                            + " results, received "
-                            + results.length));
+          if (results.length != propertyNames.size()) {
+            return failedFuture(
+                new UaException(
+                    StatusCodes.Bad_UnexpectedError,
+                    "TranslateBrowsePaths: expected "
+                        + propertyNames.size()
+                        + " results, received "
+                        + results.length));
+          }
+
+          List<@Nullable NodeId> propertyIds = new ArrayList<>();
+          List<NodeId> idsToRead = new ArrayList<>();
+
+          for (BrowsePathResult result : results) {
+            NodeId propertyId = null;
+
+            if (result.getStatusCode().isGood()) {
+              BrowsePathTarget[] targets =
+                  requireNonNullElse(result.getTargets(), new BrowsePathTarget[0]);
+
+              if (targets.length > 0) {
+                propertyId =
+                    targets[0].getTargetId().toNodeId(client.getNamespaceTable()).orElse(null);
               }
+            }
 
-              List<@Nullable NodeId> propertyIds = new ArrayList<>();
-              List<NodeId> idsToRead = new ArrayList<>();
+            propertyIds.add(propertyId);
 
-              for (BrowsePathResult result : results) {
-                NodeId propertyId = null;
+            if (propertyId != null) {
+              idsToRead.add(propertyId);
+            }
+          }
 
-                if (result.getStatusCode().isGood()) {
-                  BrowsePathTarget[] targets =
-                      requireNonNullElse(result.getTargets(), new BrowsePathTarget[0]);
+          if (idsToRead.isEmpty()) {
+            return completedFuture(Arrays.asList(new DataValue[propertyNames.size()]));
+          }
 
-                  if (targets.length > 0) {
-                    propertyId =
-                        targets[0].getTargetId().toNodeId(client.getNamespaceTable()).orElse(null);
-                  }
+          return client
+              .readValuesAsync(0.0, TimestampsToReturn.Neither, idsToRead)
+              .thenApply(values -> {
+                List<@Nullable DataValue> aligned = new ArrayList<>();
+                int next = 0;
+
+                for (NodeId propertyId : propertyIds) {
+                  aligned.add(propertyId != null ? values.get(next++) : null);
                 }
 
-                propertyIds.add(propertyId);
-
-                if (propertyId != null) {
-                  idsToRead.add(propertyId);
-                }
-              }
-
-              if (idsToRead.isEmpty()) {
-                return completedFuture(Arrays.asList(new DataValue[propertyNames.size()]));
-              }
-
-              return client
-                  .readValuesAsync(0.0, TimestampsToReturn.Neither, idsToRead)
-                  .thenApply(
-                      values -> {
-                        List<@Nullable DataValue> aligned = new ArrayList<>();
-                        int next = 0;
-
-                        for (NodeId propertyId : propertyIds) {
-                          aligned.add(propertyId != null ? values.get(next++) : null);
-                        }
-
-                        return aligned;
-                      });
-            });
+                return aligned;
+              });
+        });
   }
 
   /**

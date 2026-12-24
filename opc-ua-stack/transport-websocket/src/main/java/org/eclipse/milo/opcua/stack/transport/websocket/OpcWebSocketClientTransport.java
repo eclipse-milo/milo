@@ -122,26 +122,25 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
 
     channelFsm = factory.newChannelFsm();
 
-    channelFsm.addTransitionListener(
-        (from, to, via) -> {
-          if (to == State.Connected && via instanceof Event.ConnectSuccess connectSuccess) {
-            snapshot = new ChannelSnapshot(ChannelState.CONNECTED, connectSuccess.channel);
-          } else if (to == State.Connected) {
-            snapshot = new ChannelSnapshot(ChannelState.CONNECTED, snapshot.channel());
-          } else {
-            snapshot = new ChannelSnapshot(toChannelState(to), null);
-          }
-          flushDeferredCompletions(fsmDelegate);
+    channelFsm.addTransitionListener((from, to, via) -> {
+      if (to == State.Connected && via instanceof Event.ConnectSuccess connectSuccess) {
+        snapshot = new ChannelSnapshot(ChannelState.CONNECTED, connectSuccess.channel);
+      } else if (to == State.Connected) {
+        snapshot = new ChannelSnapshot(ChannelState.CONNECTED, snapshot.channel());
+      } else {
+        snapshot = new ChannelSnapshot(toChannelState(to), null);
+      }
+      flushDeferredCompletions(fsmDelegate);
 
-          if (via instanceof Event.ConnectFailure connectFailure) {
-            notifyConnectFailure(connectFailure.failure);
-          }
-          if (from != State.Connected && to == State.Connected) {
-            notifyTransitionListeners(true);
-          } else if (from == State.Connected && to != State.Connected) {
-            notifyTransitionListeners(false);
-          }
-        });
+      if (via instanceof Event.ConnectFailure connectFailure) {
+        notifyConnectFailure(connectFailure.failure);
+      }
+      if (from != State.Connected && to == State.Connected) {
+        notifyTransitionListeners(true);
+      } else if (from == State.Connected && to != State.Connected) {
+        notifyTransitionListeners(false);
+      }
+    });
   }
 
   @Override
@@ -221,21 +220,20 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
         return;
       }
 
-      delegate.execute(
-          () -> {
-            List<Runnable> batch = new ArrayList<>(2);
-            deferredCompletions.set(batch);
-            try {
-              command.run();
-            } finally {
-              if (deferredCompletions.get() == batch) {
-                deferredCompletions.remove();
-                for (Runnable task : batch) {
-                  delegate.execute(task);
-                }
-              }
+      delegate.execute(() -> {
+        List<Runnable> batch = new ArrayList<>(2);
+        deferredCompletions.set(batch);
+        try {
+          command.run();
+        } finally {
+          if (deferredCompletions.get() == batch) {
+            deferredCompletions.remove();
+            for (Runnable task : batch) {
+              delegate.execute(task);
             }
-          });
+          }
+        }
+      });
     };
   }
 
@@ -377,22 +375,21 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
 
       bootstrap
           .connect(new InetSocketAddress(host, port))
-          .addListener(
-              (ChannelFuture f) -> {
-                if (!f.isSuccess()) {
-                  Throwable cause = f.cause();
+          .addListener((ChannelFuture f) -> {
+            if (!f.isSuccess()) {
+              Throwable cause = f.cause();
 
-                  if (cause instanceof ConnectTimeoutException) {
-                    handshakeFuture.completeExceptionally(
-                        new UaException(StatusCodes.Bad_Timeout, f.cause()));
-                  } else if (cause instanceof ConnectException) {
-                    handshakeFuture.completeExceptionally(
-                        new UaException(StatusCodes.Bad_ConnectionRejected, f.cause()));
-                  } else {
-                    handshakeFuture.completeExceptionally(cause);
-                  }
-                }
-              });
+              if (cause instanceof ConnectTimeoutException) {
+                handshakeFuture.completeExceptionally(
+                    new UaException(StatusCodes.Bad_Timeout, f.cause()));
+              } else if (cause instanceof ConnectException) {
+                handshakeFuture.completeExceptionally(
+                    new UaException(StatusCodes.Bad_ConnectionRejected, f.cause()));
+              } else {
+                handshakeFuture.completeExceptionally(cause);
+              }
+            }
+          });
 
       return handshakeFuture.thenApply(ClientSecureChannel::getChannel);
     }
@@ -410,13 +407,12 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport
       // channel that is already closed or closing.
       channel
           .closeFuture()
-          .addListener(
-              f -> {
-                // TODO MDC?
-                logger.debug("Channel closed, disconnect complete");
-                timeout.cancel();
-                disconnectFuture.complete(null);
-              });
+          .addListener(f -> {
+            // TODO MDC?
+            logger.debug("Channel closed, disconnect complete");
+            timeout.cancel();
+            disconnectFuture.complete(null);
+          });
 
       var requestHeader =
           new RequestHeader(

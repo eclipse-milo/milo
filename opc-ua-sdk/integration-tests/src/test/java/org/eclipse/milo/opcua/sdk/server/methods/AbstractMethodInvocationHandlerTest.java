@@ -63,62 +63,61 @@ public class AbstractMethodInvocationHandlerTest extends AbstractClientServerTes
 
   @BeforeAll
   void configureStructArrayEcho() {
-    testNamespace.configure(
-        (context, nodeManager) ->
-            UaMethodNode.build(
-                context,
-                b -> {
-                  b.setNodeId(new NodeId(2, "structArrayEcho()"));
-                  b.setBrowseName(new QualifiedName(2, "structArrayEcho()"));
-                  b.setDisplayName(LocalizedText.english("structArrayEcho()"));
+    testNamespace.configure((context, nodeManager) ->
+        UaMethodNode.build(
+            context,
+            b -> {
+              b.setNodeId(new NodeId(2, "structArrayEcho()"));
+              b.setBrowseName(new QualifiedName(2, "structArrayEcho()"));
+              b.setDisplayName(LocalizedText.english("structArrayEcho()"));
 
-                  b.addReference(
-                      new Reference(
-                          b.getNodeId(),
-                          NodeIds.HasOrderedComponent,
-                          NodeIds.ObjectsFolder.expanded(),
-                          Reference.Direction.INVERSE));
+              b.addReference(
+                  new Reference(
+                      b.getNodeId(),
+                      NodeIds.HasOrderedComponent,
+                      NodeIds.ObjectsFolder.expanded(),
+                      Reference.Direction.INVERSE));
 
-                  UaMethodNode methodNode = b.buildAndAdd();
+              UaMethodNode methodNode = b.buildAndAdd();
 
-                  methodNode.setInvocationHandler(
-                      new AbstractMethodInvocationHandler(methodNode) {
-                        @Override
-                        public Argument[] getInputArguments() {
-                          return new Argument[] {
-                            new Argument(
-                                "Input",
-                                NodeIds.XVType,
-                                ValueRanks.OneDimension,
-                                null,
-                                LocalizedText.NULL_VALUE)
-                          };
-                        }
+              methodNode.setInvocationHandler(
+                  new AbstractMethodInvocationHandler(methodNode) {
+                    @Override
+                    public Argument[] getInputArguments() {
+                      return new Argument[] {
+                        new Argument(
+                            "Input",
+                            NodeIds.XVType,
+                            ValueRanks.OneDimension,
+                            null,
+                            LocalizedText.NULL_VALUE)
+                      };
+                    }
 
-                        @Override
-                        public Argument[] getOutputArguments() {
-                          return new Argument[] {
-                            new Argument(
-                                "Output",
-                                NodeIds.XVType,
-                                ValueRanks.OneDimension,
-                                null,
-                                LocalizedText.NULL_VALUE)
-                          };
-                        }
+                    @Override
+                    public Argument[] getOutputArguments() {
+                      return new Argument[] {
+                        new Argument(
+                            "Output",
+                            NodeIds.XVType,
+                            ValueRanks.OneDimension,
+                            null,
+                            LocalizedText.NULL_VALUE)
+                      };
+                    }
 
-                        @Override
-                        protected Variant[] invoke(
-                            InvocationContext invocationContext, Variant[] inputValues) {
+                    @Override
+                    protected Variant[] invoke(
+                        InvocationContext invocationContext, Variant[] inputValues) {
 
-                          structArrayEchoInput.set(inputValues[0].value());
+                      structArrayEchoInput.set(inputValues[0].value());
 
-                          return new Variant[] {inputValues[0]};
-                        }
-                      });
+                      return new Variant[] {inputValues[0]};
+                    }
+                  });
 
-                  return methodNode;
-                }));
+              return methodNode;
+            }));
   }
 
   @Test

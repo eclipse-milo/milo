@@ -286,11 +286,10 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
               application
                   .getCertificateManager()
                   .getCertificateGroup(header.getReceiverThumbprint())
-                  .orElseThrow(
-                      () ->
-                          new UaException(
-                              StatusCodes.Bad_SecurityChecksFailed,
-                              "no certificate group for provided thumbprint"));
+                  .orElseThrow(() ->
+                      new UaException(
+                          StatusCodes.Bad_SecurityChecksFailed,
+                          "no certificate group for provided thumbprint"));
 
           CertificateValidator certificateValidator = certificateGroup.getCertificateValidator();
 
@@ -319,36 +318,33 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     String endpointUrl = ctx.channel().attr(UascServerHelloHandler.ENDPOINT_URL_KEY).get();
 
     if (application.getEndpointDescriptions().stream()
-        .noneMatch(
-            e -> {
-              boolean transportMatch =
-                  Objects.equals(e.getTransportProfileUri(), transportProfile.getUri());
+        .noneMatch(e -> {
+          boolean transportMatch =
+              Objects.equals(e.getTransportProfileUri(), transportProfile.getUri());
 
-              boolean pathMatch =
-                  Objects.equals(
-                      EndpointUtil.getPath(e.getEndpointUrl()), EndpointUtil.getPath(endpointUrl));
+          boolean pathMatch =
+              Objects.equals(
+                  EndpointUtil.getPath(e.getEndpointUrl()), EndpointUtil.getPath(endpointUrl));
 
-              boolean securityPolicyMatch =
-                  Objects.equals(
-                      e.getSecurityPolicyUri(), secureChannel.getSecurityPolicy().getUri());
+          boolean securityPolicyMatch =
+              Objects.equals(e.getSecurityPolicyUri(), secureChannel.getSecurityPolicy().getUri());
 
-              boolean thumbprintMatch = true;
-              if (!header.getReceiverThumbprint().isNullOrEmpty()) {
-                thumbprintMatch =
-                    Arrays.equals(
-                        DigestUtil.sha1(e.getServerCertificate().bytesOrEmpty()),
-                        header.getReceiverThumbprint().bytesOrEmpty());
-              }
+          boolean thumbprintMatch = true;
+          if (!header.getReceiverThumbprint().isNullOrEmpty()) {
+            thumbprintMatch =
+                Arrays.equals(
+                    DigestUtil.sha1(e.getServerCertificate().bytesOrEmpty()),
+                    header.getReceiverThumbprint().bytesOrEmpty());
+          }
 
-              // allow a matched endpoint OR any unsecured connection, regardless of the
-              // endpoint security, so that the receiving ServerApplication can decide if
-              // it wants to allow unsecured Discovery services.
-              return transportMatch
-                  && pathMatch
-                  && thumbprintMatch
-                  && (securityPolicyMatch
-                      || secureChannel.getSecurityPolicy() == SecurityPolicy.None);
-            })) {
+          // allow a matched endpoint OR any unsecured connection, regardless of the
+          // endpoint security, so that the receiving ServerApplication can decide if
+          // it wants to allow unsecured Discovery services.
+          return transportMatch
+              && pathMatch
+              && thumbprintMatch
+              && (securityPolicyMatch || secureChannel.getSecurityPolicy() == SecurityPolicy.None);
+        })) {
 
       String message =
           String.format(

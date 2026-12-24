@@ -880,18 +880,17 @@ public final class GdsClient {
    */
   public CompletableFuture<NodeId[]> readCertificateTypesAsync(NodeId certificateGroupId) {
     return ClientCalls.readProperties(client, certificateGroupId, List.of("CertificateTypes"))
-        .thenCompose(
-            values -> {
-              try {
-                NodeId[] certificateTypes =
-                    requiredProperty(
-                        "CertificateTypes", certificateGroupId, values.get(0), NodeId[].class);
+        .thenCompose(values -> {
+          try {
+            NodeId[] certificateTypes =
+                requiredProperty(
+                    "CertificateTypes", certificateGroupId, values.get(0), NodeId[].class);
 
-                return completedFuture(certificateTypes != null ? certificateTypes : new NodeId[0]);
-              } catch (UaException e) {
-                return failedFuture(e);
-              }
-            });
+            return completedFuture(certificateTypes != null ? certificateTypes : new NodeId[0]);
+          } catch (UaException e) {
+            return failedFuture(e);
+          }
+        });
   }
 
   /**
@@ -934,17 +933,16 @@ public final class GdsClient {
       NodeId certificateGroupId, NodeId desiredTypeId) {
 
     return readCertificateTypesAsync(certificateGroupId)
-        .thenCompose(
-            advertisedTypeIds -> {
-              try {
-                @Nullable NodeId requestTypeId =
-                    selectCertificateTypeId(certificateGroupId, desiredTypeId, advertisedTypeIds);
+        .thenCompose(advertisedTypeIds -> {
+          try {
+            @Nullable NodeId requestTypeId =
+                selectCertificateTypeId(certificateGroupId, desiredTypeId, advertisedTypeIds);
 
-                return completedFuture(requestTypeId);
-              } catch (UaException e) {
-                return failedFuture(e);
-              }
-            });
+            return completedFuture(requestTypeId);
+          } catch (UaException e) {
+            return failedFuture(e);
+          }
+        });
   }
 
   /**
@@ -971,31 +969,30 @@ public final class GdsClient {
   public CompletableFuture<TrustListInfo> readTrustListInfoAsync(NodeId trustListId) {
     return ClientCalls.readProperties(
             client, trustListId, List.of("LastUpdateTime", "UpdateFrequency"))
-        .thenCompose(
-            values -> {
-              try {
-                DateTime lastUpdateTime =
-                    requiredProperty("LastUpdateTime", trustListId, values.get(0), DateTime.class);
+        .thenCompose(values -> {
+          try {
+            DateTime lastUpdateTime =
+                requiredProperty("LastUpdateTime", trustListId, values.get(0), DateTime.class);
 
-                if (lastUpdateTime == null) {
-                  throw new UaException(
-                      StatusCodes.Bad_UnexpectedError, "LastUpdateTime: value is null");
-                }
+            if (lastUpdateTime == null) {
+              throw new UaException(
+                  StatusCodes.Bad_UnexpectedError, "LastUpdateTime: value is null");
+            }
 
-                DataValue updateFrequency = values.get(1);
-                Double frequency = null;
+            DataValue updateFrequency = values.get(1);
+            Double frequency = null;
 
-                if (updateFrequency != null
-                    && updateFrequency.getStatusCode().isGood()
-                    && updateFrequency.value().value() instanceof Double d) {
-                  frequency = d;
-                }
+            if (updateFrequency != null
+                && updateFrequency.getStatusCode().isGood()
+                && updateFrequency.value().value() instanceof Double d) {
+              frequency = d;
+            }
 
-                return completedFuture(new TrustListInfo(lastUpdateTime, frequency));
-              } catch (UaException e) {
-                return failedFuture(e);
-              }
-            });
+            return completedFuture(new TrustListInfo(lastUpdateTime, frequency));
+          } catch (UaException e) {
+            return failedFuture(e);
+          }
+        });
   }
 
   /**

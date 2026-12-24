@@ -95,10 +95,9 @@ public class InstanceDeclarationHierarchy {
               .filter(r -> r.isInverse() && NodeIds.HasSubtype.equals(r.getReferenceTypeId()))
               .findFirst()
               .flatMap(r -> r.getTargetNodeId().toNodeId(namespaceTable))
-              .map(
-                  parentTypeId ->
-                      InstanceDeclarationHierarchy.create(
-                          addressSpaceManager, namespaceTable, parentTypeId));
+              .map(parentTypeId ->
+                  InstanceDeclarationHierarchy.create(
+                      addressSpaceManager, namespaceTable, parentTypeId));
 
       final InstanceDeclarationHierarchy idh = buildHierarchyForType(typeDefinitionId);
 
@@ -123,57 +122,51 @@ public class InstanceDeclarationHierarchy {
               .filter(Reference::isForward)
               .toList();
 
-      forwardReferences.forEach(
-          reference ->
-              addressSpaceManager
-                  .getManagedNode(reference.getTargetNodeId())
-                  .ifPresent(
-                      node -> {
-                        // All InstanceDeclarations of the InstanceDeclarationHierarchy and all
-                        // Nodes referenced with a
-                        // non-hierarchical Reference from such an InstanceDeclaration are added to
-                        // the table.
-                        // Hierarchical References to Nodes without a ModellingRule are not
-                        // considered.
+      forwardReferences.forEach(reference ->
+          addressSpaceManager
+              .getManagedNode(reference.getTargetNodeId())
+              .ifPresent(node -> {
+                // All InstanceDeclarations of the InstanceDeclarationHierarchy and all
+                // Nodes referenced with a
+                // non-hierarchical Reference from such an InstanceDeclaration are added to
+                // the table.
+                // Hierarchical References to Nodes without a ModellingRule are not
+                // considered.
 
-                        BrowsePath browsePath = new BrowsePath(parentPath, node.getBrowseName());
+                BrowsePath browsePath = new BrowsePath(parentPath, node.getBrowseName());
 
-                        ReferenceTypeTree referenceTypeTree =
-                            node.getNodeContext().getServer().getReferenceTypeTree();
+                ReferenceTypeTree referenceTypeTree =
+                    node.getNodeContext().getServer().getReferenceTypeTree();
 
-                        if (isInstanceDeclaration(node)) {
-                          nodeTable.addNode(browsePath, node.getNodeId());
+                if (isInstanceDeclaration(node)) {
+                  nodeTable.addNode(browsePath, node.getNodeId());
+                  referenceTable.addReference(
+                      parentPath, reference.getReferenceTypeId(), browsePath);
+
+                  node.getReferences().stream()
+                      .filter(r ->
+                          referenceTypeTree.isSubtypeOf(
+                              r.getReferenceTypeId(), NodeIds.NonHierarchicalReferences))
+                      .forEach(r ->
                           referenceTable.addReference(
-                              parentPath, reference.getReferenceTypeId(), browsePath);
+                              browsePath, r.getReferenceTypeId(), r.getTargetNodeId()));
 
-                          node.getReferences().stream()
-                              .filter(
-                                  r ->
-                                      referenceTypeTree.isSubtypeOf(
-                                          r.getReferenceTypeId(),
-                                          NodeIds.NonHierarchicalReferences))
-                              .forEach(
-                                  r ->
-                                      referenceTable.addReference(
-                                          browsePath, r.getReferenceTypeId(), r.getTargetNodeId()));
+                  // Recursively add any additional instance declarations, on both this
+                  // instance declaration and its type definition if applicable.
 
-                          // Recursively add any additional instance declarations, on both this
-                          // instance declaration and its type definition if applicable.
+                  addModeledNodes(node.getNodeId(), browsePath);
 
-                          addModeledNodes(node.getNodeId(), browsePath);
+                  Optional<ExpandedNodeId> instanceDeclarationTypeDefinitionId =
+                      node.getReferences().stream()
+                          .filter(r -> NodeIds.HasTypeDefinition.equals(r.getReferenceTypeId()))
+                          .findFirst()
+                          .map(Reference::getTargetNodeId);
 
-                          Optional<ExpandedNodeId> instanceDeclarationTypeDefinitionId =
-                              node.getReferences().stream()
-                                  .filter(
-                                      r -> NodeIds.HasTypeDefinition.equals(r.getReferenceTypeId()))
-                                  .findFirst()
-                                  .map(Reference::getTargetNodeId);
-
-                          instanceDeclarationTypeDefinitionId
-                              .flatMap(xni -> xni.toNodeId(namespaceTable))
-                              .ifPresent(id -> addModeledNodes(id, browsePath));
-                        }
-                      }));
+                  instanceDeclarationTypeDefinitionId
+                      .flatMap(xni -> xni.toNodeId(namespaceTable))
+                      .ifPresent(id -> addModeledNodes(id, browsePath));
+                }
+              }));
     }
 
     private static boolean isInstanceDeclaration(UaNode potentialMemberNode) {
@@ -190,10 +183,9 @@ public class InstanceDeclarationHierarchy {
     private static boolean hasModellingRule(UaNode potentialMemberNode) {
       return potentialMemberNode.getReferences().stream()
           .filter(r -> NodeIds.HasModellingRule.equals(r.getReferenceTypeId()))
-          .anyMatch(
-              r ->
-                  NodeIds.ModellingRule_Mandatory.equalTo(r.getTargetNodeId())
-                      || NodeIds.ModellingRule_Optional.equalTo(r.getTargetNodeId()));
+          .anyMatch(r ->
+              NodeIds.ModellingRule_Mandatory.equalTo(r.getTargetNodeId())
+                  || NodeIds.ModellingRule_Optional.equalTo(r.getTargetNodeId()));
     }
   }
 }

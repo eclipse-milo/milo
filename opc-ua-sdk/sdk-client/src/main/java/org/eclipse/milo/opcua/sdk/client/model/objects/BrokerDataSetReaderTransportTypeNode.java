@@ -336,15 +336,14 @@ public class BrokerDataSetReaderTransportTypeNode extends DataSetReaderTransport
       readRequestedDeliveryGuaranteeAsync() {
     return getRequestedDeliveryGuaranteeNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return BrokerTransportQualityOfService.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return BrokerTransportQualityOfService.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

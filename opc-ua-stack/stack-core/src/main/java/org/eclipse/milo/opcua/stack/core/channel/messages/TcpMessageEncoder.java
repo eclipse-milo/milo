@@ -32,8 +32,7 @@ public class TcpMessageEncoder {
    * @throws UaException if the message type cannot be encoded.
    */
   public static ByteBuf encode(HelloMessage helloMessage) throws UaException {
-    return encode(
-        MessageType.Hello, (b) -> HelloMessage.encode(helloMessage, b), Unpooled.buffer());
+    return encode(MessageType.Hello, b -> HelloMessage.encode(helloMessage, b), Unpooled.buffer());
   }
 
   /**
@@ -58,8 +57,7 @@ public class TcpMessageEncoder {
    * @throws UaException if the message type cannot be encoded.
    */
   public static ByteBuf encode(ErrorMessage errorMessage) throws UaException {
-    return encode(
-        MessageType.Error, (b) -> ErrorMessage.encode(errorMessage, b), Unpooled.buffer());
+    return encode(MessageType.Error, b -> ErrorMessage.encode(errorMessage, b), Unpooled.buffer());
   }
 
   /**

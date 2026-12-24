@@ -69,9 +69,8 @@ public class SessionSecurityDiagnosticsVariableArray extends AbstractLifecycle {
             server
                 .getAddressSpaceManager()
                 .getManagedNode(NodeIds.Server_ServerDiagnostics)
-                .orElseThrow(
-                    () ->
-                        new NoSuchElementException("NodeId: " + NodeIds.Server_ServerDiagnostics));
+                .orElseThrow(() ->
+                    new NoSuchElementException("NodeId: " + NodeIds.Server_ServerDiagnostics));
 
     diagnosticsEnabled.set(diagnosticsNode.getEnabledFlag());
 
@@ -120,10 +119,9 @@ public class SessionSecurityDiagnosticsVariableArray extends AbstractLifecycle {
                       ExtensionObject.encodeArray(
                           server.getStaticEncodingContext(),
                           server.getSessionManager().getAllSessions().stream()
-                              .map(
-                                  s ->
-                                      s.getSessionSecurityDiagnostics()
-                                          .getSessionSecurityDiagnosticsDataType())
+                              .map(s ->
+                                  s.getSessionSecurityDiagnostics()
+                                      .getSessionSecurityDiagnosticsDataType())
                               .toArray(SessionSecurityDiagnosticsDataType[]::new));
                   return new DataValue(new Variant(xos));
                 }));
@@ -141,10 +139,8 @@ public class SessionSecurityDiagnosticsVariableArray extends AbstractLifecycle {
               server
                   .getAddressSpaceManager()
                   .getManagedNode(NodeIds.Server_ServerDiagnostics)
-                  .orElseThrow(
-                      () ->
-                          new NoSuchElementException(
-                              "NodeId: " + NodeIds.Server_ServerDiagnostics));
+                  .orElseThrow(() ->
+                      new NoSuchElementException("NodeId: " + NodeIds.Server_ServerDiagnostics));
 
       if (accessFilter != null) {
         diagnosticsNode.getEnabledFlagNode().getFilterChain().remove(accessFilter);

@@ -88,13 +88,11 @@ class BrowseRemoteAndUnreadableTargetsTest extends AbstractClientServerTest {
 
   @Override
   protected TestServer createTestServer() throws Exception {
-    return TestServer.create(
-        configBuilder ->
-            configBuilder.setAccessControllerFactory(
-                srv -> {
-                  accessController = new StrictNullDenyingAccessController(srv);
-                  return accessController;
-                }));
+    return TestServer.create(configBuilder ->
+        configBuilder.setAccessControllerFactory(srv -> {
+          accessController = new StrictNullDenyingAccessController(srv);
+          return accessController;
+        }));
   }
 
   @Override
@@ -136,182 +134,174 @@ class BrowseRemoteAndUnreadableTargetsTest extends AbstractClientServerTest {
             NamespaceReference.of(REMOTE_NS_URI),
             "RemoteByServerUri");
 
-    namespace.configure(
-        (context, nodeManager) -> {
-          var folder =
-              new UaFolderNode(
-                  context,
-                  folderId,
-                  newQualifiedName("BrowseRemoteFolder"),
-                  LocalizedText.english("BrowseRemoteFolder"));
-          nodeManager.addNode(folder);
+    namespace.configure((context, nodeManager) -> {
+      var folder =
+          new UaFolderNode(
+              context,
+              folderId,
+              newQualifiedName("BrowseRemoteFolder"),
+              LocalizedText.english("BrowseRemoteFolder"));
+      nodeManager.addNode(folder);
 
-          var localTarget =
-              new UaFolderNode(
-                  context,
-                  localTargetId,
-                  newQualifiedName("LocalTarget"),
-                  LocalizedText.english("LocalTarget"));
-          nodeManager.addNode(localTarget);
+      var localTarget =
+          new UaFolderNode(
+              context,
+              localTargetId,
+              newQualifiedName("LocalTarget"),
+              LocalizedText.english("LocalTarget"));
+      nodeManager.addNode(localTarget);
 
-          var deniedLocalTarget =
-              new UaFolderNode(
-                  context,
-                  deniedLocalTargetId,
-                  newQualifiedName("DeniedLocalTarget"),
-                  LocalizedText.english("DeniedLocalTarget"));
-          nodeManager.addNode(deniedLocalTarget);
+      var deniedLocalTarget =
+          new UaFolderNode(
+              context,
+              deniedLocalTargetId,
+              newQualifiedName("DeniedLocalTarget"),
+              LocalizedText.english("DeniedLocalTarget"));
+      nodeManager.addNode(deniedLocalTarget);
 
-          var unreadableNodeClassTarget =
-              new UaFolderNode(
-                  context,
-                  unreadableNodeClassTargetId,
-                  newQualifiedName("UnreadableNodeClassTarget"),
-                  LocalizedText.english("UnreadableNodeClassTarget"));
-          unreadableNodeClassTarget
-              .getFilterChain()
-              .addFirst(
-                  new AttributeFilter() {
-                    @Override
-                    public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
-                        throws UaException {
-                      if (attributeId == AttributeId.NodeClass) {
-                        throw new UaException(StatusCodes.Bad_NotReadable);
-                      }
-                      return ctx.readAttribute(attributeId);
-                    }
-                  });
-          nodeManager.addNode(unreadableNodeClassTarget);
+      var unreadableNodeClassTarget =
+          new UaFolderNode(
+              context,
+              unreadableNodeClassTargetId,
+              newQualifiedName("UnreadableNodeClassTarget"),
+              LocalizedText.english("UnreadableNodeClassTarget"));
+      unreadableNodeClassTarget
+          .getFilterChain()
+          .addFirst(
+              new AttributeFilter() {
+                @Override
+                public Object readAttribute(AttributeFilterContext ctx, AttributeId attributeId)
+                    throws UaException {
+                  if (attributeId == AttributeId.NodeClass) {
+                    throw new UaException(StatusCodes.Bad_NotReadable);
+                  }
+                  return ctx.readAttribute(attributeId);
+                }
+              });
+      nodeManager.addNode(unreadableNodeClassTarget);
 
-          folder.addReference(
-              new Reference(folderId, NodeIds.Organizes, localTargetId.expanded(), true));
-          folder.addReference(
-              new Reference(folderId, NodeIds.Organizes, deniedLocalTargetId.expanded(), true));
-          folder.addReference(
-              new Reference(folderId, NodeIds.Organizes, remoteAbsoluteTarget, true));
-          folder.addReference(
-              new Reference(folderId, NodeIds.Organizes, remoteRelativeNs0Target, true));
-          folder.addReference(
-              new Reference(folderId, NodeIds.Organizes, remoteServerUriTarget, true));
-          folder.addReference(
-              new Reference(folderId, NodeIds.Organizes, missingLocalTargetId.expanded(), true));
-          folder.addReference(
-              new Reference(
-                  folderId, NodeIds.Organizes, unreadableNodeClassTargetId.expanded(), true));
+      folder.addReference(
+          new Reference(folderId, NodeIds.Organizes, localTargetId.expanded(), true));
+      folder.addReference(
+          new Reference(folderId, NodeIds.Organizes, deniedLocalTargetId.expanded(), true));
+      folder.addReference(new Reference(folderId, NodeIds.Organizes, remoteAbsoluteTarget, true));
+      folder.addReference(
+          new Reference(folderId, NodeIds.Organizes, remoteRelativeNs0Target, true));
+      folder.addReference(new Reference(folderId, NodeIds.Organizes, remoteServerUriTarget, true));
+      folder.addReference(
+          new Reference(folderId, NodeIds.Organizes, missingLocalTargetId.expanded(), true));
+      folder.addReference(
+          new Reference(folderId, NodeIds.Organizes, unreadableNodeClassTargetId.expanded(), true));
 
-          // Two parallel folders referencing the exact same allowed and denied local nodes:
-          // one via serverIndex == 0, the other via this server's own applicationUri.
-          var localByIndexFolder =
-              new UaFolderNode(
-                  context,
-                  localByIndexFolderId,
-                  newQualifiedName("LocalByIndexFolder"),
-                  LocalizedText.english("LocalByIndexFolder"));
-          nodeManager.addNode(localByIndexFolder);
-          localByIndexFolder.addReference(
-              new Reference(
-                  localByIndexFolderId, NodeIds.Organizes, localTargetId.expanded(), true));
-          localByIndexFolder.addReference(
-              new Reference(
-                  localByIndexFolderId, NodeIds.Organizes, deniedLocalTargetId.expanded(), true));
+      // Two parallel folders referencing the exact same allowed and denied local nodes:
+      // one via serverIndex == 0, the other via this server's own applicationUri.
+      var localByIndexFolder =
+          new UaFolderNode(
+              context,
+              localByIndexFolderId,
+              newQualifiedName("LocalByIndexFolder"),
+              LocalizedText.english("LocalByIndexFolder"));
+      nodeManager.addNode(localByIndexFolder);
+      localByIndexFolder.addReference(
+          new Reference(localByIndexFolderId, NodeIds.Organizes, localTargetId.expanded(), true));
+      localByIndexFolder.addReference(
+          new Reference(
+              localByIndexFolderId, NodeIds.Organizes, deniedLocalTargetId.expanded(), true));
 
-          var localByServerUriFolder =
-              new UaFolderNode(
-                  context,
-                  localByServerUriFolderId,
-                  newQualifiedName("LocalByServerUriFolder"),
-                  LocalizedText.english("LocalByServerUriFolder"));
-          nodeManager.addNode(localByServerUriFolder);
-          localByServerUriFolder.addReference(
-              new Reference(
-                  localByServerUriFolderId,
-                  NodeIds.Organizes,
-                  new ExpandedNodeId(
-                      ServerReference.of(localServerUri),
-                      NamespaceReference.of(TestNamespace.NAMESPACE_URI),
-                      localTargetId.getIdentifier()),
-                  true));
-          localByServerUriFolder.addReference(
-              new Reference(
-                  localByServerUriFolderId,
-                  NodeIds.Organizes,
-                  new ExpandedNodeId(
-                      ServerReference.of(localServerUri),
-                      NamespaceReference.of(deniedLocalTargetId.getNamespaceIndex()),
-                      deniedLocalTargetId.getIdentifier()),
-                  true));
+      var localByServerUriFolder =
+          new UaFolderNode(
+              context,
+              localByServerUriFolderId,
+              newQualifiedName("LocalByServerUriFolder"),
+              LocalizedText.english("LocalByServerUriFolder"));
+      nodeManager.addNode(localByServerUriFolder);
+      localByServerUriFolder.addReference(
+          new Reference(
+              localByServerUriFolderId,
+              NodeIds.Organizes,
+              new ExpandedNodeId(
+                  ServerReference.of(localServerUri),
+                  NamespaceReference.of(TestNamespace.NAMESPACE_URI),
+                  localTargetId.getIdentifier()),
+              true));
+      localByServerUriFolder.addReference(
+          new Reference(
+              localByServerUriFolderId,
+              NodeIds.Organizes,
+              new ExpandedNodeId(
+                  ServerReference.of(localServerUri),
+                  NamespaceReference.of(deniedLocalTargetId.getNamespaceIndex()),
+                  deniedLocalTargetId.getIdentifier()),
+              true));
 
-          // Mixed folder combining valid references with an unregistered remote ServerUri and
-          // an unregistered remote ServerIndex.
-          var mixedUnregisteredServerFolder =
-              new UaFolderNode(
-                  context,
-                  mixedUnregisteredServerFolderId,
-                  newQualifiedName("MixedUnregisteredServerFolder"),
-                  LocalizedText.english("MixedUnregisteredServerFolder"));
-          nodeManager.addNode(mixedUnregisteredServerFolder);
-          mixedUnregisteredServerFolder.addReference(
-              new Reference(
-                  mixedUnregisteredServerFolderId,
-                  NodeIds.Organizes,
-                  localTargetId.expanded(),
-                  true));
-          mixedUnregisteredServerFolder.addReference(
-              new Reference(
-                  mixedUnregisteredServerFolderId, NodeIds.Organizes, remoteAbsoluteTarget, true));
-          mixedUnregisteredServerFolder.addReference(
-              new Reference(
-                  mixedUnregisteredServerFolderId,
-                  NodeIds.Organizes,
-                  new ExpandedNodeId(
-                      ServerReference.of(UNREGISTERED_SERVER_URI),
-                      NamespaceReference.of(REMOTE_NS_URI),
-                      "UnregisteredServerUriTarget"),
-                  true));
-          mixedUnregisteredServerFolder.addReference(
-              new Reference(
-                  mixedUnregisteredServerFolderId,
-                  NodeIds.Organizes,
-                  new ExpandedNodeId(
-                      ServerReference.of(99),
-                      NamespaceReference.of(REMOTE_NS_URI),
-                      "UnregisteredServerIndexTarget"),
-                  true));
+      // Mixed folder combining valid references with an unregistered remote ServerUri and
+      // an unregistered remote ServerIndex.
+      var mixedUnregisteredServerFolder =
+          new UaFolderNode(
+              context,
+              mixedUnregisteredServerFolderId,
+              newQualifiedName("MixedUnregisteredServerFolder"),
+              LocalizedText.english("MixedUnregisteredServerFolder"));
+      nodeManager.addNode(mixedUnregisteredServerFolder);
+      mixedUnregisteredServerFolder.addReference(
+          new Reference(
+              mixedUnregisteredServerFolderId, NodeIds.Organizes, localTargetId.expanded(), true));
+      mixedUnregisteredServerFolder.addReference(
+          new Reference(
+              mixedUnregisteredServerFolderId, NodeIds.Organizes, remoteAbsoluteTarget, true));
+      mixedUnregisteredServerFolder.addReference(
+          new Reference(
+              mixedUnregisteredServerFolderId,
+              NodeIds.Organizes,
+              new ExpandedNodeId(
+                  ServerReference.of(UNREGISTERED_SERVER_URI),
+                  NamespaceReference.of(REMOTE_NS_URI),
+                  "UnregisteredServerUriTarget"),
+              true));
+      mixedUnregisteredServerFolder.addReference(
+          new Reference(
+              mixedUnregisteredServerFolderId,
+              NodeIds.Organizes,
+              new ExpandedNodeId(
+                  ServerReference.of(99),
+                  NamespaceReference.of(REMOTE_NS_URI),
+                  "UnregisteredServerIndexTarget"),
+              true));
 
-          // Mixed folder combining a valid local target with targets whose namespaces cannot be
-          // validly represented per OPC 10000-4 §7.29.
-          var invalidNamespaceFolder =
-              new UaFolderNode(
-                  context,
-                  invalidNamespaceFolderId,
-                  newQualifiedName("InvalidNamespaceFolder"),
-                  LocalizedText.english("InvalidNamespaceFolder"));
-          nodeManager.addNode(invalidNamespaceFolder);
-          invalidNamespaceFolder.addReference(
-              new Reference(
-                  invalidNamespaceFolderId, NodeIds.Organizes, localTargetId.expanded(), true));
-          invalidNamespaceFolder.addReference(
-              new Reference(
-                  invalidNamespaceFolderId,
-                  NodeIds.Organizes,
-                  new ExpandedNodeId(
-                      ServerReference.of(remoteServerIndex),
-                      NamespaceReference.of(ushort(99)),
-                      "RemoteUnmappedIndex"),
-                  true));
-          invalidNamespaceFolder.addReference(
-              new Reference(
-                  invalidNamespaceFolderId,
-                  NodeIds.Organizes,
-                  ExpandedNodeId.of("urn:example:unregistered:ns", "LocalUnregisteredNs"),
-                  true));
-          invalidNamespaceFolder.addReference(
-              new Reference(
-                  invalidNamespaceFolderId,
-                  NodeIds.Organizes,
-                  ExpandedNodeId.of(ushort(42), "Pump"),
-                  true));
-        });
+      // Mixed folder combining a valid local target with targets whose namespaces cannot be
+      // validly represented per OPC 10000-4 §7.29.
+      var invalidNamespaceFolder =
+          new UaFolderNode(
+              context,
+              invalidNamespaceFolderId,
+              newQualifiedName("InvalidNamespaceFolder"),
+              LocalizedText.english("InvalidNamespaceFolder"));
+      nodeManager.addNode(invalidNamespaceFolder);
+      invalidNamespaceFolder.addReference(
+          new Reference(
+              invalidNamespaceFolderId, NodeIds.Organizes, localTargetId.expanded(), true));
+      invalidNamespaceFolder.addReference(
+          new Reference(
+              invalidNamespaceFolderId,
+              NodeIds.Organizes,
+              new ExpandedNodeId(
+                  ServerReference.of(remoteServerIndex),
+                  NamespaceReference.of(ushort(99)),
+                  "RemoteUnmappedIndex"),
+              true));
+      invalidNamespaceFolder.addReference(
+          new Reference(
+              invalidNamespaceFolderId,
+              NodeIds.Organizes,
+              ExpandedNodeId.of("urn:example:unregistered:ns", "LocalUnregisteredNs"),
+              true));
+      invalidNamespaceFolder.addReference(
+          new Reference(
+              invalidNamespaceFolderId,
+              NodeIds.Organizes,
+              ExpandedNodeId.of(ushort(42), "Pump"),
+              true));
+    });
   }
 
   @BeforeEach

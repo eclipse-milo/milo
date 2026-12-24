@@ -137,16 +137,15 @@ public class SessionsDiagnosticsSummaryObject extends AbstractLifecycle {
           }
         };
 
-    serialized(
-        () -> {
-          diagnosticsEnabled = Boolean.TRUE.equals(diagnosticsNode.getEnabledFlag());
-          enabledFlagNode.addAttributeObserver(attributeObserver);
-          server.getSessionManager().addSessionListener(sessionListener);
+    serialized(() -> {
+      diagnosticsEnabled = Boolean.TRUE.equals(diagnosticsNode.getEnabledFlag());
+      enabledFlagNode.addAttributeObserver(attributeObserver);
+      server.getSessionManager().addSessionListener(sessionListener);
 
-          if (diagnosticsEnabled) {
-            createSessionDiagnosticsObjects();
-          }
-        });
+      if (diagnosticsEnabled) {
+        createSessionDiagnosticsObjects();
+      }
+    });
   }
 
   /**
@@ -345,20 +344,19 @@ public class SessionsDiagnosticsSummaryObject extends AbstractLifecycle {
     logger.debug("SessionsDiagnosticsSummaryObject onShutdown()");
 
     if (enabledFlagNode != null) {
-      serialized(
-          () -> {
-            if (attributeObserver != null) {
-              enabledFlagNode.removeAttributeObserver(attributeObserver);
-              attributeObserver = null;
-            }
+      serialized(() -> {
+        if (attributeObserver != null) {
+          enabledFlagNode.removeAttributeObserver(attributeObserver);
+          attributeObserver = null;
+        }
 
-            if (sessionListener != null) {
-              server.getSessionManager().removeSessionListener(sessionListener);
-              sessionListener = null;
-            }
+        if (sessionListener != null) {
+          server.getSessionManager().removeSessionListener(sessionListener);
+          sessionListener = null;
+        }
 
-            removeSessionDiagnosticsObjects();
-          });
+        removeSessionDiagnosticsObjects();
+      });
     }
 
     sessionDiagnosticsVariableArray.shutdown();

@@ -149,38 +149,36 @@ public class BinaryDataTypeDictionaryManager implements Lifecycle {
     dictionaryNode
         .getFilterChain()
         .addLast(
-            AttributeFilters.getValue(
-                context -> {
-                  try {
-                    File file =
-                        dictionaryFile.get(
-                            () -> {
-                              try {
-                                return writeDictionaryToFile();
-                              } catch (IOException e) {
-                                throw new RuntimeException("failed to write dictionary file", e);
-                              }
-                            });
+            AttributeFilters.getValue(context -> {
+              try {
+                File file =
+                    dictionaryFile.get(() -> {
+                      try {
+                        return writeDictionaryToFile();
+                      } catch (IOException e) {
+                        throw new RuntimeException("failed to write dictionary file", e);
+                      }
+                    });
 
-                    assert file != null;
+                assert file != null;
 
-                    try {
-                      byte[] bs = Files.readAllBytes(file.toPath());
-                      return new DataValue(new Variant(ByteString.of(bs)));
-                    } catch (IOException e) {
-                      logger.warn("Failed to read dictionary file", e);
+                try {
+                  byte[] bs = Files.readAllBytes(file.toPath());
+                  return new DataValue(new Variant(ByteString.of(bs)));
+                } catch (IOException e) {
+                  logger.warn("Failed to read dictionary file", e);
 
-                      dictionaryFile.reset();
+                  dictionaryFile.reset();
 
-                      byte[] bs = writeDictionaryToMemory();
-                      return new DataValue(new Variant(ByteString.of(bs)));
-                    }
-                  } catch (Throwable t) {
-                    logger.warn("Failed to write dictionary file", t);
+                  byte[] bs = writeDictionaryToMemory();
+                  return new DataValue(new Variant(ByteString.of(bs)));
+                }
+              } catch (Throwable t) {
+                logger.warn("Failed to write dictionary file", t);
 
-                    return new DataValue(new Variant(ByteString.NULL_VALUE));
-                  }
-                }));
+                return new DataValue(new Variant(ByteString.NULL_VALUE));
+              }
+            }));
 
     dictionaryNode.addReference(
         new Reference(

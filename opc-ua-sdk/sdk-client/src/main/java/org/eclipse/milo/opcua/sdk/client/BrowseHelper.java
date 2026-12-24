@@ -104,15 +104,12 @@ public class BrowseHelper {
     return client
         .sendRequestAsync(browseRequest)
         .thenApply(BrowseResponse.class::cast)
-        .thenCompose(
-            response -> {
-              List<ReferenceDescription> references =
-                  Collections.synchronizedList(new ArrayList<>());
+        .thenCompose(response -> {
+          List<ReferenceDescription> references = Collections.synchronizedList(new ArrayList<>());
 
-              return firstResult(response.getResults(), "Browse")
-                  .thenCompose(
-                      result -> maybeBrowseNext(client, session, nodeId, references, result));
-            });
+          return firstResult(response.getResults(), "Browse")
+              .thenCompose(result -> maybeBrowseNext(client, session, nodeId, references, result));
+        });
   }
 
   private static CompletableFuture<List<ReferenceDescription>> maybeBrowseNext(
@@ -170,13 +167,12 @@ public class BrowseHelper {
       OpcUaClient client, OpcUaSession session, ByteString continuationPoint, UaException failure) {
 
     return sendBrowseNext(client, session, true, continuationPoint)
-        .handle(
-            (response, ex) -> {
-              if (ex != null) {
-                failure.addSuppressed(ex);
-              }
-              return CompletableFuture.<List<ReferenceDescription>>failedFuture(failure);
-            })
+        .handle((response, ex) -> {
+          if (ex != null) {
+            failure.addSuppressed(ex);
+          }
+          return CompletableFuture.<List<ReferenceDescription>>failedFuture(failure);
+        })
         .thenCompose(f -> f);
   }
 

@@ -142,10 +142,9 @@ public abstract class SubscriptionDiagnosticsVariableArray extends AbstractLifec
                       ExtensionObject.encodeArray(
                           server.getStaticEncodingContext(),
                           getSubscriptions().stream()
-                              .map(
-                                  s ->
-                                      s.getSubscriptionDiagnostics()
-                                          .getSubscriptionDiagnosticsDataType())
+                              .map(s ->
+                                  s.getSubscriptionDiagnostics()
+                                      .getSubscriptionDiagnosticsDataType())
                               .toArray(SubscriptionDiagnosticsDataType[]::new));
                   return new DataValue(new Variant(xos));
                 }));

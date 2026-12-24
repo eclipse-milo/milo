@@ -166,17 +166,12 @@ class SubtypedStructureFieldTest {
   private static Stream<Arguments> structuredFields() {
     Stream<Arguments> structCases =
         Stream.of(-1, 1, 2)
-            .flatMap(
-                rank ->
-                    Stream.of("java", "struct", "union", "optionSet", "mixed", "empty")
-                        .filter(
-                            scenario ->
-                                rank != -1
-                                    || !(scenario.equals("mixed") || scenario.equals("empty")))
-                        .map(
-                            scenario ->
-                                Arguments.of(
-                                    scenario, rank, StructureType.StructureWithSubtypedValues)));
+            .flatMap(rank ->
+                Stream.of("java", "struct", "union", "optionSet", "mixed", "empty")
+                    .filter(scenario ->
+                        rank != -1 || !(scenario.equals("mixed") || scenario.equals("empty")))
+                    .map(scenario ->
+                        Arguments.of(scenario, rank, StructureType.StructureWithSubtypedValues)));
     Stream<Arguments> unionCases =
         Stream.of(
             Arguments.of("struct", -1, StructureType.UnionWithSubtypedValues),

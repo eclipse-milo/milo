@@ -32,12 +32,11 @@ public class MemoryTrustListManager implements TrustListManager {
 
   @Override
   public TrustListSnapshot update(UnaryOperator<TrustListSnapshot> update) {
-    return snapshot.updateAndGet(
-        current -> {
-          TrustListSnapshot updated = Objects.requireNonNull(update.apply(current));
+    return snapshot.updateAndGet(current -> {
+      TrustListSnapshot updated = Objects.requireNonNull(update.apply(current));
 
-          return updated == current ? current : updated.withLastUpdateTime(DateTime.now());
-        });
+      return updated == current ? current : updated.withLastUpdateTime(DateTime.now());
+    });
   }
 
   @Override
@@ -82,18 +81,16 @@ public class MemoryTrustListManager implements TrustListManager {
 
   @Override
   public void addIssuerCertificate(X509Certificate certificate) {
-    update(
-        current ->
-            current.withIssuerCertificates(
-                TrustListEdits.append(current.issuerCertificates(), certificate)));
+    update(current ->
+        current.withIssuerCertificates(
+            TrustListEdits.append(current.issuerCertificates(), certificate)));
   }
 
   @Override
   public void addTrustedCertificate(X509Certificate certificate) {
-    update(
-        current ->
-            current.withTrustedCertificates(
-                TrustListEdits.append(current.trustedCertificates(), certificate)));
+    update(current ->
+        current.withTrustedCertificates(
+            TrustListEdits.append(current.trustedCertificates(), certificate)));
   }
 
   @Override

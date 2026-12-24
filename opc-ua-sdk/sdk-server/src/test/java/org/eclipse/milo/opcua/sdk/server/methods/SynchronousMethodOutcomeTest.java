@@ -281,10 +281,9 @@ class SynchronousMethodOutcomeTest {
     @Test
     void diagnosticOfAThrownExceptionExplainsTheOperation() {
       AbstractMethodInvocationHandler handler =
-          resultHandler(
-              () -> {
-                throw new UaException(StatusCodes.Bad_DeviceFailure, "failed", explanation);
-              });
+          resultHandler(() -> {
+            throw new UaException(StatusCodes.Bad_DeviceFailure, "failed", explanation);
+          });
 
       CallMethodResult result = handler.invoke(context, request);
 
@@ -295,10 +294,9 @@ class SynchronousMethodOutcomeTest {
     @Test
     void diagnosticOfAResultExplainsTheOperation() {
       AbstractMethodInvocationHandler handler =
-          resultHandler(
-              () ->
-                  MethodResult.bad(new StatusCode(StatusCodes.Bad_DeviceFailure))
-                      .withDiagnostic(explanation));
+          resultHandler(() ->
+              MethodResult.bad(new StatusCode(StatusCodes.Bad_DeviceFailure))
+                  .withDiagnostic(explanation));
 
       handler.invoke(context, request);
 
@@ -308,12 +306,11 @@ class SynchronousMethodOutcomeTest {
     @Test
     void argumentDiagnosticsOfAnInvalidArgumentExceptionExplainTheArguments() {
       AbstractMethodInvocationHandler handler =
-          resultHandler(
-              () -> {
-                throw InvalidArgumentException.builder(2)
-                    .reject(1, StatusCodes.Bad_OutOfRange, explanation)
-                    .build();
-              });
+          resultHandler(() -> {
+            throw InvalidArgumentException.builder(2)
+                .reject(1, StatusCodes.Bad_OutOfRange, explanation)
+                .build();
+          });
 
       CallMethodResult result = handler.invoke(context, request);
 
@@ -329,12 +326,11 @@ class SynchronousMethodOutcomeTest {
     @Test
     void diagnosticsOfAnInvalidOutcomeAreNotReported() {
       AbstractMethodInvocationHandler handler =
-          resultHandler(
-              () -> {
-                throw InvalidArgumentException.builder(3)
-                    .reject(0, StatusCodes.Bad_OutOfRange, explanation)
-                    .build();
-              });
+          resultHandler(() -> {
+            throw InvalidArgumentException.builder(3)
+                .reject(0, StatusCodes.Bad_OutOfRange, explanation)
+                .build();
+          });
 
       CallMethodResult result = handler.invoke(context, request);
 

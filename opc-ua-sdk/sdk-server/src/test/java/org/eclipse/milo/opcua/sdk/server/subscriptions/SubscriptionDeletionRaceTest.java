@@ -221,11 +221,10 @@ class SubscriptionDeletionRaceTest {
     when(server.getEncodingContext()).thenReturn(DefaultEncodingContext.INSTANCE);
     when(server.getSessionManager().getSession(eq(context), any())).thenReturn(destination);
     when(server.getAccessController().checkReadAccess(eq(destination), anyList()))
-        .thenAnswer(
-            invocation -> {
-              runOnce(onReadCheck);
-              return Map.of(item.getReadValueId(), AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          runOnce(onReadCheck);
+          return Map.of(item.getReadValueId(), AccessResult.ALLOWED);
+        });
     var executor = server.getConfig().getExecutor();
     doAnswer(
             invocation -> {
@@ -335,11 +334,10 @@ class SubscriptionDeletionRaceTest {
   @Test
   void sessionCloseArrivingWhileTheTransferCommitsLeavesTheSubscription() throws Exception {
     CompletableFuture<Void> close =
-        duringTransferCommit(
-            () -> {
-              source.getSubscriptionManager().sessionClosed(true);
-              return null;
-            });
+        duringTransferCommit(() -> {
+          source.getSubscriptionManager().sessionClosed(true);
+          return null;
+        });
 
     assertEquals(StatusCode.GOOD, transfer());
 
@@ -396,11 +394,10 @@ class SubscriptionDeletionRaceTest {
         .whenComplete((response, fault) -> movedOn.set(transferFromACallback(thirdContext, ID)));
 
     CompletableFuture<Void> close =
-        duringTransferCommit(
-            () -> {
-              close(destination, true);
-              return null;
-            });
+        duringTransferCommit(() -> {
+          close(destination, true);
+          return null;
+        });
 
     // The close has finished or is waiting for the Subscription's lock by the time the move
     // goes on from where it started the close.
@@ -428,15 +425,14 @@ class SubscriptionDeletionRaceTest {
   @Test
   void sessionCloseArrivingWhileASubscriptionIsCreatedDeletesIt() throws Exception {
     var close = new CompletableFuture<Void>();
-    onRegister.set(
-        created ->
-            race(
-                () -> {
-                  close(destination, true);
-                  return null;
-                },
-                close,
-                created));
+    onRegister.set(created ->
+        race(
+            () -> {
+              close(destination, true);
+              return null;
+            },
+            close,
+            created));
 
     assertEquals(StatusCode.GOOD, createSubscription());
 
@@ -451,12 +447,10 @@ class SubscriptionDeletionRaceTest {
   @Test
   void transferIsNotListedOnTheNewSessionBeforeItOwnsTheSubscription() throws Exception {
     var listedEarly = new AtomicReference<Boolean>();
-    onTransferCommit.set(
-        () -> {
-          SubscriptionManager manager = destination.getSubscriptionManager();
-          listedEarly.set(
-              manager.getSubscription(ID) != null || !manager.getSubscriptions().isEmpty());
-        });
+    onTransferCommit.set(() -> {
+      SubscriptionManager manager = destination.getSubscriptionManager();
+      listedEarly.set(manager.getSubscription(ID) != null || !manager.getSubscriptions().isEmpty());
+    });
 
     assertEquals(StatusCode.GOOD, transfer());
 
@@ -471,11 +465,10 @@ class SubscriptionDeletionRaceTest {
   void sessionCloseKeepingSubscriptionsArrivingWhileATransferJoinsItLeavesItDetached()
       throws Exception {
     CompletableFuture<Void> close =
-        duringTransferCommit(
-            () -> {
-              close(destination, false);
-              return null;
-            });
+        duringTransferCommit(() -> {
+          close(destination, false);
+          return null;
+        });
 
     assertEquals(StatusCode.GOOD, transfer());
 
@@ -501,10 +494,9 @@ class SubscriptionDeletionRaceTest {
   // server, and nothing would release its items' quota or tell the AddressSpaces.
   @Test
   void sessionCloseDeletesASubscriptionWhoseStateListenerThrows() {
-    subscription.setStateListener(
-        (s, previous, current) -> {
-          throw new IllegalStateException("listener");
-        });
+    subscription.setStateListener((s, previous, current) -> {
+      throw new IllegalStateException("listener");
+    });
 
     source.getSubscriptionManager().sessionClosed(true);
 
@@ -520,10 +512,9 @@ class SubscriptionDeletionRaceTest {
   @Test
   void deleteSubscriptionsReportsASubscriptionWhoseStateListenerThrows() {
     var failure = new IllegalStateException("listener");
-    subscription.setStateListener(
-        (s, previous, current) -> {
-          throw failure;
-        });
+    subscription.setStateListener((s, previous, current) -> {
+      throw failure;
+    });
 
     List<Boolean> lockHeldAtDeletion = observeDeletions();
 
@@ -558,11 +549,10 @@ class SubscriptionDeletionRaceTest {
     var transfers = new ConcurrentHashMap<UInteger, StatusCode>();
     manager
         .publish(context, new PublishRequest(header(), null))
-        .whenComplete(
-            (response, fault) -> {
-              transfers.put(ID, transferFromACallback(ID));
-              transfers.put(OWN_ID, transferFromACallback(OWN_ID));
-            });
+        .whenComplete((response, fault) -> {
+          transfers.put(ID, transferFromACallback(ID));
+          transfers.put(OWN_ID, transferFromACallback(OWN_ID));
+        });
 
     IllegalStateException failure =
         assertThrows(IllegalStateException.class, () -> close(source, true));
@@ -619,11 +609,10 @@ class SubscriptionDeletionRaceTest {
       // The cycle below answers this request with a keep-alive, under the Subscription's lock.
       oldManager
           .publish(context, new PublishRequest(header(), null))
-          .whenComplete(
-              (response, fault) -> {
-                transferredInCycle.set(Thread.holdsLock(subscription));
-                transferred.set(transferFromACallback(context, ID));
-              });
+          .whenComplete((response, fault) -> {
+            transferredInCycle.set(Thread.holdsLock(subscription));
+            transferred.set(transferFromACallback(context, ID));
+          });
     }
 
     // This request carries Good_SubscriptionTransferred to the old Session's client.
@@ -725,12 +714,11 @@ class SubscriptionDeletionRaceTest {
         .whenComplete((response, fault) -> movedOn.set(transferFromACallback(thirdContext, ID)));
 
     var movedOnInsideTheMove = new AtomicBoolean();
-    onMove.set(
-        () -> {
-          close(source, true);
-          movedOnInsideTheMove.set(movedOn.get() != null);
-          close(destination, true);
-        });
+    onMove.set(() -> {
+      close(source, true);
+      movedOnInsideTheMove.set(movedOn.get() != null);
+      close(destination, true);
+    });
 
     assertEquals(StatusCode.GOOD, transfer());
 
@@ -769,13 +757,12 @@ class SubscriptionDeletionRaceTest {
     source
         .getSubscriptionManager()
         .publish(context, new PublishRequest(header(), null))
-        .whenComplete(
-            (response, fault) -> {
-              if (inPublishingCycle) {
-                transferredInCycle.set(Thread.holdsLock(subscription));
-                transferred.set(transferWithInitialValues());
-              }
-            });
+        .whenComplete((response, fault) -> {
+          if (inPublishingCycle) {
+            transferredInCycle.set(Thread.holdsLock(subscription));
+            transferred.set(transferWithInitialValues());
+          }
+        });
 
     item.setValue(new DataValue(new Variant(1)));
     subscription.onPublishingTimer();
@@ -896,12 +883,11 @@ class SubscriptionDeletionRaceTest {
     registry.put(OWN_ID, opposite);
     newManager.addSubscription(opposite);
 
-    onMove.set(
-        () -> {
-          meet(step);
-          close(source, true);
-          meet(step);
-        });
+    onMove.set(() -> {
+      meet(step);
+      close(source, true);
+      meet(step);
+    });
 
     ServiceRequestContext oppositeContext = contextOf(source);
 
@@ -1004,11 +990,10 @@ class SubscriptionDeletionRaceTest {
       onMove.set(() -> close(destination, true));
     } else {
       (failed == FailedMove.SETTER_BEFORE_THE_MOVE ? beforeMove : onMove)
-          .set(
-              () -> {
-                close(destination, true);
-                throw failure;
-              });
+          .set(() -> {
+            close(destination, true);
+            throw failure;
+          });
     }
 
     List<Boolean> lockHeldAtDeletion = observeDeletions();
@@ -1051,11 +1036,10 @@ class SubscriptionDeletionRaceTest {
         .whenComplete((response, fault) -> movedOn.set(transferFromACallback(thirdContext, ID)));
 
     var failure = new IllegalStateException("status");
-    onTransferCommit.set(
-        () -> {
-          close(destination, true);
-          throw failure;
-        });
+    onTransferCommit.set(() -> {
+      close(destination, true);
+      throw failure;
+    });
 
     UaException thrown = assertThrows(UaException.class, this::transfer);
 
@@ -1083,14 +1067,13 @@ class SubscriptionDeletionRaceTest {
     pendingDestinationPublish().whenComplete((response, fault) -> close(source, true));
 
     var failure = new IllegalStateException("status");
-    onTransferCommit.set(
-        () -> {
-          close(destination, true);
+    onTransferCommit.set(() -> {
+      close(destination, true);
 
-          if (moveFails) {
-            throw failure;
-          }
-        });
+      if (moveFails) {
+        throw failure;
+      }
+    });
 
     List<Boolean> lockHeldAtDeletion = observeDeletions();
 
@@ -1123,11 +1106,10 @@ class SubscriptionDeletionRaceTest {
     pendingDestinationPublish().whenComplete((response, fault) -> close(source, false));
 
     var failure = new IllegalStateException("status");
-    onTransferCommit.set(
-        () -> {
-          close(destination, true);
-          throw failure;
-        });
+    onTransferCommit.set(() -> {
+      close(destination, true);
+      throw failure;
+    });
 
     UaException thrown = assertThrows(UaException.class, this::transfer);
 
@@ -1154,10 +1136,9 @@ class SubscriptionDeletionRaceTest {
   void anUnclaimedSubscriptionStillExpiresAfterTheMoveFails(boolean afterMove) throws Exception {
     var failure = new IllegalStateException("move");
     (afterMove ? onMove : beforeMove)
-        .set(
-            () -> {
-              throw failure;
-            });
+        .set(() -> {
+          throw failure;
+        });
 
     UaException thrown = assertThrows(UaException.class, this::transfer);
     assertSame(failure, thrown.getCause());
@@ -1199,13 +1180,12 @@ class SubscriptionDeletionRaceTest {
   void theOldSessionCannotStopPublishingAfterTransfer() throws Exception {
     var request = new SetPublishingModeRequest(header(), false, new UInteger[] {ID});
     CompletableFuture<StatusCode> disabled =
-        duringTransferCommit(
-            () ->
-                source
-                    .getSubscriptionManager()
-                    .setPublishingMode(request)
-                    .get(5, TimeUnit.SECONDS)
-                    .getResults()[0]);
+        duringTransferCommit(() ->
+            source
+                .getSubscriptionManager()
+                .setPublishingMode(request)
+                .get(5, TimeUnit.SECONDS)
+                .getResults()[0]);
 
     assertEquals(StatusCode.GOOD, transfer());
     StatusCode status = disabled.get(5, TimeUnit.SECONDS);
@@ -1418,15 +1398,14 @@ class SubscriptionDeletionRaceTest {
   @ValueSource(booleans = {false, true})
   void deleteMonitoredItemsOvertakenByADeletionIsRefused(boolean sessionClose) throws Exception {
     StatusCode fault =
-        deleteMonitoredItemOvertakenBy(
-            () -> {
-              if (sessionClose) {
-                close(source, true);
-              } else {
-                assertEquals(StatusCode.GOOD, deleteSubscription());
-              }
-              return null;
-            });
+        deleteMonitoredItemOvertakenBy(() -> {
+          if (sessionClose) {
+            close(source, true);
+          } else {
+            assertEquals(StatusCode.GOOD, deleteSubscription());
+          }
+          return null;
+        });
 
     assertEquals(GONE, fault);
     assertDeleted();
@@ -1673,11 +1652,10 @@ class SubscriptionDeletionRaceTest {
   private <T> StatusCode deleteMonitoredItemOvertakenBy(Callable<T> overtaking) throws Exception {
     var overtaken = new CompletableFuture<T>();
     var afterLookup =
-        new AtomicReference<Runnable>(
-            () -> {
-              race(overtaking, overtaken);
-              assertTrue(overtaken.isDone(), "fixture: the overtaking request did not finish");
-            });
+        new AtomicReference<Runnable>(() -> {
+          race(overtaking, overtaken);
+          assertTrue(overtaken.isDone(), "fixture: the overtaking request did not finish");
+        });
 
     var request =
         new DeleteMonitoredItemsRequest(header(), ID, new UInteger[] {item.getId()}) {
@@ -1729,13 +1707,12 @@ class SubscriptionDeletionRaceTest {
    */
   private <T> CompletableFuture<T> duringTransferCommit(Callable<T> action) {
     var result = new CompletableFuture<T>();
-    onTransferCommit.set(
-        () -> {
-          assertTrue(
-              Thread.holdsLock(subscription),
-              "fixture: the transfer is expected to commit under the Subscription's lock");
-          race(action, result);
-        });
+    onTransferCommit.set(() -> {
+      assertTrue(
+          Thread.holdsLock(subscription),
+          "fixture: the transfer is expected to commit under the Subscription's lock");
+      race(action, result);
+    });
 
     return result;
   }
@@ -1750,11 +1727,10 @@ class SubscriptionDeletionRaceTest {
       throws Exception {
 
     var parked = new CompletableFuture<Void>();
-    hook.set(
-        () -> {
-          parked.complete(null);
-          resume.orTimeout(10, TimeUnit.SECONDS).join();
-        });
+    hook.set(() -> {
+      parked.complete(null);
+      resume.orTimeout(10, TimeUnit.SECONDS).join();
+    });
 
     var result = new CompletableFuture<T>();
     start(operation, result);
@@ -1774,16 +1750,15 @@ class SubscriptionDeletionRaceTest {
    */
   private void closeResumingFromAFault(boolean deleteSubscriptions, CompletableFuture<?> parked) {
     pendingDestinationPublish()
-        .whenComplete(
-            (response, fault) -> {
-              resume.complete(null);
+        .whenComplete((response, fault) -> {
+          resume.complete(null);
 
-              try {
-                parked.get(5, TimeUnit.SECONDS);
-              } catch (Exception e) {
-                // The test reads the operation's result itself.
-              }
-            });
+          try {
+            parked.get(5, TimeUnit.SECONDS);
+          } catch (Exception e) {
+            // The test reads the operation's result itself.
+          }
+        });
 
     close(destination, deleteSubscriptions);
   }
@@ -1825,14 +1800,13 @@ class SubscriptionDeletionRaceTest {
 
   private static <T> Thread start(Callable<T> action, CompletableFuture<T> result) {
     var thread =
-        new Thread(
-            () -> {
-              try {
-                result.complete(action.call());
-              } catch (Throwable t) {
-                result.completeExceptionally(t);
-              }
-            });
+        new Thread(() -> {
+          try {
+            result.complete(action.call());
+          } catch (Throwable t) {
+            result.completeExceptionally(t);
+          }
+        });
     thread.setDaemon(true);
     thread.start();
 

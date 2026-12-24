@@ -571,19 +571,14 @@ public abstract class ManagedAddressSpace implements AddressSpace {
    */
   private boolean isConditionInstanceMethod(UaMethodNode methodNode) {
     return methodNode.getReferences().stream()
-        .filter(
-            reference ->
-                reference.isInverse()
-                    && (reference.getReferenceTypeId().equals(NodeIds.HasComponent)
-                        || server
-                            .getReferenceTypeTree()
-                            .isSubtypeOf(reference.getReferenceTypeId(), NodeIds.HasComponent)))
-        .flatMap(
-            reference ->
-                server
-                    .getAddressSpaceManager()
-                    .getManagedNode(reference.getTargetNodeId())
-                    .stream())
+        .filter(reference ->
+            reference.isInverse()
+                && (reference.getReferenceTypeId().equals(NodeIds.HasComponent)
+                    || server
+                        .getReferenceTypeTree()
+                        .isSubtypeOf(reference.getReferenceTypeId(), NodeIds.HasComponent)))
+        .flatMap(reference ->
+            server.getAddressSpaceManager().getManagedNode(reference.getTargetNodeId()).stream())
         .filter(UaObjectTypeNode.class::isInstance)
         .map(UaObjectTypeNode.class::cast)
         .anyMatch(typeNode -> isConditionType(typeNode.getNodeId()));

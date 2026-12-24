@@ -27,10 +27,9 @@ public class LazyTest {
     assertThrows(
         Exception.class,
         () ->
-            lazy.getOrThrow(
-                () -> {
-                  throw new Exception();
-                }));
+            lazy.getOrThrow(() -> {
+              throw new Exception();
+            }));
 
     assertEquals("foo", lazy.getOrThrow(() -> "foo"));
   }

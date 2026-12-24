@@ -350,14 +350,13 @@ public final class SamplingManager extends AbstractLifecycle {
 
     groups
         .values()
-        .removeIf(
-            group -> {
-              if (group.isEmpty()) {
-                emptied.add(group);
-                return true;
-              }
-              return false;
-            });
+        .removeIf(group -> {
+          if (group.isEmpty()) {
+            emptied.add(group);
+            return true;
+          }
+          return false;
+        });
 
     return emptied;
   }

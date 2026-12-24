@@ -366,24 +366,23 @@ public class RepublishRecoveryTest {
      * this one request waits; the Server keeps answering everything else.
      */
     void gateRepublishResponses() {
-      scriptable.setRepublishResponder(
-          request -> {
-            long sequenceNumber = request.getRetransmitSequenceNumber().longValue();
-            republishRequests.add(sequenceNumber);
-            republishStarted.countDown();
+      scriptable.setRepublishResponder(request -> {
+        long sequenceNumber = request.getRetransmitSequenceNumber().longValue();
+        republishRequests.add(sequenceNumber);
+        republishStarted.countDown();
 
-            try {
-              if (!republishGate.await(GATE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
-                throw new UaException(StatusCodes.Bad_Timeout);
-              }
-            } catch (InterruptedException e) {
-              Thread.currentThread().interrupt();
-              throw new UaException(StatusCodes.Bad_UnexpectedError, e);
-            }
+        try {
+          if (!republishGate.await(GATE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+            throw new UaException(StatusCodes.Bad_Timeout);
+          }
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new UaException(StatusCodes.Bad_UnexpectedError, e);
+        }
 
-            return scriptable.buildRepublishResponse(
-                request, sequenceNumber, encodedDataNotifications());
-          });
+        return scriptable.buildRepublishResponse(
+            request, sequenceNumber, encodedDataNotifications());
+      });
     }
 
     /**
@@ -394,18 +393,17 @@ public class RepublishRecoveryTest {
      *     its PublishResponse advertises in availableSequenceNumbers.
      */
     void useRetransmissionQueueResponder(Set<Long> held) {
-      scriptable.setRepublishResponder(
-          request -> {
-            long sequenceNumber = request.getRetransmitSequenceNumber().longValue();
-            republishRequests.add(sequenceNumber);
+      scriptable.setRepublishResponder(request -> {
+        long sequenceNumber = request.getRetransmitSequenceNumber().longValue();
+        republishRequests.add(sequenceNumber);
 
-            if (held.contains(sequenceNumber)) {
-              return scriptable.buildRepublishResponse(
-                  request, sequenceNumber, encodedDataNotifications());
-            } else {
-              throw new UaException(StatusCodes.Bad_MessageNotAvailable);
-            }
-          });
+        if (held.contains(sequenceNumber)) {
+          return scriptable.buildRepublishResponse(
+              request, sequenceNumber, encodedDataNotifications());
+        } else {
+          throw new UaException(StatusCodes.Bad_MessageNotAvailable);
+        }
+      });
     }
 
     boolean awaitRepublishRequests(int count, long timeoutMillis) throws Exception {

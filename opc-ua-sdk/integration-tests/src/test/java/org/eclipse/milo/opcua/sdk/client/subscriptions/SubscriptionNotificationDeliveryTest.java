@@ -91,11 +91,10 @@ public class SubscriptionNotificationDeliveryTest {
 
         var received = new AtomicReference<DataValue>();
         var itemNotified = new CountDownLatch(1);
-        item.setDataValueListener(
-            (i, value) -> {
-              received.set(value);
-              itemNotified.countDown();
-            });
+        item.setDataValueListener((i, value) -> {
+          received.set(value);
+          itemNotified.countDown();
+        });
 
         subscription.setSubscriptionListener(
             new OpcUaSubscription.SubscriptionListener() {
@@ -129,18 +128,16 @@ public class SubscriptionNotificationDeliveryTest {
         subscription.addMonitoredItem(throwingItem);
         subscription.addMonitoredItem(observedItem);
 
-        throwingItem.setDataValueListener(
-            (i, value) -> {
-              throw new IllegalStateException("application DataValueListener failure");
-            });
+        throwingItem.setDataValueListener((i, value) -> {
+          throw new IllegalStateException("application DataValueListener failure");
+        });
 
         var received = new AtomicReference<DataValue>();
         var itemNotified = new CountDownLatch(1);
-        observedItem.setDataValueListener(
-            (i, value) -> {
-              received.set(value);
-              itemNotified.countDown();
-            });
+        observedItem.setDataValueListener((i, value) -> {
+          received.set(value);
+          itemNotified.countDown();
+        });
 
         fixture.scriptable.enqueueDataChange(
             subscriptionId(subscription),
@@ -167,10 +164,9 @@ public class SubscriptionNotificationDeliveryTest {
 
         var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
         subscription.addMonitoredItem(item);
-        item.setDataValueListener(
-            (i, value) -> {
-              throw new IllegalStateException("application DataValueListener failure");
-            });
+        item.setDataValueListener((i, value) -> {
+          throw new IllegalStateException("application DataValueListener failure");
+        });
 
         var received = new AtomicReference<StatusCode>();
         var statusChanged = new CountDownLatch(1);
@@ -217,11 +213,10 @@ public class SubscriptionNotificationDeliveryTest {
 
         var received = new AtomicReference<Variant[]>();
         var itemNotified = new CountDownLatch(1);
-        item.setEventValueListener(
-            (i, eventValues) -> {
-              received.set(eventValues);
-              itemNotified.countDown();
-            });
+        item.setEventValueListener((i, eventValues) -> {
+          received.set(eventValues);
+          itemNotified.countDown();
+        });
 
         subscription.setSubscriptionListener(
             new OpcUaSubscription.SubscriptionListener() {
@@ -268,16 +263,14 @@ public class SubscriptionNotificationDeliveryTest {
         var firstReceived = new AtomicReference<DataValue>();
         var secondReceived = new AtomicReference<DataValue>();
         var itemsNotified = new CountDownLatch(2);
-        firstItem.setDataValueListener(
-            (i, value) -> {
-              firstReceived.set(value);
-              itemsNotified.countDown();
-            });
-        secondItem.setDataValueListener(
-            (i, value) -> {
-              secondReceived.set(value);
-              itemsNotified.countDown();
-            });
+        firstItem.setDataValueListener((i, value) -> {
+          firstReceived.set(value);
+          itemsNotified.countDown();
+        });
+        secondItem.setDataValueListener((i, value) -> {
+          secondReceived.set(value);
+          itemsNotified.countDown();
+        });
 
         subscription.setSubscriptionListener(
             new OpcUaSubscription.SubscriptionListener() {
@@ -367,15 +360,14 @@ public class SubscriptionNotificationDeliveryTest {
           subscription.create();
           UInteger newId = subscriptionId(subscription);
           assertFalse(oldId.equals(newId), "the Subscription was not recreated with a new id");
-          item.setDataValueListener(
-              (i, v) ->
-                  received.add(
-                      "subscription "
-                          + newId
-                          + " received value "
-                          + v.getValue()
-                          + " from subscription "
-                          + oldId));
+          item.setDataValueListener((i, v) ->
+              received.add(
+                  "subscription "
+                      + newId
+                      + " received value "
+                      + v.getValue()
+                      + " from subscription "
+                      + oldId));
           subscription.getDeliveryQueue().execute(delivered::countDown);
         } finally {
           release.countDown();
@@ -760,10 +752,9 @@ public class SubscriptionNotificationDeliveryTest {
       ScriptableSubscriptionServiceSet scriptable, UInteger subscriptionId, long sequenceNumber) {
 
     return scriptable.getReceivedAcknowledgements().stream()
-        .anyMatch(
-            ack ->
-                ack.getSubscriptionId().equals(subscriptionId)
-                    && ack.getSequenceNumber().longValue() == sequenceNumber);
+        .anyMatch(ack ->
+            ack.getSubscriptionId().equals(subscriptionId)
+                && ack.getSequenceNumber().longValue() == sequenceNumber);
   }
 
   private static UInteger subscriptionId(OpcUaSubscription subscription) {

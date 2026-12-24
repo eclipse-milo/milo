@@ -29,6 +29,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -122,6 +124,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.TranslateBrowsePathsTo
 import org.eclipse.milo.opcua.stack.core.types.structured.TranslateBrowsePathsToNodeIdsResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ViewDescription;
 import org.eclipse.milo.opcua.stack.core.util.Lists;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -133,6 +136,9 @@ public class SubscriptionManager {
 
   private static final AtomicLong SUBSCRIPTION_IDS = new AtomicLong(0L);
   private static final QualifiedName EU_RANGE_BROWSE_NAME = new QualifiedName(0, "EURange");
+
+  /** How long after a read access check that could not be made it is made again. */
+  private static final long READ_ACCESS_RETRY_DELAY_MILLIS = 1_000L;
 
   private static final Logger LOGGER = LoggerFactory.getLogger(SubscriptionManager.class);
   private final Map<UInteger, Subscription> subscriptions = new ConcurrentHashMap<>();
@@ -168,6 +174,9 @@ public class SubscriptionManager {
    * this Session to close, so a close never waits for one and calls nothing on it.
    */
   private final Map<UInteger, Subscription> arriving = new HashMap<>();
+
+  /** Whether {@link #retryReadAccessChecks()} is scheduled or running. */
+  private final AtomicBoolean readAccessRetryPending = new AtomicBoolean(false);
 
   public SubscriptionManager(Session session, OpcUaServer server) {
     this.session = session;
@@ -241,7 +250,8 @@ public class SubscriptionManager {
    * transfer applies the answer for the item's new Session itself, and so is any data item this
    * refresh reaches after the Session's identity or endpoint changed again, since that change runs
    * a refresh of its own. An answer from this refresh never lands on an item after that later
-   * refresh's answer.
+   * refresh's answer. An item left with a denial that says its check could not be made is checked
+   * again, as {@link #scheduleReadAccessRetry()} describes.
    */
   public void refreshReadAccess() {
     refreshDataItems();
@@ -262,7 +272,7 @@ public class SubscriptionManager {
               .map(item -> (DataItem) item)
               .toList();
 
-      refreshDataItems(dataItems, accessEpoch);
+      refreshDataItems(dataItems, accessEpoch, false);
     } catch (Throwable t) {
       LOGGER.warn("Read access refresh failed for Session {}", session.getSessionId(), t);
     }
@@ -284,8 +294,10 @@ public class SubscriptionManager {
    *
    * @param dataItems the items to check.
    * @param accessEpoch this Session's access epoch, read before the items were collected.
+   * @param retry whether this checks again the items whose last check could not be made. An item
+   *     its sampler has had an answer for meanwhile then keeps that answer.
    */
-  private void refreshDataItems(List<DataItem> dataItems, long accessEpoch) {
+  private void refreshDataItems(List<DataItem> dataItems, long accessEpoch, boolean retry) {
     if (dataItems.isEmpty()) {
       return;
     }
@@ -307,11 +319,8 @@ public class SubscriptionManager {
     // decision of the check that began last, whichever answers first.
     long[] checks =
         dataItems.stream()
-            .mapToLong(
-                item ->
-                    item instanceof MonitoredDataItem dataItem
-                        ? dataItem.beginReadAccessCheck()
-                        : 0L)
+            .mapToLong(item ->
+                item instanceof MonitoredDataItem dataItem ? dataItem.beginReadAccessCheck() : 0L)
             .toArray();
 
     // Copied here, so that a failure of the controller, or of the Map it returns, leaves every
@@ -340,15 +349,25 @@ public class SubscriptionManager {
       AccessResult result = results.get(item.getReadValueId());
 
       try {
-        if (item instanceof MonitoredDataItem dataItem) {
-          // MonitoredDataItem compares and applies under its own lock, so a later change's
-          // refresh, which bumps the epoch before it applies, either lands after this result or
-          // stops it, and so does the decision of a check that began after this one. The item
-          // decides what the queue it held back keeps.
-          dataItem.setReadAccessResultAfterSessionChange(
-              result, session, moves[i], accessEpoch, checks[i]);
-        } else if (result != null) {
-          item.setReadAccessResult(result, session, accessEpoch);
+        // The lock a MonitoredDataItem applies its answers under, so that no sampler's answer
+        // lands between the comparison here and the update.
+        synchronized (item) {
+          if (retry && !item.getReadAccessResult().isReadCheckFailure()) {
+            // A sampler's answers take no place among these checks. This one may have begun
+            // first, and a denial from it would discard what the item has queued since.
+            continue;
+          }
+
+          if (item instanceof MonitoredDataItem dataItem) {
+            // MonitoredDataItem compares and applies under its own lock, so a later change's
+            // refresh, which bumps the epoch before it applies, either lands after this result
+            // or stops it, and so does the decision of a check that began after this one. The
+            // item decides what the queue it held back keeps.
+            dataItem.setReadAccessResultAfterSessionChange(
+                result, session, moves[i], accessEpoch, checks[i]);
+          } else if (result != null) {
+            item.setReadAccessResult(result, session, accessEpoch);
+          }
         }
       } catch (Throwable t) {
         // The change has committed. A failure in one item must not leave the others waiting
@@ -360,6 +379,74 @@ public class SubscriptionManager {
             t);
       }
     }
+
+    scheduleReadAccessRetry();
+  }
+
+  /**
+   * Check this Session's data items again shortly if any of them enforces a denial that {@linkplain
+   * AccessResult#isReadCheckFailure() says its check could not be made}, and keep doing so until
+   * none does or the Session closes.
+   *
+   * <p>An item is checked when its Session changes, and while a device is not ready that check
+   * cannot read what it decides from. The item then withholds its values, and nothing else would
+   * check it again: the sampling framework checks the items it samples, but an AddressSpace that
+   * samples its own items only gives them values.
+   *
+   * <p>The server calls this after it applies the answers of a check it made for a change of the
+   * Session or for a TransferSubscriptions. It does nothing if a check is already scheduled.
+   */
+  public void scheduleReadAccessRetry() {
+    if (session.isClosed()
+        || findUncheckedDataItems().isEmpty()
+        || !readAccessRetryPending.compareAndSet(false, true)) {
+
+      return;
+    }
+
+    try {
+      server
+          .getScheduledExecutorService()
+          .schedule(
+              () ->
+                  RejectedExecutionFallback.execute(
+                      server.getConfig().getExecutor(), this::retryReadAccessChecks),
+              READ_ACCESS_RETRY_DELAY_MILLIS,
+              TimeUnit.MILLISECONDS);
+    } catch (Throwable t) {
+      // The change this follows has committed, so it must not fail. The server may be shutting
+      // down.
+      readAccessRetryPending.set(false);
+      LOGGER.warn("Read access retry not scheduled for Session {}", session.getSessionId(), t);
+    }
+  }
+
+  private void retryReadAccessChecks() {
+    try {
+      if (!session.isClosed()) {
+        // The access epoch first, as in every refresh.
+        long accessEpoch = session.getAccessEpoch();
+
+        refreshDataItems(findUncheckedDataItems(), accessEpoch, true);
+      }
+    } catch (Throwable t) {
+      LOGGER.warn("Read access retry failed for Session {}", session.getSessionId(), t);
+    } finally {
+      // Cleared only now, so a check slower than the delay never overlaps the next. A refresh
+      // that ran meanwhile scheduled nothing, so look for the items it left too.
+      readAccessRetryPending.set(false);
+      scheduleReadAccessRetry();
+    }
+  }
+
+  /** The data items that enforce a denial because their last check could not be made. */
+  private List<DataItem> findUncheckedDataItems() {
+    return subscriptions.values().stream()
+        .flatMap(subscription -> subscription.getMonitoredItems().values().stream())
+        .filter(item -> item instanceof DataItem)
+        .map(item -> (DataItem) item)
+        .filter(item -> item.getReadAccessResult().isReadCheckFailure())
+        .toList();
   }
 
   /**
@@ -886,7 +973,7 @@ public class SubscriptionManager {
     }
 
     if (!overtakenDataItems.isEmpty()) {
-      refreshDataItems(overtakenDataItems, session.getAccessEpoch());
+      refreshDataItems(overtakenDataItems, session.getAccessEpoch(), false);
     }
 
     byMonitoredItemType(
@@ -1254,14 +1341,13 @@ public class SubscriptionManager {
 
     List<NodeId> nodeIds =
         Stream.of(itemsToModify)
-            .map(
-                item -> {
-                  UInteger itemId = item.getMonitoredItemId();
-                  BaseMonitoredItem<?> monitoredItem = subscription.getMonitoredItems().get(itemId);
-                  return monitoredItem != null
-                      ? monitoredItem.getReadValueId().getNodeId()
-                      : NodeId.NULL_VALUE;
-                })
+            .map(item -> {
+              UInteger itemId = item.getMonitoredItemId();
+              BaseMonitoredItem<?> monitoredItem = subscription.getMonitoredItems().get(itemId);
+              return monitoredItem != null
+                  ? monitoredItem.getReadValueId().getNodeId()
+                  : NodeId.NULL_VALUE;
+            })
             .filter(NodeId::isNotNull)
             .collect(toList());
 
@@ -1549,17 +1635,16 @@ public class SubscriptionManager {
     List<ReadValueId> readValueIds =
         nodeIds.stream()
             .distinct()
-            .flatMap(
-                nodeId -> {
-                  Function<AttributeId, ReadValueId> f =
-                      id -> new ReadValueId(nodeId, id.uid(), null, QualifiedName.NULL_VALUE);
+            .flatMap(nodeId -> {
+              Function<AttributeId, ReadValueId> f =
+                  id -> new ReadValueId(nodeId, id.uid(), null, QualifiedName.NULL_VALUE);
 
-                  return Stream.of(
-                      f.apply(AttributeId.NodeClass),
-                      f.apply(AttributeId.EventNotifier),
-                      f.apply(AttributeId.DataType),
-                      f.apply(AttributeId.MinimumSamplingInterval));
-                })
+              return Stream.of(
+                  f.apply(AttributeId.NodeClass),
+                  f.apply(AttributeId.EventNotifier),
+                  f.apply(AttributeId.DataType),
+                  f.apply(AttributeId.MinimumSamplingInterval));
+            })
             .collect(toList());
 
     var context = new ReadContext(server, session);
@@ -1658,15 +1743,14 @@ public class SubscriptionManager {
   private Map<NodeId, NodeId> readTypeDefinitions(List<NodeId> nodeIds) {
     var browseDescriptions =
         nodeIds.stream()
-            .map(
-                nodeId ->
-                    new BrowseDescription(
-                        nodeId,
-                        BrowseDirection.Forward,
-                        NodeIds.HasTypeDefinition,
-                        false,
-                        uint(NodeClass.ObjectType.getValue() | NodeClass.VariableType.getValue()),
-                        uint(BrowseResultMask.None.getValue())))
+            .map(nodeId ->
+                new BrowseDescription(
+                    nodeId,
+                    BrowseDirection.Forward,
+                    NodeIds.HasTypeDefinition,
+                    false,
+                    uint(NodeClass.ObjectType.getValue() | NodeClass.VariableType.getValue()),
+                    uint(BrowseResultMask.None.getValue())))
             .toArray(BrowseDescription[]::new);
 
     var browseRequest =
@@ -2074,33 +2158,31 @@ public class SubscriptionManager {
 
       removeResults =
           Stream.of(linksToRemove)
-              .map(
-                  linkedItemId -> {
-                    BaseMonitoredItem<?> item = itemsById.get(linkedItemId);
-                    if (item != null) {
-                      if (triggerItem.getTriggeredItems().remove(linkedItemId) != null) {
-                        return StatusCode.GOOD;
-                      } else {
-                        return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
-                      }
-                    } else {
-                      return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
-                    }
-                  })
+              .map(linkedItemId -> {
+                BaseMonitoredItem<?> item = itemsById.get(linkedItemId);
+                if (item != null) {
+                  if (triggerItem.getTriggeredItems().remove(linkedItemId) != null) {
+                    return StatusCode.GOOD;
+                  } else {
+                    return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
+                  }
+                } else {
+                  return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
+                }
+              })
               .toArray(StatusCode[]::new);
 
       addResults =
           Stream.of(linksToAdd)
-              .map(
-                  linkedItemId -> {
-                    BaseMonitoredItem<?> linkedItem = itemsById.get(linkedItemId);
-                    if (linkedItem != null) {
-                      triggerItem.getTriggeredItems().put(linkedItemId, linkedItem);
-                      return StatusCode.GOOD;
-                    } else {
-                      return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
-                    }
-                  })
+              .map(linkedItemId -> {
+                BaseMonitoredItem<?> linkedItem = itemsById.get(linkedItemId);
+                if (linkedItem != null) {
+                  triggerItem.getTriggeredItems().put(linkedItemId, linkedItem);
+                  return StatusCode.GOOD;
+                } else {
+                  return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
+                }
+              })
               .toArray(StatusCode[]::new);
     }
 
@@ -2394,18 +2476,17 @@ public class SubscriptionManager {
    * the lifetime runs out, whichever Session the setter left the Subscription on.
    */
   private void watchUnclaimedSubscription(Subscription subscription) {
-    subscription.setStateListener(
-        (s, previous, current) -> {
-          if (current == State.Closing) {
-            server.getSubscriptions().remove(s.getId(), s);
-            s.getSubscriptionManager().getPublishQueue().removeSubscription(s.getId(), s);
+    subscription.setStateListener((s, previous, current) -> {
+      if (current == State.Closing) {
+        server.getSubscriptions().remove(s.getId(), s);
+        s.getSubscriptionManager().getPublishQueue().removeSubscription(s.getId(), s);
 
-            var items = List.copyOf(s.getMonitoredItems().values());
-            s.getMonitoredItems().clear();
+        var items = List.copyOf(s.getMonitoredItems().values());
+        s.getMonitoredItems().clear();
 
-            Subscription.afterPublishing(s, () -> reportDeleted(s, items));
-          }
-        });
+        Subscription.afterPublishing(s, () -> reportDeleted(s, items));
+      }
+    });
   }
 
   /**
@@ -2594,33 +2675,32 @@ public class SubscriptionManager {
   }
 
   private void setClosingStateListener(Subscription subscription) {
-    subscription.setStateListener(
-        (s, ps, cs) -> {
-          if (cs == State.Closing) {
-            Runnable sendResponses;
-            synchronized (publishQueue) {
-              subscriptions.remove(s.getId());
-              sendResponses = publishQueue.expireSubscription(s);
-            }
+    subscription.setStateListener((s, ps, cs) -> {
+      if (cs == State.Closing) {
+        Runnable sendResponses;
+        synchronized (publishQueue) {
+          subscriptions.remove(s.getId());
+          sendResponses = publishQueue.expireSubscription(s);
+        }
 
-            server.getSubscriptions().remove(s.getId());
-            Subscription.afterPublishing(s, sendResponses);
-            server.getInternalEventBus().post(new SubscriptionDeletedEvent(s));
+        server.getSubscriptions().remove(s.getId());
+        Subscription.afterPublishing(s, sendResponses);
+        server.getInternalEventBus().post(new SubscriptionDeletedEvent(s));
 
-            /*
-             * Notify AddressSpaces the items for this subscription are deleted.
-             */
+        /*
+         * Notify AddressSpaces the items for this subscription are deleted.
+         */
 
-            Map<UInteger, BaseMonitoredItem<?>> monitoredItems = s.getMonitoredItems();
+        Map<UInteger, BaseMonitoredItem<?>> monitoredItems = s.getMonitoredItems();
 
-            notifyItemsDeleted(s, monitoredItems.values());
+        notifyItemsDeleted(s, monitoredItems.values());
 
-            monitoredItemCount.getAndUpdate(count -> count - monitoredItems.size());
-            server.getMonitoredItemCount().getAndUpdate(count -> count - monitoredItems.size());
+        monitoredItemCount.getAndUpdate(count -> count - monitoredItems.size());
+        server.getMonitoredItemCount().getAndUpdate(count -> count - monitoredItems.size());
 
-            monitoredItems.clear();
-          }
-        });
+        monitoredItems.clear();
+      }
+    });
   }
 
   /**

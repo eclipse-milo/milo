@@ -1641,20 +1641,17 @@ class DefaultAccessControllerTest {
                 Mockito.anyDouble(),
                 Mockito.eq(TimestampsToReturn.Neither),
                 Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> readValueIds = invocation.getArgument(3);
-              return readValueIds.stream()
-                  .map(
-                      readValueId -> {
-                        AttributeId attributeId =
-                            AttributeId.from(readValueId.getAttributeId()).orElseThrow();
-                        attributesRead.add(attributeId);
-                        return new DataValue(
-                            attributeValues.getOrDefault(attributeId, Variant.NULL_VALUE));
-                      })
-                  .toList();
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> readValueIds = invocation.getArgument(3);
+          return readValueIds.stream()
+              .map(readValueId -> {
+                AttributeId attributeId =
+                    AttributeId.from(readValueId.getAttributeId()).orElseThrow();
+                attributesRead.add(attributeId);
+                return new DataValue(attributeValues.getOrDefault(attributeId, Variant.NULL_VALUE));
+              })
+              .toList();
+        });
 
     var readValueId = new ReadValueId(new NodeId(1, "foo"), AttributeId.Value.uid(), null, null);
 
@@ -2165,12 +2162,11 @@ class DefaultAccessControllerTest {
 
     var captured = new LinkedHashMap<NodeId, Set<AttributeId>>();
     Mockito.when(context.readAccessControlAttributes(Mockito.anyMap()))
-        .thenAnswer(
-            invocation -> {
-              Map<NodeId, Set<AttributeId>> requested = invocation.getArgument(0);
-              captured.putAll(requested);
-              return attributesMap;
-            });
+        .thenAnswer(invocation -> {
+          Map<NodeId, Set<AttributeId>> requested = invocation.getArgument(0);
+          captured.putAll(requested);
+          return attributesMap;
+        });
 
     Map<ReadValueId, AccessResult> results =
         DefaultAccessController.checkReadAccess(
@@ -2227,20 +2223,19 @@ class DefaultAccessControllerTest {
     Mockito.when(
             mockAddressSpaceManager.read(
                 Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> reads = invocation.getArgument(3);
-              issuedReads.addAll(reads);
-              var values = new ArrayList<DataValue>(reads.size());
-              for (ReadValueId r : reads) {
-                if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
-                  values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
-                } else {
-                  values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
-                }
-              }
-              return values;
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          issuedReads.addAll(reads);
+          var values = new ArrayList<DataValue>(reads.size());
+          for (ReadValueId r : reads) {
+            if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
+              values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
+            } else {
+              values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
+            }
+          }
+          return values;
+        });
 
     var defaultContext =
         new DefaultAccessController.DefaultAccessControlContext(mockServer, mockSession);
@@ -2249,30 +2244,27 @@ class DefaultAccessControllerTest {
     for (NodeId nodeId : List.of(userRolePermNodeId, invalidNodeId)) {
       assertFalse(
           issuedReads.stream()
-              .anyMatch(
-                  r ->
-                      nodeId.equals(r.getNodeId())
-                          && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())),
+              .anyMatch(r ->
+                  nodeId.equals(r.getNodeId())
+                      && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())),
           "DefaultAccessControlContext must not read UserRolePermissions on " + nodeId);
     }
     for (AttributeId attributeId :
         List.of(AttributeId.AccessLevel, AttributeId.UserAccessLevel, AttributeId.WriteMask)) {
       assertFalse(
           issuedReads.stream()
-              .anyMatch(
-                  r ->
-                      displayNodeId.equals(r.getNodeId())
-                          && attributeId.uid().equals(r.getAttributeId())),
+              .anyMatch(r ->
+                  displayNodeId.equals(r.getNodeId())
+                      && attributeId.uid().equals(r.getAttributeId())),
           "DefaultAccessControlContext must not read " + attributeId + " on displayNode");
     }
     for (NodeId nodeId : List.of(displayNodeId, valueNodeId, rolePermNodeId)) {
       assertEquals(
           1,
           issuedReads.stream()
-              .filter(
-                  r ->
-                      nodeId.equals(r.getNodeId())
-                          && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId()))
+              .filter(r ->
+                  nodeId.equals(r.getNodeId())
+                      && AttributeId.UserRolePermissions.uid().equals(r.getAttributeId()))
               .count(),
           "DefaultAccessControlContext must read UserRolePermissions once on " + nodeId);
     }
@@ -2444,27 +2436,26 @@ class DefaultAccessControllerTest {
     Mockito.when(
             mockAddressSpaceManager.read(
                 Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> reads = invocation.getArgument(3);
-              var values = new ArrayList<DataValue>(reads.size());
-              for (ReadValueId r : reads) {
-                if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
-                  values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
-                } else if (AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())) {
-                  if (deniedNodeId.equals(r.getNodeId())) {
-                    values.add(new DataValue(StatusCodes.Bad_UserAccessDenied));
-                  } else if (errorNodeId.equals(r.getNodeId())) {
-                    values.add(new DataValue(StatusCodes.Bad_InternalError));
-                  } else {
-                    values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
-                  }
-                } else {
-                  values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
-                }
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          var values = new ArrayList<DataValue>(reads.size());
+          for (ReadValueId r : reads) {
+            if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
+              values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
+            } else if (AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())) {
+              if (deniedNodeId.equals(r.getNodeId())) {
+                values.add(new DataValue(StatusCodes.Bad_UserAccessDenied));
+              } else if (errorNodeId.equals(r.getNodeId())) {
+                values.add(new DataValue(StatusCodes.Bad_InternalError));
+              } else {
+                values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
               }
-              return values;
-            });
+            } else {
+              values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
+            }
+          }
+          return values;
+        });
 
     var defaultContext =
         new DefaultAccessController.DefaultAccessControlContext(mockServer, mockSession);
@@ -2801,21 +2792,20 @@ class DefaultAccessControllerTest {
     Mockito.when(
             mockAddressSpaceManager.read(
                 Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> reads = invocation.getArgument(3);
-              var values = new ArrayList<DataValue>(reads.size());
-              for (ReadValueId r : reads) {
-                if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
-                  values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
-                } else if (AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())) {
-                  values.add(DataValue.valueOnly(Variant.ofString("not-permissions")));
-                } else {
-                  values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
-                }
-              }
-              return values;
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          var values = new ArrayList<DataValue>(reads.size());
+          for (ReadValueId r : reads) {
+            if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
+              values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
+            } else if (AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())) {
+              values.add(DataValue.valueOnly(Variant.ofString("not-permissions")));
+            } else {
+              values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
+            }
+          }
+          return values;
+        });
 
     var expectedDenied = new AccessResult.Denied(StatusCodes.Bad_TypeMismatch);
     var defaultContext =
@@ -2901,21 +2891,20 @@ class DefaultAccessControllerTest {
     Mockito.when(
             mockAddressSpaceManager.read(
                 Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> reads = invocation.getArgument(3);
-              var values = new ArrayList<DataValue>(reads.size());
-              for (ReadValueId r : reads) {
-                if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
-                  values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
-                } else if (AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())) {
-                  values.add(urpDataValue.get());
-                } else {
-                  values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
-                }
-              }
-              return values;
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          var values = new ArrayList<DataValue>(reads.size());
+          for (ReadValueId r : reads) {
+            if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
+              values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
+            } else if (AttributeId.UserRolePermissions.uid().equals(r.getAttributeId())) {
+              values.add(urpDataValue.get());
+            } else {
+              values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
+            }
+          }
+          return values;
+        });
 
     var controller = new DefaultAccessController(mockServer);
     var readRolePerms =
@@ -3093,21 +3082,20 @@ class DefaultAccessControllerTest {
     Mockito.when(
             mockAddressSpaceManager.read(
                 Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> reads = invocation.getArgument(3);
-              var values = new ArrayList<DataValue>(reads.size());
-              for (ReadValueId r : reads) {
-                if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
-                  values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
-                } else if (AttributeId.WriteMask.uid().equals(r.getAttributeId())) {
-                  values.add(writeMaskDataValue.get());
-                } else {
-                  values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
-                }
-              }
-              return values;
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          var values = new ArrayList<DataValue>(reads.size());
+          for (ReadValueId r : reads) {
+            if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
+              values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
+            } else if (AttributeId.WriteMask.uid().equals(r.getAttributeId())) {
+              values.add(writeMaskDataValue.get());
+            } else {
+              values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
+            }
+          }
+          return values;
+        });
 
     var controller = new DefaultAccessController(mockServer);
 
@@ -3200,25 +3188,24 @@ class DefaultAccessControllerTest {
     Mockito.when(
             mockAddressSpaceManager.read(
                 Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> reads = invocation.getArgument(3);
-              var values = new ArrayList<DataValue>(reads.size());
-              for (ReadValueId r : reads) {
-                if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
-                  values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
-                } else if (AttributeId.AccessLevel.uid().equals(r.getAttributeId())) {
-                  values.add(accessLevelDv.get());
-                } else if (AttributeId.UserAccessLevel.uid().equals(r.getAttributeId())) {
-                  values.add(userAccessLevelDv.get());
-                } else if (AttributeId.UserWriteMask.uid().equals(r.getAttributeId())) {
-                  values.add(userWriteMaskDv.get());
-                } else {
-                  values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
-                }
-              }
-              return values;
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          var values = new ArrayList<DataValue>(reads.size());
+          for (ReadValueId r : reads) {
+            if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
+              values.add(DataValue.valueOnly(new Variant(NodeClass.Variable)));
+            } else if (AttributeId.AccessLevel.uid().equals(r.getAttributeId())) {
+              values.add(accessLevelDv.get());
+            } else if (AttributeId.UserAccessLevel.uid().equals(r.getAttributeId())) {
+              values.add(userAccessLevelDv.get());
+            } else if (AttributeId.UserWriteMask.uid().equals(r.getAttributeId())) {
+              values.add(userWriteMaskDv.get());
+            } else {
+              values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
+            }
+          }
+          return values;
+        });
 
     var controller = new DefaultAccessController(mockServer);
 
@@ -3338,23 +3325,22 @@ class DefaultAccessControllerTest {
     Mockito.when(
             mockAddressSpaceManager.read(
                 Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> reads = invocation.getArgument(3);
-              var values = new ArrayList<DataValue>(reads.size());
-              for (ReadValueId r : reads) {
-                if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
-                  values.add(nodeClassDv.get());
-                } else if (AttributeId.AccessLevel.uid().equals(r.getAttributeId())) {
-                  values.add(accessLevelDv.get());
-                } else if (AttributeId.UserAccessLevel.uid().equals(r.getAttributeId())) {
-                  values.add(userAccessLevelDv.get());
-                } else {
-                  values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
-                }
-              }
-              return values;
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          var values = new ArrayList<DataValue>(reads.size());
+          for (ReadValueId r : reads) {
+            if (AttributeId.NodeClass.uid().equals(r.getAttributeId())) {
+              values.add(nodeClassDv.get());
+            } else if (AttributeId.AccessLevel.uid().equals(r.getAttributeId())) {
+              values.add(accessLevelDv.get());
+            } else if (AttributeId.UserAccessLevel.uid().equals(r.getAttributeId())) {
+              values.add(userAccessLevelDv.get());
+            } else {
+              values.add(new DataValue(StatusCodes.Bad_AttributeIdInvalid));
+            }
+          }
+          return values;
+        });
 
     var controller = new DefaultAccessController(mockServer);
     var expectedInvalid = new AccessResult.Denied(StatusCodes.Bad_AttributeIdInvalid);
@@ -3453,13 +3439,12 @@ class DefaultAccessControllerTest {
 
     Mockito.when(
             addressSpace.read(Mockito.any(), Mockito.anyDouble(), Mockito.any(), Mockito.anyList()))
-        .thenAnswer(
-            invocation -> {
-              List<ReadValueId> reads = invocation.getArgument(3);
-              return reads.stream()
-                  .map(read -> attributes.getOrDefault(read.getAttributeId(), absent))
-                  .toList();
-            });
+        .thenAnswer(invocation -> {
+          List<ReadValueId> reads = invocation.getArgument(3);
+          return reads.stream()
+              .map(read -> attributes.getOrDefault(read.getAttributeId(), absent))
+              .toList();
+        });
 
     return new DefaultAccessController(server)
         .checkWriteAccess(session, List.of(writeValue))

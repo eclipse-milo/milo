@@ -133,12 +133,11 @@ public class TypeModelCache {
     Cache<NodeId, TypeInstantiationModel> retained = CacheBuilder.newBuilder().build();
     models
         .asMap()
-        .forEach(
-            (typeId, model) -> {
-              if (!typeId.equals(nodeId) && !model.dependencies().contains(nodeId)) {
-                retained.put(typeId, model);
-              }
-            });
+        .forEach((typeId, model) -> {
+          if (!typeId.equals(nodeId) && !model.dependencies().contains(nodeId)) {
+            retained.put(typeId, model);
+          }
+        });
     // Pending loads have unknown dependencies. Retiring the cache also retires their publication.
     models = retained;
   }

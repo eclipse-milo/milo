@@ -133,27 +133,23 @@ public class DefaultConditionManager implements ConditionManager {
         .getAddressSpaceManager()
         .getManagedNode(objectId)
         .filter(ShelvedStateMachineTypeNode.class::isInstance)
-        .flatMap(
-            node ->
-                node.getReferences().stream()
-                    .filter(
-                        reference ->
-                            !reference.isForward()
-                                && reference.getReferenceTypeId().equals(NodeIds.HasComponent))
-                    .map(
-                        reference ->
-                            reference
-                                .getTargetNodeId()
-                                .toNodeId(server.getNamespaceTable())
-                                .map(conditions::get)
-                                .orElse(null))
-                    .filter(
-                        condition ->
-                            condition instanceof AlarmCondition alarm
-                                && alarm.getShelvingState() != null
-                                && alarm.getShelvingState().getNodeId().equals(objectId)
-                                && alarm.findMethodNode(methodId).isPresent())
-                    .findFirst());
+        .flatMap(node ->
+            node.getReferences().stream()
+                .filter(reference ->
+                    !reference.isForward()
+                        && reference.getReferenceTypeId().equals(NodeIds.HasComponent))
+                .map(reference ->
+                    reference
+                        .getTargetNodeId()
+                        .toNodeId(server.getNamespaceTable())
+                        .map(conditions::get)
+                        .orElse(null))
+                .filter(condition ->
+                    condition instanceof AlarmCondition alarm
+                        && alarm.getShelvingState() != null
+                        && alarm.getShelvingState().getNodeId().equals(objectId)
+                        && alarm.findMethodNode(methodId).isPresent())
+                .findFirst());
   }
 
   @Override

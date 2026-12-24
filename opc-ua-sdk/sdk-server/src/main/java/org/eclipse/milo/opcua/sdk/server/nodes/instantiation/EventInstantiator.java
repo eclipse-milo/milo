@@ -106,15 +106,14 @@ public class EventInstantiator extends AbstractLifecycle {
             // Event instances are transient values, never part of the server's hierarchy, so
             // abstract EventTypes (BaseEventType itself is abstract) are legitimate here.
             .allowAbstractType()
-            .onNode(
-                (declaration, node, parent, graph) -> {
-                  if (declaration != null
-                      && EVENT_TYPE_PATH.equals(declaration.browsePath())
-                      && node instanceof UaVariableNode variableNode) {
+            .onNode((declaration, node, parent, graph) -> {
+              if (declaration != null
+                  && EVENT_TYPE_PATH.equals(declaration.browsePath())
+                  && node instanceof UaVariableNode variableNode) {
 
-                    variableNode.setValue(new DataValue(new Variant(typeDefinitionId)));
-                  }
-                })
+                variableNode.setValue(new DataValue(new Variant(typeDefinitionId)));
+              }
+            })
             .build();
 
     return server.getNodeInstantiator().instantiate(request).root();

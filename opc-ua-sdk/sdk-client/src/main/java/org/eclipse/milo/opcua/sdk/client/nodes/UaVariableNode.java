@@ -850,31 +850,28 @@ public class UaVariableNode extends UaNode implements VariableNode {
                 nodeClassMask,
                 resultMask));
 
-    return future.thenCompose(
-        result -> {
-          ReferenceDescription[] references =
-              requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
+    return future.thenCompose(result -> {
+      ReferenceDescription[] references =
+          requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
 
-          Optional<CompletableFuture<UaVariableTypeNode>> node =
-              Stream.of(references)
-                  .flatMap(
-                      r -> {
-                        Optional<CompletableFuture<UaVariableTypeNode>> opt =
-                            r.getNodeId()
-                                .toNodeId(client.getNamespaceTable())
-                                .map(
-                                    id ->
-                                        client
-                                            .getAddressSpace()
-                                            .getNodeAsync(id)
-                                            .thenApply(n -> (UaVariableTypeNode) n));
+      Optional<CompletableFuture<UaVariableTypeNode>> node =
+          Stream.of(references)
+              .flatMap(r -> {
+                Optional<CompletableFuture<UaVariableTypeNode>> opt =
+                    r.getNodeId()
+                        .toNodeId(client.getNamespaceTable())
+                        .map(id ->
+                            client
+                                .getAddressSpace()
+                                .getNodeAsync(id)
+                                .thenApply(n -> (UaVariableTypeNode) n));
 
-                        return opt.stream();
-                      })
-                  .findFirst();
+                return opt.stream();
+              })
+              .findFirst();
 
-          return node.orElse(FutureUtils.failedUaFuture(StatusCodes.Bad_NotFound));
-        });
+      return node.orElse(FutureUtils.failedUaFuture(StatusCodes.Bad_NotFound));
+    });
   }
 
   /**

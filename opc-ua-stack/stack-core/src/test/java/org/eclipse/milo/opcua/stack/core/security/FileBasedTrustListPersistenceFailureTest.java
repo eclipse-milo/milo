@@ -105,9 +105,8 @@ class FileBasedTrustListPersistenceFailureTest {
         assertNoTempFiles(certsDir);
 
         if (list.equals("trusted")) {
-          assertDoesNotThrow(
-              () ->
-                  validator.validateCertificateChain(List.of(RETAINED.certificate()), null, null));
+          assertDoesNotThrow(() ->
+              validator.validateCertificateChain(List.of(RETAINED.certificate()), null, null));
           assertThrows(
               UaException.class,
               () -> validator.validateCertificateChain(List.of(SECOND.certificate()), null, null));
@@ -249,9 +248,8 @@ class FileBasedTrustListPersistenceFailureTest {
         assertEquals(before, manager.getLastUpdateTime());
 
         if (list.equals("trusted")) {
-          assertDoesNotThrow(
-              () ->
-                  validator.validateCertificateChain(List.of(RETAINED.certificate()), null, null));
+          assertDoesNotThrow(() ->
+              validator.validateCertificateChain(List.of(RETAINED.certificate()), null, null));
         }
       }
     }
@@ -857,12 +855,11 @@ class FileBasedTrustListPersistenceFailureTest {
               assertThrows(
                   UncheckedIOException.class,
                   () ->
-                      manager.update(
-                          current ->
-                              current
-                                  .withIssuerCertificates(List.of(THIRD.certificate()))
-                                  .withTrustedCertificates(
-                                      List.of(RETAINED.certificate(), SECOND.certificate()))));
+                      manager.update(current ->
+                          current
+                              .withIssuerCertificates(List.of(THIRD.certificate()))
+                              .withTrustedCertificates(
+                                  List.of(RETAINED.certificate(), SECOND.certificate()))));
         } finally {
           failTrustedRead.set(false);
         }

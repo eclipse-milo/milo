@@ -148,14 +148,13 @@ class SessionRetryPolicyTest {
               fixture
                   .client
                   .connectAsync()
-                  .whenComplete(
-                      (client, ex) -> {
-                        if (ex != null) {
-                          reconnected.completeExceptionally(ex);
-                        } else {
-                          reconnected.complete(client);
-                        }
-                      });
+                  .whenComplete((client, ex) -> {
+                    if (ex != null) {
+                      reconnected.completeExceptionally(ex);
+                    } else {
+                      reconnected.complete(client);
+                    }
+                  });
             }
           });
 

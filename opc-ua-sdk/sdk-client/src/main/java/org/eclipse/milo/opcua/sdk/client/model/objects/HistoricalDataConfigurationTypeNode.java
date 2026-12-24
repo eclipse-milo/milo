@@ -482,15 +482,14 @@ public class HistoricalDataConfigurationTypeNode extends BaseObjectTypeNode
   public CompletableFuture<? extends ExceptionDeviationFormat> readExceptionDeviationFormatAsync() {
     return getExceptionDeviationFormatNodeAsync()
         .thenCompose(node -> node.readAttributeAsync(AttributeId.Value))
-        .thenApply(
-            v -> {
-              Object value = v.getValue().getValue();
-              if (value instanceof Integer) {
-                return ExceptionDeviationFormat.from((Integer) value);
-              } else {
-                return null;
-              }
-            });
+        .thenApply(v -> {
+          Object value = v.getValue().getValue();
+          if (value instanceof Integer) {
+            return ExceptionDeviationFormat.from((Integer) value);
+          } else {
+            return null;
+          }
+        });
   }
 
   @Override

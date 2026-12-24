@@ -321,33 +321,32 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
             Ints.saturatedCast(remoteMaxChunkCount));
 
     ctx.executor()
-        .execute(
-            () -> {
-              if (ctx.isRemoved() || !ctx.channel().isActive() || handshakeFuture.isDone()) {
-                return;
-              }
+        .execute(() -> {
+          if (ctx.isRemoved() || !ctx.channel().isActive() || handshakeFuture.isDone()) {
+            return;
+          }
 
-              secureChannelHandshakeStarted = true;
-              var messageHandler =
-                  new UascClientMessageHandler(
-                      config,
-                      application,
-                      requestIdSupplier,
-                      handshakeFuture,
-                      awaitingHandshake,
-                      channelParameters);
+          secureChannelHandshakeStarted = true;
+          var messageHandler =
+              new UascClientMessageHandler(
+                  config,
+                  application,
+                  requestIdSupplier,
+                  handshakeFuture,
+                  awaitingHandshake,
+                  channelParameters);
 
-              // Insert immediately before DelegatingUascResponseHandler rather than at
-              // position 0, so any pipeline-customizer handlers at the head (e.g. a
-              // PcapWriteHandler installed via addFirst) keep seeing raw wire bytes.
-              ChannelHandlerContext responseCtx =
-                  ctx.pipeline().context(DelegatingUascResponseHandler.class);
-              if (responseCtx != null) {
-                ctx.pipeline().addBefore(responseCtx.name(), null, messageHandler);
-              } else {
-                ctx.pipeline().addFirst(messageHandler);
-              }
-            });
+          // Insert immediately before DelegatingUascResponseHandler rather than at
+          // position 0, so any pipeline-customizer handlers at the head (e.g. a
+          // PcapWriteHandler installed via addFirst) keep seeing raw wire bytes.
+          ChannelHandlerContext responseCtx =
+              ctx.pipeline().context(DelegatingUascResponseHandler.class);
+          if (responseCtx != null) {
+            ctx.pipeline().addBefore(responseCtx.name(), null, messageHandler);
+          } else {
+            ctx.pipeline().addFirst(messageHandler);
+          }
+        });
   }
 
   private void onError(ChannelHandlerContext ctx, ByteBuf buffer) {

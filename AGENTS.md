@@ -1,6 +1,6 @@
 # Project Context
 
-**Tech Stack:** Java 17 managed through `mise`, Maven multi-module
+**Tech Stack:** Java 17 library, built with JDK 21 managed through `mise`, Maven multi-module
 
 Milo is an open-source OPC UA (IEC 62541) implementation for Java, enabling
 industrial communication and IoT integration. It provides a complete client/server

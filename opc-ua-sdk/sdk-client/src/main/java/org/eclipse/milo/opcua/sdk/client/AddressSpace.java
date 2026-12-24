@@ -123,12 +123,11 @@ public class AddressSpace {
       return completedFuture(cachedNode);
     } else {
       return createNode(nodeId)
-          .whenComplete(
-              (node, ex) -> {
-                if (node != null) {
-                  nodeCache.put(nodeId, node);
-                }
-              });
+          .whenComplete((node, ex) -> {
+            if (node != null) {
+              nodeCache.put(nodeId, node);
+            }
+          });
     }
   }
 
@@ -229,20 +228,19 @@ public class AddressSpace {
       CompletableFuture<ReadResponse> future =
           readAttributes(nodeId, AttributeId.OBJECT_ATTRIBUTES);
 
-      return future.thenCompose(
-          response -> {
-            DataValue[] attributeValues = requireNonNull(response.getResults());
+      return future.thenCompose(response -> {
+        DataValue[] attributeValues = requireNonNull(response.getResults());
 
-            try {
-              UaObjectNode node = newObjectNode(nodeId, typeDefinitionId, attributeValues);
+        try {
+          UaObjectNode node = newObjectNode(nodeId, typeDefinitionId, attributeValues);
 
-              nodeCache.put(node.getNodeId(), node);
+          nodeCache.put(node.getNodeId(), node);
 
-              return completedFuture(node);
-            } catch (UaException e) {
-              return failedFuture(e);
-            }
-          });
+          return completedFuture(node);
+        } catch (UaException e) {
+          return failedFuture(e);
+        }
+      });
     }
   }
 
@@ -343,21 +341,19 @@ public class AddressSpace {
       CompletableFuture<ReadResponse> future =
           readAttributes(nodeId, AttributeId.VARIABLE_ATTRIBUTES);
 
-      return future.thenCompose(
-          response -> {
-            DataValue[] variableAttributeValues = requireNonNull(response.getResults());
+      return future.thenCompose(response -> {
+        DataValue[] variableAttributeValues = requireNonNull(response.getResults());
 
-            try {
-              UaVariableNode node =
-                  newVariableNode(nodeId, typeDefinitionId, variableAttributeValues);
+        try {
+          UaVariableNode node = newVariableNode(nodeId, typeDefinitionId, variableAttributeValues);
 
-              nodeCache.put(node.getNodeId(), node);
+          nodeCache.put(node.getNodeId(), node);
 
-              return completedFuture(node);
-            } catch (UaException e) {
-              return failedFuture(e);
-            }
-          });
+          return completedFuture(node);
+        } catch (UaException e) {
+          return failedFuture(e);
+        }
+      });
     }
   }
 
@@ -717,64 +713,58 @@ public class AddressSpace {
     CompletableFuture<List<ReferenceDescription>> browse =
         BrowseHelper.browse(client, browseDescription, browseOptions.getMaxReferencesPerNode());
 
-    return browse.thenCompose(
-        references -> {
-          List<CompletableFuture<? extends UaNode>> cfs =
-              references.stream()
-                  .map(
-                      reference -> {
-                        NodeClass nodeClass = reference.getNodeClass();
-                        ExpandedNodeId xNodeId = reference.getNodeId();
-                        ExpandedNodeId xTypeDefinitionId = reference.getTypeDefinition();
+    return browse.thenCompose(references -> {
+      List<CompletableFuture<? extends UaNode>> cfs =
+          references.stream()
+              .map(reference -> {
+                NodeClass nodeClass = reference.getNodeClass();
+                ExpandedNodeId xNodeId = reference.getNodeId();
+                ExpandedNodeId xTypeDefinitionId = reference.getTypeDefinition();
 
-                        switch (nodeClass) {
-                          case Object:
-                          case Variable:
-                            {
-                              CompletableFuture<CompletableFuture<? extends UaNode>> ff =
-                                  toNodeIdAsync(xNodeId)
-                                      .thenCombine(
-                                          toNodeIdAsync(xTypeDefinitionId),
-                                          (targetNodeId, typeDefinitionId) -> {
-                                            if (nodeClass == NodeClass.Object) {
-                                              return getObjectNodeAsync(
-                                                  targetNodeId, typeDefinitionId);
-                                            } else {
-                                              return getVariableNodeAsync(
-                                                  targetNodeId, typeDefinitionId);
-                                            }
-                                          });
+                switch (nodeClass) {
+                  case Object:
+                  case Variable:
+                    {
+                      CompletableFuture<CompletableFuture<? extends UaNode>> ff =
+                          toNodeIdAsync(xNodeId)
+                              .thenCombine(
+                                  toNodeIdAsync(xTypeDefinitionId),
+                                  (targetNodeId, typeDefinitionId) -> {
+                                    if (nodeClass == NodeClass.Object) {
+                                      return getObjectNodeAsync(targetNodeId, typeDefinitionId);
+                                    } else {
+                                      return getVariableNodeAsync(targetNodeId, typeDefinitionId);
+                                    }
+                                  });
 
-                              return unwrap(ff)
-                                  .exceptionally(
-                                      ex -> {
-                                        logger.warn(
-                                            "Failed to create Node from Reference to {}",
-                                            reference.getNodeId(),
-                                            ex);
-                                        return null;
-                                      });
-                            }
-                          default:
-                            {
-                              // TODO specialized getNode for other NodeClasses?
-                              return toNodeIdAsync(xNodeId)
-                                  .thenCompose(this::getNodeAsync)
-                                  .exceptionally(
-                                      ex -> {
-                                        logger.warn(
-                                            "Failed to create Node from Reference to {}",
-                                            reference.getNodeId(),
-                                            ex);
-                                        return null;
-                                      });
-                            }
-                        }
-                      })
-                  .collect(Collectors.toList());
+                      return unwrap(ff)
+                          .exceptionally(ex -> {
+                            logger.warn(
+                                "Failed to create Node from Reference to {}",
+                                reference.getNodeId(),
+                                ex);
+                            return null;
+                          });
+                    }
+                  default:
+                    {
+                      // TODO specialized getNode for other NodeClasses?
+                      return toNodeIdAsync(xNodeId)
+                          .thenCompose(this::getNodeAsync)
+                          .exceptionally(ex -> {
+                            logger.warn(
+                                "Failed to create Node from Reference to {}",
+                                reference.getNodeId(),
+                                ex);
+                            return null;
+                          });
+                    }
+                }
+              })
+              .collect(Collectors.toList());
 
-          return sequence(cfs);
-        });
+      return sequence(cfs);
+    });
   }
 
   private static CompletableFuture<List<? extends UaNode>> sequence(
@@ -788,19 +778,18 @@ public class AddressSpace {
     CompletableFuture[] fa = cfs.toArray(new CompletableFuture[0]);
 
     return CompletableFuture.allOf(fa)
-        .thenApply(
-            v -> {
-              List<UaNode> results = new ArrayList<>(cfs.size());
+        .thenApply(v -> {
+          List<UaNode> results = new ArrayList<>(cfs.size());
 
-              for (CompletableFuture<? extends UaNode> cf : cfs) {
-                UaNode node = cf.join();
-                if (node != null) {
-                  results.add(node);
-                }
-              }
+          for (CompletableFuture<? extends UaNode> cf : cfs) {
+            UaNode node = cf.join();
+            if (node != null) {
+              results.add(node);
+            }
+          }
 
-              return results;
-            });
+          return results;
+        });
   }
 
   private static CompletableFuture<? extends UaNode> unwrap(
@@ -844,15 +833,12 @@ public class AddressSpace {
 
       return local
           .map(CompletableFuture::completedFuture)
-          .orElseGet(
-              () ->
-                  client
-                      .readNamespaceTableAsync()
-                      .thenCompose(
-                          namespaceTable ->
-                              completedFuture(
-                                  xni.toNodeId(namespaceTable).orElse(NodeId.NULL_VALUE)))
-                      .exceptionally(e -> NodeId.NULL_VALUE));
+          .orElseGet(() ->
+              client
+                  .readNamespaceTableAsync()
+                  .thenCompose(namespaceTable ->
+                      completedFuture(xni.toNodeId(namespaceTable).orElse(NodeId.NULL_VALUE)))
+                  .exceptionally(e -> NodeId.NULL_VALUE));
     } else {
       return completedFuture(NodeId.NULL_VALUE);
     }
@@ -924,25 +910,22 @@ public class AddressSpace {
                 uint(0),
                 uint(BrowseResultMask.All.getValue())));
 
-    return browseFuture.thenCompose(
-        result -> {
-          if (result.getStatusCode().isGood()) {
-            ReferenceDescription[] references =
-                requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
+    return browseFuture.thenCompose(result -> {
+      if (result.getStatusCode().isGood()) {
+        ReferenceDescription[] references =
+            requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
 
-            Optional<ExpandedNodeId> typeDefinitionId =
-                Stream.of(references)
-                    .filter(r -> Objects.equals(NodeIds.HasTypeDefinition, r.getReferenceTypeId()))
-                    .map(ReferenceDescription::getNodeId)
-                    .findFirst();
+        Optional<ExpandedNodeId> typeDefinitionId =
+            Stream.of(references)
+                .filter(r -> Objects.equals(NodeIds.HasTypeDefinition, r.getReferenceTypeId()))
+                .map(ReferenceDescription::getNodeId)
+                .findFirst();
 
-            return typeDefinitionId
-                .map(this::toNodeIdAsync)
-                .orElse(completedFuture(NodeId.NULL_VALUE));
-          } else {
-            return completedFuture(NodeId.NULL_VALUE);
-          }
-        });
+        return typeDefinitionId.map(this::toNodeIdAsync).orElse(completedFuture(NodeId.NULL_VALUE));
+      } else {
+        return completedFuture(NodeId.NULL_VALUE);
+      }
+    });
   }
 
   /**
@@ -955,12 +938,11 @@ public class AddressSpace {
   private CompletableFuture<? extends UaNode> createNode(NodeId nodeId) {
     CompletableFuture<ReadResponse> future = readAttributes(nodeId, AttributeId.BASE_ATTRIBUTES);
 
-    return future.thenCompose(
-        response -> {
-          DataValue[] results = requireNonNull(response.getResults());
+    return future.thenCompose(response -> {
+      DataValue[] results = requireNonNull(response.getResults());
 
-          return createNodeFromBaseAttributes(nodeId, results);
-        });
+      return createNodeFromBaseAttributes(nodeId, results);
+    });
   }
 
   private CompletableFuture<? extends UaNode> createNodeFromBaseAttributes(
@@ -1001,21 +983,20 @@ public class AddressSpace {
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
-    return attributesFuture.thenCompose(
-        response -> {
-          DataValue[] dataTypeAttributeValues = requireNonNull(response.getResults());
-          DataValue[] attributeValues = concat(baseAttributeValues, dataTypeAttributeValues);
+    return attributesFuture.thenCompose(response -> {
+      DataValue[] dataTypeAttributeValues = requireNonNull(response.getResults());
+      DataValue[] attributeValues = concat(baseAttributeValues, dataTypeAttributeValues);
 
-          try {
-            UaDataTypeNode node = newDataTypeNode(nodeId, attributeValues);
+      try {
+        UaDataTypeNode node = newDataTypeNode(nodeId, attributeValues);
 
-            nodeCache.put(node.getNodeId(), node);
+        nodeCache.put(node.getNodeId(), node);
 
-            return completedFuture(node);
-          } catch (UaException e) {
-            return failedFuture(e);
-          }
-        });
+        return completedFuture(node);
+      } catch (UaException e) {
+        return failedFuture(e);
+      }
+    });
   }
 
   private CompletableFuture<UaMethodNode> createMethodNodeFromBaseAttributes(
@@ -1026,21 +1007,20 @@ public class AddressSpace {
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
-    return attributesFuture.thenCompose(
-        response -> {
-          DataValue[] methodAttributeValues = requireNonNull(response.getResults());
-          DataValue[] attributeValues = concat(baseAttributeValues, methodAttributeValues);
+    return attributesFuture.thenCompose(response -> {
+      DataValue[] methodAttributeValues = requireNonNull(response.getResults());
+      DataValue[] attributeValues = concat(baseAttributeValues, methodAttributeValues);
 
-          try {
-            UaMethodNode node = newMethodNode(nodeId, attributeValues);
+      try {
+        UaMethodNode node = newMethodNode(nodeId, attributeValues);
 
-            nodeCache.put(node.getNodeId(), node);
+        nodeCache.put(node.getNodeId(), node);
 
-            return completedFuture(node);
-          } catch (UaException e) {
-            return failedFuture(e);
-          }
-        });
+        return completedFuture(node);
+      } catch (UaException e) {
+        return failedFuture(e);
+      }
+    });
   }
 
   private CompletableFuture<UaObjectNode> createObjectNodeFromBaseAttributes(
@@ -1053,24 +1033,23 @@ public class AddressSpace {
     CompletableFuture<NodeId> typeDefinitionFuture = readTypeDefinition(nodeId);
 
     return CompletableFuture.allOf(attributesFuture, typeDefinitionFuture)
-        .thenCompose(
-            ignored -> {
-              ReadResponse response = attributesFuture.join();
-              NodeId typeDefinitionId = typeDefinitionFuture.join();
+        .thenCompose(ignored -> {
+          ReadResponse response = attributesFuture.join();
+          NodeId typeDefinitionId = typeDefinitionFuture.join();
 
-              DataValue[] objectAttributeValues = requireNonNull(response.getResults());
-              DataValue[] attributeValues = concat(baseAttributeValues, objectAttributeValues);
+          DataValue[] objectAttributeValues = requireNonNull(response.getResults());
+          DataValue[] attributeValues = concat(baseAttributeValues, objectAttributeValues);
 
-              try {
-                UaObjectNode node = newObjectNode(nodeId, typeDefinitionId, attributeValues);
+          try {
+            UaObjectNode node = newObjectNode(nodeId, typeDefinitionId, attributeValues);
 
-                nodeCache.put(node.getNodeId(), node);
+            nodeCache.put(node.getNodeId(), node);
 
-                return completedFuture(node);
-              } catch (UaException e) {
-                return failedFuture(e);
-              }
-            });
+            return completedFuture(node);
+          } catch (UaException e) {
+            return failedFuture(e);
+          }
+        });
   }
 
   private CompletableFuture<UaObjectTypeNode> createObjectTypeNodeFromBaseAttributes(
@@ -1081,21 +1060,20 @@ public class AddressSpace {
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
-    return attributesFuture.thenCompose(
-        response -> {
-          DataValue[] objectTypeAttributeValues = requireNonNull(response.getResults());
-          DataValue[] attributeValues = concat(baseAttributeValues, objectTypeAttributeValues);
+    return attributesFuture.thenCompose(response -> {
+      DataValue[] objectTypeAttributeValues = requireNonNull(response.getResults());
+      DataValue[] attributeValues = concat(baseAttributeValues, objectTypeAttributeValues);
 
-          try {
-            UaObjectTypeNode node = newObjectTypeNode(nodeId, attributeValues);
+      try {
+        UaObjectTypeNode node = newObjectTypeNode(nodeId, attributeValues);
 
-            nodeCache.put(node.getNodeId(), node);
+        nodeCache.put(node.getNodeId(), node);
 
-            return completedFuture(node);
-          } catch (UaException e) {
-            return failedFuture(e);
-          }
-        });
+        return completedFuture(node);
+      } catch (UaException e) {
+        return failedFuture(e);
+      }
+    });
   }
 
   private CompletableFuture<UaReferenceTypeNode> createReferenceTypeNodeFromBaseAttributes(
@@ -1106,21 +1084,20 @@ public class AddressSpace {
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
-    return attributesFuture.thenCompose(
-        response -> {
-          DataValue[] referenceTypeAttributeValues = requireNonNull(response.getResults());
-          DataValue[] attributeValues = concat(baseAttributeValues, referenceTypeAttributeValues);
+    return attributesFuture.thenCompose(response -> {
+      DataValue[] referenceTypeAttributeValues = requireNonNull(response.getResults());
+      DataValue[] attributeValues = concat(baseAttributeValues, referenceTypeAttributeValues);
 
-          try {
-            UaReferenceTypeNode node = newReferenceTypeNode(nodeId, attributeValues);
+      try {
+        UaReferenceTypeNode node = newReferenceTypeNode(nodeId, attributeValues);
 
-            nodeCache.put(node.getNodeId(), node);
+        nodeCache.put(node.getNodeId(), node);
 
-            return completedFuture(node);
-          } catch (UaException e) {
-            return failedFuture(e);
-          }
-        });
+        return completedFuture(node);
+      } catch (UaException e) {
+        return failedFuture(e);
+      }
+    });
   }
 
   private CompletableFuture<UaVariableNode> createVariableNodeFromBaseAttributes(
@@ -1133,24 +1110,23 @@ public class AddressSpace {
     CompletableFuture<NodeId> typeDefinitionFuture = readTypeDefinition(nodeId);
 
     return CompletableFuture.allOf(attributesFuture, typeDefinitionFuture)
-        .thenCompose(
-            ignored -> {
-              ReadResponse response = attributesFuture.join();
-              NodeId typeDefinitionId = typeDefinitionFuture.join();
+        .thenCompose(ignored -> {
+          ReadResponse response = attributesFuture.join();
+          NodeId typeDefinitionId = typeDefinitionFuture.join();
 
-              DataValue[] variableAttributeValues = requireNonNull(response.getResults());
-              DataValue[] attributeValues = concat(baseAttributeValues, variableAttributeValues);
+          DataValue[] variableAttributeValues = requireNonNull(response.getResults());
+          DataValue[] attributeValues = concat(baseAttributeValues, variableAttributeValues);
 
-              try {
-                UaVariableNode node = newVariableNode(nodeId, typeDefinitionId, attributeValues);
+          try {
+            UaVariableNode node = newVariableNode(nodeId, typeDefinitionId, attributeValues);
 
-                nodeCache.put(node.getNodeId(), node);
+            nodeCache.put(node.getNodeId(), node);
 
-                return completedFuture(node);
-              } catch (UaException e) {
-                return failedFuture(e);
-              }
-            });
+            return completedFuture(node);
+          } catch (UaException e) {
+            return failedFuture(e);
+          }
+        });
   }
 
   private CompletableFuture<UaVariableTypeNode> createVariableTypeNodeFromBaseAttributes(
@@ -1161,21 +1137,20 @@ public class AddressSpace {
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
-    return attributesFuture.thenCompose(
-        response -> {
-          DataValue[] variableTypeAttributeValues = requireNonNull(response.getResults());
-          DataValue[] attributeValues = concat(baseAttributeValues, variableTypeAttributeValues);
+    return attributesFuture.thenCompose(response -> {
+      DataValue[] variableTypeAttributeValues = requireNonNull(response.getResults());
+      DataValue[] attributeValues = concat(baseAttributeValues, variableTypeAttributeValues);
 
-          try {
-            UaVariableTypeNode node = newVariableTypeNode(nodeId, attributeValues);
+      try {
+        UaVariableTypeNode node = newVariableTypeNode(nodeId, attributeValues);
 
-            nodeCache.put(node.getNodeId(), node);
+        nodeCache.put(node.getNodeId(), node);
 
-            return completedFuture(node);
-          } catch (UaException e) {
-            return failedFuture(e);
-          }
-        });
+        return completedFuture(node);
+      } catch (UaException e) {
+        return failedFuture(e);
+      }
+    });
   }
 
   private CompletableFuture<UaViewNode> createViewNodeFromBaseAttributes(
@@ -1186,21 +1161,20 @@ public class AddressSpace {
 
     CompletableFuture<ReadResponse> attributesFuture = readAttributes(nodeId, remainingAttributes);
 
-    return attributesFuture.thenCompose(
-        response -> {
-          DataValue[] viewAttributeValues = requireNonNull(response.getResults());
-          DataValue[] attributeValues = concat(baseAttributeValues, viewAttributeValues);
+    return attributesFuture.thenCompose(response -> {
+      DataValue[] viewAttributeValues = requireNonNull(response.getResults());
+      DataValue[] attributeValues = concat(baseAttributeValues, viewAttributeValues);
 
-          try {
-            UaViewNode node = newViewNode(nodeId, attributeValues);
+      try {
+        UaViewNode node = newViewNode(nodeId, attributeValues);
 
-            nodeCache.put(node.getNodeId(), node);
+        nodeCache.put(node.getNodeId(), node);
 
-            return completedFuture(node);
-          } catch (UaException e) {
-            return failedFuture(e);
-          }
-        });
+        return completedFuture(node);
+      } catch (UaException e) {
+        return failedFuture(e);
+      }
+    });
   }
 
   private CompletableFuture<ReadResponse> readAttributes(

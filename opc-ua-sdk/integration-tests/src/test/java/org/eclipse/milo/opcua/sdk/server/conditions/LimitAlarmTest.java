@@ -93,200 +93,199 @@ public class LimitAlarmTest extends AbstractClientServerTest {
 
   @Override
   protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
-        (context, nodeManager) -> {
-          nodeContext = context;
+    namespace.configure((context, nodeManager) -> {
+      nodeContext = context;
 
-          var source =
-              new UaObjectNode(
-                  context,
-                  newNodeId("LimitAlarmTest/Source"),
-                  newQualifiedName("LimitAlarmTest/Source"),
-                  LocalizedText.english("LimitAlarmTest/Source"),
-                  LocalizedText.NULL_VALUE,
-                  uint(0),
-                  uint(0),
-                  ubyte(0));
+      var source =
+          new UaObjectNode(
+              context,
+              newNodeId("LimitAlarmTest/Source"),
+              newQualifiedName("LimitAlarmTest/Source"),
+              LocalizedText.english("LimitAlarmTest/Source"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              ubyte(0));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasTypeDefinition,
-                  NodeIds.BaseObjectType.expanded(),
-                  true));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasTypeDefinition,
+              NodeIds.BaseObjectType.expanded(),
+              true));
 
-          source.addReference(
-              new Reference(
-                  source.getNodeId(),
-                  NodeIds.HasComponent,
-                  NodeIds.ObjectsFolder.expanded(),
-                  Reference.Direction.INVERSE));
+      source.addReference(
+          new Reference(
+              source.getNodeId(),
+              NodeIds.HasComponent,
+              NodeIds.ObjectsFolder.expanded(),
+              Reference.Direction.INVERSE));
 
-          nodeManager.addNode(source);
+      nodeManager.addNode(source);
 
-          setpointNodeId = newNodeId("LimitAlarmTest/Setpoint");
+      setpointNodeId = newNodeId("LimitAlarmTest/Setpoint");
 
-          try {
-            sweepAlarm =
-                ExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/Sweep"))
-                            .browseName(newQualifiedName("ExclusiveSweep"))
-                            .conditionSource(source)
-                            .severity(ushort(100))
-                            .highHighLimit(95.0, ushort(800))
-                            .highLimit(90.0, ushort(600))
-                            .lowLimit(10.0, ushort(500))
-                            .lowLowLimit(5.0, ushort(700)));
+      try {
+        sweepAlarm =
+            ExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/Sweep"))
+                        .browseName(newQualifiedName("ExclusiveSweep"))
+                        .conditionSource(source)
+                        .severity(ushort(100))
+                        .highHighLimit(95.0, ushort(800))
+                        .highLimit(90.0, ushort(600))
+                        .lowLimit(10.0, ushort(500))
+                        .lowLowLimit(5.0, ushort(700)));
 
-            deadbandAlarm =
-                ExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/Deadband"))
-                            .browseName(newQualifiedName("Deadband"))
-                            .conditionSource(source)
-                            .highLimit(90.0)
-                            .highDeadband(1.5));
+        deadbandAlarm =
+            ExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/Deadband"))
+                        .browseName(newQualifiedName("Deadband"))
+                        .conditionSource(source)
+                        .highLimit(90.0)
+                        .highDeadband(1.5));
 
-            nonExclusiveAlarm =
-                NonExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/NonExclusive"))
-                            .browseName(newQualifiedName("NonExclusive"))
-                            .conditionSource(source)
-                            .severity(ushort(100))
-                            .highHighLimit(95.0, ushort(800))
-                            .highLimit(90.0, ushort(600)));
+        nonExclusiveAlarm =
+            NonExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/NonExclusive"))
+                        .browseName(newQualifiedName("NonExclusive"))
+                        .conditionSource(source)
+                        .severity(ushort(100))
+                        .highHighLimit(95.0, ushort(800))
+                        .highLimit(90.0, ushort(600)));
 
-            deviationAlarm =
-                ExclusiveDeviationAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/Deviation"))
-                            .browseName(newQualifiedName("Deviation"))
-                            .conditionSource(source)
-                            .setpointNode(setpointNodeId)
-                            .highLimit(10.0));
+        deviationAlarm =
+            ExclusiveDeviationAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/Deviation"))
+                        .browseName(newQualifiedName("Deviation"))
+                        .conditionSource(source)
+                        .setpointNode(setpointNodeId)
+                        .highLimit(10.0));
 
-            nonExclusiveDeviationAlarm =
-                NonExclusiveDeviationAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/NonExclusiveDeviation"))
-                            .browseName(newQualifiedName("NonExclusiveDeviation"))
-                            .conditionSource(source)
-                            .setpointNode(setpointNodeId)
-                            .highLimit(10.0)
-                            .lowLimit(-10.0));
+        nonExclusiveDeviationAlarm =
+            NonExclusiveDeviationAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/NonExclusiveDeviation"))
+                        .browseName(newQualifiedName("NonExclusiveDeviation"))
+                        .conditionSource(source)
+                        .setpointNode(setpointNodeId)
+                        .highLimit(10.0)
+                        .lowLimit(-10.0));
 
-            exclusiveRateOfChangeAlarm =
-                ExclusiveRateOfChangeAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/ExclusiveRateOfChange"))
-                            .browseName(newQualifiedName("ExclusiveRateOfChange"))
-                            .conditionSource(source)
-                            .engineeringUnits(DEGREES_PER_SECOND)
-                            .highLimit(5.0));
+        exclusiveRateOfChangeAlarm =
+            ExclusiveRateOfChangeAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/ExclusiveRateOfChange"))
+                        .browseName(newQualifiedName("ExclusiveRateOfChange"))
+                        .conditionSource(source)
+                        .engineeringUnits(DEGREES_PER_SECOND)
+                        .highLimit(5.0));
 
-            rateOfChangeAlarm =
-                NonExclusiveRateOfChangeAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/RateOfChange"))
-                            .browseName(newQualifiedName("RateOfChange"))
-                            .conditionSource(source)
-                            .engineeringUnits(DEGREES_PER_SECOND)
-                            .highLimit(5.0));
+        rateOfChangeAlarm =
+            NonExclusiveRateOfChangeAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/RateOfChange"))
+                        .browseName(newQualifiedName("RateOfChange"))
+                        .conditionSource(source)
+                        .engineeringUnits(DEGREES_PER_SECOND)
+                        .highLimit(5.0));
 
-            appDrivenAlarm =
-                ExclusiveLimitAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/AppDriven"))
-                            .browseName(newQualifiedName("AppDriven"))
-                            .conditionSource(source)
-                            .highLimit(90.0)
-                            .lowLimit(10.0));
+        appDrivenAlarm =
+            ExclusiveLimitAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/AppDriven"))
+                        .browseName(newQualifiedName("AppDriven"))
+                        .conditionSource(source)
+                        .highLimit(90.0)
+                        .lowLimit(10.0));
 
-            runtimeSeverityAlarm =
-                ExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/RuntimeSeverity"))
-                            .browseName(newQualifiedName("RuntimeSeverity"))
-                            .conditionSource(source)
-                            .severity(ushort(100))
-                            .highHighLimit(95.0, ushort(800))
-                            .highLimit(90.0, ushort(600))
-                            .lowLimit(10.0, ushort(500))
-                            .lowLowLimit(5.0, ushort(700)));
+        runtimeSeverityAlarm =
+            ExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/RuntimeSeverity"))
+                        .browseName(newQualifiedName("RuntimeSeverity"))
+                        .conditionSource(source)
+                        .severity(ushort(100))
+                        .highHighLimit(95.0, ushort(800))
+                        .highLimit(90.0, ushort(600))
+                        .lowLimit(10.0, ushort(500))
+                        .lowLowLimit(5.0, ushort(700)));
 
-            baseSeverityAlarm =
-                ExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/BaseSeverity"))
-                            .browseName(newQualifiedName("BaseSeverity"))
-                            .conditionSource(source)
-                            .severity(ushort(100))
-                            .highLimit(90.0, ushort(600))
-                            .lowLimit(10.0));
+        baseSeverityAlarm =
+            ExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/BaseSeverity"))
+                        .browseName(newQualifiedName("BaseSeverity"))
+                        .conditionSource(source)
+                        .severity(ushort(100))
+                        .highLimit(90.0, ushort(600))
+                        .lowLimit(10.0));
 
-            acknowledgementAlarm =
-                ExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/Acknowledgement"))
-                            .browseName(newQualifiedName("Acknowledgement"))
-                            .conditionSource(source)
-                            .highHighLimit(95.0)
-                            .highLimit(90.0));
+        acknowledgementAlarm =
+            ExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/Acknowledgement"))
+                        .browseName(newQualifiedName("Acknowledgement"))
+                        .conditionSource(source)
+                        .highHighLimit(95.0)
+                        .highLimit(90.0));
 
-            shelvedExclusiveAlarm =
-                ExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/ShelvedExclusive"))
-                            .browseName(newQualifiedName("ShelvedExclusive"))
-                            .conditionSource(source)
-                            .withShelving(Duration.ofMinutes(1))
-                            .highLimit(90.0));
+        shelvedExclusiveAlarm =
+            ExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/ShelvedExclusive"))
+                        .browseName(newQualifiedName("ShelvedExclusive"))
+                        .conditionSource(source)
+                        .withShelving(Duration.ofMinutes(1))
+                        .highLimit(90.0));
 
-            shelvedNonExclusiveAlarm =
-                NonExclusiveLevelAlarm.create(
-                    context,
-                    b ->
-                        b.nodeId(newNodeId("LimitAlarmTest/ShelvedNonExclusive"))
-                            .browseName(newQualifiedName("ShelvedNonExclusive"))
-                            .conditionSource(source)
-                            .withShelving(Duration.ofMinutes(1))
-                            .highLimit(90.0));
-          } catch (UaException e) {
-            throw new RuntimeException(e);
-          }
+        shelvedNonExclusiveAlarm =
+            NonExclusiveLevelAlarm.create(
+                context,
+                b ->
+                    b.nodeId(newNodeId("LimitAlarmTest/ShelvedNonExclusive"))
+                        .browseName(newQualifiedName("ShelvedNonExclusive"))
+                        .conditionSource(source)
+                        .withShelving(Duration.ofMinutes(1))
+                        .highLimit(90.0));
+      } catch (UaException e) {
+        throw new RuntimeException(e);
+      }
 
-          for (Condition condition :
-              List.of(
-                  sweepAlarm,
-                  deadbandAlarm,
-                  nonExclusiveAlarm,
-                  deviationAlarm,
-                  nonExclusiveDeviationAlarm,
-                  exclusiveRateOfChangeAlarm,
-                  rateOfChangeAlarm,
-                  appDrivenAlarm,
-                  runtimeSeverityAlarm,
-                  baseSeverityAlarm,
-                  acknowledgementAlarm,
-                  shelvedExclusiveAlarm,
-                  shelvedNonExclusiveAlarm)) {
-            server.getConditionManager().register(condition);
-          }
-        });
+      for (Condition condition :
+          List.of(
+              sweepAlarm,
+              deadbandAlarm,
+              nonExclusiveAlarm,
+              deviationAlarm,
+              nonExclusiveDeviationAlarm,
+              exclusiveRateOfChangeAlarm,
+              rateOfChangeAlarm,
+              appDrivenAlarm,
+              runtimeSeverityAlarm,
+              baseSeverityAlarm,
+              acknowledgementAlarm,
+              shelvedExclusiveAlarm,
+              shelvedNonExclusiveAlarm)) {
+        server.getConditionManager().register(condition);
+      }
+    });
   }
 
   @Test

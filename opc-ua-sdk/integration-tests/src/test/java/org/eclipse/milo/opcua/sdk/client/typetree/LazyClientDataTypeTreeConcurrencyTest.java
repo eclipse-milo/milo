@@ -333,17 +333,16 @@ class LazyClientDataTypeTreeConcurrencyTest {
     when(client.readNamespaceTable()).thenReturn(new NamespaceTable());
     when(client.getOperationLimits()).thenReturn(new OperationLimits(Map.of()));
     when(client.browse(any(BrowseDescription.class)))
-        .thenAnswer(
-            invocation -> {
-              if (browseCalls.incrementAndGet() == 1) {
-                browseEntered.countDown();
-                if (!allowBrowseReturn.await(5, TimeUnit.SECONDS)) {
-                  throw new AssertionError("Timed out waiting to resume browse");
-                }
-              }
-              return new BrowseResult(
-                  new StatusCode(StatusCodes.Bad_NodeIdUnknown), ByteString.NULL_VALUE, null);
-            });
+        .thenAnswer(invocation -> {
+          if (browseCalls.incrementAndGet() == 1) {
+            browseEntered.countDown();
+            if (!allowBrowseReturn.await(5, TimeUnit.SECONDS)) {
+              throw new AssertionError("Timed out waiting to resume browse");
+            }
+          }
+          return new BrowseResult(
+              new StatusCode(StatusCodes.Bad_NodeIdUnknown), ByteString.NULL_VALUE, null);
+        });
 
     return client;
   }

@@ -114,8 +114,8 @@ class SessionEndpointValidationTest {
   }
 
   @Test
-  @DisplayName("Throws when filtered sizes differ")
-  void testSizeMismatchThrows() {
+  @DisplayName("Throws when a discovery endpoint is missing from the session endpoints")
+  void testMissingSessionEndpointThrows() {
     List<EndpointDescription> discovery = new ArrayList<>();
     discovery.add(
         endpoint(
@@ -184,6 +184,43 @@ class SessionEndpointValidationTest {
 
     assertDoesNotThrow(
         () -> SessionFsmFactory.validateSessionEndpoints(TRANSPORT_OPC_TCP, discovery, session));
+  }
+
+  // Regression for #2487: a server bound to several addresses can repeat an endpoint in one
+  // response and not the other. Part 4 §5.7.2.2 does not require equal counts, so repeats must not
+  // matter.
+  @Test
+  void repeatedEquivalentEndpointsAreIgnored() {
+    List<EndpointDescription> distinct = List.of(endpoint("a"), endpoint("b"));
+    List<EndpointDescription> repeated =
+        List.of(endpoint("a"), endpoint("b"), endpoint("a"), endpoint("b"));
+
+    assertDoesNotThrow(
+        () -> SessionFsmFactory.validateSessionEndpoints(TRANSPORT_OPC_TCP, distinct, repeated),
+        "repeated in CreateSession");
+
+    assertDoesNotThrow(
+        () -> SessionFsmFactory.validateSessionEndpoints(TRANSPORT_OPC_TCP, repeated, distinct),
+        "repeated in GetEndpoints");
+  }
+
+  // Ignoring repeats must not hide a distinct endpoint that only one response contains. The lists
+  // have equal sizes, and every endpoint in the first has a match in the second, so neither a size
+  // check nor a one-way comparison is enough.
+  @Test
+  void repeatedEndpointDoesNotHideAddedOrMissingEndpoint() {
+    List<EndpointDescription> repeated = List.of(endpoint("a"), endpoint("a"), endpoint("b"));
+    List<EndpointDescription> distinct = List.of(endpoint("a"), endpoint("b"), endpoint("c"));
+
+    assertThrows(
+        SessionEndpointMismatchException.class,
+        () -> SessionFsmFactory.validateSessionEndpoints(TRANSPORT_OPC_TCP, repeated, distinct),
+        "endpoint added in CreateSession");
+
+    assertThrows(
+        SessionEndpointMismatchException.class,
+        () -> SessionFsmFactory.validateSessionEndpoints(TRANSPORT_OPC_TCP, distinct, repeated),
+        "endpoint missing from CreateSession");
   }
 
   enum DiffKind {
@@ -603,6 +640,17 @@ class SessionEndpointValidationTest {
                 endpoint,
                 activateSessionResponse(additionalHeader),
                 tokenPolicy));
+  }
+
+  private static EndpointDescription endpoint(String host) {
+    return endpoint(
+        "urn:app",
+        "opc.tcp://" + host + ":4840",
+        MessageSecurityMode.None,
+        SecurityPolicy.None.getUri(),
+        userTokens("anon"),
+        TRANSPORT_OPC_TCP,
+        (short) 1);
   }
 
   private static EndpointDescription endpoint(

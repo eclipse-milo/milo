@@ -1407,40 +1407,38 @@ public class CertificateValidationUtil {
 
     boolean dnsNameMatch =
         Arrays.stream(hostNames)
-            .anyMatch(
-                n -> {
-                  try {
-                    return checkSubjectAltNameField(
-                        certificate,
-                        SUBJECT_ALT_NAME_DNS_NAME,
-                        fieldValue ->
-                            (fieldValue instanceof String dnsName) && dnsName.equalsIgnoreCase(n));
-                  } catch (Throwable t) {
-                    return false;
-                  }
-                });
+            .anyMatch(n -> {
+              try {
+                return checkSubjectAltNameField(
+                    certificate,
+                    SUBJECT_ALT_NAME_DNS_NAME,
+                    fieldValue ->
+                        (fieldValue instanceof String dnsName) && dnsName.equalsIgnoreCase(n));
+              } catch (Throwable t) {
+                return false;
+              }
+            });
 
     boolean ipAddressMatch =
         Arrays.stream(hostNames)
-            .anyMatch(
-                n -> {
-                  byte[] address = parseIpAddress(n);
+            .anyMatch(n -> {
+              byte[] address = parseIpAddress(n);
 
-                  if (address == null) {
-                    return false;
-                  }
+              if (address == null) {
+                return false;
+              }
 
-                  try {
-                    return checkSubjectAltNameField(
-                        certificate,
-                        SUBJECT_ALT_NAME_IP_ADDRESS,
-                        fieldValue ->
-                            (fieldValue instanceof String s)
-                                && Arrays.equals(address, parseIpAddress(s)));
-                  } catch (Throwable t) {
-                    return false;
-                  }
-                });
+              try {
+                return checkSubjectAltNameField(
+                    certificate,
+                    SUBJECT_ALT_NAME_IP_ADDRESS,
+                    fieldValue ->
+                        (fieldValue instanceof String s)
+                            && Arrays.equals(address, parseIpAddress(s)));
+              } catch (Throwable t) {
+                return false;
+              }
+            });
 
     if (!(dnsNameMatch || ipAddressMatch)) {
       throw new UaException(StatusCodes.Bad_CertificateHostNameInvalid);

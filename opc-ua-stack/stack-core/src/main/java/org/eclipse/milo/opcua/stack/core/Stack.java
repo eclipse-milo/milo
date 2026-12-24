@@ -100,10 +100,9 @@ public final class Stack {
               Thread thread =
                   new Thread(r, "milo-shared-thread-pool-" + threadNumber.getAndIncrement());
               thread.setDaemon(true);
-              thread.setUncaughtExceptionHandler(
-                  (t, e) ->
-                      LoggerFactory.getLogger(Stack.class)
-                          .error("Uncaught Exception on shared stack ExecutorService thread!", e));
+              thread.setUncaughtExceptionHandler((t, e) ->
+                  LoggerFactory.getLogger(Stack.class)
+                      .error("Uncaught Exception on shared stack ExecutorService thread!", e));
               return thread;
             }
           };
@@ -146,12 +145,11 @@ public final class Stack {
               Thread thread =
                   new Thread(r, "milo-shared-scheduled-executor-" + threadNumber.getAndIncrement());
               thread.setDaemon(true);
-              thread.setUncaughtExceptionHandler(
-                  (t, e) ->
-                      LoggerFactory.getLogger(Stack.class)
-                          .error(
-                              "Uncaught Exception on shared stack ScheduledExecutorService thread!",
-                              e));
+              thread.setUncaughtExceptionHandler((t, e) ->
+                  LoggerFactory.getLogger(Stack.class)
+                      .error(
+                          "Uncaught Exception on shared stack ScheduledExecutorService thread!",
+                          e));
               return thread;
             }
           };

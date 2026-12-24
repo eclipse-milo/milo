@@ -34,19 +34,21 @@ mise install
 
 If `mise` reports that the config is not trusted, review `.mise.toml` and run
 `mise trust .mise.toml` once. After installation, run Maven through `mise exec --` so
-the pinned Java 17 and Maven versions are used.
+the pinned JDK 21 and Maven versions are used.
 
 ## Maven
 
 ### Building Milo
 
-Building Milo requires Maven 3.9.0 or later. **Using JDK 17**, run this from the project root:
+Building Milo requires Maven 3.9.0 or later. **Using the pinned JDK 21**, run this from the project root:
 
 ```shell
 mise exec -- mvn clean install
 ```
 
-To maintain compatibility with Java 17 it is recommended that you build using JDK 17, however the library is runtime compatible with versions 17 and later (e.g. JDK 21, JDK 24).
+The library still targets Java 17. The compiler produces Java 17 bytecode and allows only Java 17 APIs, so Milo runs on Java 17 and later whichever JDK builds it.
+
+JDK 17 can still build and test Milo, but it skips the formatting check. Formatting the code with `mvn spotless:apply` needs JDK 21 or newer.
 
 ### Releases
 
@@ -58,7 +60,7 @@ Releases are published to Maven Central and snapshots to Sonatype.
 <dependency>
     <groupId>org.eclipse.milo</groupId>
     <artifactId>milo-sdk-client</artifactId>
-    <version>1.1.6</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 
@@ -68,7 +70,7 @@ Releases are published to Maven Central and snapshots to Sonatype.
 <dependency>
     <groupId>org.eclipse.milo</groupId>
     <artifactId>milo-sdk-server</artifactId>
-    <version>1.1.6</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 
@@ -85,7 +87,7 @@ Model, and reads GDS trust lists. See the [GDS client guide](https://github.com/
 <dependency>
     <groupId>org.eclipse.milo</groupId>
     <artifactId>milo-sdk-client-gds</artifactId>
-    <version>1.2.0-SNAPSHOT</version>
+    <version>1.2.0</version>
 </dependency>
 ```
 

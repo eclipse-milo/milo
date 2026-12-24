@@ -86,25 +86,24 @@ public final class TrustListApplier {
       return;
     }
 
-    manager.update(
-        current -> {
-          TrustListSnapshot updated = current;
+    manager.update(current -> {
+      TrustListSnapshot updated = current;
 
-          if (issuerCertificates != null) {
-            updated = updated.withIssuerCertificates(issuerCertificates);
-          }
-          if (trustedCertificates != null) {
-            updated = updated.withTrustedCertificates(trustedCertificates);
-          }
-          if (issuerCrls != null) {
-            updated = updated.withIssuerCrls(issuerCrls);
-          }
-          if (trustedCrls != null) {
-            updated = updated.withTrustedCrls(trustedCrls);
-          }
+      if (issuerCertificates != null) {
+        updated = updated.withIssuerCertificates(issuerCertificates);
+      }
+      if (trustedCertificates != null) {
+        updated = updated.withTrustedCertificates(trustedCertificates);
+      }
+      if (issuerCrls != null) {
+        updated = updated.withIssuerCrls(issuerCrls);
+      }
+      if (trustedCrls != null) {
+        updated = updated.withTrustedCrls(trustedCrls);
+      }
 
-          return updated;
-        });
+      return updated;
+    });
   }
 
   /**

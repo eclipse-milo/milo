@@ -76,9 +76,8 @@ class OpcUaClientCertificateGroupTest {
             endpointUrl(),
             endpoints ->
                 endpoints.stream()
-                    .filter(
-                        e ->
-                            SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri()))
+                    .filter(e ->
+                        SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri()))
                     .filter(e -> e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
                     .findFirst(),
             transport -> {},
@@ -115,9 +114,8 @@ class OpcUaClientCertificateGroupTest {
             endpointUrl(),
             endpoints ->
                 endpoints.stream()
-                    .filter(
-                        e ->
-                            SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri()))
+                    .filter(e ->
+                        SecurityPolicy.Basic256Sha256.getUri().equals(e.getSecurityPolicyUri()))
                     .filter(e -> e.getSecurityMode() == MessageSecurityMode.SignAndEncrypt)
                     .findFirst(),
             transport -> {},

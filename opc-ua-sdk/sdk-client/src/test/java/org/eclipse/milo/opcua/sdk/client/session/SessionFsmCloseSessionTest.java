@@ -848,31 +848,29 @@ class SessionFsmCloseSessionTest {
 
       transport
           .getChannelFsm()
-          .addTransitionListener(
-              (from, to, event) -> {
-                if (from == com.digitalpetri.netty.fsm.State.ReconnectWait
-                    && to == com.digitalpetri.netty.fsm.State.Reconnecting
-                    && listenerStarted.getCount() > 0) {
-                  listenerStarted.countDown();
-                  try {
-                    disconnectFuture.set(client.disconnectAsync());
-                    if (!guardEntered.await(3, TimeUnit.SECONDS)) {
-                      listenerFailure.set(
-                          new AssertionError("SessionFsm Creating guard did not run"));
-                      return;
-                    }
-                    // Acquires SessionFsm readLock while this thread holds ChannelFsm writeLock.
-                    client.getSessionFsm().getState();
-                    // Also verify getCurrentChannel() never blocks on ChannelFsm writeLock.
-                    CompletableFuture.supplyAsync(transport::getCurrentChannel, executor)
-                        .get(2, TimeUnit.SECONDS);
-                  } catch (Throwable t) {
-                    listenerFailure.set(t);
-                  } finally {
-                    listenerCompleted.countDown();
-                  }
+          .addTransitionListener((from, to, event) -> {
+            if (from == com.digitalpetri.netty.fsm.State.ReconnectWait
+                && to == com.digitalpetri.netty.fsm.State.Reconnecting
+                && listenerStarted.getCount() > 0) {
+              listenerStarted.countDown();
+              try {
+                disconnectFuture.set(client.disconnectAsync());
+                if (!guardEntered.await(3, TimeUnit.SECONDS)) {
+                  listenerFailure.set(new AssertionError("SessionFsm Creating guard did not run"));
+                  return;
                 }
-              });
+                // Acquires SessionFsm readLock while this thread holds ChannelFsm writeLock.
+                client.getSessionFsm().getState();
+                // Also verify getCurrentChannel() never blocks on ChannelFsm writeLock.
+                CompletableFuture.supplyAsync(transport::getCurrentChannel, executor)
+                    .get(2, TimeUnit.SECONDS);
+              } catch (Throwable t) {
+                listenerFailure.set(t);
+              } finally {
+                listenerCompleted.countDown();
+              }
+            }
+          });
 
       assertTrue(
           listenerCompleted.await(5, TimeUnit.SECONDS),
@@ -1126,13 +1124,12 @@ class SessionFsmCloseSessionTest {
       switch (change) {
         case REPLACED_DURING_INITIALIZER -> {
           var replaced = new AtomicBoolean(false);
-          client.addSessionInitializer(
-              (c, session) -> {
-                if (replaced.compareAndSet(false, true)) {
-                  transport.replaceChannel();
-                }
-                return CompletableFuture.completedFuture(Unit.VALUE);
-              });
+          client.addSessionInitializer((c, session) -> {
+            if (replaced.compareAndSet(false, true)) {
+              transport.replaceChannel();
+            }
+            return CompletableFuture.completedFuture(Unit.VALUE);
+          });
 
           client.connectAsync().get(5, TimeUnit.SECONDS);
 
@@ -1393,14 +1390,13 @@ class SessionFsmCloseSessionTest {
 
       CompletableFuture<Unit> channelReady = nextChannelReady.getAndSet(null);
       if (channelReady != null) {
-        return channelReady.thenCompose(
-            ignored -> {
-              try {
-                return sendRequestMessage(requestSupplier.call());
-              } catch (Exception e) {
-                return CompletableFuture.failedFuture(e);
-              }
-            });
+        return channelReady.thenCompose(ignored -> {
+          try {
+            return sendRequestMessage(requestSupplier.call());
+          } catch (Exception e) {
+            return CompletableFuture.failedFuture(e);
+          }
+        });
       }
       return OpcClientTransport.super.sendRequestMessage(requestSupplier, channelTimeoutMillis);
     }
@@ -1567,12 +1563,11 @@ class SessionFsmCloseSessionTest {
   private static final class PausableExecutor extends AbstractExecutorService {
 
     private final ExecutorService delegate =
-        Executors.newSingleThreadExecutor(
-            r -> {
-              Thread t = new Thread(r, "session-fsm-pausable-test");
-              t.setDaemon(true);
-              return t;
-            });
+        Executors.newSingleThreadExecutor(r -> {
+          Thread t = new Thread(r, "session-fsm-pausable-test");
+          t.setDaemon(true);
+          return t;
+        });
     private final Deque<Runnable> pausedQueue = new ArrayDeque<>();
     private final AtomicInteger pendingTasks = new AtomicInteger();
     private boolean paused = false;
@@ -1722,11 +1717,10 @@ class SessionFsmCloseSessionTest {
       CompletableFuture<Unit> release = nextDisconnectRelease.getAndSet(null);
       if (reached != null && release != null) {
         reached.countDown();
-        return release.thenApply(
-            ignored -> {
-              finishDisconnect();
-              return Unit.VALUE;
-            });
+        return release.thenApply(ignored -> {
+          finishDisconnect();
+          return Unit.VALUE;
+        });
       }
       finishDisconnect();
       return CompletableFuture.completedFuture(Unit.VALUE);
@@ -1929,14 +1923,13 @@ class SessionFsmCloseSessionTest {
     @Override
     public void execute(@NonNull Runnable command) {
       inFlight.incrementAndGet();
-      delegate.execute(
-          () -> {
-            try {
-              command.run();
-            } finally {
-              inFlight.decrementAndGet();
-            }
-          });
+      delegate.execute(() -> {
+        try {
+          command.run();
+        } finally {
+          inFlight.decrementAndGet();
+        }
+      });
     }
 
     @Override

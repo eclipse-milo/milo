@@ -303,60 +303,53 @@ public class UaObjectNode extends UaNode implements ObjectNode {
                 nodeClassMask,
                 resultMask));
 
-    return future.thenCompose(
-        result -> {
-          StatusCode statusCode = result.getStatusCode();
+    return future.thenCompose(result -> {
+      StatusCode statusCode = result.getStatusCode();
 
-          if (statusCode != null && statusCode.isGood()) {
-            ReferenceDescription[] references =
-                requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
+      if (statusCode != null && statusCode.isGood()) {
+        ReferenceDescription[] references =
+            requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
 
-            Optional<ExpandedNodeId> methodNodeId =
-                Stream.of(references)
-                    .filter(rd -> Objects.equals(methodName, rd.getBrowseName()))
-                    .findFirst()
-                    .map(ReferenceDescription::getNodeId);
+        Optional<ExpandedNodeId> methodNodeId =
+            Stream.of(references)
+                .filter(rd -> Objects.equals(methodName, rd.getBrowseName()))
+                .findFirst()
+                .map(ReferenceDescription::getNodeId);
 
-            return methodNodeId
-                .map(
-                    xni -> {
-                      AddressSpace addressSpace = client.getAddressSpace();
+        return methodNodeId
+            .map(xni -> {
+              AddressSpace addressSpace = client.getAddressSpace();
 
-                      return addressSpace
-                          .toNodeIdAsync(xni)
-                          .thenCompose(
-                              nodeId ->
-                                  addressSpace
-                                      .getNodeAsync(nodeId)
-                                      .thenCompose(
-                                          node -> {
-                                            UaMethodNode methodNode = (UaMethodNode) node;
+              return addressSpace
+                  .toNodeIdAsync(xni)
+                  .thenCompose(nodeId ->
+                      addressSpace
+                          .getNodeAsync(nodeId)
+                          .thenCompose(node -> {
+                            UaMethodNode methodNode = (UaMethodNode) node;
 
-                                            CompletableFuture<Argument[]> inputArguments =
-                                                methodNode
-                                                    .readInputArgumentsAsync()
-                                                    .exceptionally(t -> new Argument[0]);
+                            CompletableFuture<Argument[]> inputArguments =
+                                methodNode
+                                    .readInputArgumentsAsync()
+                                    .exceptionally(t -> new Argument[0]);
 
-                                            CompletableFuture<Argument[]> outputArguments =
-                                                methodNode
-                                                    .readOutputArgumentsAsync()
-                                                    .exceptionally(t -> new Argument[0]);
+                            CompletableFuture<Argument[]> outputArguments =
+                                methodNode
+                                    .readOutputArgumentsAsync()
+                                    .exceptionally(t -> new Argument[0]);
 
-                                            return inputArguments.thenCombine(
-                                                outputArguments,
-                                                (in, out) ->
-                                                    new UaMethod(
-                                                        client, this, methodNode, in, out));
-                                          }));
-                    })
-                .orElse(
-                    failedFuture(
-                        new UaException(
-                            StatusCodes.Bad_NotFound, "method not found: " + methodName)));
-          } else {
-            return failedFuture(new UaException(statusCode, "browsing for MethodNodes failed"));
-          }
-        });
+                            return inputArguments.thenCombine(
+                                outputArguments,
+                                (in, out) -> new UaMethod(client, this, methodNode, in, out));
+                          }));
+            })
+            .orElse(
+                failedFuture(
+                    new UaException(StatusCodes.Bad_NotFound, "method not found: " + methodName)));
+      } else {
+        return failedFuture(new UaException(statusCode, "browsing for MethodNodes failed"));
+      }
+    });
   }
 
   /**
@@ -546,31 +539,28 @@ public class UaObjectNode extends UaNode implements ObjectNode {
                 nodeClassMask,
                 resultMask));
 
-    return future.thenCompose(
-        result -> {
-          ReferenceDescription[] references =
-              requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
+    return future.thenCompose(result -> {
+      ReferenceDescription[] references =
+          requireNonNullElse(result.getReferences(), new ReferenceDescription[0]);
 
-          Optional<CompletableFuture<UaObjectTypeNode>> node =
-              Stream.of(references)
-                  .flatMap(
-                      r -> {
-                        Optional<CompletableFuture<UaObjectTypeNode>> opt =
-                            r.getNodeId()
-                                .toNodeId(client.getNamespaceTable())
-                                .map(
-                                    id ->
-                                        client
-                                            .getAddressSpace()
-                                            .getNodeAsync(id)
-                                            .thenApply(n -> (UaObjectTypeNode) n));
+      Optional<CompletableFuture<UaObjectTypeNode>> node =
+          Stream.of(references)
+              .flatMap(r -> {
+                Optional<CompletableFuture<UaObjectTypeNode>> opt =
+                    r.getNodeId()
+                        .toNodeId(client.getNamespaceTable())
+                        .map(id ->
+                            client
+                                .getAddressSpace()
+                                .getNodeAsync(id)
+                                .thenApply(n -> (UaObjectTypeNode) n));
 
-                        return opt.stream();
-                      })
-                  .findFirst();
+                return opt.stream();
+              })
+              .findFirst();
 
-          return node.orElse(FutureUtils.failedUaFuture(StatusCodes.Bad_NotFound));
-        });
+      return node.orElse(FutureUtils.failedUaFuture(StatusCodes.Bad_NotFound));
+    });
   }
 
   /**

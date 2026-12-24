@@ -110,15 +110,13 @@ public class PublishingManagerSessionIsolationTest {
     // under test after the outage must not shrink it to the new two-request natural target.
     fixture.retainOnlyPrimarySubscription();
     fixture.setActivation(1L);
-    fixture.setResponder(
-        request -> {
-          long sequenceNumber = request.getRetransmitSequenceNumber().longValue();
+    fixture.setResponder(request -> {
+      long sequenceNumber = request.getRetransmitSequenceNumber().longValue();
 
-          return sequenceNumber <= pipelineDepth
-              ? response(sequenceNumber)
-              : CompletableFuture.failedFuture(
-                  new UaException(StatusCodes.Bad_MessageNotAvailable));
-        });
+      return sequenceNumber <= pipelineDepth
+          ? response(sequenceNumber)
+          : CompletableFuture.failedFuture(new UaException(StatusCodes.Bad_MessageNotAvailable));
+    });
 
     fixture.republishUntilUnavailable(session, 1L);
 
@@ -227,18 +225,17 @@ public class PublishingManagerSessionIsolationTest {
       when(client.newRequestHeader(any(NodeId.class))).thenReturn(mock(RequestHeader.class));
       when(client.getSessionAsync()).thenReturn(new CompletableFuture<>());
       when(client.sendRequestAsync(any()))
-          .thenAnswer(
-              invocation -> {
-                if (invocation.getArgument(0) instanceof PublishRequest) {
-                  var future = new CompletableFuture<UaResponseMessageType>();
-                  publishResponses.add(future);
-                  return future;
-                }
-                RepublishRequest request = invocation.getArgument(0);
-                republishRequests.add(request.getRetransmitSequenceNumber().longValue());
+          .thenAnswer(invocation -> {
+            if (invocation.getArgument(0) instanceof PublishRequest) {
+              var future = new CompletableFuture<UaResponseMessageType>();
+              publishResponses.add(future);
+              return future;
+            }
+            RepublishRequest request = invocation.getArgument(0);
+            republishRequests.add(request.getRetransmitSequenceNumber().longValue());
 
-                return responder.get().apply(request);
-              });
+            return responder.get().apply(request);
+          });
 
       manager = new PublishingManager(client);
 

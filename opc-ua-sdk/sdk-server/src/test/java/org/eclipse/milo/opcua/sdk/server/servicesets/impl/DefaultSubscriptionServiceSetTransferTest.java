@@ -242,6 +242,33 @@ class DefaultSubscriptionServiceSetTransferTest {
     verify(accessController, times(1)).checkReadAccess(eq(newSession), anyList());
   }
 
+  // A client that reconnects with a new Session transfers its Subscriptions to it. The transfer's
+  // check then meets the same device that is not ready as an ActivateSession's does, and the item
+  // kept that denial for good, because the transfer asked for no other check.
+  @Test
+  void transferWhoseCheckCouldNotReadTheNodeHasTheItemCheckedAgain() throws Exception {
+    MonitoredDataItem dataItem = publishedDataItem(uint(1), 42);
+    monitoredItems.put(dataItem.getId(), dataItem);
+    var notReady = new AccessResult.Denied(StatusCodes.Bad_OutOfService);
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenReturn(Map.of(dataItem.getReadValueId(), notReady));
+
+    // Asked for before the item has its answer, the manager would find nothing to check again.
+    var resultsWhenAsked = new ArrayList<AccessResult>();
+    SubscriptionManager newManager = newSession.getSubscriptionManager();
+    doAnswer(
+            invocation -> {
+              resultsWhenAsked.add(dataItem.getReadAccessResult());
+              return null;
+            })
+        .when(newManager)
+        .scheduleReadAccessRetry();
+
+    serviceSet.onTransferSubscriptions(context, transferRequest());
+
+    assertEquals(List.of(notReady), resultsWhenAsked);
+  }
+
   /**
    * An identity or endpoint change of the new Session that commits while the transfer checks its
    * items may refresh the new Session before the Subscription is added to it, and the transfer's
@@ -258,12 +285,11 @@ class DefaultSubscriptionServiceSetTransferTest {
     var accessEpoch = new AtomicLong(7);
     when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              // The change commits during the check, which answers for the Session as it was.
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
+        .thenAnswer(invocation -> {
+          // The change commits during the check, which answers for the Session as it was.
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
         .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS));
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
@@ -285,11 +311,10 @@ class DefaultSubscriptionServiceSetTransferTest {
     var accessEpoch = new AtomicLong();
     when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
+        .thenAnswer(invocation -> {
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
         .thenThrow(new IllegalStateException("controller failed"));
 
     TransferSubscriptionsResponse response =
@@ -310,16 +335,14 @@ class DefaultSubscriptionServiceSetTransferTest {
 
     var gatheredDuringTheSecondCheck = new ArrayList<DataValue>();
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
-        .thenAnswer(
-            invocation -> {
-              gatheredDuringTheSecondCheck.addAll(SamplingTestItems.drain(dataItem));
-              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_SECURITY_MODE);
-            });
+        .thenAnswer(invocation -> {
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
+        .thenAnswer(invocation -> {
+          gatheredDuringTheSecondCheck.addAll(SamplingTestItems.drain(dataItem));
+          return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_SECURITY_MODE);
+        });
 
     serviceSet.onTransferSubscriptions(context, transferRequest(false));
 
@@ -342,11 +365,10 @@ class DefaultSubscriptionServiceSetTransferTest {
     var accessEpoch = new AtomicLong();
     when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
-            })
+        .thenAnswer(invocation -> {
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
+        })
         .thenThrow(new IllegalStateException("controller failed"));
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
@@ -377,11 +399,10 @@ class DefaultSubscriptionServiceSetTransferTest {
     var accessEpoch = new AtomicLong();
     when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
+        .thenAnswer(invocation -> {
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
         .thenThrow(new IllegalStateException("controller failed"));
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
@@ -406,11 +427,10 @@ class DefaultSubscriptionServiceSetTransferTest {
     var accessEpoch = new AtomicLong();
     when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
-            })
+        .thenAnswer(invocation -> {
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
+        })
         .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED));
 
     serviceSet.onTransferSubscriptions(context, transferRequest(false));
@@ -472,12 +492,11 @@ class DefaultSubscriptionServiceSetTransferTest {
     monitoredItems.put(dataItem.getId(), dataItem);
 
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              // The transfer's check, overtaken by a change of the new Session.
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
-            })
+        .thenAnswer(invocation -> {
+          // The transfer's check, overtaken by a change of the new Session.
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
+        })
         .thenThrow(new IllegalStateException("controller failed"));
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
@@ -521,26 +540,24 @@ class DefaultSubscriptionServiceSetTransferTest {
     when(accessController.checkReadAccess(eq(oldSession), anyList()))
         .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED));
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              // The first transfer's check, overtaken by a change of the new Session.
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
-        .thenAnswer(
-            invocation -> {
-              // Its second check. Before it answers, the Subscription goes back to the old
-              // Session and returns, and the return's own check, the third answer, denies.
-              owner.set(newSession);
-              requester.set(oldSession);
-              serviceSet.onTransferSubscriptions(context, transferRequest(false));
+        .thenAnswer(invocation -> {
+          // The first transfer's check, overtaken by a change of the new Session.
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
+        .thenAnswer(invocation -> {
+          // Its second check. Before it answers, the Subscription goes back to the old
+          // Session and returns, and the return's own check, the third answer, denies.
+          owner.set(newSession);
+          requester.set(oldSession);
+          serviceSet.onTransferSubscriptions(context, transferRequest(false));
 
-              owner.set(oldSession);
-              requester.set(newSession);
-              serviceSet.onTransferSubscriptions(context, transferRequest(false));
+          owner.set(oldSession);
+          requester.set(newSession);
+          serviceSet.onTransferSubscriptions(context, transferRequest(false));
 
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
         .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS));
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
@@ -566,30 +583,24 @@ class DefaultSubscriptionServiceSetTransferTest {
 
     var publishedMeanwhile = new ArrayList<Object>();
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              // The transfer's check, overtaken by a change of the new Session.
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
-        .thenAnswer(
-            invocation -> {
-              // Its second check. Before it answers, a check that began after it allows the
-              // item, and a Publish sends the queue that answer released.
-              long laterCheck = dataItem.beginReadAccessCheck();
-              dataItem.setReadAccessResultAfterSessionChange(
-                  AccessResult.ALLOWED,
-                  newSession,
-                  dataItem.getMoves(),
-                  accessEpoch.get(),
-                  laterCheck);
+        .thenAnswer(invocation -> {
+          // The transfer's check, overtaken by a change of the new Session.
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
+        .thenAnswer(invocation -> {
+          // Its second check. Before it answers, a check that began after it allows the
+          // item, and a Publish sends the queue that answer released.
+          long laterCheck = dataItem.beginReadAccessCheck();
+          dataItem.setReadAccessResultAfterSessionChange(
+              AccessResult.ALLOWED, newSession, dataItem.getMoves(), accessEpoch.get(), laterCheck);
 
-              SamplingTestItems.drain(dataItem).stream()
-                  .map(value -> value.value().value())
-                  .forEach(publishedMeanwhile::add);
+          SamplingTestItems.drain(dataItem).stream()
+              .map(value -> value.value().value())
+              .forEach(publishedMeanwhile::add);
 
-              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
-            });
+          return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
+        });
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
 
@@ -617,30 +628,24 @@ class DefaultSubscriptionServiceSetTransferTest {
 
     var publishedMeanwhile = new ArrayList<Object>();
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              // The transfer's check, overtaken by a change of the new Session.
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
-        .thenAnswer(
-            invocation -> {
-              // Its second check. Before it answers, a check that began after it allows the
-              // item, and a Publish sends what that answer released.
-              long laterCheck = dataItem.beginReadAccessCheck();
-              dataItem.setReadAccessResultAfterSessionChange(
-                  AccessResult.ALLOWED,
-                  newSession,
-                  dataItem.getMoves(),
-                  accessEpoch.get(),
-                  laterCheck);
+        .thenAnswer(invocation -> {
+          // The transfer's check, overtaken by a change of the new Session.
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
+        .thenAnswer(invocation -> {
+          // Its second check. Before it answers, a check that began after it allows the
+          // item, and a Publish sends what that answer released.
+          long laterCheck = dataItem.beginReadAccessCheck();
+          dataItem.setReadAccessResultAfterSessionChange(
+              AccessResult.ALLOWED, newSession, dataItem.getMoves(), accessEpoch.get(), laterCheck);
 
-              SamplingTestItems.drain(dataItem).stream()
-                  .map(value -> value.value().value())
-                  .forEach(publishedMeanwhile::add);
+          SamplingTestItems.drain(dataItem).stream()
+              .map(value -> value.value().value())
+              .forEach(publishedMeanwhile::add);
 
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            });
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        });
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
 
@@ -699,12 +704,11 @@ class DefaultSubscriptionServiceSetTransferTest {
     var accessEpoch = new AtomicLong();
     when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              // The transfer's check, overtaken by a change of the new Session.
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
+        .thenAnswer(invocation -> {
+          // The transfer's check, overtaken by a change of the new Session.
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
         .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED));
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
@@ -727,14 +731,13 @@ class DefaultSubscriptionServiceSetTransferTest {
     var changed = new AtomicBoolean();
     when(newSession.getUserEpoch()).thenAnswer(invocation -> userEpoch.get());
     when(newSession.getAccessEpoch())
-        .thenAnswer(
-            invocation -> {
-              if (changed.compareAndSet(false, true)) {
-                userEpoch.incrementAndGet();
-                accessEpoch.incrementAndGet();
-              }
-              return accessEpoch.get();
-            });
+        .thenAnswer(invocation -> {
+          if (changed.compareAndSet(false, true)) {
+            userEpoch.incrementAndGet();
+            accessEpoch.incrementAndGet();
+          }
+          return accessEpoch.get();
+        });
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
 
@@ -757,19 +760,17 @@ class DefaultSubscriptionServiceSetTransferTest {
     when(newSession.getUserEpoch()).thenAnswer(invocation -> userEpoch.get());
 
     when(accessController.checkReadAccess(eq(newSession), anyList()))
-        .thenAnswer(
-            invocation -> {
-              // Another user takes the new Session over, and the first user takes it back.
-              userEpoch.addAndGet(2);
-              accessEpoch.addAndGet(2);
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            })
-        .thenAnswer(
-            invocation -> {
-              // The second check is overtaken too, so nothing is applied on the new Session.
-              accessEpoch.incrementAndGet();
-              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
-            });
+        .thenAnswer(invocation -> {
+          // Another user takes the new Session over, and the first user takes it back.
+          userEpoch.addAndGet(2);
+          accessEpoch.addAndGet(2);
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        })
+        .thenAnswer(invocation -> {
+          // The second check is overtaken too, so nothing is applied on the new Session.
+          accessEpoch.incrementAndGet();
+          return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+        });
 
     serviceSet.onTransferSubscriptions(context, transferRequest(false));
     transferBackToTheOldSession(dataItem);

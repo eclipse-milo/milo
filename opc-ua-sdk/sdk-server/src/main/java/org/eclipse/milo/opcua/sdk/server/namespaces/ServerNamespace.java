@@ -97,10 +97,8 @@ public class ServerNamespace extends AddressSpaceComposite implements Lifecycle,
               getServer()
                   .getAddressSpaceManager()
                   .getManagedNode(NodeIds.Server_ServerDiagnostics)
-                  .orElseThrow(
-                      () ->
-                          new NoSuchElementException(
-                              "NodeId: " + NodeIds.Server_ServerDiagnostics));
+                  .orElseThrow(() ->
+                      new NoSuchElementException("NodeId: " + NodeIds.Server_ServerDiagnostics));
 
       serverDiagnosticsNode
           .getEnabledFlagNode()

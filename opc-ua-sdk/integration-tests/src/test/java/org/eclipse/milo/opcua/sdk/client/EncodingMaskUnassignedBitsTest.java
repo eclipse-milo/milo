@@ -81,13 +81,11 @@ class EncodingMaskUnassignedBitsTest {
 
   static Stream<Arguments> unassignedBits() {
     return Stream.of(Format.BINARY, Format.JSON_COMPACT)
-        .flatMap(
-            format ->
-                Stream.of(LOG_RECORD, TYPE_A)
-                    .flatMap(
-                        sample ->
-                            Stream.of(sample.optionalFields(), 31)
-                                .map(bit -> Arguments.of(format, sample, bit))));
+        .flatMap(format ->
+            Stream.of(LOG_RECORD, TYPE_A)
+                .flatMap(sample ->
+                    Stream.of(sample.optionalFields(), 31)
+                        .map(bit -> Arguments.of(format, sample, bit))));
   }
 
   // Part 6 §5.3.6: XML "decoders shall ignore unused bits".
@@ -113,10 +111,9 @@ class EncodingMaskUnassignedBitsTest {
 
   static Stream<Arguments> assignedBits() {
     return Stream.of(Format.values())
-        .flatMap(
-            format ->
-                Stream.of(LOG_RECORD, LOG_RECORD_EMPTY, TYPE_A, TYPE_A_EMPTY)
-                    .map(sample -> Arguments.of(format, sample)));
+        .flatMap(format ->
+            Stream.of(LOG_RECORD, LOG_RECORD_EMPTY, TYPE_A, TYPE_A_EMPTY)
+                .map(sample -> Arguments.of(format, sample)));
   }
 
   /** Encodes the sample, replaces the mask its codec wrote with {@code mask}, and decodes it. */

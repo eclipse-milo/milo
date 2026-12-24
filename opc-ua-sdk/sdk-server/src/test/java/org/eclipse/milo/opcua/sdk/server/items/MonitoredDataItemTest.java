@@ -27,9 +27,11 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager;
 import org.eclipse.milo.opcua.sdk.server.util.RingBuffer;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -48,6 +50,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class MonitoredDataItemTest {
@@ -377,17 +380,16 @@ class MonitoredDataItemTest {
 
     when(session.getUserEpoch()).thenAnswer(invocation -> userEpoch.get());
     when(session.getAccessEpoch())
-        .thenAnswer(
-            invocation -> {
-              long epoch = accessEpoch.get();
+        .thenAnswer(invocation -> {
+          long epoch = accessEpoch.get();
 
-              if (userChangesAfterTheNextRead.compareAndSet(true, false)) {
-                userEpoch.incrementAndGet();
-                accessEpoch.incrementAndGet();
-              }
+          if (userChangesAfterTheNextRead.compareAndSet(true, false)) {
+            userEpoch.incrementAndGet();
+            accessEpoch.incrementAndGet();
+          }
 
-              return epoch;
-            });
+          return epoch;
+        });
 
     // The previous user's denial passes the access epoch comparison, then the user changes.
     userChangesAfterTheNextRead.set(true);
@@ -855,7 +857,34 @@ class MonitoredDataItemTest {
     assertEquals(List.of(1, 2), values(drain()));
   }
 
+  /**
+   * Part 4 §5.13.1.5: the Overflow bit goes on the value that follows the lost ones, so that a
+   * client can tell where the gap is. Which value that is depends on the discard policy: the new
+   * oldest value if the oldest was discarded, or the incoming value if it replaced the last one.
+   * The incoming value used to be marked under both policies.
+   */
+  @ParameterizedTest
+  @CsvSource({"true, 4* 5 6 7 8", "false, 1 2 3 4 8*"})
+  void overflowMarksTheValueThatFollowsTheGap(boolean discardOldest, String expected)
+      throws Exception {
+
+    item = newItem(uint(5), discardOldest);
+    when(item.getSession().getSubscriptionManager()).thenReturn(mock(SubscriptionManager.class));
+
+    for (int i = 1; i <= 8; i++) {
+      item.setValue(new DataValue(new Variant(i)));
+    }
+
+    assertEquals(expected, withOverflowMarks(drain()));
+  }
+
   private static MonitoredDataItem newItem(UInteger queueSize) throws Exception {
+    return newItem(queueSize, true);
+  }
+
+  private static MonitoredDataItem newItem(UInteger queueSize, boolean discardOldest)
+      throws Exception {
+
     var item =
         new MonitoredDataItem(
             mock(OpcUaServer.class),
@@ -868,7 +897,7 @@ class MonitoredDataItemTest {
             uint(1),
             100.0,
             queueSize,
-            true);
+            discardOldest);
 
     item.installFilter(MonitoredDataItem.DEFAULT_FILTER);
 
@@ -979,17 +1008,16 @@ class MonitoredDataItemTest {
     try {
       pauseDuringResize.set(true);
       Future<?> modifier =
-          executor.submit(
-              () -> {
-                monitored.modify(
-                    TimestampsToReturn.Both,
-                    uint(10),
-                    100.0,
-                    MonitoredDataItem.DEFAULT_FILTER,
-                    uint(2),
-                    true);
-                return null;
-              });
+          executor.submit(() -> {
+            monitored.modify(
+                TimestampsToReturn.Both,
+                uint(10),
+                100.0,
+                MonitoredDataItem.DEFAULT_FILTER,
+                uint(2),
+                true);
+            return null;
+          });
 
       // Wait until modify() has installed the empty replacement RingBuffer and paused before
       // re-enqueuing the preserved values.
@@ -1016,6 +1044,15 @@ class MonitoredDataItemTest {
 
   private static List<Object> values(List<DataValue> values) {
     return values.stream().map(value -> value.value().value()).toList();
+  }
+
+  /**
+   * The values in order, separated by spaces, with a {@code *} after each that has Overflow set.
+   */
+  private static String withOverflowMarks(List<DataValue> values) {
+    return values.stream()
+        .map(value -> value.value().value() + (value.statusCode().isOverflowSet() ? "*" : ""))
+        .collect(Collectors.joining(" "));
   }
 
   private static List<Long> statusCodes(List<DataValue> values) {
