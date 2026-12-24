@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server.subscriptions;
 import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -51,12 +52,16 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateMonitoredItemsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataChangeFilter;
+import org.eclipse.milo.opcua.stack.core.types.structured.DeleteMonitoredItemsRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoredItemCreateRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.MonitoringParameters;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.SetTriggeringRequest;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The MonitoredItem services of a Session with one Subscription. */
 class SubscriptionManagerMonitoredItemsTest {
@@ -119,6 +124,26 @@ class SubscriptionManagerMonitoredItemsTest {
     assertEquals(
         new StatusCode(StatusCodes.Bad_MonitoredItemFilterInvalid), results[0].getStatusCode());
     verify(server.getAddressSpaceManager(), never()).onCreateDataItem(any(), any(), any());
+  }
+
+  // Part 4 §5.13.1.6: a link ends when the item it reports is deleted. An item that triggers others
+  // for a long time used to keep every one of them, with its queue. The link also ends with the
+  // triggering item, whose last value can still arrive after it was deleted.
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void aLinkEndsWhenEitherItemIsDeleted(boolean deleteLinked) throws Exception {
+    var link =
+        new SetTriggeringRequest(
+            header(), SUBSCRIPTION_ID, triggering.getId(), new UInteger[] {linked.getId()}, null);
+    manager.setTriggering(context, link).get();
+    assertEquals(Map.of(linked.getId(), linked), triggering.getTriggeredItems());
+
+    UInteger deletedId = deleteLinked ? linked.getId() : triggering.getId();
+    var delete =
+        new DeleteMonitoredItemsRequest(header(), SUBSCRIPTION_ID, new UInteger[] {deletedId});
+    manager.deleteMonitoredItems(context, delete).get();
+
+    assertTrue(triggering.getTriggeredItems().isEmpty());
   }
 
   /** An encoded DataChangeFilter without a deadband, whose trigger is {@code trigger}. */

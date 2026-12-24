@@ -13,9 +13,9 @@ package org.eclipse.milo.opcua.sdk.server.items;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import com.google.common.primitives.Ints;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.util.RingBuffer;
@@ -260,7 +260,9 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
   }
 
   public synchronized Map<UInteger, BaseMonitoredItem<?>> getTriggeredItems() {
-    if (triggeredItems == null) triggeredItems = new HashMap<>();
+    // SetTriggering changes the links under the Subscription's lock, while a value that arrives
+    // reads them under this item's.
+    if (triggeredItems == null) triggeredItems = new ConcurrentHashMap<>();
 
     return triggeredItems;
   }

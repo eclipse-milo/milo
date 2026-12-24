@@ -2167,7 +2167,7 @@ public class SubscriptionManager {
               .map(linkedItemId -> {
                 BaseMonitoredItem<?> item = itemsById.get(linkedItemId);
                 if (item != null) {
-                  if (triggerItem.getTriggeredItems().remove(linkedItemId) != null) {
+                  if (subscription.removeTriggeringLink(triggerItem, item)) {
                     return StatusCode.GOOD;
                   } else {
                     return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
@@ -2183,7 +2183,7 @@ public class SubscriptionManager {
               .map(linkedItemId -> {
                 BaseMonitoredItem<?> linkedItem = itemsById.get(linkedItemId);
                 if (linkedItem != null) {
-                  triggerItem.getTriggeredItems().put(linkedItemId, linkedItem);
+                  subscription.addTriggeringLink(triggerItem, linkedItem);
                   return StatusCode.GOOD;
                 } else {
                   return new StatusCode(StatusCodes.Bad_MonitoredItemIdInvalid);
