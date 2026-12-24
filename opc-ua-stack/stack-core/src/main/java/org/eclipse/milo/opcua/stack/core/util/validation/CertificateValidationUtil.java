@@ -31,6 +31,7 @@ import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertPathValidatorException.BasicReason;
 import java.security.cert.CertStore;
 import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateFactory;
 import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.CollectionCertStoreParameters;
@@ -46,6 +47,8 @@ import java.security.cert.X509Certificate;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.ECParameterSpec;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -93,6 +96,12 @@ public class CertificateValidationUtil {
    * ocsp.responderURL} security property. Never contacted: the checker is configured for CRLs only.
    */
   private static final URI UNUSED_OCSP_RESPONDER = URI.create("urn:eclipse:milo:ocsp:unused");
+
+  /** The clock skew the JDK revocation checker allows when it checks a CRL's validity period. */
+  private static final Duration CRL_CLOCK_SKEW = Duration.ofMinutes(15);
+
+  /** Index of the cRLSign bit in {@link X509Certificate#getKeyUsage()}. */
+  private static final int KEY_USAGE_CRL_SIGN = 6;
 
   private static final String KEY_USAGE_OID = "2.5.29.15";
   private static final String EXTENDED_KEY_USAGE_OID = "2.5.29.37";
@@ -831,8 +840,8 @@ public class CertificateValidationUtil {
    * @param trustAnchor a {@link TrustAnchor} containing the root of trust for the path being
    *     validated.
    * @param crls the {@link X509CRL}s available for revocation checking, normally the trust list's
-   *     CRLs. CRLs are evaluated by the JDK's PKIX revocation checker, which may fall back to a
-   *     distribution point named in a certificate when these CRLs do not cover its issuer.
+   *     CRLs. When these CRLs do not cover an issuer and {@link ValidationCheck#REVOCATION_LISTS}
+   *     is present, a CRL may be retrieved from a distribution point named in the certificate.
    * @param validationChecks the set of {@link ValidationCheck}s to enforce.
    * @param endEntityIsClient {@code true} if the end-entity is a client, {@code false} if it is a
    *     server.
@@ -911,8 +920,8 @@ public class CertificateValidationUtil {
    *
    * <p>A revocation established by an applicable CRL always fails validation. When {@link
    * ValidationCheck#REVOCATION_LISTS} is absent, a certificate whose revocation status cannot be
-   * established does not fail validation; the reason is returned instead so the caller can report
-   * it.
+   * established from {@code crls} does not fail validation; the reason is returned instead so the
+   * caller can report it.
    *
    * @return the revocation checks that were tolerated because status could not be established, in
    *     ascending order of {@link CertPathValidatorException#getIndex()}; empty when status was
@@ -956,12 +965,20 @@ public class CertificateValidationUtil {
             CertStore.getInstance("Collection", new CollectionCertStoreParameters(applicableCrls)));
       }
 
-      PKIXRevocationChecker revocationChecker =
-          configureRevocationChecker(certPathValidator, parameters, anchorCert, validationChecks);
+      // Disable the provider's automatic revocation checking, whose options come from JDK security
+      // properties, so only an explicitly configured checker runs.
+      parameters.setRevocationEnabled(false);
 
-      certPathValidator.validate(certPath, parameters);
+      if (validationChecks.contains(ValidationCheck.REVOCATION_LISTS)) {
+        parameters.addCertPathChecker(createRevocationChecker(certPathValidator, anchorCert));
+        certPathValidator.validate(certPath, parameters);
 
-      return revocationChecker.getSoftFailExceptions();
+        return List.of();
+      } else {
+        certPathValidator.validate(certPath, parameters);
+
+        return checkSuppliedCrls(certPath, anchorCert, applicableCrls);
+      }
     } catch (CertPathValidatorException e) {
       CertPath path = e.getCertPath();
       CertPathValidatorException.Reason reason = e.getReason();
@@ -1007,39 +1024,123 @@ public class CertificateValidationUtil {
   }
 
   /**
-   * Adds the JDK's PKIX revocation checker to {@code parameters}, configured to evaluate the CRLs
-   * in the parameters' cert stores and nothing else, and returns that checker.
+   * Checks each certificate in a validated {@code certPath} against {@code crls}. A certificate
+   * whose issuer has no current CRL there has an unknown status; no CRL is retrieved for it.
    *
-   * <p>The checker never consults OCSP and is isolated from the JVM-wide {@code ocsp.*} security
-   * properties. When {@link ValidationCheck#REVOCATION_LISTS} is absent, the checker tolerates an
-   * unknown revocation status and records why it could not be established.
+   * <p>The JDK's checker tries a certificate's distribution points whenever the CRLs it was given
+   * do not settle the status, and has no option to turn that off. It is therefore used for one
+   * certificate at a time, and only when {@code crls} holds a current CRL from that certificate's
+   * issuer.
    *
-   * @return the configured checker; its {@link PKIXRevocationChecker#getSoftFailExceptions()}
-   *     reports the tolerated failures once validation has run.
+   * @return the certificates whose status could not be established, in ascending order of {@link
+   *     CertPathValidatorException#getIndex()}.
+   * @throws CertPathValidatorException if a certificate is revoked. Its index is the certificate's
+   *     position in {@code certPath}.
    */
-  private static PKIXRevocationChecker configureRevocationChecker(
-      CertPathValidator certPathValidator,
-      PKIXParameters parameters,
-      X509Certificate anchorCert,
-      Set<ValidationCheck> validationChecks) {
+  private static List<CertPathValidatorException> checkSuppliedCrls(
+      CertPath certPath, X509Certificate anchorCert, Collection<X509CRL> crls)
+      throws GeneralSecurityException {
 
-    // Disable the provider's automatic revocation checking, whose options come from JDK security
-    // properties, so only the explicitly configured checker added below runs.
-    parameters.setRevocationEnabled(false);
+    var unknownStatus = new ArrayDeque<CertPathValidatorException>();
 
-    PKIXRevocationChecker revocationChecker =
-        (PKIXRevocationChecker) certPathValidator.getRevocationChecker();
+    // Work down from the trust anchor, as path validation does, so that a revoked issuer is
+    // reported rather than the certificates it issued.
+    X509Certificate issuer = anchorCert;
 
-    EnumSet<Option> options = EnumSet.of(Option.PREFER_CRLS, Option.NO_FALLBACK);
+    for (int i = certPath.getCertificates().size() - 1; i >= 0; i--) {
+      X509Certificate certificate = (X509Certificate) certPath.getCertificates().get(i);
 
-    if (!validationChecks.contains(ValidationCheck.REVOCATION_LISTS)) {
-      // SOFT_FAIL tolerates any result other than a confirmed revocation: a missing CRL, but also
-      // one that is expired, not yet valid, or signed by the wrong key. None of those establish a
-      // status, so the tolerated failures are reported to the caller rather than dropped.
-      options.add(Option.SOFT_FAIL);
+      try {
+        checkRevocation(certificate, issuer, currentCrls(crls, issuer, issuer == anchorCert));
+      } catch (CertPathValidatorException e) {
+        var indexed = new CertPathValidatorException(e.getMessage(), e, certPath, i, e.getReason());
+
+        if (e.getReason() == BasicReason.UNDETERMINED_REVOCATION_STATUS) {
+          unknownStatus.addFirst(indexed);
+        } else {
+          throw indexed;
+        }
+      }
+
+      issuer = certificate;
     }
 
-    revocationChecker.setOptions(options);
+    return List.copyOf(unknownStatus);
+  }
+
+  /** Checks {@code certificate} against {@code crls}, the current CRLs from its issuer. */
+  private static void checkRevocation(
+      X509Certificate certificate, X509Certificate issuer, Collection<X509CRL> crls)
+      throws GeneralSecurityException {
+
+    if (crls.isEmpty()) {
+      throw new CertPathValidatorException(
+          "no current CRL from the issuer was supplied",
+          null,
+          null,
+          -1,
+          BasicReason.UNDETERMINED_REVOCATION_STATUS);
+    }
+
+    CertPath certPath =
+        CertificateFactory.getInstance("X.509").generateCertPath(List.of(certificate));
+
+    // The issuer has already been validated as part of the whole path. Its name and key are all
+    // that is needed here, and keep the JDK from judging it again as a trust anchor.
+    var trustAnchor =
+        new TrustAnchor(issuer.getSubjectX500Principal(), issuer.getPublicKey(), null);
+
+    var parameters = new PKIXParameters(Set.of(trustAnchor));
+    parameters.setRevocationEnabled(false);
+    parameters.addCertStore(
+        CertStore.getInstance("Collection", new CollectionCertStoreParameters(crls)));
+    configureSignatureProvider(parameters, List.of(certificate), List.of(issuer));
+
+    CertPathValidator certPathValidator = CertPathValidator.getInstance("PKIX", "SUN");
+    parameters.addCertPathChecker(createRevocationChecker(certPathValidator, issuer));
+
+    certPathValidator.validate(certPath, parameters);
+  }
+
+  /**
+   * Returns the CRLs in {@code crls} that {@code issuer} may have signed and that are within their
+   * validity period. The JDK ignores all others, so they can't establish a status.
+   */
+  private static List<X509CRL> currentCrls(
+      Collection<X509CRL> crls, X509Certificate issuer, boolean issuerIsAnchor) {
+
+    // RFC 5280 §6.3.3 (f): a KeyUsage extension must assert cRLSign. As in the JDK, a trust anchor
+    // is exempt.
+    boolean[] keyUsage = issuer.getKeyUsage();
+
+    if (!issuerIsAnchor && keyUsage != null && !keyUsage[KEY_USAGE_CRL_SIGN]) {
+      return List.of();
+    }
+
+    Instant now = Instant.now();
+
+    return crls.stream()
+        .filter(crl -> crl.getIssuerX500Principal().equals(issuer.getSubjectX500Principal()))
+        .filter(crl -> !crl.getThisUpdate().toInstant().isAfter(now.plus(CRL_CLOCK_SKEW)))
+        .filter(crl -> crl.getNextUpdate() != null)
+        .filter(crl -> !crl.getNextUpdate().toInstant().isBefore(now.minus(CRL_CLOCK_SKEW)))
+        .toList();
+  }
+
+  /**
+   * Returns the JDK's PKIX revocation checker, configured to use CRLs only. An unknown revocation
+   * status fails validation.
+   *
+   * <p>The checker never consults OCSP and is isolated from the JVM-wide {@code ocsp.*} security
+   * properties. It evaluates the CRLs in the validation's cert stores and, when they do not settle
+   * a certificate's status, those it can retrieve from the certificate's distribution points.
+   */
+  private static PKIXRevocationChecker createRevocationChecker(
+      CertPathValidator certPathValidator, X509Certificate anchorCert) {
+
+    var revocationChecker = (PKIXRevocationChecker) certPathValidator.getRevocationChecker();
+
+    revocationChecker.setOptions(EnumSet.of(Option.PREFER_CRLS, Option.NO_FALLBACK));
 
     // The JDK initializes its checker from the global ocsp.* security properties even in CRL-only
     // mode: it parses ocsp.responderURL, and it looks a responder named by
@@ -1052,11 +1153,6 @@ public class CertificateValidationUtil {
     // must be revisited.
     revocationChecker.setOcspResponder(UNUSED_OCSP_RESPONDER);
     revocationChecker.setOcspResponderCert(anchorCert);
-
-    // PKIXParameters clones the checker, but the JDK's implementation shares its list of tolerated
-    // failures with its clones, so the instance returned here sees what validation recorded.
-    // CertificateRevocationTest.ToleratedFailureReporting guards that assumption.
-    parameters.addCertPathChecker(revocationChecker);
 
     return revocationChecker;
   }

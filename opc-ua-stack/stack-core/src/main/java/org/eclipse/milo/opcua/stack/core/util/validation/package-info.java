@@ -56,10 +56,17 @@
  * CRLs never establish a status. A directly trusted self-signed certificate has no issuer and needs
  * no CRL in either mode.
  *
- * <p>When the supplied CRLs do not cover an issuer, the JDK checker attempts to retrieve a CRL from
- * a distribution point named in the certificate before treating the status as unknown. That
- * retrieval cannot be turned off for an explicitly configured checker ({@code
- * com.sun.security.enableCRLDP} does not apply), runs on the validating thread, and waits up to
+ * <p>By default the trust list is the only source of CRLs. The JDK checker tries a certificate's
+ * CRL distribution points whenever the CRLs it was given do not settle the status, and that cannot
+ * be turned off for an explicitly configured checker ({@code com.sun.security.enableCRLDP} does not
+ * apply). With {@code REVOCATION_LISTS} absent, Milo therefore checks one certificate at a time and
+ * calls the JDK checker only when the trust list has a current CRL from the certificate's issuer.
+ * Otherwise the status is unknown, and nothing is retrieved. A retrieval is still possible when the
+ * JDK checker finds that such a CRL does not cover the certificate, for example because the CRL is
+ * limited to some revocation reasons.
+ *
+ * <p>With {@code REVOCATION_LISTS} present, an unknown status fails validation, so the JDK checker
+ * may retrieve a missing CRL first. That retrieval runs on the validating thread and waits up to
  * {@code com.sun.security.crl.timeout} plus {@code com.sun.security.crl.readtimeout} (15 seconds
  * each by default) per distribution point when the host is unreachable. Secure channel and session
  * validation run on the channel's event loop, so an unreachable distribution point stalls every
