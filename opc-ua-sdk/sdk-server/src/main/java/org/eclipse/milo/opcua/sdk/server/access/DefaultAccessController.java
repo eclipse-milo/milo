@@ -1485,10 +1485,7 @@ public class DefaultAccessController implements AccessController {
     // returns only explicit non-anonymous roles.
     return Stream.of(userRolePermissions)
         .anyMatch(rp ->
-            rp != null
-                && rp.getRoleId() != null
-                && rp.getPermissions() != null
-                && rp.getPermissions().getValue() != null
+            RolePermissionsSupport.isValidRolePermission(rp)
                 && (NodeIds.WellKnownRole_Anonymous.equals(rp.getRoleId())
                     || roleIds.contains(rp.getRoleId()))
                 && permission.test(rp.getPermissions()));

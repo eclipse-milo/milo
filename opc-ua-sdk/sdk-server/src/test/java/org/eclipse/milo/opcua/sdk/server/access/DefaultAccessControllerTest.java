@@ -964,6 +964,33 @@ class DefaultAccessControllerTest {
     }
   }
 
+  // A null NodeId is decoded as NodeId.NULL_VALUE, not as Java null, so a check for a missing
+  // RoleId has to look for both. It names no Role, and must not match a null NodeId from a
+  // RoleMapper.
+  @Test
+  void aNullRoleIdMatchesNoRole() {
+    var nodeId = new NodeId(1, "node");
+    attributesMap.put(
+        nodeId,
+        new AccessControlAttributes(
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            new RolePermissionType[] {
+              new RolePermissionType(
+                  NodeId.NULL_VALUE, PermissionType.of(PermissionType.Field.Browse))
+            }));
+
+    Mockito.when(context.getRoleIds()).thenReturn(Optional.of(List.of(NodeId.NULL_VALUE)));
+
+    assertEquals(
+        AccessResult.DENIED_USER_ACCESS,
+        DefaultAccessController.checkBrowseAccess(context, List.of(nodeId)).get(nodeId));
+  }
+
   @Test
   void checkCallAccess() {
     var objectNodeId = new NodeId(1, "object");

@@ -20,6 +20,7 @@ import org.eclipse.milo.opcua.sdk.core.nodes.Node;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableNode;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableTypeNode;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaServerNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -348,15 +349,8 @@ public class AttributeReader {
       RolePermissionType[] rolePermissions) {
 
     return Stream.of(rolePermissions)
-        .filter(AttributeReader::isValidRolePermission)
+        .filter(RolePermissionsSupport::isValidRolePermission)
         .toArray(RolePermissionType[]::new);
-  }
-
-  private static boolean isValidRolePermission(@Nullable RolePermissionType rolePermission) {
-    return rolePermission != null
-        && rolePermission.getRoleId() != null
-        && rolePermission.getPermissions() != null
-        && rolePermission.getPermissions().getValue() != null;
   }
 
   private static ExtensionObject transcode(

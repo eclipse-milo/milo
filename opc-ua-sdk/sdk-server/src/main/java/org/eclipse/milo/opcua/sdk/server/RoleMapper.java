@@ -15,6 +15,13 @@ import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 
+/**
+ * Maps the Clients of a Server to the Roles its RolePermissions are granted to.
+ *
+ * <p>Return an empty List for a Client that is granted no Role. The Anonymous Role need not be
+ * among the results, since every Session has it (OPC 10000-3 §4.9.1). A {@code null} result is
+ * treated as an empty List.
+ */
 public interface RoleMapper {
 
   /**

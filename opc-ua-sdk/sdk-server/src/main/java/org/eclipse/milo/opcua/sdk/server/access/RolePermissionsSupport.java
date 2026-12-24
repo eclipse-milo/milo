@@ -338,8 +338,9 @@ public final class RolePermissionsSupport {
   }
 
   /**
-   * Returns {@code true} when {@code rolePermission} has non-null {@code RoleId}, {@code
-   * Permissions}, and permission mask value.
+   * Returns {@code true} when {@code rolePermission} has a {@code RoleId} that names a Role, {@code
+   * Permissions}, and a permission mask value. A null NodeId names no Role, so an entry with one
+   * grants nothing, even to a Session whose {@code RoleMapper} returned a null NodeId.
    *
    * @param rolePermission the entry to validate.
    * @return {@code true} if valid.
@@ -347,6 +348,7 @@ public final class RolePermissionsSupport {
   public static boolean isValidRolePermission(@Nullable RolePermissionType rolePermission) {
     return rolePermission != null
         && rolePermission.getRoleId() != null
+        && rolePermission.getRoleId().isNotNull()
         && rolePermission.getPermissions() != null
         && rolePermission.getPermissions().getValue() != null;
   }
