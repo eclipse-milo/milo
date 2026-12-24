@@ -870,20 +870,36 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals(0, validator.authenticateCount);
   }
 
+  // The limit protects the application's authentication from oversized passwords, whichever way the
+  // password arrives. An unencrypted one used to be passed on whatever its length.
+  @Test
+  void rejectsUnencryptedPasswordAboveConfiguredLimit() {
+    TestUsernameValidator validator = new TestUsernameValidator("password");
+    int maxPasswordLength = new OpcUaServerConfigLimits() {}.getMaxPasswordLength().intValue();
+    var password = ByteString.of(new byte[maxPasswordLength + 1]);
+
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateIdentityToken(
+                    noneSession(),
+                    new UserNameIdentityToken("username", "user", password, null),
+                    policy(SecurityPolicy.None),
+                    new SignatureData(null, null)));
+
+    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, exception.getStatusCode().getValue());
+    assertEquals(0, validator.authenticateCount);
+  }
+
   // The enhanced path must not disturb the long-standing unencrypted username token behavior.
   @Test
   void preservesUnencryptedUsernameTokenPath() throws Exception {
     TestUsernameValidator validator = new TestUsernameValidator("password");
-    Session session = mock(Session.class);
-    when(session.getLastNonce()).thenReturn(ByteString.NULL_VALUE);
-    when(session.getSecurityConfiguration())
-        .thenReturn(
-            new SecurityConfiguration(
-                SecurityPolicy.None, MessageSecurityMode.None, null, null, null, null, null));
 
     Identity identity =
         validator.validateIdentityToken(
-            session,
+            noneSession(),
             new UserNameIdentityToken(
                 "username",
                 "user",
@@ -1004,7 +1020,13 @@ class AbstractUsernameIdentityValidatorTest {
   }
 
   private static Session noneSession() {
+    OpcUaServerConfig config = mock(OpcUaServerConfig.class);
+    when(config.getLimits()).thenReturn(new OpcUaServerConfigLimits() {});
+    OpcUaServer server = mock(OpcUaServer.class);
+    when(server.getConfig()).thenReturn(config);
+
     Session session = mock(Session.class);
+    when(session.getServer()).thenReturn(server);
     when(session.getLastNonce()).thenReturn(ByteString.NULL_VALUE);
     when(session.getSecurityConfiguration())
         .thenReturn(
