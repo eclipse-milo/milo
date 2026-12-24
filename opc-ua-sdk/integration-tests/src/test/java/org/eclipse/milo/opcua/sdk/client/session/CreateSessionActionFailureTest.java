@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import java.util.concurrent.Callable;
+import io.netty.channel.embedded.EmbeddedChannel;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -25,7 +25,6 @@ import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfigBuilder;
 import org.eclipse.milo.opcua.sdk.client.OpcUaSession;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.transport.TransportProfile;
-import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
@@ -33,6 +32,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
+import org.eclipse.milo.opcua.stack.transport.client.ChannelBoundTransport.ChannelRequestBuilder;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
 import org.junit.jupiter.api.Test;
@@ -100,7 +100,7 @@ class CreateSessionActionFailureTest {
         new OpcTcpClientTransport(OpcTcpClientTransportConfig.newBuilder().build()) {
           @Override
           public CompletableFuture<UaResponseMessageType> sendRequestMessage(
-              Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
+              ChannelRequestBuilder builder, long channelTimeoutMillis) {
             throw failure;
           }
         };
@@ -123,13 +123,16 @@ class CreateSessionActionFailureTest {
         new OpcTcpClientTransport(OpcTcpClientTransportConfig.newBuilder().build()) {
           @Override
           public CompletableFuture<UaResponseMessageType> sendRequestMessage(
-              Callable<UaRequestMessageType> requestSupplier, long channelTimeoutMillis) {
+              ChannelRequestBuilder builder, long channelTimeoutMillis) {
+            var channel = new EmbeddedChannel();
             try {
-              requestSupplier.call();
+              builder.build(channel);
               return CompletableFuture.failedFuture(
                   new AssertionError("request construction should have failed"));
             } catch (Exception e) {
               return CompletableFuture.failedFuture(e);
+            } finally {
+              channel.close();
             }
           }
         };

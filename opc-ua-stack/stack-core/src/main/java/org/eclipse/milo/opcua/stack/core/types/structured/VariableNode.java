@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -40,7 +41,7 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=15074");
 
-  private final Variant value;
+  private final Variant value2;
 
   private final NodeId dataType;
 
@@ -70,7 +71,51 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
       RolePermissionType @Nullable [] userRolePermissions,
       UShort accessRestrictions,
       ReferenceNode @Nullable [] references,
-      Variant value,
+      Variant value2,
+      NodeId dataType,
+      Integer valueRank,
+      UInteger @Nullable [] arrayDimensions,
+      UByte accessLevel,
+      UByte userAccessLevel,
+      Double minimumSamplingInterval,
+      Boolean historizing,
+      UInteger accessLevelEx) {
+    this(
+        nodeId,
+        (UaEnumeratedType) nodeClass,
+        browseName,
+        displayName,
+        description,
+        writeMask,
+        userWriteMask,
+        rolePermissions,
+        userRolePermissions,
+        accessRestrictions,
+        references,
+        value2,
+        dataType,
+        valueRank,
+        arrayDimensions,
+        accessLevel,
+        userAccessLevel,
+        minimumSamplingInterval,
+        historizing,
+        accessLevelEx);
+  }
+
+  private VariableNode(
+      NodeId nodeId,
+      UaEnumeratedType nodeClass,
+      QualifiedName browseName,
+      LocalizedText displayName,
+      LocalizedText description,
+      UInteger writeMask,
+      UInteger userWriteMask,
+      RolePermissionType @Nullable [] rolePermissions,
+      RolePermissionType @Nullable [] userRolePermissions,
+      UShort accessRestrictions,
+      ReferenceNode @Nullable [] references,
+      Variant value2,
       NodeId dataType,
       Integer valueRank,
       UInteger @Nullable [] arrayDimensions,
@@ -91,7 +136,7 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
         userRolePermissions,
         accessRestrictions,
         references);
-    this.value = value;
+    this.value2 = value2;
     this.dataType = dataType;
     this.valueRank = valueRank;
     this.arrayDimensions = arrayDimensions;
@@ -123,7 +168,7 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
   }
 
   public Variant getValue() {
-    return value;
+    return value2;
   }
 
   public NodeId getDataType() {
@@ -389,7 +434,7 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
     @Override
     public VariableNode decodeType(EncodingContext context, UaDecoder decoder) {
       final NodeId nodeId;
-      final NodeClass nodeClass;
+      final UaEnumeratedType nodeClass;
       final QualifiedName browseName;
       final LocalizedText displayName;
       final LocalizedText description;
@@ -399,7 +444,7 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
       final RolePermissionType[] userRolePermissions;
       final UShort accessRestrictions;
       final ReferenceNode[] references;
-      final Variant value;
+      final Variant value2;
       final NodeId dataType;
       final Integer valueRank;
       final UInteger[] arrayDimensions;
@@ -409,7 +454,9 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
       final Boolean historizing;
       final UInteger accessLevelEx;
       nodeId = decoder.decodeNodeId("NodeId");
-      nodeClass = NodeClass.from(decoder.decodeEnum("NodeClass"));
+      nodeClass =
+          EnumValues.decode(
+              decoder.decodeEnum("NodeClass"), NodeClass::from, NodeClass.TypeInfo.TYPE_ID);
       browseName = decoder.decodeQualifiedName("BrowseName");
       displayName = decoder.decodeLocalizedText("DisplayName");
       description = decoder.decodeLocalizedText("Description");
@@ -423,7 +470,7 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
               decoder.decodeStructArray("UserRolePermissions", RolePermissionType.TYPE_ID);
       accessRestrictions = decoder.decodeUInt16("AccessRestrictions");
       references = (ReferenceNode[]) decoder.decodeStructArray("References", ReferenceNode.TYPE_ID);
-      value = decoder.decodeVariant("Value");
+      value2 = decoder.decodeVariant("Value");
       dataType = decoder.decodeNodeId("DataType");
       valueRank = decoder.decodeInt32("ValueRank");
       arrayDimensions = decoder.decodeUInt32Array("ArrayDimensions");
@@ -444,7 +491,7 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
           userRolePermissions,
           accessRestrictions,
           references,
-          value,
+          value2,
           dataType,
           valueRank,
           arrayDimensions,
@@ -458,7 +505,7 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, VariableNode value) {
       encoder.encodeNodeId("NodeId", value.getNodeId());
-      encoder.encodeEnum("NodeClass", value.getNodeClass());
+      encoder.encodeEnum("NodeClass", value.opcUaEnumNodeClass());
       encoder.encodeQualifiedName("BrowseName", value.getBrowseName());
       encoder.encodeLocalizedText("DisplayName", value.getDisplayName());
       encoder.encodeLocalizedText("Description", value.getDescription());
@@ -470,7 +517,8 @@ public class VariableNode extends InstanceNode implements UaStructuredType {
           "UserRolePermissions", value.getUserRolePermissions(), RolePermissionType.TYPE_ID);
       encoder.encodeUInt16("AccessRestrictions", value.getAccessRestrictions());
       encoder.encodeStructArray("References", value.getReferences(), ReferenceNode.TYPE_ID);
-      encoder.encodeVariant("Value", value.getValue());
+      encoder.encodeVariant(
+          "Value", value.getValue() == null ? Variant.NULL_VALUE : value.getValue());
       encoder.encodeNodeId("DataType", value.getDataType());
       encoder.encodeInt32("ValueRank", value.getValueRank());
       encoder.encodeUInt32Array("ArrayDimensions", value.getArrayDimensions());

@@ -97,6 +97,8 @@ public abstract class AbstractEncodingContext implements EncodingContext {
 
   public DataTypeTree dataTypeTree = Mockito.mock(DataTypeTree.class);
   public DataTypeManager dataTypeManager = new DefaultDataTypeManager();
+  private final EncodingManager encodingManager = DefaultEncodingManager.createAndInitialize();
+  private final ServerTable serverTable = new ServerTable();
 
   public NamespaceTable namespaceTable = new NamespaceTable();
 
@@ -141,7 +143,7 @@ public abstract class AbstractEncodingContext implements EncodingContext {
 
   @Override
   public EncodingManager getEncodingManager() {
-    return DefaultEncodingManager.createAndInitialize();
+    return encodingManager;
   }
 
   @Override
@@ -156,7 +158,7 @@ public abstract class AbstractEncodingContext implements EncodingContext {
 
   @Override
   public ServerTable getServerTable() {
-    return new ServerTable();
+    return serverTable;
   }
 
   protected DataType setupAbstractTestType() {

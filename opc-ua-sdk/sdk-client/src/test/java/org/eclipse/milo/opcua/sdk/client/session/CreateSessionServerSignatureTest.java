@@ -63,16 +63,15 @@ class CreateSessionServerSignatureTest {
             .build();
 
     // Verification treats the client certificates as opaque bytes, so two unrelated certificates
-    // stand in for a leaf and its issuer.
-    KeyPair clientKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    // signed with the cached keypair stand in for a leaf and its issuer.
     clientLeaf =
-        new SelfSignedCertificateBuilder(clientKeyPair)
+        new SelfSignedCertificateBuilder(rsaServerKeyPair)
             .setCommonName("client")
             .setApplicationUri("urn:test:client")
             .build()
             .getEncoded();
     clientIssuer =
-        new SelfSignedCertificateBuilder(SelfSignedCertificateGenerator.generateRsaKeyPair(2048))
+        new SelfSignedCertificateBuilder(rsaServerKeyPair)
             .setCommonName("issuer")
             .build()
             .getEncoded();

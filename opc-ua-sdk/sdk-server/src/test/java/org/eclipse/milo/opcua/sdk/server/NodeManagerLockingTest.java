@@ -10,13 +10,18 @@
 
 package org.eclipse.milo.opcua.sdk.server;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
+import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.nodes.Node;
+import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -45,5 +50,30 @@ class NodeManagerLockingTest {
       default -> throw new AssertionError(operation);
     }
     assertSame(node, manager.getNode(nodeId).orElseThrow());
+  }
+
+  // Reference filters run outside the manager monitor. A findReferences filter that reads a node
+  // or another manager would otherwise take those monitors in the opposite order and can deadlock.
+  @Test
+  void findReferencesTestsTheFilterOutsideTheManagerMonitor() {
+    var manager = new AbstractNodeManager<Node>();
+    var reference =
+        new Reference(
+            new NodeId(1, "Subtype"),
+            NodeIds.HasSubtype,
+            new NodeId(1, "Supertype").expanded(),
+            Reference.Direction.INVERSE);
+    manager.addReference(reference);
+
+    List<Reference> found =
+        manager.findReferences(
+            r -> {
+              assertFalse(
+                  Thread.holdsLock(manager),
+                  "a reference filter must not hold the manager monitor");
+              return true;
+            });
+
+    assertEquals(List.of(reference), found);
   }
 }

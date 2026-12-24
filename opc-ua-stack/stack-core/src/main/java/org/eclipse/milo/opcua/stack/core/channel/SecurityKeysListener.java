@@ -16,6 +16,11 @@ package org.eclipse.milo.opcua.stack.core.channel;
  *
  * <p>Implementations must be thread-safe — multiple channels may derive keys concurrently.
  *
+ * <p>The listener is called synchronously on the channel's Netty event-loop thread, which other
+ * channels may share. Return promptly and move slow work, such as file I/O, to another thread, as
+ * {@link WiresharkKeyLogWriter} does. An exception thrown by the listener can fail the channel open
+ * or renewal.
+ *
  * @see SecurityKeyset
  * @see WiresharkKeyLogWriter
  */

@@ -52,27 +52,29 @@ public class HelloMessageTest {
 
   @Test
   public void testDecodeFailsWhenEndpointUrlTooLarge() throws UaException {
-    for (int i = 0; i < HelloMessage.MAX_ENDPOINT_URL_LENGTH * 2; i++) {
-      ByteBuf buffer = Unpooled.buffer();
-      buffer.writeIntLE(0);
-      buffer.writeIntLE(8192);
-      buffer.writeIntLE(8192);
-      buffer.writeIntLE(0);
-      buffer.writeIntLE(0);
-      buffer.writeIntLE(i);
-      byte[] bs = new byte[i];
-      buffer.writeBytes(bs);
+    int[] lengths = {
+      0, HelloMessage.MAX_ENDPOINT_URL_LENGTH, HelloMessage.MAX_ENDPOINT_URL_LENGTH + 1
+    };
 
-      if (i <= HelloMessage.MAX_ENDPOINT_URL_LENGTH) {
-        assertNotNull(HelloMessage.decode(buffer));
-      } else {
-        assertThrows(
-            UaException.class,
-            () -> {
-              HelloMessage.decode(buffer);
-            });
+    for (int length : lengths) {
+      ByteBuf buffer = Unpooled.buffer();
+      try {
+        buffer.writeIntLE(0);
+        buffer.writeIntLE(8192);
+        buffer.writeIntLE(8192);
+        buffer.writeIntLE(0);
+        buffer.writeIntLE(0);
+        buffer.writeIntLE(length);
+        buffer.writeZero(length);
+
+        if (length <= HelloMessage.MAX_ENDPOINT_URL_LENGTH) {
+          assertNotNull(HelloMessage.decode(buffer));
+        } else {
+          assertThrows(UaException.class, () -> HelloMessage.decode(buffer));
+        }
+      } finally {
+        buffer.release();
       }
-      buffer.release();
     }
   }
 }

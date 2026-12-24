@@ -213,7 +213,8 @@ public class PublishedDataSetDataType extends Structure implements UaStructuredT
           (KeyValuePair[]) decoder.decodeStructArray("ExtensionFields", KeyValuePair.TYPE_ID);
       {
         ExtensionObject xo = decoder.decodeExtensionObject("DataSetSource");
-        dataSetSource = (PublishedDataSetSourceDataType) xo.decode(context);
+        dataSetSource =
+            xo == null || xo.isNull() ? null : (PublishedDataSetSourceDataType) xo.decode(context);
       }
       return new PublishedDataSetDataType(
           name, dataSetFolder, dataSetMetaData, extensionFields, dataSetSource);
@@ -229,7 +230,9 @@ public class PublishedDataSetDataType extends Structure implements UaStructuredT
       encoder.encodeStructArray(
           "ExtensionFields", value.getExtensionFields(), KeyValuePair.TYPE_ID);
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getDataSetSource());
+        PublishedDataSetSourceDataType fieldValue = value.getDataSetSource();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("DataSetSource", xo);
       }
     }

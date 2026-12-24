@@ -44,13 +44,13 @@ public class QueryDataSet extends Structure implements UaStructuredType {
 
   private final ExpandedNodeId typeDefinitionNode;
 
-  private final Variant @Nullable [] values;
+  private final Variant @Nullable [] values2;
 
   public QueryDataSet(
-      ExpandedNodeId nodeId, ExpandedNodeId typeDefinitionNode, Variant @Nullable [] values) {
+      ExpandedNodeId nodeId, ExpandedNodeId typeDefinitionNode, Variant @Nullable [] values2) {
     this.nodeId = nodeId;
     this.typeDefinitionNode = typeDefinitionNode;
-    this.values = values;
+    this.values2 = values2;
   }
 
   @Override
@@ -82,7 +82,7 @@ public class QueryDataSet extends Structure implements UaStructuredType {
   }
 
   public Variant @Nullable [] getValues() {
-    return values;
+    return values2;
   }
 
   @Override
@@ -161,11 +161,11 @@ public class QueryDataSet extends Structure implements UaStructuredType {
     public QueryDataSet decodeType(EncodingContext context, UaDecoder decoder) {
       final ExpandedNodeId nodeId;
       final ExpandedNodeId typeDefinitionNode;
-      final Variant[] values;
+      final Variant[] values2;
       nodeId = decoder.decodeExpandedNodeId("NodeId");
       typeDefinitionNode = decoder.decodeExpandedNodeId("TypeDefinitionNode");
-      values = decoder.decodeVariantArray("Values");
-      return new QueryDataSet(nodeId, typeDefinitionNode, values);
+      values2 = decoder.decodeVariantArray("Values");
+      return new QueryDataSet(nodeId, typeDefinitionNode, values2);
     }
 
     @Override

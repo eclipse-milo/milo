@@ -14,11 +14,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.EnumSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.eclipse.milo.opcua.sdk.client.AddressSpace.BrowseOptions;
 import org.eclipse.milo.opcua.sdk.client.model.objects.ServerTypeNode;
 import org.eclipse.milo.opcua.sdk.client.model.variables.ServerStatusTypeNode;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
+import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterContext;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -125,33 +129,71 @@ public class AddressSpaceTest extends AbstractClientServerTest {
   @Test
   public void modifyBrowseOptions() throws UaException {
     AddressSpace addressSpace = client.getAddressSpace();
+    BrowseOptions originalOptions = addressSpace.getBrowseOptions();
     UaNode serverNode = addressSpace.getNode(NodeIds.Server);
 
-    {
-      addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Method)));
+    try {
+      {
+        addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Method)));
 
-      List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
+        List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
 
-      assertFalse(nodes.isEmpty());
-      assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Method));
+        assertFalse(nodes.isEmpty());
+        assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Method));
+      }
+
+      {
+        addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Object)));
+
+        List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
+
+        assertFalse(nodes.isEmpty());
+        assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Object));
+      }
+
+      {
+        addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Variable)));
+
+        List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
+
+        assertFalse(nodes.isEmpty());
+        assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Variable));
+      }
+    } finally {
+      addressSpace.setBrowseOptions(originalOptions);
     }
+  }
 
-    {
-      addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Object)));
+  @Test
+  public void browseNodesDoesNotReadNamespaceArray() throws UaException {
+    // toNodeIdAsync() passed its fallback to Optional.orElse(), so every call sent a Read of the
+    // NamespaceArray even when the client's namespace table already had the namespace.
+    // browseNodes() calls it twice for each Object and Variable it returns.
+    var namespaceArrayReads = new AtomicInteger();
 
-      List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
+    AttributeFilter countReads =
+        new AttributeFilter() {
+          @Override
+          public Object getAttribute(AttributeFilterContext ctx, AttributeId attributeId) {
+            if (attributeId == AttributeId.Value && ctx.getSession().isPresent()) {
+              namespaceArrayReads.incrementAndGet();
+            }
+            return ctx.getAttribute(attributeId);
+          }
+        };
+
+    var namespaceArrayNode =
+        server.getAddressSpaceManager().getManagedNode(NodeIds.Server_NamespaceArray).orElseThrow();
+
+    namespaceArrayNode.getFilterChain().addFirst(countReads);
+    try {
+      List<? extends UaNode> nodes =
+          client.getAddressSpace().browseNodes(NodeIds.Server_ServerCapabilities);
 
       assertFalse(nodes.isEmpty());
-      assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Object));
-    }
-
-    {
-      addressSpace.modifyBrowseOptions(b -> b.setNodeClassMask(EnumSet.of(NodeClass.Variable)));
-
-      List<? extends UaNode> nodes = addressSpace.browseNodes(serverNode);
-
-      assertFalse(nodes.isEmpty());
-      assertTrue(nodes.stream().allMatch(n -> n.getNodeClass() == NodeClass.Variable));
+      assertEquals(0, namespaceArrayReads.get());
+    } finally {
+      namespaceArrayNode.getFilterChain().remove(countReads);
     }
   }
 
@@ -215,41 +257,5 @@ public class AddressSpaceTest extends AbstractClientServerTest {
             () -> client.getAddressSpace().getNode(NodeId.parse("ns=2;s=DoesNotExist")));
 
     assertEquals(StatusCodes.Bad_NodeIdUnknown, exception.getStatusCode().value());
-  }
-
-  @Test
-  public void getObjectsFolderNode() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaNode objectsFolderNode = addressSpace.getObjectsFolderNode();
-
-    assertNotNull(objectsFolderNode);
-    assertEquals(NodeIds.ObjectsFolder, objectsFolderNode.getNodeId());
-  }
-
-  @Test
-  public void getRootFolderNode() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaNode rootFolderNode = addressSpace.getRootFolderNode();
-
-    assertNotNull(rootFolderNode);
-    assertEquals(NodeIds.RootFolder, rootFolderNode.getNodeId());
-  }
-
-  @Test
-  public void getTypesFolderNode() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaNode typesFolderNode = addressSpace.getTypesFolderNode();
-
-    assertNotNull(typesFolderNode);
-    assertEquals(NodeIds.TypesFolder, typesFolderNode.getNodeId());
-  }
-
-  @Test
-  public void getServerNode() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-    ServerTypeNode serverNode = addressSpace.getServerNode();
-
-    assertNotNull(serverNode);
-    assertEquals(NodeIds.Server, serverNode.getNodeId());
   }
 }

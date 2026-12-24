@@ -181,7 +181,8 @@ public class PubSubConfigurationValueDataType extends Structure implements UaStr
           value.getConfigurationElement(),
           PubSubConfigurationRefDataType.TYPE_ID);
       encoder.encodeString("Name", value.getName());
-      encoder.encodeVariant("Identifier", value.getIdentifier());
+      encoder.encodeVariant(
+          "Identifier", value.getIdentifier() == null ? Variant.NULL_VALUE : value.getIdentifier());
     }
   }
 }

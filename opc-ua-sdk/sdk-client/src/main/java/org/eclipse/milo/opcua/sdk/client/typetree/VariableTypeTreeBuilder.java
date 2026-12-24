@@ -45,6 +45,12 @@ import org.slf4j.LoggerFactory;
 /**
  * Builds a {@link VariableTypeTree} by recursively browsing the VariableType hierarchy starting at
  * {@link NodeIds#BaseVariableType}.
+ *
+ * <p>The builder browses forward {@code HasSubtype} References from each supertype, so the tree
+ * holds only the VariableTypes reachable that way. OPC 10000-3 §5.6.5 requires only the subtype's
+ * inverse {@code HasSubtype} Reference to its supertype. A VariableType the server links only that
+ * way is missing from the tree. There is no lazy VariableType tree; browse the type's inverse
+ * {@code HasSubtype} Reference to find its supertype.
  */
 public class VariableTypeTreeBuilder {
 

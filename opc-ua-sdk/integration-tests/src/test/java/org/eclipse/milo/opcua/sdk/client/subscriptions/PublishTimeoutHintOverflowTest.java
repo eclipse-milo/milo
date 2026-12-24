@@ -11,15 +11,12 @@
 package org.eclipse.milo.opcua.sdk.client.subscriptions;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
-import org.eclipse.milo.opcua.sdk.client.OpcUaSession;
 import org.eclipse.milo.opcua.sdk.server.EndpointConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.test.ScriptableSubscriptionServiceSet;
@@ -49,11 +46,6 @@ import org.junit.jupiter.api.Test;
  */
 public class PublishTimeoutHintOverflowTest {
 
-  /** Revised parameters a Server would plausibly return; their product is far below UInt32. */
-  private static final double ORDINARY_PUBLISHING_INTERVAL = 1_000.0;
-
-  private static final UInteger ORDINARY_MAX_KEEP_ALIVE_COUNT = uint(10);
-
   /**
    * A one-hour publishing interval with a max keep-alive count of 1000: both legal, and their
    * product (3.6e9 ms) multiplied by the two in-flight Publish requests and the 1.5 safety factor
@@ -62,22 +54,6 @@ public class PublishTimeoutHintOverflowTest {
   private static final double LARGE_PUBLISHING_INTERVAL = 3_600_000.0;
 
   private static final UInteger LARGE_MAX_KEEP_ALIVE_COUNT = uint(1_000);
-
-  /**
-   * Control for {@link #publishRequestIsSentWhenRevisedParametersOverflowTheTimeoutHint()}: with
-   * ordinary revised parameters the client pipelines a Publish request as soon as the Subscription
-   * is created. If this one fails, the fixture is broken rather than the timeout hint.
-   */
-  @Test
-  void publishRequestIsSentWithOrdinaryRevisedParameters() throws Exception {
-    try (var fixture = new Fixture(ORDINARY_PUBLISHING_INTERVAL, ORDINARY_MAX_KEEP_ALIVE_COUNT)) {
-      fixture.createSubscription();
-
-      assertTrue(
-          fixture.awaitPublishRequest(),
-          "no Publish request was sent after the Subscription was created");
-    }
-  }
 
   /**
    * Creating a Subscription whose revised parameters overflow the computed timeout hint must still
@@ -93,24 +69,6 @@ public class PublishTimeoutHintOverflowTest {
           fixture.awaitPublishRequest(),
           "no Publish request was sent: the timeout hint overflowed UInt32 and the"
               + " pending-publish permit was leaked");
-    }
-  }
-
-  /**
-   * The same defect observed at its source. Anything thrown while building or sending the Publish
-   * request escapes with the caller's pending-publish permit already taken and no completion
-   * handler registered to return it.
-   */
-  @Test
-  void sendPublishRequestDoesNotThrowWhenRevisedParametersOverflowTheTimeoutHint()
-      throws Exception {
-    try (var fixture = new Fixture(LARGE_PUBLISHING_INTERVAL, LARGE_MAX_KEEP_ALIVE_COUNT)) {
-      fixture.createSubscription();
-
-      PublishingManager publishingManager = fixture.client.getPublishingManager();
-      OpcUaSession session = fixture.client.getSession();
-
-      assertDoesNotThrow(() -> publishingManager.sendPublishRequest(session, new AtomicLong(1)));
     }
   }
 

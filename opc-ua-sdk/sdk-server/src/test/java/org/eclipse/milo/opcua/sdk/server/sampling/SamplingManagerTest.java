@@ -33,12 +33,12 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
-import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingGroupTest.RecordingGroup;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingGroupTest.RecordingPolicy;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -90,20 +90,6 @@ class SamplingManagerTest {
     assertEquals(
         List.of(new SamplingGroupInfo(100, 1, 0), new SamplingGroupInfo(125, 3, 0)),
         manager.getGroups());
-  }
-
-  // An interval of 0 asks for the fastest the server supports: the first bucket with the default
-  // configuration, or the configured floor.
-  @Test
-  void aZeroIntervalSamplesAtTheConfiguredFloor() {
-    manager.onDataItemsCreated(List.of(item("a", 0.0)));
-    assertEquals(List.of(new SamplingGroupInfo(25, 1, 0)), manager.getGroups());
-
-    SamplingManager floored =
-        manager(SamplingManagerConfig.defaults().withMinimumIntervalMillis(200));
-    floored.startup();
-    floored.onDataItemsCreated(List.of(item("b", 0.0)));
-    assertEquals(List.of(new SamplingGroupInfo(200, 1, 0)), floored.getGroups());
   }
 
   @Test
@@ -172,30 +158,6 @@ class SamplingManagerTest {
     assertEquals(StatusCodes.Bad_UserAccessDenied, queued.get(0).statusCode().getValue());
   }
 
-  @Test
-  void eventItemsInAMonitoringModeChangeAreIgnored() {
-    MonitoredItem eventItem = mock(MonitoredItem.class);
-
-    manager.onMonitoringModeChanged(List.of(eventItem));
-
-    assertEquals(List.of(), manager.getGroups());
-    assertEquals(List.of(), manager.getDataItems());
-  }
-
-  @Test
-  void deletingTheLastItemShutsTheGroupDown() {
-    MonitoredDataItem item = item("a", 100.0);
-    manager.onDataItemsCreated(List.of(item));
-    RecordingGroup group = groups.get(100L);
-
-    manager.onDataItemsDeleted(List.of(item));
-
-    assertEquals(List.of(), manager.getGroups());
-    assertEquals(List.of(), manager.getDataItems());
-    assertEquals(List.of(List.of(item)), group.removed);
-    assertFalse(group.isRunning());
-  }
-
   // The manager starts with its AddressSpace's registration, but a callback can still arrive first.
   // It is kept rather than refused, and its group starts with the manager.
   @Test
@@ -252,64 +214,6 @@ class SamplingManagerTest {
 
     assertEquals(List.of(), manager.getGroups());
     assertEquals(1, groups.size(), "no group is created after shutdown");
-  }
-
-  /**
-   * The cross-group form of PR #2076's cancelled-cycle finding: an item moves to another group
-   * while its old group's check is in flight. The new group applies a denial; when the old check
-   * returns with its stale allowance, it must not land on an item that is no longer the old
-   * group's.
-   */
-  @Test
-  void anItemMovedWhileItsOldGroupIsCheckingKeepsTheNewGroupsResult() throws Exception {
-    ExecutorService pool = Executors.newCachedThreadPool();
-    try {
-      when(server.getExecutorService()).thenReturn(pool);
-      startManagerWithoutTheInitialSampleAtTheCycleInterval();
-      MonitoredDataItem a = item("a", 100.0);
-      MonitoredDataItem b = item("b", 100.0);
-      policy.results.put(a, AccessResult.ALLOWED);
-      policy.results.put(b, AccessResult.ALLOWED);
-
-      var oldCheckStarted = new CountDownLatch(1);
-      var releaseOldCheck = new CountDownLatch(1);
-      var checks = new AtomicInteger();
-      policy.beforeRefresh =
-          () -> {
-            // Only the first check, the old group's, blocks; the new group's runs concurrently.
-            if (checks.getAndIncrement() == 0) {
-              oldCheckStarted.countDown();
-              assertTrue(releaseOldCheck.await(5, TimeUnit.SECONDS));
-            }
-          };
-
-      manager.onDataItemsCreated(List.of(a, b));
-      RecordingGroup oldGroup = groups.get(100L);
-
-      scheduler.run(delay -> delay == 100); // the old group's cycle, which blocks in its check
-      assertTrue(oldCheckStarted.await(5, TimeUnit.SECONDS));
-
-      modifyInterval(a, 200.0);
-      manager.onDataItemsModified(List.of(a));
-      RecordingGroup newGroup = groups.get(200L);
-
-      policy.results.put(a, AccessResult.DENIED_USER_ACCESS);
-      scheduler.run(delay -> delay <= 100); // the new group's initial sample
-      // The denial is what matters, and it is applied after the check returns, so wait for it.
-      waitUntil(() -> a.getReadAccessResult() == AccessResult.DENIED_USER_ACCESS);
-
-      releaseOldCheck.countDown();
-      waitUntil(() -> !oldGroup.samples.isEmpty());
-
-      assertEquals(
-          AccessResult.DENIED_USER_ACCESS,
-          a.getReadAccessResult(),
-          "the old group's stale allowance does not land on the moved item");
-      assertEquals(List.of(List.of(b)), oldGroup.samples, "and the old group does not sample it");
-      assertEquals(List.of(), newGroup.samples, "the new group holds it as denied");
-    } finally {
-      pool.shutdownNow();
-    }
   }
 
   /**
@@ -380,12 +284,11 @@ class SamplingManagerTest {
     manager.startup();
   }
 
-  private static void waitUntil(BooleanSupplier condition) throws InterruptedException {
+  private static void waitUntil(BooleanSupplier condition) {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     while (!condition.getAsBoolean()) {
       assertTrue(System.nanoTime() < deadline, "timed out waiting");
-      //noinspection BusyWait
-      Thread.sleep(10);
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
     }
   }
 

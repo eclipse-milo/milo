@@ -79,6 +79,7 @@ public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
         .addStartupTask(
             () -> {
               loadNodes();
+              clearRolePermissions();
               configureServerObject();
               configureConditionRefresh();
 
@@ -220,9 +221,36 @@ public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
 
     serverTypeNode.getServerRedundancyNode().setRedundancySupport(RedundancySupport.None);
 
+    configureNamespaceMetadata();
     configureGetMonitoredItems();
     configureResendData();
     configureAliasMethods();
+  }
+
+  private void clearRolePermissions() {
+    // Namespace 0 does not publish role permissions by default (OPC 10000-3 §5.2.9, §5.2.10).
+    // Clear nodeset-loaded values so RolePermissions and UserRolePermissions both answer
+    // Bad_AttributeIdInvalid unless an application explicitly configures them. Every UaNode
+    // carries RolePermissionsSupport.derivedUserRolePermissionsFilter(), so opting into
+    // RolePermissions on any standard node derives session-filtered UserRolePermissions and the
+    // user access attributes automatically unless overridden.
+    getNodeManager().getNodes().forEach(n -> n.setRolePermissions(null));
+  }
+
+  private void configureNamespaceMetadata() {
+    // Namespace 0 does not publish default role permissions (OPC 10000-3 §5.2.9, OPC 10000-5
+    // §6.3.13). Remove the optional properties rather than exposing null-valued defaults.
+    UaNode defaultRolePermissions =
+        getNodeManager().get(NodeIds.OPCUANamespaceMetadata_DefaultRolePermissions);
+    if (defaultRolePermissions != null) {
+      defaultRolePermissions.delete();
+    }
+
+    UaNode defaultUserRolePermissions =
+        getNodeManager().get(NodeIds.OPCUANamespaceMetadata_DefaultUserRolePermissions);
+    if (defaultUserRolePermissions != null) {
+      defaultUserRolePermissions.delete();
+    }
   }
 
   private void configureAliasMethods() {

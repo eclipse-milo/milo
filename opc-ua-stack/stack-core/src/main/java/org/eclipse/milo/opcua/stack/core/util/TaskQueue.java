@@ -259,14 +259,8 @@ public final class TaskQueue {
       if (pending < maxConcurrentTasks && !paused && !shutdown && !taskQueue.isEmpty()) {
         TaskWrapper task = Objects.requireNonNull(taskQueue.poll());
 
-        try {
-          executor.execute(task);
-          pending++;
-        } catch (RejectedExecutionException e) {
-          if (task.callback != null) {
-            task.callback.completeExceptionally(e);
-          }
-        }
+        RejectedExecutionFallback.execute(executor, task);
+        pending++;
       }
     } finally {
       taskQueueLock.unlock();
@@ -356,15 +350,7 @@ public final class TaskQueue {
           } else {
             // the pending count remains the same
             TaskWrapper nextTask = Objects.requireNonNull(taskQueue.poll());
-            try {
-              executor.execute(nextTask);
-            } catch (RejectedExecutionException e) {
-              pending--;
-
-              if (nextTask.callback != null) {
-                nextTask.callback.completeExceptionally(e);
-              }
-            }
+            RejectedExecutionFallback.execute(executor, nextTask);
           }
         } finally {
           taskQueueLock.unlock();
@@ -373,22 +359,12 @@ public final class TaskQueue {
     }
 
     private void notifyCallback(CompletableFuture<Unit> callback) {
-      try {
-        executor.execute(() -> callback.complete(Unit.VALUE));
-      } catch (RejectedExecutionException e) {
-        // complete the notification inline, still a success, because the task was executed.
-        callback.complete(Unit.VALUE);
-      }
+      RejectedExecutionFallback.execute(executor, () -> callback.complete(Unit.VALUE));
     }
 
     private void notifyCallbackExceptionally(
         CompletableFuture<Unit> callback, Throwable throwable) {
-      try {
-        executor.execute(() -> callback.completeExceptionally(throwable));
-      } catch (RejectedExecutionException e) {
-        // complete the notification inline, using the original failure.
-        callback.completeExceptionally(throwable);
-      }
+      RejectedExecutionFallback.execute(executor, () -> callback.completeExceptionally(throwable));
     }
   }
 

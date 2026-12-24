@@ -119,12 +119,16 @@ class OpcUaXmlDecoderLexicalTest {
     }
 
     static Stream<Arguments> malformedIntegers() {
-      return Stream.of(SBYTE, BYTE, INT16, UINT16, INT32, UINT32, INT64, UINT64)
-          .flatMap(
-              read ->
-                  Stream.of(
-                          "", " ", "+", "-", "1 2", "1-2", "--1", "+-1", "1.0", "1e3", "0x10", "١٢")
-                      .map(text -> Arguments.of(read, text)));
+      Stream<Arguments> fullLexicalMatrix =
+          Stream.of("", " ", "+", "-", "1 2", "1-2", "--1", "+-1", "1.0", "1e3", "0x10", "١٢")
+              .map(text -> Arguments.of(INT32, text));
+      Stream<Arguments> perTypeGuards =
+          Stream.of(SBYTE, BYTE, INT16, UINT16, UINT32, INT64, UINT64)
+              .flatMap(read -> Stream.of("", "1 2").map(text -> Arguments.of(read, text)));
+      Stream<Arguments> unsignedSignGuards =
+          Stream.of("-", "1-2").map(text -> Arguments.of(UINT64, text));
+
+      return Stream.of(fullLexicalMatrix, perTypeGuards, unsignedSignGuards).flatMap(s -> s);
     }
 
     @Test

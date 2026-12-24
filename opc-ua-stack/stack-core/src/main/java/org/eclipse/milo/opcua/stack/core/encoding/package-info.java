@@ -16,13 +16,23 @@
  * server tables used to resolve identifiers. Codecs read and write fields through {@link
  * org.eclipse.milo.opcua.stack.core.encoding.UaEncoder} and {@link
  * org.eclipse.milo.opcua.stack.core.encoding.UaDecoder}; concrete encoders own the wire format.
+ * Default encoding managers have independent registries seeded with Binary and any optional XML and
+ * JSON encodings visible to the manager's class loader at first initialization.
+ *
+ * <p>An encoding id identifies a codec registration. A codec that can write only particular formats
+ * declares them through {@link
+ * org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec#supportsEncoding}. This lets an encoder
+ * choose an ExtensionObject body before it calls the codec. Once the codec starts writing, its
+ * errors propagate to the caller.
  *
  * <p>Codecs use {@code encodeEncodingMask}/{@code decodeEncodingMask} for optional structures and
  * {@code encodeSwitchField}/{@code decodeSwitchField} for unions. Decoders receive optional-field
  * or union-member names in definition order. Binary and XML use numeric headers; other encodings
- * may derive presence and selection from member names. Codecs own which members are present and
- * must encode present null/default values. Ordinary UInt32 fields always use the primitive methods,
- * even when named {@code EncodingMask} or {@code SwitchField}.
+ * may derive presence and selection from member names. The names also bound the mask: a bit past
+ * the last optional field fails the decode in Binary and compact JSON, and XML ignores it. Codecs
+ * reject union selectors outside their definition. Codecs own which members are present and must
+ * encode present null/default values. Ordinary UInt32 fields always use the primitive methods, even
+ * when named {@code EncodingMask} or {@code SwitchField}.
  *
  * <p>XML element namespaces are separate from NodeId namespaces. Applications and model libraries
  * supply authoritative model-to-schema mappings using {@code EncodingContext.withXmlNamespaceUris}.
@@ -32,5 +42,17 @@
  * URI for compatibility; they do not establish schema validity. Conflicting mappings must be
  * resolved by the caller before constructing a view. No model loading or schema discovery occurs
  * during encoding.
+ *
+ * <p>Encoders and decoders refuse a value nested deeper than the context's MaxRecursionDepth with
+ * {@code Bad_EncodingLimitsExceeded}. Each structure is a level, including the top-level structure
+ * of every ExtensionObject body, and so is each Variant and DiagnosticInfo. Structure levels are
+ * counted per thread by {@link org.eclipse.milo.opcua.stack.core.encoding.NestingLevels}, because a
+ * new encoder or decoder handles each ExtensionObject body. Decoders count Variants and
+ * DiagnosticInfos per decoder, since they leave the ExtensionObjects in a Variant undecoded.
+ * Encoders count them per thread, since they write a structure in a Variant as an ExtensionObject
+ * before the Variant is done; an encoder therefore refuses Variant nesting that spans
+ * ExtensionObject bodies past MaxRecursionDepth in total, which a decoder would read. Codecs nest
+ * structures through {@code decodeStruct} and {@code encodeStruct}; a codec that calls another
+ * codec's {@code decode} or {@code encode} directly is not counted.
  */
 package org.eclipse.milo.opcua.stack.core.encoding;

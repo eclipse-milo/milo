@@ -14,22 +14,28 @@ import java.net.InetAddress;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SessionDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SessionSecurityDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager;
+import org.eclipse.milo.opcua.stack.core.security.CertificateManager;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
@@ -39,10 +45,12 @@ import org.eclipse.milo.opcua.stack.core.types.structured.AnonymousIdentityToken
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.IssuedIdentityToken;
+import org.eclipse.milo.opcua.stack.core.types.structured.ReferenceDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserNameIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.X509IdentityToken;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,21 +81,33 @@ public class Session {
 
   private final SubscriptionManager subscriptionManager;
 
+  /** Serializes timeout publication with the transition to closed. */
+  private final Object timeoutLock = new Object();
+
   /** Ensures timeout, subscription, and lifecycle cleanup run once across all close paths. */
   private final AtomicBoolean closed = new AtomicBoolean(false);
 
-  /** Bumped after every change to the identity or endpoint access decisions are made from. */
-  private final AtomicLong accessEpoch = new AtomicLong(0L);
-
   private final LinkedList<String> clientUserIdHistory = new LinkedList<>();
 
-  private final Map<ByteString, ContinuationPoint> browseContinuationPoints =
-      new ConcurrentHashMap<>();
+  // Insertion-ordered so the oldest prior-request continuation points can be reclaimed first.
+  // All accesses synchronize on synchronizedBrowseContinuationPoints, which is also the monitor
+  // used by Collections.synchronizedMap.
+  private final LinkedHashMap<ByteString, ContinuationPoint> browseContinuationPoints =
+      new LinkedHashMap<>();
+
+  private final Map<ByteString, ContinuationPoint> synchronizedBrowseContinuationPoints =
+      Collections.synchronizedMap(browseContinuationPoints);
 
   private final Semaphore callSemaphore = new Semaphore(CONCURRENT_CALL_LIMIT, true);
 
   private volatile UserIdentityToken identityToken;
-  private volatile Identity identity;
+
+  /**
+   * The user identity with the user epoch and the access epoch it belongs to. One write replaces
+   * all three, so the Session is never seen with one of them from before a change and another from
+   * after it. Written under the continuation point monitor.
+   */
+  private volatile AccessState accessState = new AccessState(null, 0L, 0L);
 
   private volatile ByteString lastNonce = ByteString.NULL_VALUE;
   private volatile ByteString clientNonce = ByteString.NULL_VALUE;
@@ -95,7 +115,9 @@ public class Session {
   private volatile ByteString userTokenEphemeralPublicKey = ByteString.NULL_VALUE;
 
   private volatile long lastActivityNanos = System.nanoTime();
-  private volatile ScheduledFuture<?> checkTimeoutFuture;
+
+  // Guarded by timeoutLock.
+  private ScheduledFuture<?> checkTimeoutFuture;
 
   private volatile EndpointDescription endpoint;
   private final SessionServerCertificate originalServerCertificate;
@@ -103,7 +125,7 @@ public class Session {
   private volatile SecurityConfiguration securityConfiguration;
   private volatile InetAddress clientAddress;
   private volatile String[] localeIds;
-  private volatile DateTime lastContactTime;
+  private volatile long lastContactEpochMillis = Long.MIN_VALUE;
 
   private final DateTime connectTime = DateTime.now();
   private final SessionDiagnostics sessionDiagnostics;
@@ -139,14 +161,19 @@ public class Session {
     this.secureChannelId = secureChannelId;
     this.securityConfiguration = securityConfiguration;
     this.endpoint = endpoint;
-    originalServerCertificate = SessionServerCertificate.of(endpoint, securityConfiguration);
+    CertificateManager certificateManager =
+        server.getConfig() != null ? server.getConfig().getCertificateManager() : null;
+    originalServerCertificate =
+        SessionServerCertificate.of(endpoint, securityConfiguration, certificateManager);
 
     sessionDiagnostics = new SessionDiagnostics(this);
     sessionSecurityDiagnostics = new SessionSecurityDiagnostics(this);
 
     subscriptionManager = new SubscriptionManager(this, server);
 
-    checkTimeoutFuture = scheduleTimeoutCheck(server, sessionTimeout);
+    synchronized (timeoutLock) {
+      checkTimeoutFuture = scheduleTimeoutCheck(server, sessionTimeout);
+    }
   }
 
   public OpcUaServer getServer() {
@@ -179,7 +206,7 @@ public class Session {
   }
 
   public @Nullable Identity getIdentity() {
-    return identity;
+    return accessState.identity();
   }
 
   public @Nullable UserIdentityToken getIdentityToken() {
@@ -206,7 +233,8 @@ public class Session {
         .getRoleMapper()
         .map(
             roleMapper ->
-                roleMapper.getRoleIds(identity, clientDescription.getApplicationUri(), endpoint));
+                roleMapper.getRoleIds(
+                    accessState.identity(), clientDescription.getApplicationUri(), endpoint));
   }
 
   /**
@@ -241,8 +269,211 @@ public class Session {
     }
   }
 
+  /**
+   * Get the synchronized, insertion-ordered map of active browse {@link ContinuationPoint}s held
+   * for this Session.
+   *
+   * <p>Individual map operations are thread-safe, and iterating over the returned map requires
+   * synchronizing on it. Callers implementing Browse or BrowseNext should prefer {@link
+   * #addBrowseContinuationPoints(List, int)}, {@link #nextBrowseContinuationPoint(ByteString)}, and
+   * {@link #releaseBrowseContinuationPoint(ByteString)}, which enforce per-session limits and
+   * automatic reclamation atomically.
+   *
+   * <p>Changing the identity or endpoint clears this map. To store results of a Browse access
+   * check, read {@link #getAccessEpoch()} before the check, then synchronize on this map and store
+   * the results only if the epoch is unchanged.
+   *
+   * @return the synchronized map of active browse continuation points.
+   */
   public Map<ByteString, ContinuationPoint> getBrowseContinuationPoints() {
-    return browseContinuationPoints;
+    return synchronizedBrowseContinuationPoints;
+  }
+
+  /**
+   * Store a single browse {@link ContinuationPoint} for this Session, reclaiming the oldest
+   * continuation points from prior requests if necessary to stay within {@code
+   * maxContinuationPoints}.
+   *
+   * @param continuationPoint the continuation point to store.
+   * @param maxContinuationPoints the maximum number of active continuation points allowed for this
+   *     Session, or {@code 0} for no limit.
+   * @return {@code true} if the continuation point was stored, or {@code false} if this Session is
+   *     closed.
+   * @throws IllegalArgumentException if {@code maxContinuationPoints} is negative or the
+   *     continuation point id is null or empty.
+   */
+  public boolean addBrowseContinuationPoint(
+      ContinuationPoint continuationPoint, int maxContinuationPoints) {
+
+    return addBrowseContinuationPoints(List.of(continuationPoint), maxContinuationPoints) == 1;
+  }
+
+  /**
+   * Store up to {@code maxContinuationPoints} browse {@link ContinuationPoint}s requested by a
+   * single Browse call, in operation order.
+   *
+   * <p>When {@code maxContinuationPoints} is positive, the oldest continuation points from prior
+   * requests on this Session are freed as needed to make room (OPC UA Part 4 §7.9). Continuation
+   * points allocated for this call are never evicted to satisfy later entries in the same call;
+   * once the limit is reached, remaining entries are not stored. A {@code maxContinuationPoints} of
+   * {@code 0} imposes no limit (OPC UA Part 5 §6.3.2).
+   *
+   * <p>If this Session is closed, no continuation points are stored and {@code 0} is returned.
+   *
+   * @param continuationPoints the continuation points requested by a single Browse call, in
+   *     operation order.
+   * @param maxContinuationPoints the maximum number of active continuation points allowed for this
+   *     Session, or {@code 0} for no limit.
+   * @return the number of leading elements from {@code continuationPoints} that were stored.
+   * @throws IllegalArgumentException if {@code maxContinuationPoints} is negative, any continuation
+   *     point id is null or empty, or the batch contains duplicate ids.
+   */
+  public int addBrowseContinuationPoints(
+      List<ContinuationPoint> continuationPoints, int maxContinuationPoints) {
+
+    if (maxContinuationPoints < 0) {
+      throw new IllegalArgumentException(
+          "maxContinuationPoints must be >= 0: " + maxContinuationPoints);
+    }
+
+    Objects.requireNonNull(continuationPoints, "continuationPoints");
+
+    if (continuationPoints.isEmpty()) {
+      return 0;
+    }
+
+    // Validate every entry before mutating session state so invalid input cannot evict prior
+    // continuation points or partially commit a batch.
+    Set<ByteString> batchIds = new HashSet<>(continuationPoints.size());
+    for (ContinuationPoint continuationPoint : continuationPoints) {
+      Objects.requireNonNull(continuationPoint, "continuationPoint");
+      ByteString id = continuationPoint.id();
+      if (id == null || id.isNullOrEmpty()) {
+        throw new IllegalArgumentException("continuationPoint id must not be null or empty");
+      }
+      if (!batchIds.add(id)) {
+        throw new IllegalArgumentException("duplicate continuationPoint id in batch");
+      }
+    }
+
+    synchronized (synchronizedBrowseContinuationPoints) {
+      if (closed.get()) {
+        return 0;
+      }
+
+      int stored = 0;
+      Set<ByteString> currentRequestIds = new HashSet<>();
+
+      for (ContinuationPoint continuationPoint : continuationPoints) {
+        ByteString id = continuationPoint.id();
+
+        if (maxContinuationPoints > 0) {
+          if (currentRequestIds.size() >= maxContinuationPoints) {
+            break;
+          }
+
+          int targetSizeBeforePut =
+              browseContinuationPoints.containsKey(id)
+                  ? maxContinuationPoints
+                  : maxContinuationPoints - 1;
+
+          int toEvict = browseContinuationPoints.size() - targetSizeBeforePut;
+          if (toEvict > 0) {
+            evictOldestBrowseContinuationPoints(toEvict, currentRequestIds, id);
+          }
+        }
+
+        browseContinuationPoints.put(id, continuationPoint);
+        currentRequestIds.add(id);
+        stored++;
+      }
+
+      return stored;
+    }
+  }
+
+  private void evictOldestBrowseContinuationPoints(
+      int count, Set<ByteString> protectedIds, ByteString incomingId) {
+
+    int remaining = count;
+    Iterator<ByteString> iterator = browseContinuationPoints.keySet().iterator();
+
+    while (remaining > 0 && iterator.hasNext()) {
+      ByteString existingId = iterator.next();
+      if (!protectedIds.contains(existingId) && !existingId.equals(incomingId)) {
+        iterator.remove();
+        remaining--;
+      }
+    }
+  }
+
+  /**
+   * Advance the browse {@link ContinuationPoint} identified by {@code id} and return the next page
+   * of references.
+   *
+   * <p>When more references remain after the returned page, the continuation point is updated in
+   * place under the session lock without temporarily releasing its slot. When the returned page
+   * exhausts the remaining references, the continuation point is removed.
+   *
+   * @param id the continuation point identifier supplied by BrowseNext.
+   * @return the next page of references, or empty if this Session is closed or {@code id} is not an
+   *     active continuation point.
+   */
+  public Optional<ContinuationPoint.Page> nextBrowseContinuationPoint(@Nullable ByteString id) {
+    if (id == null || id.isNullOrEmpty()) {
+      return Optional.empty();
+    }
+
+    synchronized (synchronizedBrowseContinuationPoints) {
+      if (closed.get()) {
+        return Optional.empty();
+      }
+
+      ContinuationPoint c = browseContinuationPoints.get(id);
+      if (c == null) {
+        return Optional.empty();
+      }
+
+      int max = c.max();
+      List<ReferenceDescription> references = c.references();
+
+      if (max > 0 && references.size() > max) {
+        List<ReferenceDescription> current = List.copyOf(references.subList(0, max));
+        List<ReferenceDescription> remaining = ContinuationPoint.slice(references, max);
+
+        browseContinuationPoints.put(id, new ContinuationPoint(c.id(), remaining, max));
+
+        return Optional.of(new ContinuationPoint.Page(c.id(), current));
+      } else {
+        browseContinuationPoints.remove(id);
+
+        return Optional.of(new ContinuationPoint.Page(null, List.copyOf(references)));
+      }
+    }
+  }
+
+  /**
+   * Release the browse {@link ContinuationPoint} identified by {@code id}.
+   *
+   * @param id the continuation point identifier to release.
+   * @return {@code true} if an active continuation point was removed, or {@code false} if none
+   *     matched.
+   */
+  public boolean releaseBrowseContinuationPoint(@Nullable ByteString id) {
+    if (id == null || id.isNullOrEmpty()) {
+      return false;
+    }
+
+    synchronized (synchronizedBrowseContinuationPoints) {
+      return browseContinuationPoints.remove(id) != null;
+    }
+  }
+
+  /** Remove all active browse {@link ContinuationPoint}s held for this Session. */
+  public void clearBrowseContinuationPoints() {
+    synchronized (synchronizedBrowseContinuationPoints) {
+      browseContinuationPoints.clear();
+    }
   }
 
   public void setSecureChannelId(long secureChannelId) {
@@ -250,9 +481,28 @@ public class Session {
   }
 
   public void setIdentity(Identity identity, UserIdentityToken identityToken) {
-    this.identity = identity;
-    this.identityToken = identityToken;
-    accessEpoch.incrementAndGet();
+    boolean committed = false;
+
+    while (!committed) {
+      AccessState previous = this.accessState;
+
+      // The Identity makes the comparison, and an application can supply it, so it runs
+      // outside the monitor.
+      boolean sameUser = isSameUser(identity, previous.identity());
+
+      synchronized (synchronizedBrowseContinuationPoints) {
+        // Another change may have committed since the comparison. Compare again, with the
+        // Identity the Session has now.
+        if (this.accessState == previous) {
+          long userEpoch = sameUser ? previous.userEpoch() : previous.userEpoch() + 1;
+
+          this.identityToken = identityToken;
+          commit(new AccessState(identity, userEpoch, previous.accessEpoch() + 1));
+
+          committed = true;
+        }
+      }
+    }
 
     synchronized (clientUserIdHistory) {
       clientUserIdHistory.addLast(getClientUserId(identityToken));
@@ -264,8 +514,37 @@ public class Session {
   }
 
   public void setEndpoint(EndpointDescription endpoint) {
-    this.endpoint = endpoint;
-    accessEpoch.incrementAndGet();
+    synchronized (synchronizedBrowseContinuationPoints) {
+      AccessState previous = this.accessState;
+
+      this.endpoint = endpoint;
+      commit(
+          new AccessState(previous.identity(), previous.userEpoch(), previous.accessEpoch() + 1));
+    }
+  }
+
+  // Called under the continuation point monitor so BrowseNext cannot take a page checked for
+  // the previous identity or endpoint once the new one is visible. The components that read
+  // the identity and the epochs rely on the single write: a new user epoch is never seen with
+  // the previous access epoch, nor a new Identity with the previous user epoch.
+  private void commit(AccessState accessState) {
+    this.accessState = accessState;
+
+    browseContinuationPoints.clear();
+  }
+
+  /**
+   * Whether {@code identity} is the user this Session already has, as {@link Identity#equalTo}
+   * says. A comparison that fails counts as a change of user.
+   */
+  private static boolean isSameUser(Identity identity, @Nullable Identity previous) {
+    try {
+      return previous != null && identity.equalTo(previous);
+    } catch (RuntimeException e) {
+      LOGGER.warn("Identity comparison failed; treating the identity as another user", e);
+
+      return false;
+    }
   }
 
   public void setSecurityConfiguration(SecurityConfiguration securityConfiguration) {
@@ -301,7 +580,7 @@ public class Session {
 
   void updateLastActivity() {
     lastActivityNanos = System.nanoTime();
-    lastContactTime = DateTime.now();
+    lastContactEpochMillis = System.currentTimeMillis();
   }
 
   public ApplicationDescription getClientDescription() {
@@ -325,7 +604,8 @@ public class Session {
   }
 
   public DateTime getLastContactTime() {
-    return lastContactTime;
+    long millis = lastContactEpochMillis;
+    return millis == Long.MIN_VALUE ? null : new DateTime(Instant.ofEpochMilli(millis));
   }
 
   void setLastNonce(ByteString lastNonce) {
@@ -405,20 +685,28 @@ public class Session {
   }
 
   private void checkTimeout() {
-    long elapsed = Math.abs(System.nanoTime() - lastActivityNanos);
+    synchronized (timeoutLock) {
+      if (closed.get()) {
+        return;
+      }
 
-    if (elapsed > sessionTimeout.toNanos()) {
+      long elapsed = Math.abs(System.nanoTime() - lastActivityNanos);
+
+      if (elapsed <= sessionTimeout.toNanos()) {
+        Duration remaining = Duration.ofNanos(sessionTimeout.toNanos() - elapsed);
+
+        LOGGER.trace(
+            "Session id={} timeout scheduled for +{}s.", sessionId, remaining.getSeconds());
+
+        checkTimeoutFuture = scheduleTimeoutCheck(server, remaining);
+        return;
+      }
+    }
+
+    if (closeInternal(false)) {
       LOGGER.debug("Session id={} lifetime expired ({}ms).", sessionId, sessionTimeout.toMillis());
 
-      close(false);
-
       server.getDiagnosticsSummary().getSessionTimeoutCount().increment();
-    } else {
-      Duration remaining = Duration.ofNanos(sessionTimeout.toNanos() - elapsed);
-
-      LOGGER.trace("Session id={} timeout scheduled for +{}s.", sessionId, remaining.getSeconds());
-
-      checkTimeoutFuture = scheduleTimeoutCheck(server, remaining);
     }
   }
 
@@ -426,7 +714,9 @@ public class Session {
     return server
         .getScheduledExecutorService()
         .schedule(
-            () -> server.getConfig().getExecutor().execute(this::checkTimeout),
+            () ->
+                RejectedExecutionFallback.execute(
+                    server.getConfig().getExecutor(), this::checkTimeout),
             sessionTimeout.toNanos(),
             TimeUnit.NANOSECONDS);
   }
@@ -466,7 +756,29 @@ public class Session {
    * @return the current access epoch.
    */
   public long getAccessEpoch() {
-    return accessEpoch.get();
+    return accessState.accessEpoch();
+  }
+
+  /**
+   * Get a count of the changes of this Session's user: the activations with an {@link Identity}
+   * that is not {@linkplain Identity#equalTo equal to} the one it replaces.
+   *
+   * <p>What the server built for this Session before a change of this value, it built for another
+   * user. A change of the {@linkplain #getAccessEpoch() access epoch} alone leaves the user the
+   * same: the same user activated the Session again, or moved it to another channel. A switch to
+   * another user and back changes the value twice, so a value read before the switch never returns.
+   *
+   * <p>The Session changes its Identity, this value, and the access epoch in one step. A component
+   * that has seen the new value therefore finds the new access epoch too, so whatever it guards by
+   * the access epoch is already held back for the change. And a component that reads this value,
+   * then {@link #getIdentity()}, holds the Identity of the user the value counts if the value reads
+   * the same afterward: TransferSubscriptions compares the users of two Sessions that way. Only a
+   * change in the value means anything.
+   *
+   * @return the current user epoch.
+   */
+  public long getUserEpoch() {
+    return accessState.userEpoch();
   }
 
   /**
@@ -494,17 +806,31 @@ public class Session {
    *     deleted as part of the close.
    */
   void close(boolean deleteSubscriptions) {
-    if (!closed.compareAndSet(false, true)) {
-      return;
+    closeInternal(deleteSubscriptions);
+  }
+
+  private boolean closeInternal(boolean deleteSubscriptions) {
+    ScheduledFuture<?> timeoutFuture;
+    synchronized (timeoutLock) {
+      if (!closed.compareAndSet(false, true)) {
+        return false;
+      }
+
+      timeoutFuture = checkTimeoutFuture;
     }
 
-    if (checkTimeoutFuture != null) {
-      checkTimeoutFuture.cancel(false);
+    // Cancellation, subscription cleanup, and application listeners can call back into the Session.
+    if (timeoutFuture != null) {
+      timeoutFuture.cancel(false);
     }
+
+    clearBrowseContinuationPoints();
 
     subscriptionManager.sessionClosed(deleteSubscriptions);
 
     listeners.forEach(listener -> listener.onSessionClosed(this, deleteSubscriptions));
+
+    return true;
   }
 
   @Nullable
@@ -553,6 +879,16 @@ public class Session {
     }
     return identityType;
   }
+
+  /**
+   * What a Session's access decisions are made for, as far as it changes together: the user
+   * identity and the two counts of its changes.
+   *
+   * @param identity the user identity, or {@code null} before the first activation.
+   * @param userEpoch the {@linkplain #getUserEpoch() user epoch} the identity belongs to.
+   * @param accessEpoch the {@linkplain #getAccessEpoch() access epoch}.
+   */
+  private record AccessState(@Nullable Identity identity, long userEpoch, long accessEpoch) {}
 
   public interface LifecycleListener {
     void onSessionClosed(Session session, boolean subscriptionsDeleted);

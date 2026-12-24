@@ -16,12 +16,16 @@ import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.types.structured.AddNodesItem;
 import org.eclipse.milo.opcua.stack.core.types.structured.AddReferencesItem;
 import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteNodesItem;
 import org.eclipse.milo.opcua.stack.core.types.structured.DeleteReferencesItem;
+import org.eclipse.milo.opcua.stack.core.types.structured.HistoryReadValueId;
+import org.eclipse.milo.opcua.stack.core.types.structured.HistoryUpdateDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
+import org.jspecify.annotations.Nullable;
 
 public interface AccessController {
 
@@ -40,6 +44,25 @@ public interface AccessController {
   Map<ReadValueId, AccessResult> checkReadAccess(Session session, List<ReadValueId> readValueIds);
 
   /**
+   * Check if the current Session may read the history of the Nodes identified by {@code
+   * historyReadValueIds}: the historical values of a Variable, or the historical Events of an
+   * Object or View.
+   *
+   * <p>HistoryRead answers a denied operation with the denial's status and does not pass it to the
+   * AddressSpace. As with {@link #checkReadAccess}, a Node the AddressSpace does not know can get
+   * {@link AccessResult#NODE_UNKNOWN}; it is still passed on, and the AddressSpace answers {@code
+   * Bad_NodeIdUnknown}.
+   *
+   * <p>HistoryRead also runs this check for a request that only releases continuation points.
+   *
+   * @param session the Session to check access for.
+   * @param historyReadValueIds the Nodes to check access for.
+   * @return a Map containing the {@link AccessResult} for each {@link HistoryReadValueId}.
+   */
+  Map<HistoryReadValueId, AccessResult> checkHistoryReadAccess(
+      Session session, List<HistoryReadValueId> historyReadValueIds);
+
+  /**
    * Check if the current Session has write access to the Nodes and Attributes identified by {@code
    * writeValues}.
    *
@@ -50,7 +73,31 @@ public interface AccessController {
   Map<WriteValue, AccessResult> checkWriteAccess(Session session, List<WriteValue> writeValues);
 
   /**
+   * Check if the current Session may change the history of the Node each of {@code
+   * historyUpdateDetails} identifies.
+   *
+   * <p>What an entry needs depends on what it does: inserting, replacing, and deleting history are
+   * separate permissions (OPC 10000-3, 8.55).
+   *
+   * <p>HistoryUpdate looks up each result with the same {@link HistoryUpdateDetails} instance that
+   * was passed in, sends the entries that are not denied to the AddressSpace, and answers each
+   * denied entry with the status code of its denial.
+   *
+   * @param session the Session to check access for.
+   * @param historyUpdateDetails the history updates to check access for.
+   * @return a Map containing the {@link AccessResult} for each {@link HistoryUpdateDetails}.
+   */
+  Map<HistoryUpdateDetails, AccessResult> checkHistoryUpdateAccess(
+      Session session, List<HistoryUpdateDetails> historyUpdateDetails);
+
+  /**
    * Check if the current Session has permission to browse the Nodes identified by {@code nodeIds}.
+   *
+   * <p>Browse and TranslateBrowsePathsToNodeIds answer an operation whose starting Node is denied
+   * with the status code of its denial. A denied Node that they reach through a Reference is left
+   * out of their results instead. When requested, Browse also checks the local TypeDefinitions of
+   * Objects and Variables. If only the type is denied, Browse keeps the Reference and returns a
+   * null {@code typeDefinition}.
    *
    * @param session the Session to check access for.
    * @param nodeIds the {@link NodeId}s of Nodes to check access for.
@@ -68,6 +115,23 @@ public interface AccessController {
    */
   Map<CallMethodRequest, AccessResult> checkCallAccess(
       Session session, List<CallMethodRequest> requests);
+
+  /**
+   * Check if the current Session has permission to add the Nodes described by {@code nodesToAdd}.
+   *
+   * <p>The Nodes do not exist yet, so a decision is made from what each {@link AddNodesItem} asks
+   * for: the parent Node it would be referenced from, the namespace of the requested NodeId, the
+   * NodeClass, or the type definition.
+   *
+   * <p>AddNodes sends the items that are not denied to the AddressSpace and answers each denied
+   * item with the status code of its denial.
+   *
+   * @param session the Session to check access for.
+   * @param nodesToAdd the {@link AddNodesItem}s describing the Nodes to check access for.
+   * @return a Map containing the {@link AccessResult} for each {@link AddNodesItem}.
+   */
+  Map<AddNodesItem, AccessResult> checkAddNodesAccess(
+      Session session, List<AddNodesItem> nodesToAdd);
 
   /**
    * Check if the current Session has permission to add References to the Nodes identified by {@code
@@ -103,6 +167,35 @@ public interface AccessController {
   Map<DeleteReferencesItem, AccessResult> checkDeleteReferencesAccess(
       Session session, List<DeleteReferencesItem> referencesToDelete);
 
+  /**
+   * Check if the current Session may receive an Event whose EventType field is {@code eventType}
+   * and whose SourceNode field is {@code sourceNode}: the ReceiveEvents Permission (OPC 10000-3
+   * §8.55).
+   *
+   * <p>An event MonitoredItem asks before it delivers each Event its filter passes, live Events and
+   * the Condition Events ConditionRefresh replays alike, and holds back an Event whose result is a
+   * denial. It asks through {@link ReceiveEventsAccessCache}, which keeps the answer for the
+   * Session and the pair of Nodes until {@link AccessControlManager#invalidateReadAccess} drops it,
+   * so the answer must depend only on the Session and the two Nodes. The RefreshStart, RefreshEnd,
+   * RefreshRequired, and EventQueueOverflow Events tell a client about its own MonitoredItem and
+   * are delivered without asking.
+   *
+   * <p>The default implementation allows every Event, so a controller that does not override it
+   * delivers every Event, as before this check existed.
+   *
+   * @param session the Session to check access for.
+   * @param eventType the Node the Event's EventType field identifies, or {@code null} if the Event
+   *     has none.
+   * @param sourceNode the Node the Event's SourceNode field identifies, or {@code null} if the
+   *     Event has none.
+   * @return the {@link AccessResult} for the Event; anything but a denial delivers it.
+   */
+  default AccessResult checkReceiveEventsAccess(
+      Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+
+    return AccessResult.ALLOWED;
+  }
+
   /** The result of an access control check. */
   sealed interface AccessResult {
 
@@ -115,8 +208,15 @@ public interface AccessController {
     /** Access is denied because the Node's AccessLevel does not allow reading. */
     AccessResult DENIED_NOT_READABLE = new Denied(StatusCodes.Bad_NotReadable);
 
-    /** Access is denied because the Node's AccessLevel does not allow writing. */
+    /**
+     * Access is denied because the Node does not allow writing: its AccessLevel for a Variable, or
+     * its EventNotifier for the event history of an Object or View.
+     */
     AccessResult DENIED_NOT_WRITABLE = new Denied(StatusCodes.Bad_NotWritable);
+
+    /** Access is denied because the Node does not make its history available for reading. */
+    AccessResult DENIED_HISTORY_NOT_READABLE =
+        new Denied(StatusCodes.Bad_HistoryOperationUnsupported);
 
     /** Access is denied due to insufficient user access rights. */
     AccessResult DENIED_USER_ACCESS = new Denied(StatusCodes.Bad_UserAccessDenied);

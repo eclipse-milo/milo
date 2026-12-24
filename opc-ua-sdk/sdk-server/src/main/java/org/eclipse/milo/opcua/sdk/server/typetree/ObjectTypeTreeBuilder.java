@@ -10,15 +10,11 @@
 
 package org.eclipse.milo.opcua.sdk.server.typetree;
 
-import java.util.List;
-import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.typetree.ObjectType;
 import org.eclipse.milo.opcua.sdk.core.typetree.ObjectTypeTree;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
-import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectTypeNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
-import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.util.Tree;
@@ -26,48 +22,22 @@ import org.eclipse.milo.opcua.stack.core.util.Tree;
 public class ObjectTypeTreeBuilder {
 
   /**
-   * Build an {@link ObjectTypeTree} by recursively traversing the {@link UaObjectTypeNode}
-   * hierarchy starting at {@link NodeIds#BaseObjectType}.
+   * Build an {@link ObjectTypeTree} from the {@link UaObjectTypeNode}s held by the server's
+   * NodeManagers, following HasSubtype References in both directions from {@link
+   * NodeIds#BaseObjectType}.
    *
    * @param server the {@link OpcUaServer} to build the tree for.
    * @return the {@link ObjectTypeTree}.
    */
   public static ObjectTypeTree build(OpcUaServer server) {
-    UaNode rootNode =
-        server.getAddressSpaceManager().getManagedNode(NodeIds.BaseObjectType).orElseThrow();
-
-    var tree = new Tree<ObjectType>(null, new ServerObjectType((UaObjectTypeNode) rootNode));
-
-    addChildren(tree, server);
+    Tree<ObjectType> tree =
+        SubtypeHierarchy.build(
+            server,
+            NodeIds.BaseObjectType,
+            UaObjectTypeNode.class,
+            (node, supertypeId) -> new ServerObjectType(node));
 
     return new ObjectTypeTree(tree);
-  }
-
-  private static void addChildren(Tree<ObjectType> tree, OpcUaServer server) {
-    NodeId nodeId = tree.getValue().getNodeId();
-
-    List<Reference> references =
-        server
-            .getAddressSpaceManager()
-            .getManagedReferences(
-                nodeId,
-                r -> r.isForward() && r.getReferenceTypeId().equals(ReferenceTypes.HasSubtype));
-
-    List<UaNode> childNodes =
-        references.stream()
-            .flatMap(
-                r -> server.getAddressSpaceManager().getManagedNode(r.getTargetNodeId()).stream())
-            .toList();
-
-    for (UaNode childNode : childNodes) {
-      UaObjectTypeNode objectTypeNode = (UaObjectTypeNode) childNode;
-
-      tree.addChild(new ServerObjectType(objectTypeNode));
-    }
-
-    for (Tree<ObjectType> child : tree.getChildren()) {
-      addChildren(child, server);
-    }
   }
 
   private static class ServerObjectType implements ObjectType {

@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
+import org.eclipse.milo.opcua.stack.core.ReturnDiagnostics;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
@@ -36,13 +37,15 @@ import org.eclipse.milo.opcua.stack.core.types.structured.PublishRequest;
 public interface OpcUaClientConfig {
 
   /**
-   * Get the endpoint to connect to.
+   * Get the configured endpoint to connect to.
    *
    * <p>When an {@link #getEndpointResolver() EndpointResolver} is configured, the client may later
    * connect with a refreshed description of this same endpoint, for example after the server's
-   * application certificate has been replaced. The configuration itself is immutable.
+   * application certificate has been replaced. The configuration itself is immutable; call {@link
+   * OpcUaClient#getEndpoint()} for the endpoint the client currently connects with.
    *
-   * @return the {@link EndpointDescription} to connect to.
+   * @return the configured {@link EndpointDescription}.
+   * @see OpcUaClient#getEndpoint()
    */
   EndpointDescription getEndpoint();
 
@@ -196,7 +199,15 @@ public interface OpcUaClientConfig {
   UInteger getMaxPendingPublishRequests();
 
   /**
-   * @return an {@link IdentityProvider} to use when activating a session.
+   * Get the initial {@link IdentityProvider} used when activating a session.
+   *
+   * <p>The configuration itself is immutable. Calling {@link
+   * OpcUaClient#changeIdentity(IdentityProvider)} or {@link
+   * OpcUaClient#changeIdentityAsync(IdentityProvider)} overrides the active identity provider for
+   * subsequent reactivations and new Sessions opened by that client without changing the value
+   * returned here.
+   *
+   * @return the initial {@link IdentityProvider} configured for the client.
    */
   IdentityProvider getIdentityProvider();
 
@@ -218,12 +229,31 @@ public interface OpcUaClientConfig {
   UInteger getKeepAliveTimeout();
 
   /**
-   * Whether validation of the endpoints returned in CreateSessionResponse against the discovery
-   * endpoints is enabled. The discovery endpoints must be configured and non-empty.
+   * Whether the client validates the endpoints returned in {@code CreateSessionResponse} against
+   * the discovery endpoints for the current connection attempt.
    *
-   * @return true if validation of the endpoints returned in CreateSessionResponse against the
-   *     discovery endpoints is enabled.
+   * <p>The discovery endpoints come from {@link #getDiscoveryEndpoints()} initially, or from {@link
+   * #getEndpointResolver()} after an endpoint refresh. When enabled and the discovery endpoints for
+   * the current connection attempt contain at least one endpoint for the current transport profile,
+   * the client compares the discovery and session endpoint lists for that transport profile on all
+   * OPC UA Part 4 §5.5.1 fields (including {@code endpointUrl}), regardless of order, and rejects
+   * the session with {@link SessionEndpointMismatchException} (status {@code
+   * Bad_SecurityChecksFailed}) if they differ. Callers can detect this failure via {@link
+   * UaException#extract(Throwable, Class)}. Validation is skipped if the discovery endpoints for
+   * the current connection attempt have no endpoints matching the current transport profile.
+   *
+   * <p>The client does not filter either list by host. Because servers filter both {@code
+   * GetEndpoints} and {@code CreateSession} responses by the host in the request URL, both requests
+   * must resolve to the same endpoint list for the current transport profile. When connecting
+   * through NAT, a DNS alias, or another unadvertised address where the host advertised in the
+   * selected endpoint is unreachable, rewrite the selected endpoint's host (for example with {@link
+   * org.eclipse.milo.opcua.stack.core.util.EndpointUtil#updateUrl(EndpointDescription, String)}) so
+   * discovery and session creation target the same host.
+   *
+   * @return {@code true} if validation of the endpoints returned in {@code CreateSessionResponse}
+   *     against the discovery endpoints for the current connection attempt is enabled.
    * @see #getDiscoveryEndpoints()
+   * @see #getEndpointResolver()
    */
   boolean isSessionEndpointValidationEnabled();
 
@@ -259,6 +289,32 @@ public interface OpcUaClientConfig {
    */
   default Optional<Function<OperationLimit, Optional<UInteger>>> getOperationLimitOverrides() {
     return Optional.empty();
+  }
+
+  /**
+   * Get the diagnostics the client asks servers to return with each request it creates.
+   *
+   * <p>{@link OpcUaClient#newRequestHeader()} puts this in the {@code returnDiagnostics} of every
+   * request header. A request built with a header of its own keeps that header's mask.
+   *
+   * @return the {@link ReturnDiagnostics}; {@link ReturnDiagnostics#NONE} unless configured.
+   * @see OpcUaClientConfigBuilder#setReturnDiagnostics(ReturnDiagnostics)
+   */
+  default ReturnDiagnostics getReturnDiagnostics() {
+    return ReturnDiagnostics.NONE;
+  }
+
+  /**
+   * Get the policy that decides whether the client tries again after an attempt to establish or
+   * recover its Session failed.
+   *
+   * <p>When the policy declines, the client disconnects instead of retrying.
+   *
+   * @return the {@link SessionRetryPolicy}; {@link SessionRetryPolicy#ALWAYS} unless configured.
+   * @see OpcUaClientConfigBuilder#setSessionRetryPolicy(SessionRetryPolicy)
+   */
+  default SessionRetryPolicy getSessionRetryPolicy() {
+    return SessionRetryPolicy.ALWAYS;
   }
 
   /**
@@ -302,6 +358,8 @@ public interface OpcUaClientConfig {
     builder.setSessionEndpointValidationEnabled(config.isSessionEndpointValidationEnabled());
     config.getSecurityKeysListener().ifPresent(builder::setSecurityKeysListener);
     config.getOperationLimitOverrides().ifPresent(builder::setOperationLimitOverrides);
+    builder.setReturnDiagnostics(config.getReturnDiagnostics());
+    builder.setSessionRetryPolicy(config.getSessionRetryPolicy());
 
     return builder;
   }

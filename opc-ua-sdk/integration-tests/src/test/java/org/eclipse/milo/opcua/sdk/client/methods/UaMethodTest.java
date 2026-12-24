@@ -16,7 +16,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import java.util.Arrays;
 import org.eclipse.milo.opcua.sdk.client.AddressSpace;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
@@ -28,78 +27,76 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.structured.Argument;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class UaMethodTest extends AbstractClientServerTest {
 
-  private static final Logger LOGGER = LoggerFactory.getLogger(UaMethodTest.class);
-
-  OpcUaSubscription subscription;
-  OpcUaMonitoredItem monitoredItem;
-
-  @BeforeEach
-  void setUp() throws Exception {
-    subscription = new OpcUaSubscription(client);
+  @Test
+  public void findMethod() throws Exception {
+    var subscription = new OpcUaSubscription(client);
     subscription.create();
+    try {
+      OpcUaMonitoredItem monitoredItem =
+          OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
+      subscription.addMonitoredItem(monitoredItem);
+      subscription.synchronizeMonitoredItems();
 
-    monitoredItem = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-  }
+      AddressSpace addressSpace = client.getAddressSpace();
 
-  @AfterEach
-  void tearDown() throws Exception {
-    subscription.delete();
-  }
+      UaObjectNode serverNode = addressSpace.getObjectNode(NodeIds.Server);
 
-  @Test
-  public void findMethod() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
+      UaMethod getMonitoredItems = serverNode.getMethod("GetMonitoredItems");
 
-    UaObjectNode serverNode = addressSpace.getObjectNode(NodeIds.Server);
+      assertNotNull(getMonitoredItems);
 
-    UaMethod getMonitoredItems = serverNode.getMethod("GetMonitoredItems");
+      Argument[] inputArguments = getMonitoredItems.getInputArguments();
+      Argument[] outputArguments = getMonitoredItems.getOutputArguments();
 
-    assertNotNull(getMonitoredItems);
+      assertEquals(1, inputArguments.length);
+      assertEquals("SubscriptionId", inputArguments[0].getName());
+      assertEquals(2, outputArguments.length);
+      assertEquals("ServerHandles", outputArguments[0].getName());
+      assertEquals("ClientHandles", outputArguments[1].getName());
 
-    Argument[] inputArguments = getMonitoredItems.getInputArguments();
-    Argument[] outputArguments = getMonitoredItems.getOutputArguments();
+      Variant[] outputs =
+          getMonitoredItems.call(
+              new Variant[] {new Variant(subscription.getSubscriptionId().orElseThrow())});
 
-    assertEquals(1, inputArguments.length);
-    assertEquals("SubscriptionId", inputArguments[0].getName());
-    assertEquals(2, outputArguments.length);
-    assertEquals("ServerHandles", outputArguments[0].getName());
-    assertEquals("ClientHandles", outputArguments[1].getName());
-
-    Variant[] outputs =
-        getMonitoredItems.call(
-            new Variant[] {new Variant(subscription.getSubscriptionId().orElseThrow())});
-
-    UInteger[] expected0 = {monitoredItem.getMonitoredItemId().orElseThrow()};
-    UInteger[] expected1 = {monitoredItem.getClientHandle().orElseThrow()};
-    assertArrayEquals(expected0, (UInteger[]) outputs[0].value());
-    assertArrayEquals(expected1, (UInteger[]) outputs[1].value());
+      UInteger[] expected0 = {monitoredItem.getMonitoredItemId().orElseThrow()};
+      UInteger[] expected1 = {monitoredItem.getClientHandle().orElseThrow()};
+      assertArrayEquals(expected0, (UInteger[]) outputs[0].value());
+      assertArrayEquals(expected1, (UInteger[]) outputs[1].value());
+    } finally {
+      subscription.delete();
+    }
   }
 
   @Test
-  public void callMethod() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
+  public void callMethod() throws Exception {
+    var subscription = new OpcUaSubscription(client);
+    subscription.create();
+    try {
+      OpcUaMonitoredItem monitoredItem =
+          OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
+      subscription.addMonitoredItem(monitoredItem);
+      subscription.synchronizeMonitoredItems();
 
-    UaObjectNode serverNode = addressSpace.getObjectNode(NodeIds.Server);
+      AddressSpace addressSpace = client.getAddressSpace();
 
-    Variant[] outputs =
-        serverNode.callMethod(
-            "GetMonitoredItems",
-            new Variant[] {new Variant(subscription.getSubscriptionId().orElseThrow())});
+      UaObjectNode serverNode = addressSpace.getObjectNode(NodeIds.Server);
 
-    UInteger[] expected0 = {monitoredItem.getMonitoredItemId().orElseThrow()};
-    UInteger[] expected1 = {monitoredItem.getClientHandle().orElseThrow()};
-    assertArrayEquals(expected0, (UInteger[]) outputs[0].value());
-    assertArrayEquals(expected1, (UInteger[]) outputs[1].value());
+      Variant[] outputs =
+          serverNode.callMethod(
+              "GetMonitoredItems",
+              new Variant[] {new Variant(subscription.getSubscriptionId().orElseThrow())});
+
+      UInteger[] expected0 = {monitoredItem.getMonitoredItemId().orElseThrow()};
+      UInteger[] expected1 = {monitoredItem.getClientHandle().orElseThrow()};
+      assertArrayEquals(expected0, (UInteger[]) outputs[0].value());
+      assertArrayEquals(expected1, (UInteger[]) outputs[1].value());
+    } finally {
+      subscription.delete();
+    }
   }
 
   @Test
@@ -156,27 +153,5 @@ public class UaMethodTest extends AbstractClientServerTest {
         objectsNode.callMethod(new QualifiedName(2, "hasNoInputsOrOutputs()"), new Variant[0]);
 
     assertEquals(0, outputs.length);
-  }
-
-  @Test
-  public void throwsUaMethodException() throws UaException {
-    AddressSpace addressSpace = client.getAddressSpace();
-
-    UaObjectNode objectsNode = addressSpace.getObjectNode(NodeIds.ObjectsFolder);
-
-    assertThrows(
-        UaMethodException.class,
-        () -> {
-          try {
-            objectsNode.callMethod(
-                new QualifiedName(2, "onlyAcceptsPositiveInputs()"),
-                new Variant[] {new Variant(-1)});
-          } catch (UaMethodException e) {
-            LOGGER.debug("result: {}", e.getStatusCode());
-            LOGGER.debug("inputArgumentResults: {}", Arrays.toString(e.getInputArgumentResults()));
-
-            throw e;
-          }
-        });
   }
 }

@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -44,7 +45,7 @@ public class ReadRequest extends Structure implements UaRequestMessageType {
 
   private final Double maxAge;
 
-  private final TimestampsToReturn timestampsToReturn;
+  private final @Nullable UaEnumeratedType timestampsToReturn;
 
   private final ReadValueId @Nullable [] nodesToRead;
 
@@ -52,6 +53,14 @@ public class ReadRequest extends Structure implements UaRequestMessageType {
       RequestHeader requestHeader,
       Double maxAge,
       TimestampsToReturn timestampsToReturn,
+      ReadValueId @Nullable [] nodesToRead) {
+    this(requestHeader, maxAge, (UaEnumeratedType) timestampsToReturn, nodesToRead);
+  }
+
+  private ReadRequest(
+      RequestHeader requestHeader,
+      Double maxAge,
+      UaEnumeratedType timestampsToReturn,
       ReadValueId @Nullable [] nodesToRead) {
     this.requestHeader = requestHeader;
     this.maxAge = maxAge;
@@ -87,8 +96,25 @@ public class ReadRequest extends Structure implements UaRequestMessageType {
     return maxAge;
   }
 
-  public TimestampsToReturn getTimestampsToReturn() {
-    return timestampsToReturn;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getTimestampsToReturnValue()} for the number.
+   */
+  public @Nullable TimestampsToReturn getTimestampsToReturn() {
+    return this.timestampsToReturn instanceof TimestampsToReturn
+        ? (TimestampsToReturn) this.timestampsToReturn
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTimestampsToReturn() {
+    TimestampsToReturn known = getTimestampsToReturn();
+    return known != null ? known : this.timestampsToReturn;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getTimestampsToReturnValue() {
+    return EnumValues.number(opcUaEnumTimestampsToReturn());
   }
 
   public ReadValueId @Nullable [] getNodesToRead() {
@@ -106,7 +132,7 @@ public class ReadRequest extends Structure implements UaRequestMessageType {
     var eqb = new EqualsBuilder();
     eqb.append(getRequestHeader(), that.getRequestHeader());
     eqb.append(getMaxAge(), that.getMaxAge());
-    eqb.append(getTimestampsToReturn(), that.getTimestampsToReturn());
+    eqb.append(opcUaEnumTimestampsToReturn(), that.opcUaEnumTimestampsToReturn());
     eqb.append(getNodesToRead(), that.getNodesToRead());
     return eqb.build();
   }
@@ -116,7 +142,7 @@ public class ReadRequest extends Structure implements UaRequestMessageType {
     var hcb = new HashCodeBuilder();
     hcb.append(getRequestHeader());
     hcb.append(getMaxAge());
-    hcb.append(getTimestampsToReturn());
+    hcb.append(opcUaEnumTimestampsToReturn());
     hcb.append(getNodesToRead());
     return hcb.build();
   }
@@ -126,7 +152,7 @@ public class ReadRequest extends Structure implements UaRequestMessageType {
     var joiner = new StringJoiner(", ", ReadRequest.class.getSimpleName() + "[", "]");
     joiner.add("requestHeader=" + getRequestHeader());
     joiner.add("maxAge=" + getMaxAge());
-    joiner.add("timestampsToReturn=" + getTimestampsToReturn());
+    joiner.add("timestampsToReturn=" + opcUaEnumTimestampsToReturn());
     joiner.add("nodesToRead=" + java.util.Arrays.toString(getNodesToRead()));
     return joiner.toString();
   }
@@ -182,11 +208,15 @@ public class ReadRequest extends Structure implements UaRequestMessageType {
     public ReadRequest decodeType(EncodingContext context, UaDecoder decoder) {
       final RequestHeader requestHeader;
       final Double maxAge;
-      final TimestampsToReturn timestampsToReturn;
+      final UaEnumeratedType timestampsToReturn;
       final ReadValueId[] nodesToRead;
       requestHeader = (RequestHeader) decoder.decodeStruct("RequestHeader", RequestHeader.TYPE_ID);
       maxAge = decoder.decodeDouble("MaxAge");
-      timestampsToReturn = TimestampsToReturn.from(decoder.decodeEnum("TimestampsToReturn"));
+      timestampsToReturn =
+          EnumValues.decode(
+              decoder.decodeEnum("TimestampsToReturn"),
+              TimestampsToReturn::from,
+              TimestampsToReturn.TypeInfo.TYPE_ID);
       nodesToRead = (ReadValueId[]) decoder.decodeStructArray("NodesToRead", ReadValueId.TYPE_ID);
       return new ReadRequest(requestHeader, maxAge, timestampsToReturn, nodesToRead);
     }
@@ -195,7 +225,7 @@ public class ReadRequest extends Structure implements UaRequestMessageType {
     public void encodeType(EncodingContext context, UaEncoder encoder, ReadRequest value) {
       encoder.encodeStruct("RequestHeader", value.getRequestHeader(), RequestHeader.TYPE_ID);
       encoder.encodeDouble("MaxAge", value.getMaxAge());
-      encoder.encodeEnum("TimestampsToReturn", value.getTimestampsToReturn());
+      encoder.encodeEnum("TimestampsToReturn", value.opcUaEnumTimestampsToReturn());
       encoder.encodeStructArray("NodesToRead", value.getNodesToRead(), ReadValueId.TYPE_ID);
     }
   }

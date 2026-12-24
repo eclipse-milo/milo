@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -47,13 +48,25 @@ public class BrokerWriterGroupTransportDataType extends WriterGroupTransportData
 
   private final @Nullable String authenticationProfileUri;
 
-  private final BrokerTransportQualityOfService requestedDeliveryGuarantee;
+  private final @Nullable UaEnumeratedType requestedDeliveryGuarantee;
 
   public BrokerWriterGroupTransportDataType(
       @Nullable String queueName,
       @Nullable String resourceUri,
       @Nullable String authenticationProfileUri,
       BrokerTransportQualityOfService requestedDeliveryGuarantee) {
+    this(
+        queueName,
+        resourceUri,
+        authenticationProfileUri,
+        (UaEnumeratedType) requestedDeliveryGuarantee);
+  }
+
+  private BrokerWriterGroupTransportDataType(
+      @Nullable String queueName,
+      @Nullable String resourceUri,
+      @Nullable String authenticationProfileUri,
+      UaEnumeratedType requestedDeliveryGuarantee) {
     this.queueName = queueName;
     this.resourceUri = resourceUri;
     this.authenticationProfileUri = authenticationProfileUri;
@@ -92,8 +105,25 @@ public class BrokerWriterGroupTransportDataType extends WriterGroupTransportData
     return authenticationProfileUri;
   }
 
-  public BrokerTransportQualityOfService getRequestedDeliveryGuarantee() {
-    return requestedDeliveryGuarantee;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getRequestedDeliveryGuaranteeValue()} for the number.
+   */
+  public @Nullable BrokerTransportQualityOfService getRequestedDeliveryGuarantee() {
+    return this.requestedDeliveryGuarantee instanceof BrokerTransportQualityOfService
+        ? (BrokerTransportQualityOfService) this.requestedDeliveryGuarantee
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumRequestedDeliveryGuarantee() {
+    BrokerTransportQualityOfService known = getRequestedDeliveryGuarantee();
+    return known != null ? known : this.requestedDeliveryGuarantee;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getRequestedDeliveryGuaranteeValue() {
+    return EnumValues.number(opcUaEnumRequestedDeliveryGuarantee());
   }
 
   @Override
@@ -108,7 +138,7 @@ public class BrokerWriterGroupTransportDataType extends WriterGroupTransportData
     eqb.append(getQueueName(), that.getQueueName());
     eqb.append(getResourceUri(), that.getResourceUri());
     eqb.append(getAuthenticationProfileUri(), that.getAuthenticationProfileUri());
-    eqb.append(getRequestedDeliveryGuarantee(), that.getRequestedDeliveryGuarantee());
+    eqb.append(opcUaEnumRequestedDeliveryGuarantee(), that.opcUaEnumRequestedDeliveryGuarantee());
     return eqb.build();
   }
 
@@ -118,7 +148,7 @@ public class BrokerWriterGroupTransportDataType extends WriterGroupTransportData
     hcb.append(getQueueName());
     hcb.append(getResourceUri());
     hcb.append(getAuthenticationProfileUri());
-    hcb.append(getRequestedDeliveryGuarantee());
+    hcb.append(opcUaEnumRequestedDeliveryGuarantee());
     return hcb.build();
   }
 
@@ -129,7 +159,7 @@ public class BrokerWriterGroupTransportDataType extends WriterGroupTransportData
     joiner.add("queueName='" + getQueueName() + "'");
     joiner.add("resourceUri='" + getResourceUri() + "'");
     joiner.add("authenticationProfileUri='" + getAuthenticationProfileUri() + "'");
-    joiner.add("requestedDeliveryGuarantee=" + getRequestedDeliveryGuarantee());
+    joiner.add("requestedDeliveryGuarantee=" + opcUaEnumRequestedDeliveryGuarantee());
     return joiner.toString();
   }
 
@@ -186,12 +216,15 @@ public class BrokerWriterGroupTransportDataType extends WriterGroupTransportData
       final String queueName;
       final String resourceUri;
       final String authenticationProfileUri;
-      final BrokerTransportQualityOfService requestedDeliveryGuarantee;
+      final UaEnumeratedType requestedDeliveryGuarantee;
       queueName = decoder.decodeString("QueueName");
       resourceUri = decoder.decodeString("ResourceUri");
       authenticationProfileUri = decoder.decodeString("AuthenticationProfileUri");
       requestedDeliveryGuarantee =
-          BrokerTransportQualityOfService.from(decoder.decodeEnum("RequestedDeliveryGuarantee"));
+          EnumValues.decode(
+              decoder.decodeEnum("RequestedDeliveryGuarantee"),
+              BrokerTransportQualityOfService::from,
+              BrokerTransportQualityOfService.TypeInfo.TYPE_ID);
       return new BrokerWriterGroupTransportDataType(
           queueName, resourceUri, authenticationProfileUri, requestedDeliveryGuarantee);
     }
@@ -202,7 +235,7 @@ public class BrokerWriterGroupTransportDataType extends WriterGroupTransportData
       encoder.encodeString("QueueName", value.getQueueName());
       encoder.encodeString("ResourceUri", value.getResourceUri());
       encoder.encodeString("AuthenticationProfileUri", value.getAuthenticationProfileUri());
-      encoder.encodeEnum("RequestedDeliveryGuarantee", value.getRequestedDeliveryGuarantee());
+      encoder.encodeEnum("RequestedDeliveryGuarantee", value.opcUaEnumRequestedDeliveryGuarantee());
     }
   }
 }

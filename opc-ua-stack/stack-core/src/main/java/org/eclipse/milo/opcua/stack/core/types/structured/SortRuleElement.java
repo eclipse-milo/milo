@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -25,6 +26,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.SortOrderType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @see <a
@@ -39,11 +41,15 @@ public class SortRuleElement extends Structure implements UaStructuredType {
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=18654");
 
-  private final SortOrderType sortOrder;
+  private final @Nullable UaEnumeratedType sortOrder;
 
   private final SimpleAttributeOperand eventField;
 
   public SortRuleElement(SortOrderType sortOrder, SimpleAttributeOperand eventField) {
+    this((UaEnumeratedType) sortOrder, eventField);
+  }
+
+  private SortRuleElement(UaEnumeratedType sortOrder, SimpleAttributeOperand eventField) {
     this.sortOrder = sortOrder;
     this.eventField = eventField;
   }
@@ -68,8 +74,23 @@ public class SortRuleElement extends Structure implements UaStructuredType {
     return JSON_ENCODING_ID;
   }
 
-  public SortOrderType getSortOrder() {
-    return sortOrder;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getSortOrderValue()} for
+   * the number.
+   */
+  public @Nullable SortOrderType getSortOrder() {
+    return this.sortOrder instanceof SortOrderType ? (SortOrderType) this.sortOrder : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumSortOrder() {
+    SortOrderType known = getSortOrder();
+    return known != null ? known : this.sortOrder;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getSortOrderValue() {
+    return EnumValues.number(opcUaEnumSortOrder());
   }
 
   public SimpleAttributeOperand getEventField() {
@@ -85,7 +106,7 @@ public class SortRuleElement extends Structure implements UaStructuredType {
     }
     SortRuleElement that = (SortRuleElement) object;
     var eqb = new EqualsBuilder();
-    eqb.append(getSortOrder(), that.getSortOrder());
+    eqb.append(opcUaEnumSortOrder(), that.opcUaEnumSortOrder());
     eqb.append(getEventField(), that.getEventField());
     return eqb.build();
   }
@@ -93,7 +114,7 @@ public class SortRuleElement extends Structure implements UaStructuredType {
   @Override
   public int hashCode() {
     var hcb = new HashCodeBuilder();
-    hcb.append(getSortOrder());
+    hcb.append(opcUaEnumSortOrder());
     hcb.append(getEventField());
     return hcb.build();
   }
@@ -101,7 +122,7 @@ public class SortRuleElement extends Structure implements UaStructuredType {
   @Override
   public String toString() {
     var joiner = new StringJoiner(", ", SortRuleElement.class.getSimpleName() + "[", "]");
-    joiner.add("sortOrder=" + getSortOrder());
+    joiner.add("sortOrder=" + opcUaEnumSortOrder());
     joiner.add("eventField=" + getEventField());
     return joiner.toString();
   }
@@ -139,9 +160,11 @@ public class SortRuleElement extends Structure implements UaStructuredType {
 
     @Override
     public SortRuleElement decodeType(EncodingContext context, UaDecoder decoder) {
-      final SortOrderType sortOrder;
+      final UaEnumeratedType sortOrder;
       final SimpleAttributeOperand eventField;
-      sortOrder = SortOrderType.from(decoder.decodeEnum("SortOrder"));
+      sortOrder =
+          EnumValues.decode(
+              decoder.decodeEnum("SortOrder"), SortOrderType::from, SortOrderType.TypeInfo.TYPE_ID);
       eventField =
           (SimpleAttributeOperand)
               decoder.decodeStruct("EventField", SimpleAttributeOperand.TYPE_ID);
@@ -150,7 +173,7 @@ public class SortRuleElement extends Structure implements UaStructuredType {
 
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, SortRuleElement value) {
-      encoder.encodeEnum("SortOrder", value.getSortOrder());
+      encoder.encodeEnum("SortOrder", value.opcUaEnumSortOrder());
       encoder.encodeStruct("EventField", value.getEventField(), SimpleAttributeOperand.TYPE_ID);
     }
   }

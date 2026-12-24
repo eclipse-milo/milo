@@ -20,12 +20,17 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import org.eclipse.milo.opcua.sdk.client.ServiceFaultListener;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription.SyncState;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
@@ -83,7 +88,7 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
   }
 
   @Test
-  void modifyPublishingInterval() throws UaException {
+  void modifySubscriptionParameters() throws UaException {
     var subscription = new OpcUaSubscription(client);
 
     try {
@@ -94,24 +99,11 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
           subscription.getRevisedPublishingInterval().map(v -> v * 2.0).orElseThrow();
       subscription.setPublishingInterval(newPublishingInterval);
       assertEquals(SyncState.UNSYNCHRONIZED, subscription.getSyncState());
-
       subscription.modify();
       assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
       assertEquals(newPublishingInterval, subscription.getPublishingInterval());
-      assertEquals(newPublishingInterval, subscription.getRevisedPublishingInterval().get());
-    } finally {
-      subscription.delete();
-      assertEquals(SyncState.INITIAL, subscription.getSyncState());
-    }
-  }
-
-  @Test
-  void modifyLifetimeCount() throws UaException {
-    var subscription = new OpcUaSubscription(client);
-
-    try {
-      subscription.create();
-      assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
+      assertEquals(
+          newPublishingInterval, subscription.getRevisedPublishingInterval().orElseThrow());
 
       UInteger newLifetimeCount =
           subscription
@@ -120,24 +112,10 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
               .orElseThrow();
       subscription.setLifetimeCount(newLifetimeCount);
       assertEquals(SyncState.UNSYNCHRONIZED, subscription.getSyncState());
-
       subscription.modify();
       assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
       assertEquals(newLifetimeCount, subscription.getLifetimeCount());
-      assertEquals(newLifetimeCount, subscription.getRevisedLifetimeCount().get());
-    } finally {
-      subscription.delete();
-      assertEquals(SyncState.INITIAL, subscription.getSyncState());
-    }
-  }
-
-  @Test
-  void modifyMaxKeepAliveCount() throws UaException {
-    var subscription = new OpcUaSubscription(client);
-
-    try {
-      subscription.create();
-      assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
+      assertEquals(newLifetimeCount, subscription.getRevisedLifetimeCount().orElseThrow());
 
       UInteger newMaxKeepAliveCount =
           subscription
@@ -146,54 +124,25 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
               .orElseThrow();
       subscription.setMaxKeepAliveCount(newMaxKeepAliveCount);
       assertEquals(SyncState.UNSYNCHRONIZED, subscription.getSyncState());
-
       subscription.modify();
       assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
       assertEquals(newMaxKeepAliveCount, subscription.getMaxKeepAliveCount());
-      assertEquals(newMaxKeepAliveCount, subscription.getRevisedMaxKeepAliveCount().get());
-    } finally {
-      subscription.delete();
-      assertEquals(SyncState.INITIAL, subscription.getSyncState());
-    }
-  }
-
-  @Test
-  void modifyMaxNotificationsPerPublish() throws UaException {
-    var subscription = new OpcUaSubscription(client);
-
-    try {
-      subscription.create();
-      assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
+      assertEquals(newMaxKeepAliveCount, subscription.getRevisedMaxKeepAliveCount().orElseThrow());
 
       UInteger newMaxNotificationsPerPublish =
           subscription.getMaxNotificationsPerPublish().add(UInteger.valueOf(10));
       subscription.setMaxNotificationsPerPublish(newMaxNotificationsPerPublish);
       assertEquals(SyncState.UNSYNCHRONIZED, subscription.getSyncState());
-
       subscription.modify();
       assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
       assertEquals(newMaxNotificationsPerPublish, subscription.getMaxNotificationsPerPublish());
       assertEquals(
           newMaxNotificationsPerPublish,
           subscription.getServerState().orElseThrow().getMaxNotificationsPerPublish());
-    } finally {
-      subscription.delete();
-      assertEquals(SyncState.INITIAL, subscription.getSyncState());
-    }
-  }
-
-  @Test
-  void modifyPriority() throws UaException {
-    var subscription = new OpcUaSubscription(client);
-
-    try {
-      subscription.create();
-      assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
 
       UByte newPriority = subscription.getPriority().add(UByte.valueOf(1));
       subscription.setPriority(newPriority);
       assertEquals(SyncState.UNSYNCHRONIZED, subscription.getSyncState());
-
       subscription.modify();
       assertEquals(SyncState.SYNCHRONIZED, subscription.getSyncState());
       assertEquals(newPriority, subscription.getPriority());
@@ -386,7 +335,7 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
 
   @Test
   void addItemBeforeSubscriptionCreated() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    var subscription = new OpcUaSubscription(client, 50.0);
 
     var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
 
@@ -396,16 +345,20 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
 
     subscription.addMonitoredItem(item);
 
-    subscription.create();
+    try {
+      subscription.create();
 
-    List<MonitoredItemServiceOperationResult> results = subscription.createMonitoredItems();
-    assertEquals(1, results.size());
-    assertTrue(results.get(0).serviceResult().isGood());
-    assertTrue(results.get(0).operationResult().orElseThrow().isGood());
+      List<MonitoredItemServiceOperationResult> results = subscription.createMonitoredItems();
+      assertEquals(1, results.size());
+      assertTrue(results.get(0).serviceResult().isGood());
+      assertTrue(results.get(0).operationResult().orElseThrow().isGood());
 
-    assertEquals(1, subscription.getMonitoredItems().size());
+      assertEquals(1, subscription.getMonitoredItems().size());
 
-    assertTrue(dataReceived.await(2, TimeUnit.SECONDS));
+      assertTrue(dataReceived.await(2, TimeUnit.SECONDS));
+    } finally {
+      subscription.delete();
+    }
   }
 
   @Test
@@ -416,10 +369,14 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
     subscription.addMonitoredItem(item);
     subscription.removeMonitoredItem(item);
 
-    subscription.create();
+    try {
+      subscription.create();
 
-    assertEquals(0, subscription.createMonitoredItems().size());
-    assertEquals(0, subscription.getMonitoredItems().size());
+      assertEquals(0, subscription.createMonitoredItems().size());
+      assertEquals(0, subscription.getMonitoredItems().size());
+    } finally {
+      subscription.delete();
+    }
   }
 
   @Test
@@ -528,29 +485,54 @@ public class OpcUaSubscriptionTest extends AbstractClientServerTest {
 
   @Test
   void createSubscriptionAgainAfterDeleting() throws Exception {
-    var subscription = new OpcUaSubscription(client);
-    subscription.create();
+    var subscription = new OpcUaSubscription(client, 50.0);
 
-    var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
+    try {
+      subscription.create();
 
-    var latch = new CountDownLatch(1);
-    item.setDataValueListener((i, v) -> latch.countDown());
+      var item = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
 
-    subscription.addMonitoredItem(item);
-    subscription.synchronizeMonitoredItems();
-    assertEquals(1, subscription.getMonitoredItems().size());
+      var latch = new CountDownLatch(1);
+      item.setDataValueListener((i, v) -> latch.countDown());
 
-    assertTrue(latch.await(2, TimeUnit.SECONDS));
+      subscription.addMonitoredItem(item);
+      subscription.synchronizeMonitoredItems();
+      assertEquals(1, subscription.getMonitoredItems().size());
 
-    subscription.delete();
-    subscription.create();
+      assertTrue(latch.await(2, TimeUnit.SECONDS));
 
-    var latch2 = new CountDownLatch(1);
-    item.setDataValueListener((i, v) -> latch2.countDown());
+      subscription.delete();
+      subscription.create();
 
-    assertEquals(1, subscription.createMonitoredItems().size());
-    assertEquals(1, subscription.getMonitoredItems().size());
+      var latch2 = new CountDownLatch(1);
+      item.setDataValueListener((i, v) -> latch2.countDown());
 
-    assertTrue(latch2.await(2, TimeUnit.SECONDS));
+      assertEquals(1, subscription.createMonitoredItems().size());
+      assertEquals(1, subscription.getMonitoredItems().size());
+
+      assertTrue(latch2.await(2, TimeUnit.SECONDS));
+    } finally {
+      subscription.delete();
+    }
+  }
+
+  @Test
+  void serviceFaultListenersReceivePublishFaults() throws Exception {
+    var statusCodeQueue = new LinkedBlockingQueue<StatusCode>();
+    ServiceFaultListener faultListener =
+        serviceFault -> statusCodeQueue.add(serviceFault.getResponseHeader().getServiceResult());
+
+    client.addFaultListener(faultListener);
+    try {
+      PublishingManager publishingManager = client.getPublishingManager();
+
+      publishingManager.sendPublishRequest(client.getSession(), new AtomicLong(1));
+
+      StatusCode statusCode = statusCodeQueue.poll(5, TimeUnit.SECONDS);
+
+      assertEquals(new StatusCode(StatusCodes.Bad_NoSubscription), statusCode);
+    } finally {
+      client.removeFaultListener(faultListener);
+    }
   }
 }

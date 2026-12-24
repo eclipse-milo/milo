@@ -12,16 +12,19 @@ package org.eclipse.milo.opcua.sdk.client.session;
 
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.CompletableFuture.completedFuture;
+import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_CHANGE_IDENTITY_ATTEMPT;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_CHANNEL_STATE_TRANSITION_LISTENER;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_CLOSE_FUTURE;
-import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_CREATE_SESSION_CLIENT_NONCE;
+import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_IDENTITY_PROVIDER;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_KEEP_ALIVE_FAILURE_COUNT;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_KEEP_ALIVE_SCHEDULED_FUTURE;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_PENDING_SESSION;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_SESSION;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_SESSION_ACTIVITY_LISTENERS;
+import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_SESSION_ATTEMPT;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_SESSION_FUTURE;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_SESSION_INITIALIZERS;
+import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_SHELVED_CLOSE_SESSION;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_WAIT_FUTURE;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.KEY_WAIT_TIME;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
@@ -32,6 +35,7 @@ import com.digitalpetri.fsm.Fsm;
 import com.digitalpetri.fsm.FsmContext;
 import com.digitalpetri.fsm.dsl.ActionContext;
 import com.digitalpetri.fsm.dsl.FsmBuilder;
+import com.digitalpetri.fsm.dsl.Transition;
 import com.google.common.collect.Streams;
 import io.netty.channel.Channel;
 import java.security.KeyPair;
@@ -46,19 +50,23 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.client.*;
+import org.eclipse.milo.opcua.sdk.client.SessionActivityListener.AttemptStep;
 import org.eclipse.milo.opcua.sdk.client.identity.ChannelSignatureInputs;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProviderContext;
 import org.eclipse.milo.opcua.sdk.client.identity.SignedIdentityToken;
+import org.eclipse.milo.opcua.sdk.client.session.SessionFsm.PendingSession;
 import org.eclipse.milo.opcua.sdk.client.session.SessionFsm.SessionFuture;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.stack.core.*;
@@ -103,11 +111,14 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UserIdentityToken;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.EndpointUtil;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
+import org.eclipse.milo.opcua.stack.transport.client.ChannelBoundTransport;
 import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider;
 import org.eclipse.milo.opcua.stack.transport.client.OpcClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -120,10 +131,10 @@ public class SessionFsmFactory {
   private static final AtomicLong INSTANCE_ID = new AtomicLong();
 
   private static final int MAX_WAIT_SECONDS = 16;
-  private static final FsmContext.Key<EndpointDescription> KEY_CREATE_SESSION_ENDPOINT =
-      new FsmContext.Key<>("createSessionEndpoint", EndpointDescription.class);
-  private static final FsmContext.Key<ByteString> KEY_CREATE_SESSION_CLIENT_CERTIFICATE =
-      new FsmContext.Key<>("createSessionClientCertificate", ByteString.class);
+  private static final FsmContext.Key<Channel> KEY_SESSION_CHANNEL =
+      new FsmContext.Key<>("sessionChannel", Channel.class);
+  private static final FsmContext.Key<Boolean> KEY_SESSION_CHANNEL_LOST =
+      new FsmContext.Key<>("sessionChannelLost", Boolean.class);
 
   /**
    * Lower bound, in milliseconds, on the keep-alive interval derived from a revised session
@@ -167,31 +178,44 @@ public class SessionFsmFactory {
       OpcUaClient client, Supplier<EndpointConfiguration> endpoints) {
     Long instanceId = INSTANCE_ID.incrementAndGet();
 
+    // The state machine leaves an event queued when its executor rejects the step that would
+    // process it, so a rejected step goes to a fallback thread instead.
     FsmBuilder<State, Event> builder =
         new FsmBuilder<>(
             SessionFsm.LOGGER_NAME,
             Map.of("instance-id", String.valueOf(instanceId)),
-            client.getTransport().getConfig().getExecutor(),
+            RejectedExecutionFallback.wrap(client.getTransport().getConfig().getExecutor()),
             instanceId);
 
-    configureSessionFsm(builder, client, endpoints);
+    var activeSessionFutureRef = new AtomicReference<CompletableFuture<OpcUaSession>>();
+
+    configureSessionFsm(builder, client, endpoints, activeSessionFutureRef);
 
     Fsm<State, Event> fsm = builder.build(State.Inactive);
 
     client.addFaultListener(new SessionFaultListener(fsm));
 
-    return new SessionFsm(fsm, client.getTransport().getConfig().getExecutor());
+    return new SessionFsm(
+        fsm,
+        client.getTransport().getConfig().getExecutor(),
+        client.getConfig().getIdentityProvider(),
+        activeSessionFutureRef);
   }
 
   private static void configureSessionFsm(
-      FsmBuilder<State, Event> fb, OpcUaClient client, Supplier<EndpointConfiguration> endpoints) {
+      FsmBuilder<State, Event> fb,
+      OpcUaClient client,
+      Supplier<EndpointConfiguration> endpoints,
+      AtomicReference<CompletableFuture<OpcUaSession>> activeSessionFutureRef) {
     configureInactiveState(fb, client);
+    configureRetryDeclined(fb, client);
     configureCreatingWaitState(fb, client);
     configureCreatingState(fb, client, endpoints);
     configureActivatingState(fb, client);
     configureTransferringState(fb, client);
     configureInitializingState(fb, client);
-    configureActiveState(fb, client);
+    configureActiveState(fb, client, activeSessionFutureRef);
+    configureChangingIdentityState(fb, client);
     configureClosingState(fb, client);
     configureReactivatingWaitState(fb, client);
     configureReactivatingState(fb, client);
@@ -211,6 +235,17 @@ public class SessionFsmFactory {
         .viaAny()
         .execute(FsmContext::processShelvedEvents);
 
+    // Every route a CloseSession takes, shelved or not, ends here.
+    fb.onTransitionTo(State.Inactive)
+        .from(s -> s != State.Inactive)
+        .viaAny()
+        .execute(
+            ctx -> {
+              KEY_SHELVED_CLOSE_SESSION.remove(ctx);
+              KEY_SESSION_CHANNEL.remove(ctx);
+              KEY_SESSION_CHANNEL_LOST.remove(ctx);
+            });
+
     /* Internal Transition Actions */
 
     fb.onInternalTransition(State.Inactive)
@@ -219,14 +254,11 @@ public class SessionFsmFactory {
             ctx -> {
               Event.GetSession event = (Event.GetSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(
-                      () ->
-                          event.future.completeExceptionally(
-                              new UaException(StatusCodes.Bad_SessionClosed)));
+              completeOnExecutor(
+                  client,
+                  () ->
+                      event.future.completeExceptionally(
+                          new UaException(StatusCodes.Bad_SessionClosed)));
             });
 
     fb.onInternalTransition(State.Inactive)
@@ -235,12 +267,27 @@ public class SessionFsmFactory {
             ctx -> {
               Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.future.complete(Unit.VALUE));
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
             });
+
+    fb.onInternalTransition(State.Inactive)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionClosed, "session is closed"));
+  }
+
+  /**
+   * Configure what happens when the client's {@link SessionRetryPolicy} declines to retry a failed
+   * attempt: the {@link RetryDeclined} edge each failure state adds takes the attempt to {@link
+   * State#Inactive}, and this action ends it there and disconnects the client.
+   */
+  private static void configureRetryDeclined(FsmBuilder<State, Event> fb, OpcUaClient client) {
+    fb.onTransitionTo(State.Inactive)
+        .fromAny()
+        .via(e -> e instanceof Event.AttemptFailure f && f.retryDeclined)
+        .executeFirst(ctx -> handleRetryDeclined(client, ctx));
   }
 
   private static void configureCreatingWaitState(
@@ -264,6 +311,10 @@ public class SessionFsmFactory {
         .viaAny()
         .execute(
             ctx -> {
+              // KEY_SESSION_CHANNEL stays: it leaves with the Session it belongs to, which an
+              // action that runs after this one may still abandon on that channel.
+              KEY_SESSION_CHANNEL_LOST.remove(ctx);
+
               SessionFuture sessionFuture = new SessionFuture();
               KEY_SESSION_FUTURE.set(ctx, sessionFuture);
 
@@ -304,11 +355,7 @@ public class SessionFsmFactory {
 
               Event.CloseSession event = (Event.CloseSession) ctx.event();
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> event.future.complete(Unit.VALUE));
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
             });
 
     /* Internal Transition Actions */
@@ -320,23 +367,45 @@ public class SessionFsmFactory {
     fb.onInternalTransition(State.CreatingWait)
         .via(Event.OpenSession.class)
         .execute(SessionFsmFactory::handleOpenSessionEvent);
+
+    fb.onInternalTransition(State.CreatingWait)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureCreatingState(
       FsmBuilder<State, Event> fb, OpcUaClient client, Supplier<EndpointConfiguration> endpoints) {
     /* Transitions */
 
-    fb.when(State.Creating).on(Event.CreateSessionSuccess.class).transitionTo(State.Activating);
+    fb.when(State.Creating)
+        .on(e -> e instanceof Event.CreateSessionSuccess s && s.attempt.isActive())
+        .transitionTo(State.Activating);
+
+    fb.addTransition(new RetryDeclined(client, State.Creating, Event.CreateSessionFailure.class));
 
     fb.when(State.Creating)
-        .on(Event.CreateSessionFailure.class)
+        .on(e -> e instanceof Event.CreateSessionFailure f && f.attempt.isActive())
         .transitionTo(State.CreatingWait)
         .executeFirst(
             ctx -> {
               Event.CreateSessionFailure e = (Event.CreateSessionFailure) ctx.event();
 
+              PendingSession pendingSession = e.pendingSession();
+              if (pendingSession != null) {
+                KEY_PENDING_SESSION.set(ctx, pendingSession);
+              }
+
+              notifySessionAttemptFailed(client, ctx, AttemptStep.CREATE_SESSION, e.failure);
               handleFailureToOpenSession(client, ctx, e.failure);
             });
+
+    fb.when(State.Creating)
+        .on(Event.CloseSession.class)
+        .transitionTo(State.Inactive)
+        .guardedBy(ctx -> !isChannelConnected(client));
 
     /* External Transition Actions */
 
@@ -350,55 +419,31 @@ public class SessionFsmFactory {
 
               handleOpenSessionEvent(ctx);
 
-              //noinspection Duplicates
-              createSession(ctx, client, endpoints)
-                  .whenComplete(
-                      (csr, ex) -> {
-                        if (csr != null) {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(csr.getSessionId())) {
-
-                            LOGGER.debug("CreateSession succeeded: {}", csr.getSessionId());
-                          }
-
-                          ctx.fireEvent(new Event.CreateSessionSuccess(csr));
-                        } else {
-                          try (MDCCloseable ignored = putInstanceId(ctx)) {
-
-                            LOGGER.debug("CreateSession failed: {}", ex.getMessage(), ex);
-                          }
-
-                          ctx.fireEvent(new Event.CreateSessionFailure(ex));
-                        }
-                      });
+              startCreateSession(ctx, client, endpoints);
             });
 
     fb.onTransitionTo(State.Creating)
         .from(State.CreatingWait)
         .via(Event.CreatingWaitExpired.class)
+        .execute(ctx -> startCreateSession(ctx, client, endpoints));
+
+    fb.onTransitionFrom(State.Creating)
+        .to(s -> s != State.Creating)
+        .viaAny()
+        .execute(SessionFsmFactory::deactivateSessionAttempt);
+
+    fb.onTransitionFrom(State.Creating)
+        .to(State.Inactive)
+        .via(Event.CloseSession.class)
         .execute(
             ctx -> {
-              //noinspection Duplicates
-              createSession(ctx, client, endpoints)
-                  .whenComplete(
-                      (csr, ex) -> {
-                        if (csr != null) {
-                          try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                              MDCCloseable ignoredSessionId = putSessionId(csr.getSessionId())) {
+              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
+                LOGGER.debug(
+                    "Skipping shelved CloseSession in Creating: transport channel is not"
+                        + " connected");
+              }
 
-                            LOGGER.debug("CreateSession succeeded: {}", csr.getSessionId());
-                          }
-
-                          ctx.fireEvent(new Event.CreateSessionSuccess(csr));
-                        } else {
-                          try (MDCCloseable ignored = putInstanceId(ctx)) {
-
-                            LOGGER.debug("CreateSession failed: {}", ex.getMessage(), ex);
-                          }
-
-                          ctx.fireEvent(new Event.CreateSessionFailure(ex));
-                        }
-                      });
+              completeCloseWithoutCloseSession(ctx, client);
             });
 
     /* Internal Transition Actions */
@@ -413,7 +458,14 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Creating)
         .via(Event.CloseSession.class)
-        .execute(ctx -> ctx.shelveEvent(ctx.event()));
+        .execute(SessionFsmFactory::shelveCloseSession);
+
+    fb.onInternalTransition(State.Creating)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureActivatingState(FsmBuilder<State, Event> fb, OpcUaClient client) {
@@ -423,6 +475,9 @@ public class SessionFsmFactory {
         .on(Event.ActivateSessionSuccess.class)
         .transitionTo(State.Transferring);
 
+    fb.addTransition(
+        new RetryDeclined(client, State.Activating, Event.ActivateSessionFailure.class));
+
     fb.when(State.Activating)
         .on(Event.ActivateSessionFailure.class)
         .transitionTo(State.CreatingWait)
@@ -430,6 +485,7 @@ public class SessionFsmFactory {
             ctx -> {
               Event.ActivateSessionFailure e = (Event.ActivateSessionFailure) ctx.event();
 
+              notifySessionAttemptFailed(client, ctx, AttemptStep.ACTIVATE_SESSION, e.failure);
               handleFailureToOpenSession(client, ctx, e.failure);
             });
 
@@ -442,11 +498,20 @@ public class SessionFsmFactory {
             ctx -> {
               Event.CreateSessionSuccess event = (Event.CreateSessionSuccess) ctx.event();
 
-              // The Session now exists on the Server; remember it so it can be closed if the
-              // remainder of the establishment sequence fails.
-              KEY_PENDING_SESSION.set(ctx, event.response);
+              // Record the Server-side Session on the FSM actor so any later activation, transfer,
+              // or initialization failure closes it best-effort via handleFailureToOpenSession.
+              // The Session is bound to the channel that carried CreateSession, and its first
+              // ActivateSession has to go out on that channel too (Part 4 §5.7.3.1).
+              var pendingSession = new PendingSession(event.response, event.attempt.channel());
+              KEY_PENDING_SESSION.set(ctx, pendingSession);
 
-              activateSession(ctx, client, event.response)
+              activateSession(
+                      ctx,
+                      client,
+                      pendingSession,
+                      event.endpoint,
+                      event.clientNonce,
+                      event.clientCertificate)
                   .whenComplete(
                       (session, ex) -> {
                         if (session != null) {
@@ -482,7 +547,14 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Activating)
         .via(Event.CloseSession.class)
-        .execute(ctx -> ctx.shelveEvent(ctx.event()));
+        .execute(SessionFsmFactory::shelveCloseSession);
+
+    fb.onInternalTransition(State.Activating)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureTransferringState(FsmBuilder<State, Event> fb, OpcUaClient client) {
@@ -492,6 +564,9 @@ public class SessionFsmFactory {
         .on(Event.TransferSubscriptionsSuccess.class)
         .transitionTo(State.Initializing);
 
+    fb.addTransition(
+        new RetryDeclined(client, State.Transferring, Event.TransferSubscriptionsFailure.class));
+
     fb.when(State.Transferring)
         .on(Event.TransferSubscriptionsFailure.class)
         .transitionTo(State.CreatingWait)
@@ -500,6 +575,8 @@ public class SessionFsmFactory {
               Event.TransferSubscriptionsFailure e =
                   (Event.TransferSubscriptionsFailure) ctx.event();
 
+              notifySessionAttemptFailed(
+                  client, ctx, AttemptStep.TRANSFER_SUBSCRIPTIONS, e.failure);
               handleFailureToOpenSession(client, ctx, e.failure);
             });
 
@@ -547,13 +624,22 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Transferring)
         .via(Event.CloseSession.class)
-        .execute(ctx -> ctx.shelveEvent(ctx.event()));
+        .execute(SessionFsmFactory::shelveCloseSession);
+
+    fb.onInternalTransition(State.Transferring)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureInitializingState(FsmBuilder<State, Event> fb, OpcUaClient client) {
     /* Transitions */
 
     fb.when(State.Initializing).on(Event.InitializeSuccess.class).transitionTo(State.Active);
+
+    fb.addTransition(new RetryDeclined(client, State.Initializing, Event.InitializeFailure.class));
 
     fb.when(State.Initializing)
         .on(Event.InitializeFailure.class)
@@ -562,6 +648,7 @@ public class SessionFsmFactory {
             ctx -> {
               Event.InitializeFailure e = (Event.InitializeFailure) ctx.event();
 
+              notifySessionAttemptFailed(client, ctx, AttemptStep.INITIALIZE, e.failure);
               handleFailureToOpenSession(client, ctx, e.failure);
             });
 
@@ -607,6 +694,9 @@ public class SessionFsmFactory {
             ctx -> {
               Event.ReactivateSessionSuccess event = (Event.ReactivateSessionSuccess) ctx.event();
 
+              // A successful ActivateSession binds the Session to the channel that carried it.
+              setSessionChannel(ctx, event.attempt.channel());
+
               OpcUaSession session = event.session;
 
               initialize(ctx, client, session)
@@ -644,21 +734,39 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Initializing)
         .via(Event.CloseSession.class)
-        .execute(ctx -> ctx.shelveEvent(ctx.event()));
+        .execute(SessionFsmFactory::shelveCloseSession);
+
+    fb.onInternalTransition(State.Initializing)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
-  private static void configureActiveState(FsmBuilder<State, Event> fb, OpcUaClient client) {
+  private static void configureActiveState(
+      FsmBuilder<State, Event> fb,
+      OpcUaClient client,
+      AtomicReference<CompletableFuture<OpcUaSession>> activeSessionFutureRef) {
     /* Transitions */
 
-    fb.when(State.Active).on(Event.CloseSession.class).transitionTo(State.Closing);
+    fb.when(State.Active).on(Event.ChangeIdentity.class).transitionTo(State.ChangingIdentity);
+
+    fb.when(State.Active)
+        .on(Event.CloseSession.class)
+        .transitionTo(State.Closing)
+        .guardedBy(ctx -> canCloseSession(ctx, client));
+
+    fb.when(State.Active).on(Event.CloseSession.class).transitionTo(State.Inactive);
 
     fb.when(State.Active)
         .on(
             e ->
                 e.getClass() == Event.KeepAliveFailure.class
-                    || e.getClass() == Event.ServiceFault.class
                     || e.getClass() == Event.ConnectionLost.class)
         .transitionTo(State.ReactivatingWait);
+
+    fb.addTransition(new SessionFault(State.Active));
 
     /* External Transition Actions */
 
@@ -717,10 +825,17 @@ public class SessionFsmFactory {
 
               KEY_SESSION.set(ctx, event.session);
 
-              // The Session is established; it's reachable via KEY_SESSION from here on.
-              KEY_PENDING_SESSION.remove(ctx);
+              // The Session is established; it's reachable via KEY_SESSION from here on. A new
+              // Session stays bound to the channel that carried its CreateSession and its first
+              // ActivateSession.
+              PendingSession pendingSession = KEY_PENDING_SESSION.remove(ctx);
+              if (pendingSession != null) {
+                setSessionChannel(ctx, pendingSession.channel());
+              }
 
               SessionFuture sessionFuture = KEY_SESSION_FUTURE.get(ctx);
+
+              KEY_SESSION_CHANNEL_LOST.remove(ctx);
 
               OpcClientTransport transport = client.getTransport();
 
@@ -739,25 +854,42 @@ public class SessionFsmFactory {
 
                 observable.addTransitionListener(listener);
                 KEY_CHANNEL_STATE_TRANSITION_LISTENER.set(ctx, listener);
-
-                // The listener is registered only on the transition into Active. If the channel
-                // went inactive between the SecureChannel handshake and reaching Active, the
-                // transport already emitted connected=false before the listener was attached and
-                // recovery would otherwise wait for the next request to fail. Fire the lost-event
-                // synthetically so the FSM begins recovery immediately.
-                if (transport instanceof CurrentChannelProvider channelProvider) {
-                  Channel currentChannel = channelProvider.getCurrentChannel();
-                  if (currentChannel == null || !currentChannel.isActive()) {
-                    ctx.fireEvent(new Event.ConnectionLost());
-                  }
-                }
               }
 
-              client
-                  .getTransport()
-                  .getConfig()
-                  .getExecutor()
-                  .execute(() -> sessionFuture.future.complete(event.session));
+              // Check for channel loss only after registering the TransitionListener above, so a
+              // drop cannot slip between the liveness check and listener registration.
+              if (transport instanceof ChannelBoundTransport) {
+                Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
+                if (sessionChannel == null || !sessionChannel.isActive()) {
+                  KEY_SESSION_CHANNEL.remove(ctx);
+                  KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+                }
+              } else if (transport instanceof CurrentChannelProvider channelProvider) {
+                // Best effort for a transport that doesn't report which channel carried the
+                // activation: take the channel it has now as the Session's.
+                Channel currentChannel = channelProvider.getCurrentChannel();
+                if (currentChannel != null && currentChannel.isActive()) {
+                  KEY_SESSION_CHANNEL.set(ctx, currentChannel);
+                } else {
+                  KEY_SESSION_CHANNEL.remove(ctx);
+                  KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+                }
+              } else if (transport instanceof ChannelStateObservable observable
+                  && observable.getChannelState()
+                      != ChannelStateObservable.ChannelState.CONNECTED) {
+                KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+              }
+
+              if (transport instanceof ChannelStateObservable
+                  && Boolean.TRUE.equals(KEY_SESSION_CHANNEL_LOST.get(ctx))) {
+                // If the channel went inactive between the SecureChannel handshake and registering
+                // the listener above, the transport already emitted connected=false before the
+                // listener was attached. Fire ConnectionLost synthetically so recovery starts
+                // immediately instead of waiting for the next request or keep-alive to fail.
+                ctx.fireEvent(new Event.ConnectionLost());
+              }
+
+              completeOnExecutor(client, () -> sessionFuture.future.complete(event.session));
             });
 
     fb.onTransitionTo(State.Active)
@@ -765,11 +897,15 @@ public class SessionFsmFactory {
         .via(Event.InitializeSuccess.class)
         .execute(FsmContext::processShelvedEvents);
 
-    fb.onTransitionFrom(State.Active)
-        .to(s -> s != State.Active)
+    // Tear down keep-alives and transport listener only when leaving the active session pair
+    // {Active, ChangingIdentity}, not when transitioning between them.
+    fb.onTransitionFrom(SessionFsmFactory::isSessionActive)
+        .to(s -> !isSessionActive(s))
         .viaAny()
         .execute(
             ctx -> {
+              activeSessionFutureRef.set(null);
+
               ScheduledFuture<?> scheduledFuture = KEY_KEEP_ALIVE_SCHEDULED_FUTURE.remove(ctx);
 
               if (scheduledFuture != null) {
@@ -785,129 +921,333 @@ public class SessionFsmFactory {
               }
             });
 
-    // onSessionActive() callbacks
+    // onSessionActive() callbacks: fired only when entering Active from outside {Active,
+    // ChangingIdentity}.
     fb.onTransitionTo(State.Active)
-        .from(s -> s != State.Active)
+        .from(s -> !isSessionActive(s))
         .viaAny()
         .execute(
             ctx -> {
+              SessionFuture sf = KEY_SESSION_FUTURE.get(ctx);
+              activeSessionFutureRef.set(sf != null ? sf.future : null);
+
               OpcUaSession session = KEY_SESSION.get(ctx);
 
-              SessionFsm.SessionActivityListeners sessionActivityListeners =
-                  KEY_SESSION_ACTIVITY_LISTENERS.get(ctx);
-
-              sessionActivityListeners.executor.execute(
-                  () ->
-                      sessionActivityListeners.sessionActivityListeners.forEach(
-                          listener -> listener.onSessionActive(session)));
+              notifySessionActivityListeners(ctx, listener -> listener.onSessionActive(session));
             });
 
-    // onSessionInactive() callbacks
-    fb.onTransitionFrom(State.Active)
-        .to(s -> s != State.Active)
+    // onSessionInactive() callbacks: fired only when leaving {Active, ChangingIdentity}.
+    fb.onTransitionFrom(SessionFsmFactory::isSessionActive)
+        .to(s -> !isSessionActive(s))
         .viaAny()
         .execute(
             ctx -> {
               OpcUaSession session = KEY_SESSION.get(ctx);
 
-              SessionFsm.SessionActivityListeners sessionActivityListeners =
-                  KEY_SESSION_ACTIVITY_LISTENERS.get(ctx);
+              notifySessionActivityListeners(ctx, listener -> listener.onSessionInactive(session));
+            });
 
-              sessionActivityListeners.executor.execute(
-                  () ->
-                      sessionActivityListeners.sessionActivityListeners.forEach(
-                          listener -> listener.onSessionInactive(session)));
+    fb.onTransitionFrom(SessionFsmFactory::isSessionActive)
+        .to(State.ReactivatingWait)
+        .via(Event.ConnectionLost.class)
+        .execute(
+            ctx -> {
+              KEY_SESSION_CHANNEL.remove(ctx);
+              KEY_SESSION_CHANNEL_LOST.set(ctx, Boolean.TRUE);
+            });
+
+    // Registered after onSessionInactive() so listeners still receive the departing Session.
+    fb.onTransitionFrom(State.Active)
+        .to(State.Inactive)
+        .via(Event.CloseSession.class)
+        .execute(
+            ctx -> {
+              OpcUaSession session = KEY_SESSION.remove(ctx);
+
+              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                  MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
+
+                LOGGER.debug(
+                    "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
+                    session != null ? session.getSessionId() : null);
+              }
+
+              Event.CloseSession event = (Event.CloseSession) ctx.event();
+
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
             });
 
     /* Internal Transition Actions */
 
     fb.onInternalTransition(State.Active)
         .via(Event.KeepAlive.class)
-        .execute(
-            ctx -> {
-              Event.KeepAlive event = (Event.KeepAlive) ctx.event();
-
-              // Capture the counter belonging to the epoch this keep-alive is sent on. Leaving
-              // Active cancels the scheduling of new keep-alives but does not cancel one that has
-              // already been sent, and the Event.ServiceFault route leaves Active without taking
-              // the channel down, so the request below can still be pending when the Session is
-              // re-activated (Part 4 §5.6.3) and complete against a later epoch.
-              AtomicLong failureCount = KEY_KEEP_ALIVE_FAILURE_COUNT.get(ctx);
-
-              sendKeepAlive(client, event.session)
-                  .whenComplete(
-                      (response, ex) -> {
-                        if (ctx.currentState() != State.Active
-                            || KEY_SESSION.get(ctx) != event.session
-                            || KEY_KEEP_ALIVE_FAILURE_COUNT.get(ctx) != failureCount) {
-
-                          // The epoch this keep-alive was sent on is over; whatever it observed is
-                          // no longer relevant to the Session the FSM has now.
-                          return;
-                        }
-
-                        if (response != null) {
-                          DataValue[] results = response.getResults();
-
-                          if (results != null && results.length > 0) {
-                            Object value = results[0].value().value();
-                            if (value instanceof Integer) {
-                              ServerState state = ServerState.from((Integer) value);
-
-                              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                                  MDCCloseable ignoredSessionId = putSessionId(event.session)) {
-
-                                LOGGER.debug("ServerState: {}", state);
-                              }
-                            }
-                          }
-
-                          failureCount.set(0L);
-                        } else {
-                          long keepAliveFailureCount = failureCount.incrementAndGet();
-
-                          long keepAliveFailuresAllowed =
-                              client.getConfig().getKeepAliveFailuresAllowed().longValue();
-
-                          if (keepAliveFailureCount > keepAliveFailuresAllowed) {
-                            try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                                MDCCloseable ignoredSessionId = putSessionId(event.session)) {
-
-                              LOGGER.warn(
-                                  "Keep Alive failureCount={} exceeds failuresAllowed={}",
-                                  keepAliveFailureCount,
-                                  keepAliveFailuresAllowed);
-                            }
-
-                            ctx.fireEvent(new Event.KeepAliveFailure());
-
-                            // Close the underlying channel to force a reconnect.
-                            // This is useful if the server has gone offline in an "unclean"
-                            // manner to avoid having to wait for the underlying TCP stack's keep
-                            // alive to kick in.
-                            OpcClientTransport transport = client.getTransport();
-                            if (transport instanceof CurrentChannelProvider channelProvider) {
-                              Channel channel = channelProvider.getCurrentChannel();
-                              if (channel != null) {
-                                channel.close();
-                              }
-                            }
-                          } else {
-                            try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
-                                MDCCloseable ignoredSessionId = putSessionId(event.session)) {
-
-                              LOGGER.debug("Keep Alive failureCount={}", keepAliveFailureCount, ex);
-                            }
-                          }
-                        }
-                      });
-            });
+        .execute(ctx -> handleKeepAliveEvent(client, ctx));
 
     fb.onInternalTransition(State.Active)
         .via(Event.GetSession.class)
         .execute(SessionFsmFactory::handleGetSessionEvent);
 
     fb.onInternalTransition(State.Active)
+        .via(Event.OpenSession.class)
+        .execute(SessionFsmFactory::handleOpenSessionEvent);
+  }
+
+  private static void configureChangingIdentityState(
+      FsmBuilder<State, Event> fb, OpcUaClient client) {
+
+    /* Transitions */
+
+    fb.when(State.ChangingIdentity)
+        .on(e -> e instanceof Event.ChangeIdentitySuccess s && s.attempt.isActive())
+        .transitionTo(State.Active);
+
+    fb.when(State.ChangingIdentity)
+        .on(
+            e ->
+                e instanceof Event.ChangeIdentityFailure f
+                    && f.attempt.isActive()
+                    && !f.recoverSession)
+        .transitionTo(State.Active);
+
+    fb.when(State.ChangingIdentity)
+        .on(
+            e ->
+                e instanceof Event.ChangeIdentityFailure f
+                    && f.attempt.isActive()
+                    && f.recoverSession
+                    && isTransportDisconnectedForGood(client))
+        .transitionTo(State.Inactive);
+
+    fb.when(State.ChangingIdentity)
+        .on(
+            e ->
+                e instanceof Event.ChangeIdentityFailure f
+                    && f.attempt.isActive()
+                    && f.recoverSession)
+        .transitionTo(State.CreatingWait);
+
+    fb.when(State.ChangingIdentity)
+        .on(Event.CloseSession.class)
+        .transitionTo(State.Closing)
+        .guardedBy(ctx -> canCloseSession(ctx, client));
+
+    fb.when(State.ChangingIdentity).on(Event.CloseSession.class).transitionTo(State.Inactive);
+
+    fb.when(State.ChangingIdentity)
+        .on(
+            e ->
+                e.getClass() == Event.KeepAliveFailure.class
+                    || e.getClass() == Event.ConnectionLost.class)
+        .transitionTo(State.ReactivatingWait);
+
+    fb.addTransition(new SessionFault(State.ChangingIdentity));
+
+    /* External Transition Actions */
+
+    fb.onTransitionTo(State.ChangingIdentity)
+        .from(State.Active)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx -> {
+              Event.ChangeIdentity event = (Event.ChangeIdentity) ctx.event();
+              var attempt = new SessionFsm.ChangeIdentityAttempt(event);
+              KEY_CHANGE_IDENTITY_ATTEMPT.set(ctx, attempt);
+
+              OpcUaSession session = KEY_SESSION.get(ctx);
+              assert session != null;
+
+              IdentityProvider currentProvider = getIdentityProvider(ctx, client);
+
+              startChangeIdentity(ctx, client, session, currentProvider, attempt);
+            });
+
+    fb.onTransitionFrom(State.ChangingIdentity)
+        .to(State.Active)
+        .via(Event.ChangeIdentitySuccess.class)
+        .execute(
+            ctx -> {
+              Event.ChangeIdentitySuccess event = (Event.ChangeIdentitySuccess) ctx.event();
+              event.attempt.deactivate();
+              KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+
+              KEY_IDENTITY_PROVIDER.set(ctx, event.attempt.event.identityProvider);
+
+              OpcUaSession session = event.session;
+              session.setLastActivateSessionServiceResult(event.serviceResult);
+              session.setServerNonce(event.serverNonce);
+
+              if (event.receiverEphemeralPublicKey != null
+                  && event.receiverEphemeralPublicKey.isNotNull()) {
+                session.setUserTokenReceiverEphemeralPublicKey(
+                    event.receiverEphemeralPublicKey, event.receiverEphemeralPublicKeyPolicy);
+              } else {
+                session.clearUserTokenReceiverEphemeralPublicKey();
+              }
+
+              notifySessionActivityListeners(
+                  ctx, listener -> listener.onSessionIdentityChanged(session));
+
+              completeOnExecutor(client, () -> event.attempt.event.future.complete(session));
+            });
+
+    fb.onTransitionFrom(State.ChangingIdentity)
+        .to(State.Active)
+        .via(Event.ChangeIdentityFailure.class)
+        .execute(
+            ctx -> {
+              Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
+              event.attempt.deactivate();
+              KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+
+              completeOnExecutor(
+                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
+            });
+
+    fb.onTransitionFrom(State.ChangingIdentity)
+        .to(State.Inactive)
+        .via(Event.ChangeIdentityFailure.class)
+        .execute(
+            ctx -> {
+              Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
+              event.attempt.deactivate();
+              KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+              KEY_WAIT_TIME.remove(ctx);
+              KEY_SESSION.remove(ctx);
+              KEY_SESSION_FUTURE.remove(ctx);
+
+              completeOnExecutor(
+                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
+            });
+
+    fb.onTransitionFrom(State.ChangingIdentity)
+        .to(State.CreatingWait)
+        .via(Event.ChangeIdentityFailure.class)
+        .execute(
+            ctx -> {
+              Event.ChangeIdentityFailure event = (Event.ChangeIdentityFailure) ctx.event();
+              event.attempt.deactivate();
+              KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+              KEY_WAIT_TIME.remove(ctx);
+
+              // Registered after onSessionInactive(), so listeners already received the departing
+              // Session. Abandon it best-effort without deleting Subscriptions so the replacement
+              // Session created under the retained provider can transfer them.
+              abandonEstablishedSession(ctx, client);
+
+              completeOnExecutor(
+                  client, () -> event.attempt.event.future.completeExceptionally(event.failure));
+            });
+
+    fb.onTransitionFrom(State.ChangingIdentity)
+        .to(State.Closing)
+        .via(Event.CloseSession.class)
+        .execute(
+            ctx ->
+                abortChangeIdentity(
+                    client,
+                    ctx,
+                    new UaException(
+                        StatusCodes.Bad_SessionClosed, "session closed while changing identity")));
+
+    fb.onTransitionFrom(State.ChangingIdentity)
+        .to(State.Inactive)
+        .via(Event.CloseSession.class)
+        .execute(
+            ctx -> {
+              abortChangeIdentity(
+                  client,
+                  ctx,
+                  new UaException(
+                      StatusCodes.Bad_SessionClosed, "session closed while changing identity"));
+
+              OpcUaSession session = KEY_SESSION.remove(ctx);
+              KEY_SESSION_FUTURE.remove(ctx);
+
+              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                  MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
+
+                LOGGER.debug(
+                    "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
+                    session != null ? session.getSessionId() : null);
+              }
+
+              Event.CloseSession event = (Event.CloseSession) ctx.event();
+
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
+            });
+
+    fb.onTransitionFrom(State.ChangingIdentity)
+        .to(State.ReactivatingWait)
+        .viaAny()
+        .execute(
+            ctx -> {
+              UaException failure;
+              if (ctx.event() instanceof Event.ServiceFault fault) {
+                failure =
+                    new UaException(
+                        fault.statusCode, "session service fault while changing identity");
+              } else if (ctx.event() instanceof Event.KeepAliveFailure) {
+                failure =
+                    new UaException(
+                        StatusCodes.Bad_ConnectionClosed,
+                        "keep-alive failed while changing identity");
+              } else {
+                failure =
+                    new UaException(
+                        StatusCodes.Bad_ConnectionClosed,
+                        "connection lost while changing identity");
+              }
+
+              abortChangeIdentity(client, ctx, failure);
+            });
+
+    /* Internal Transition Actions */
+
+    fb.onInternalTransition(State.ChangingIdentity)
+        .via(e -> e instanceof Event.ChangeIdentityPreNegotiationSuccess s && s.attempt.isActive())
+        .execute(
+            ctx -> {
+              Event.ChangeIdentityPreNegotiationSuccess event =
+                  (Event.ChangeIdentityPreNegotiationSuccess) ctx.event();
+
+              // Commit step 1's rotated serverNonce and negotiated EphemeralKey on the FSM actor
+              // while this attempt still owns the Session, so a delayed completion after an abort
+              // cannot overwrite a recovered Session's state.
+              event.session.setServerNonce(event.serverNonce);
+              event.session.setUserTokenReceiverEphemeralPublicKey(
+                  event.receiverEphemeralPublicKey, event.targetEnhancedPolicy);
+
+              sendChangeIdentityActivateSession(
+                  ctx,
+                  client,
+                  event.session,
+                  event.endpoint,
+                  Optional.ofNullable(event.currentEnhancedPolicy),
+                  event.attempt,
+                  event.serverNonce,
+                  Optional.of(event.targetEnhancedPolicy),
+                  Optional.of(event.receiverEphemeralPublicKey));
+            });
+
+    fb.onInternalTransition(State.ChangingIdentity)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client,
+                    ctx,
+                    StatusCodes.Bad_InvalidState,
+                    "identity change already in progress"));
+
+    fb.onInternalTransition(State.ChangingIdentity)
+        .via(Event.KeepAlive.class)
+        .execute(ctx -> handleKeepAliveEvent(client, ctx));
+
+    fb.onInternalTransition(State.ChangingIdentity)
+        .via(Event.GetSession.class)
+        .execute(SessionFsmFactory::handleGetSessionEvent);
+
+    fb.onInternalTransition(State.ChangingIdentity)
         .via(Event.OpenSession.class)
         .execute(SessionFsmFactory::handleOpenSessionEvent);
   }
@@ -920,7 +1260,7 @@ public class SessionFsmFactory {
     /* External Transition Actions */
 
     fb.onTransitionTo(State.Closing)
-        .from(s -> s == State.Active || s == State.ReactivatingWait)
+        .from(s -> s == State.Active || s == State.ChangingIdentity || s == State.ReactivatingWait)
         .via(Event.CloseSession.class)
         .execute(
             ctx -> {
@@ -931,8 +1271,9 @@ public class SessionFsmFactory {
               complete(closeSession.future).with(closeFuture.future);
 
               OpcUaSession session = KEY_SESSION.get(ctx);
+              Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
 
-              closeSession(ctx, client, session)
+              closeSession(ctx, client, session, sessionChannel)
                   .whenComplete(
                       (u, ex) -> {
                         try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
@@ -954,14 +1295,12 @@ public class SessionFsmFactory {
         .via(Event.CloseSessionSuccess.class)
         .execute(
             ctx -> {
+              KEY_SESSION.remove(ctx);
+
               SessionFsm.CloseFuture closeFuture = KEY_CLOSE_FUTURE.get(ctx);
 
               if (closeFuture != null) {
-                client
-                    .getTransport()
-                    .getConfig()
-                    .getExecutor()
-                    .execute(() -> closeFuture.future.complete(Unit.VALUE));
+                completeOnExecutor(client, () -> closeFuture.future.complete(Unit.VALUE));
               }
             });
 
@@ -981,7 +1320,20 @@ public class SessionFsmFactory {
             });
 
     fb.onInternalTransition(State.Closing)
-        .via(e -> e.getClass() != Event.CloseSession.class)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionClosed, "session is closing"));
+
+    fb.onInternalTransition(State.Closing)
+        .via(
+            e ->
+                e.getClass() != Event.CloseSession.class
+                    && e.getClass() != Event.ChangeIdentity.class
+                    && e.getClass() != Event.ChangeIdentityPreNegotiationSuccess.class
+                    && e.getClass() != Event.ChangeIdentitySuccess.class
+                    && e.getClass() != Event.ChangeIdentityFailure.class)
         .execute(ctx -> ctx.shelveEvent(ctx.event()));
   }
 
@@ -992,7 +1344,12 @@ public class SessionFsmFactory {
         .on(Event.ReactivatingWaitExpired.class)
         .transitionTo(State.Reactivating);
 
-    fb.when(State.ReactivatingWait).on(Event.CloseSession.class).transitionTo(State.Closing);
+    fb.when(State.ReactivatingWait)
+        .on(Event.CloseSession.class)
+        .transitionTo(State.Closing)
+        .guardedBy(ctx -> canCloseSession(ctx, client));
+
+    fb.when(State.ReactivatingWait).on(Event.CloseSession.class).transitionTo(State.Inactive);
 
     fb.onTransitionTo(State.ReactivatingWait)
         .from(s -> s != State.ReactivatingWait)
@@ -1028,7 +1385,7 @@ public class SessionFsmFactory {
             });
 
     fb.onTransitionFrom(State.ReactivatingWait)
-        .to(State.Closing)
+        .to(s -> s == State.Closing || s == State.Inactive)
         .via(Event.CloseSession.class)
         .execute(
             ctx -> {
@@ -1043,6 +1400,26 @@ public class SessionFsmFactory {
                   client, ctx, new UaException(StatusCodes.Bad_SessionClosed));
             });
 
+    fb.onTransitionFrom(State.ReactivatingWait)
+        .to(State.Inactive)
+        .via(Event.CloseSession.class)
+        .execute(
+            ctx -> {
+              OpcUaSession session = KEY_SESSION.remove(ctx);
+
+              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                  MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
+
+                LOGGER.debug(
+                    "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
+                    session != null ? session.getSessionId() : null);
+              }
+
+              Event.CloseSession event = (Event.CloseSession) ctx.event();
+
+              completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
+            });
+
     /* Internal Transition Actions */
 
     fb.onInternalTransition(State.ReactivatingWait)
@@ -1052,10 +1429,18 @@ public class SessionFsmFactory {
     fb.onInternalTransition(State.ReactivatingWait)
         .via(Event.OpenSession.class)
         .execute(SessionFsmFactory::handleOpenSessionEvent);
+
+    fb.onInternalTransition(State.ReactivatingWait)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
   }
 
   private static void configureReactivatingState(FsmBuilder<State, Event> fb, OpcUaClient client) {
-    Predicate<Event> isReactivateSessionFailure = e -> e instanceof Event.ReactivateSessionFailure;
+    Predicate<Event> isReactivateSessionFailure =
+        e -> e instanceof Event.ReactivateSessionFailure f && f.attempt.isActive();
 
     // Part 4 §6.7: a Client shall create a new Session if ActivateSession fails. Escalate on the
     // StatusCode rather than the exception type so that a Server reporting a definitive
@@ -1078,9 +1463,12 @@ public class SessionFsmFactory {
 
     // Neither retrying the reactivation nor creating a new Session can succeed while the transport
     // is disconnected for good, and both routes retry indefinitely, so this has to be evaluated
-    // before the escalation to CreatingWait below.
+    // before the escalation to CreatingWait below. A failure the SessionRetryPolicy declined takes
+    // its own edge to Inactive, and is excluded so this edge's actions can't also run on it.
     Predicate<Event> isReactivateSessionFailureTerminal =
-        isReactivateSessionFailure.and(e -> isTransportDisconnectedForGood(client));
+        isReactivateSessionFailure
+            .and(e -> !((Event.ReactivateSessionFailure) e).retryDeclined)
+            .and(e -> isTransportDisconnectedForGood(client));
 
     fb.when(State.Reactivating)
         .on(isReactivateSessionFailureTerminal)
@@ -1103,7 +1491,13 @@ public class SessionFsmFactory {
               // The Session can't be closed on the Server without a channel to send the request
               // over; it is left to expire when the Session timeout elapses (Part 4 §5.6.2).
               handleFailureToOpenSession(client, ctx, e.failure);
+
+              // Not reported to onSessionAttemptFailed(): no attempt follows, and only the
+              // application disconnecting the transport gets the FSM here.
             });
+
+    fb.addTransition(
+        new RetryDeclined(client, State.Reactivating, Event.ReactivateSessionFailure.class));
 
     fb.when(State.Reactivating)
         .on(isReactivateSessionFailureFatal)
@@ -1114,6 +1508,7 @@ public class SessionFsmFactory {
 
               Event.ReactivateSessionFailure e = (Event.ReactivateSessionFailure) ctx.event();
 
+              notifySessionAttemptFailed(client, ctx, AttemptStep.REACTIVATE_SESSION, e.failure);
               handleFailureToOpenSession(client, ctx, e.failure);
 
               // Reactivation is being abandoned in favor of creating a new Session. The old one may
@@ -1121,11 +1516,7 @@ public class SessionFsmFactory {
               // Bad_IdentityTokenRejected rather than Bad_SessionIdInvalid), so close it
               // best-effort without deleting its Subscriptions: the replacement Session will try
               // to transfer them. A fault in response to this is expected and ignored.
-              OpcUaSession session = KEY_SESSION.remove(ctx);
-
-              if (session != null) {
-                abandonSession(ctx, client, session);
-              }
+              abandonEstablishedSession(ctx, client);
             });
 
     // If reactivating fails for any other reason, move back to ReactivatingWait and keep trying to
@@ -1137,12 +1528,18 @@ public class SessionFsmFactory {
             ctx -> {
               Event.ReactivateSessionFailure e = (Event.ReactivateSessionFailure) ctx.event();
 
+              notifySessionAttemptFailed(client, ctx, AttemptStep.REACTIVATE_SESSION, e.failure);
               handleFailureToOpenSession(client, ctx, e.failure);
             });
 
     fb.when(State.Reactivating)
-        .on(Event.ReactivateSessionSuccess.class)
+        .on(e -> e instanceof Event.ReactivateSessionSuccess s && s.attempt.isActive())
         .transitionTo(State.Initializing);
+
+    fb.when(State.Reactivating)
+        .on(Event.CloseSession.class)
+        .transitionTo(State.Inactive)
+        .guardedBy(ctx -> !canCloseSession(ctx, client));
 
     fb.onTransitionTo(State.Reactivating)
         .from(State.ReactivatingWait)
@@ -1150,10 +1547,16 @@ public class SessionFsmFactory {
         .execute(
             ctx -> {
               OpcUaSession currentSession = KEY_SESSION.get(ctx);
+              var attempt = new SessionFsm.SessionAttempt();
+              KEY_SESSION_ATTEMPT.set(ctx, attempt);
 
-              reactivateSession(ctx, client)
+              reactivateSession(ctx, client, attempt)
                   .whenComplete(
                       (session, ex) -> {
+                        if (!attempt.isActive()) {
+                          return;
+                        }
+
                         if (session != null) {
                           try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
                               MDCCloseable ignoredSessionId = putSessionId(session)) {
@@ -1161,7 +1564,7 @@ public class SessionFsmFactory {
                             LOGGER.debug("Session reactivated: {}", session);
                           }
 
-                          ctx.fireEvent(new Event.ReactivateSessionSuccess(session));
+                          ctx.fireEvent(new Event.ReactivateSessionSuccess(attempt, session));
                         } else {
                           try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
                               MDCCloseable ignoredSessionId = putSessionId(currentSession)) {
@@ -1169,9 +1572,32 @@ public class SessionFsmFactory {
                             LOGGER.debug("Reactivation failed: {}", ex.getMessage(), ex);
                           }
 
-                          ctx.fireEvent(new Event.ReactivateSessionFailure(ex));
+                          ctx.fireEvent(new Event.ReactivateSessionFailure(attempt, ex));
                         }
                       });
+            });
+
+    fb.onTransitionFrom(State.Reactivating)
+        .to(s -> s != State.Reactivating)
+        .viaAny()
+        .execute(SessionFsmFactory::deactivateSessionAttempt);
+
+    fb.onTransitionFrom(State.Reactivating)
+        .to(State.Inactive)
+        .via(Event.CloseSession.class)
+        .execute(
+            ctx -> {
+              OpcUaSession session = KEY_SESSION.remove(ctx);
+
+              try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                  MDCCloseable ignoredSessionId = session != null ? putSessionId(session) : null) {
+
+                LOGGER.debug(
+                    "Skipping CloseSession for {}: Session's SecureChannel is no longer available",
+                    session != null ? session.getSessionId() : null);
+              }
+
+              completeCloseWithoutCloseSession(ctx, client);
             });
 
     /* Internal Transition Actions */
@@ -1186,30 +1612,216 @@ public class SessionFsmFactory {
 
     fb.onInternalTransition(State.Reactivating)
         .via(Event.CloseSession.class)
-        .execute(ctx -> ctx.shelveEvent(ctx.event()));
+        .execute(SessionFsmFactory::shelveCloseSession);
+
+    fb.onInternalTransition(State.Reactivating)
+        .via(Event.ChangeIdentity.class)
+        .execute(
+            ctx ->
+                failChangeIdentity(
+                    client, ctx, StatusCodes.Bad_SessionNotActivated, "session is not active"));
+  }
+
+  private static boolean isSessionActive(State state) {
+    return state == State.Active || state == State.ChangingIdentity;
+  }
+
+  private static IdentityProvider getIdentityProvider(
+      FsmContext<State, Event> ctx, OpcUaClient client) {
+    IdentityProvider identityProvider = KEY_IDENTITY_PROVIDER.get(ctx);
+    return identityProvider != null ? identityProvider : client.getConfig().getIdentityProvider();
+  }
+
+  private static void failChangeIdentity(
+      OpcUaClient client, ActionContext<State, Event> ctx, long statusCode, String message) {
+    Event.ChangeIdentity event = (Event.ChangeIdentity) ctx.event();
+
+    completeOnExecutor(
+        client, () -> event.future.completeExceptionally(new UaException(statusCode, message)));
+  }
+
+  private static void completeCloseWithoutCloseSession(
+      ActionContext<State, Event> ctx, OpcUaClient client) {
+
+    KEY_WAIT_TIME.remove(ctx);
+    KEY_WAIT_FUTURE.remove(ctx);
+
+    handleFailureToOpenSession(client, ctx, new UaException(StatusCodes.Bad_SessionClosed));
+
+    Event.CloseSession event = (Event.CloseSession) ctx.event();
+
+    completeOnExecutor(client, () -> event.future.complete(Unit.VALUE));
+  }
+
+  private static void deactivateSessionAttempt(ActionContext<State, Event> ctx) {
+    SessionFsm.SessionAttempt attempt = KEY_SESSION_ATTEMPT.remove(ctx);
+    if (attempt != null) {
+      attempt.deactivate();
+    }
+  }
+
+  private static void abortChangeIdentity(
+      OpcUaClient client, ActionContext<State, Event> ctx, UaException failure) {
+    SessionFsm.ChangeIdentityAttempt attempt = KEY_CHANGE_IDENTITY_ATTEMPT.remove(ctx);
+    if (attempt != null && attempt.deactivate()) {
+      completeOnExecutor(client, () -> attempt.event.future.completeExceptionally(failure));
+    }
+  }
+
+  private static void handleKeepAliveEvent(OpcUaClient client, ActionContext<State, Event> ctx) {
+    Event.KeepAlive event = (Event.KeepAlive) ctx.event();
+
+    // Capture the counter belonging to the epoch this keep-alive is sent on. Leaving the active
+    // session states cancels the scheduling of new keep-alives but does not cancel one that has
+    // already been sent, and the Event.ServiceFault route leaves without taking the channel down,
+    // so the request below can still be pending when the Session is re-activated (Part 4 §5.6.3)
+    // and complete against a later epoch.
+    AtomicLong failureCount = KEY_KEEP_ALIVE_FAILURE_COUNT.get(ctx);
+
+    sendKeepAlive(client, event.session)
+        .whenComplete(
+            (response, ex) -> {
+              if (!isSessionActive(ctx.currentState())
+                  || KEY_SESSION.get(ctx) != event.session
+                  || KEY_KEEP_ALIVE_FAILURE_COUNT.get(ctx) != failureCount) {
+
+                // The epoch this keep-alive was sent on is over; whatever it observed is
+                // no longer relevant to the Session the FSM has now.
+                return;
+              }
+
+              if (response != null) {
+                DataValue[] results = response.getResults();
+
+                if (results != null && results.length > 0) {
+                  Object value = results[0].value().value();
+                  if (value instanceof Integer i) {
+                    ServerState state = ServerState.from(i);
+
+                    try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                        MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+
+                      LOGGER.debug("ServerState: {}", state);
+                    }
+                  }
+                }
+
+                failureCount.set(0L);
+              } else {
+                long keepAliveFailureCount = failureCount.incrementAndGet();
+
+                long keepAliveFailuresAllowed =
+                    client.getConfig().getKeepAliveFailuresAllowed().longValue();
+
+                if (keepAliveFailureCount > keepAliveFailuresAllowed) {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+
+                    LOGGER.warn(
+                        "Keep Alive failureCount={} exceeds failuresAllowed={}",
+                        keepAliveFailureCount,
+                        keepAliveFailuresAllowed);
+                  }
+
+                  ctx.fireEvent(new Event.KeepAliveFailure());
+
+                  // Close the underlying channel to force a reconnect.
+                  // This is useful if the server has gone offline in an "unclean"
+                  // manner to avoid having to wait for the underlying TCP stack's keep
+                  // alive to kick in.
+                  OpcClientTransport transport = client.getTransport();
+                  if (transport instanceof CurrentChannelProvider channelProvider) {
+                    Channel channel = channelProvider.getCurrentChannel();
+                    if (channel != null) {
+                      channel.close();
+                    }
+                  }
+                } else {
+                  try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                      MDCCloseable ignoredSessionId = putSessionId(event.session)) {
+
+                    LOGGER.debug("Keep Alive failureCount={}", keepAliveFailureCount, ex);
+                  }
+                }
+              }
+            });
   }
 
   /**
    * Check whether the transport is disconnected in a way that nothing will undo on its own.
    *
-   * <p>The ChannelFsm is configured persistent, so a channel that drops unexpectedly is reconnected
-   * without any help from the Session. {@code NotConnected} is the exception: it is reached only
-   * when the application deliberately disconnects the transport, its only outbound edge is an
-   * explicit Connect, and every request attempted from it fails immediately. A Session has nothing
-   * left to reactivate over until the application connects again.
+   * <p>A transport that loses its connection reconnects without any help from the Session. One
+   * whose channel state is {@link ChannelStateObservable.ChannelState#DISCONNECTED} is the
+   * exception: it makes no attempt to connect until the application connects it again, and every
+   * request attempted over it fails. A Session has nothing left to reactivate over until then. A
+   * transport that does not report its channel state may reconnect.
    *
    * @param client the {@link OpcUaClient} the Session belongs to.
    * @return {@code true} if the transport is disconnected and will not reconnect on its own.
    */
   private static boolean isTransportDisconnectedForGood(OpcUaClient client) {
-    OpcClientTransport transport = client.getTransport();
+    return client.getTransport() instanceof ChannelStateObservable observable
+        && observable.getChannelState() == ChannelStateObservable.ChannelState.DISCONNECTED;
+  }
 
-    if (transport instanceof OpcTcpClientTransport tcpClientTransport) {
-      return tcpClientTransport.getChannelFsm().getState()
-          == com.digitalpetri.netty.fsm.State.NotConnected;
-    } else {
+  /**
+   * Check whether the transport currently reports a connected channel.
+   *
+   * <p>Transports that do not implement {@link ChannelStateObservable} cannot report channel state
+   * and are treated as connected so existing best-effort CloseSession behavior is preserved.
+   *
+   * @param client the {@link OpcUaClient} the Session belongs to.
+   * @return {@code true} if the transport reports {@link
+   *     ChannelStateObservable.ChannelState#CONNECTED} or does not report channel state.
+   */
+  private static boolean isChannelConnected(OpcUaClient client) {
+    return !(client.getTransport() instanceof ChannelStateObservable observable)
+        || observable.getChannelState() == ChannelStateObservable.ChannelState.CONNECTED;
+  }
+
+  /**
+   * Check whether a CloseSession request for the Session in {@code ctx} can be sent over the
+   * SecureChannel the Session is bound to.
+   *
+   * <p>A Session is bound to the SecureChannel it was activated on (Part 4 §5.7.2.1, §7.35). Once
+   * that channel is lost, sending CloseSession would either wait for the transport to open a new
+   * SecureChannel or transmit over a replacement channel that the Server will reject with {@code
+   * Bad_SessionIdInvalid}.
+   *
+   * <p>A {@link ChannelBoundTransport} sends CloseSession on the Session's channel only, so that
+   * channel has to be active. Any other transport sends it on whatever channel it has, and the
+   * check is best effort.
+   *
+   * <p>This runs in transition guards, under the FSM's lock, so it must not block or throw.
+   *
+   * @param ctx the current FSM context.
+   * @param client the {@link OpcUaClient} the Session belongs to.
+   * @return {@code true} if CloseSession should be attempted.
+   */
+  private static boolean canCloseSession(FsmContext<State, Event> ctx, OpcUaClient client) {
+    if (Boolean.TRUE.equals(KEY_SESSION_CHANNEL_LOST.get(ctx))) {
       return false;
     }
+
+    Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
+
+    if (client.getTransport() instanceof ChannelBoundTransport) {
+      return sessionChannel != null && sessionChannel.isActive();
+    }
+
+    if (!isChannelConnected(client)) {
+      return false;
+    }
+
+    if (client.getTransport() instanceof CurrentChannelProvider channelProvider) {
+      Channel currentChannel = channelProvider.getCurrentChannel();
+
+      return currentChannel != null
+          && currentChannel.isActive()
+          && (sessionChannel == null || sessionChannel == currentChannel);
+    }
+
+    return true;
   }
 
   private static void handleGetSessionEvent(ActionContext<State, Event> ctx) {
@@ -1241,55 +1853,376 @@ public class SessionFsmFactory {
   private static void handleFailureToOpenSession(
       OpcUaClient client, ActionContext<State, Event> ctx, Throwable failure) {
 
-    SessionFuture sessionFuture = KEY_SESSION_FUTURE.remove(ctx);
-
-    if (sessionFuture != null) {
-      client
-          .getTransport()
-          .getConfig()
-          .getExecutor()
-          .execute(() -> sessionFuture.future.completeExceptionally(failure));
-    }
-
-    // If CreateSession already succeeded the Session exists on the Server, and a new one is about
-    // to be created in its place. Close it best-effort so the Server isn't left holding an orphan
-    // until the Session timeout expires, but preserve any Subscriptions already transferred to it
-    // so the replacement Session can recover them. Failure to close changes nothing about the
-    // outcome here.
-    CreateSessionResponse pendingSession = KEY_PENDING_SESSION.remove(ctx);
+    // If CreateSession already succeeded the Session exists on the Server, whether client-side
+    // verification refused it (OPC 10000-4 §5.7.2.1) or a later establishment step failed. Close
+    // it best-effort before failing callers so CloseSessionRequest is queued ahead of any
+    // immediate disconnect triggered by the failure, while preserving any Subscriptions already
+    // transferred to it so the replacement Session can recover them. Failure to close changes
+    // nothing about the outcome here.
+    PendingSession pendingSession = KEY_PENDING_SESSION.remove(ctx);
 
     if (pendingSession != null) {
       abandonSession(ctx, client, pendingSession);
     }
+
+    SessionFuture sessionFuture = KEY_SESSION_FUTURE.remove(ctx);
+
+    if (sessionFuture != null) {
+      completeOnExecutor(client, () -> sessionFuture.future.completeExceptionally(failure));
+    }
   }
 
-  private static CompletableFuture<Unit> closeSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, OpcUaSession session) {
+  /**
+   * Shelve a CloseSession that arrived while an attempt is in progress, so the attempt can end
+   * first, and remember that it waits there.
+   */
+  private static void shelveCloseSession(ActionContext<State, Event> ctx) {
+    KEY_SHELVED_CLOSE_SESSION.set(ctx, (Event.CloseSession) ctx.event());
 
-    return closeSession(
-        ctx, client, session.getSessionId(), session.getAuthenticationToken(), true);
+    ctx.shelveEvent(ctx.event());
   }
 
-  private static CompletableFuture<Unit> abandonSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, OpcUaSession session) {
+  /**
+   * Tell the {@link SessionActivityListener}s that an attempt failed at {@code step} and another
+   * will follow.
+   *
+   * <p>Call this on the edges a failed attempt takes into {@link State#CreatingWait} or {@link
+   * State#ReactivatingWait}, and not on a {@link Event.CloseSession}: the application ending the
+   * attempts is not a failure it needs to hear about.
+   *
+   * <p>Call it before {@link #handleFailureToOpenSession}, which hands the failure to whoever waits
+   * for the Session, so the check sees the transport as it was when the attempt failed. Otherwise
+   * an application that connects again as soon as {@code connect()} fails can move the transport
+   * out of its disconnected state first, and an attempt made while it was disconnected is reported.
+   */
+  private static void notifySessionAttemptFailed(
+      OpcUaClient client, FsmContext<State, Event> ctx, AttemptStep step, Throwable failure) {
 
-    return closeSession(
-        ctx, client, session.getSessionId(), session.getAuthenticationToken(), false);
+    // Once the application has started to disconnect, a failed attempt is its own doing.
+    if (isDisconnecting(client, ctx)) {
+      return;
+    }
+
+    Throwable cause = unwrapCompletionException(failure);
+
+    notifySessionActivityListeners(ctx, listener -> listener.onSessionAttemptFailed(step, cause));
   }
 
-  private static CompletableFuture<Unit> abandonSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, CreateSessionResponse session) {
+  /**
+   * Check whether the application has started to disconnect, so no retry that could succeed follows
+   * a failed attempt: a shelved CloseSession is processed as soon as the FSM reaches the wait
+   * state, and over a transport disconnected for good every attempt fails until the application
+   * connects again.
+   */
+  private static boolean isDisconnecting(OpcUaClient client, FsmContext<State, Event> ctx) {
+    return KEY_SHELVED_CLOSE_SESSION.get(ctx) != null || isTransportDisconnectedForGood(client);
+  }
 
-    return closeSession(
-        ctx, client, session.getSessionId(), session.getAuthenticationToken(), false);
+  /**
+   * Ask the client's {@link SessionRetryPolicy} whether to retry after {@code failure}.
+   *
+   * <p>A policy that throws is logged and treated as one that retries. It runs while the FSM
+   * matches the failure to a transition, where an exception would stop the FSM from processing any
+   * further event.
+   */
+  private static boolean shouldRetry(
+      OpcUaClient client, FsmContext<State, Event> ctx, Event.AttemptFailure failure) {
+
+    try {
+      SessionRetryPolicy policy = client.getConfig().getSessionRetryPolicy();
+
+      return policy.shouldRetry(failure.step, unwrapCompletionException(failure.failure));
+    } catch (Throwable t) {
+      try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
+        LOGGER.warn("SessionRetryPolicy failed after {} failed; retrying", failure.step, t);
+      }
+
+      return true;
+    }
+  }
+
+  /**
+   * End the attempts after the client's {@link SessionRetryPolicy} declined to retry a failed one,
+   * and disconnect the client, as {@link OpcUaClient#disconnectAsync()} would.
+   */
+  private static void handleRetryDeclined(OpcUaClient client, ActionContext<State, Event> ctx) {
+    Event.AttemptFailure e = (Event.AttemptFailure) ctx.event();
+
+    try (MDCCloseable ignoredInstanceId = putInstanceId(ctx)) {
+      LOGGER.info(
+          "SessionRetryPolicy declined to retry after {} failed; disconnecting: {}",
+          e.step,
+          unwrapCompletionException(e.failure).getMessage());
+    }
+
+    KEY_WAIT_TIME.remove(ctx);
+
+    // Close any Session the attempt leaves on the Server best-effort, before the transport is
+    // disconnected, and without deleting its Subscriptions, so the Session the application creates
+    // when it connects again can transfer them.
+    if (e instanceof Event.CreateSessionFailure f && f.pendingSession() != null) {
+      KEY_PENDING_SESSION.set(ctx, f.pendingSession());
+    }
+
+    PendingSession pendingSession = KEY_PENDING_SESSION.remove(ctx);
+
+    if (pendingSession != null) {
+      abandonSession(ctx, client, pendingSession);
+    }
+
+    abandonEstablishedSession(ctx, client);
+
+    // Start the disconnect outside this transition, since disconnectAsync() sends the FSM a
+    // CloseSession and takes the client's lifecycle locks, but before the application hears of the
+    // failure: an application that connects again from onSessionAttemptFailed, or as soon as
+    // connect() fails, then waits for this disconnect instead of having its new connection closed
+    // by
+    // it. It is queued ahead of the notification on the listeners' executor, and ahead of failing
+    // connect() and getSession() on the client's executor, which a slow listener can't hold up.
+    var startDisconnect = new StartDisconnectOnce(client);
+
+    KEY_SESSION_ACTIVITY_LISTENERS.get(ctx).executor.execute(startDisconnect);
+
+    notifySessionAttemptFailed(client, ctx, e.step, e.failure);
+
+    SessionFuture sessionFuture = KEY_SESSION_FUTURE.remove(ctx);
+
+    completeOnExecutor(
+        client,
+        () -> {
+          startDisconnect.run();
+
+          if (sessionFuture != null) {
+            sessionFuture.future.completeExceptionally(e.failure);
+          }
+        });
+  }
+
+  /**
+   * Starts {@link OpcUaClient#disconnectAsync()} once, from whichever caller runs first. A caller
+   * that runs second returns only once the first has started it.
+   */
+  private static final class StartDisconnectOnce implements Runnable {
+
+    private final OpcUaClient client;
+
+    private boolean started = false;
+
+    StartDisconnectOnce(OpcUaClient client) {
+      this.client = client;
+    }
+
+    @Override
+    public synchronized void run() {
+      if (!started) {
+        started = true;
+
+        client.disconnectAsync();
+      }
+    }
+  }
+
+  /**
+   * The edge a failed attempt in {@code from} takes to {@link State#Inactive}, instead of to a wait
+   * state, when the client's {@link SessionRetryPolicy} declines to retry it.
+   *
+   * <p>The policy is asked while the FSM matches the failure to a transition, because its answer
+   * picks the target state. The decision needs the event and the context, which the DSL's
+   * predicates see one at a time, and it is recorded on the event for {@link #handleRetryDeclined}.
+   * The policy is not asked once the application has started to disconnect, when no retry follows
+   * anyway. Add this edge before the failure's retry edges.
+   */
+  private record RetryDeclined(
+      OpcUaClient client, State from, Class<? extends Event.AttemptFailure> failureType)
+      implements Transition<State, Event> {
+
+    @Override
+    public State target() {
+      return State.Inactive;
+    }
+
+    @Override
+    public boolean matches(FsmContext<State, Event> ctx, State state, Event event) {
+      if (state != from || !failureType.isInstance(event)) {
+        return false;
+      }
+
+      Event.AttemptFailure failure = failureType.cast(event);
+
+      if (!failure.isCurrent() || isDisconnecting(client, ctx)) {
+        return false;
+      }
+
+      failure.retryDeclined = !shouldRetry(client, ctx, failure);
+
+      return failure.retryDeclined;
+    }
+  }
+
+  /**
+   * The edge an {@link Event.ServiceFault} takes from {@code from} to {@link
+   * State#ReactivatingWait} when it concerns the current Session.
+   *
+   * <p>A session fault answers the Session that the faulted request's authentication token named
+   * (Part 4 §7.32). A request bound to an earlier Session, such as one sent by {@code
+   * BrowseHelper.browse(client, session, ...)} after a reconnect, gets a fault that says nothing
+   * about the current Session, so it matches no edge and the current Session stays as it is. The
+   * decision needs the event and the Session in the context, which the DSL's predicates see one at
+   * a time.
+   */
+  private record SessionFault(State from) implements Transition<State, Event> {
+
+    @Override
+    public State target() {
+      return State.ReactivatingWait;
+    }
+
+    @Override
+    public boolean matches(FsmContext<State, Event> ctx, State state, Event event) {
+      return state == from
+          && event instanceof Event.ServiceFault fault
+          && fault.concerns(KEY_SESSION.get(ctx));
+    }
+  }
+
+  /**
+   * Get the exception a request failed with, without the {@link CompletionException}s a future
+   * chain wrapped it in.
+   */
+  private static Throwable unwrapCompletionException(Throwable failure) {
+    Throwable cause = failure;
+
+    while (cause instanceof CompletionException && cause.getCause() != null) {
+      cause = cause.getCause();
+    }
+
+    return cause;
+  }
+
+  /**
+   * Run {@code notification} for each {@link SessionActivityListener} on the listeners' sequential
+   * executor, so listeners see notifications in the order the transitions that queued them ran. A
+   * listener that throws is logged and the others are still notified.
+   */
+  private static void notifySessionActivityListeners(
+      FsmContext<State, Event> ctx, Consumer<SessionActivityListener> notification) {
+
+    SessionFsm.SessionActivityListeners sessionActivityListeners =
+        KEY_SESSION_ACTIVITY_LISTENERS.get(ctx);
+
+    String instanceId = ctx.getUserContext().toString();
+
+    sessionActivityListeners.executor.execute(
+        () -> {
+          for (SessionActivityListener listener :
+              sessionActivityListeners.sessionActivityListeners) {
+            try {
+              notification.accept(listener);
+            } catch (Throwable t) {
+              try (MDCCloseable ignored = MDC.putCloseable("instance-id", instanceId)) {
+                LOGGER.warn("SessionActivityListener failed: {}", listener, t);
+              }
+            }
+          }
+        });
   }
 
   private static CompletableFuture<Unit> closeSession(
       FsmContext<State, Event> ctx,
       OpcUaClient client,
+      OpcUaSession session,
+      @Nullable Channel sessionChannel) {
+
+    return closeSession(
+        ctx.getUserContext().toString(),
+        client,
+        session.getSessionId(),
+        session.getAuthenticationToken(),
+        true,
+        sessionChannel);
+  }
+
+  /**
+   * Close the established Session in {@link SessionFsm#KEY_SESSION} best-effort, without deleting
+   * its Subscriptions, and forget it along with its channel.
+   */
+  private static void abandonEstablishedSession(FsmContext<State, Event> ctx, OpcUaClient client) {
+    OpcUaSession session = KEY_SESSION.remove(ctx);
+    Channel sessionChannel = KEY_SESSION_CHANNEL.remove(ctx);
+
+    if (session != null) {
+      abandonSession(
+          ctx, client, session.getSessionId(), session.getAuthenticationToken(), sessionChannel);
+    }
+  }
+
+  private static CompletableFuture<Unit> abandonSession(
+      FsmContext<State, Event> ctx, OpcUaClient client, PendingSession session) {
+
+    CreateSessionResponse response = session.response();
+
+    return abandonSession(
+        ctx, client, response.getSessionId(), response.getAuthenticationToken(), session.channel());
+  }
+
+  /**
+   * Close a Session best-effort, without deleting its Subscriptions, if the channel it is bound to
+   * can still carry CloseSession.
+   *
+   * @param sessionChannel the channel the Session is bound to, or {@code null} if it is unknown.
+   */
+  private static CompletableFuture<Unit> abandonSession(
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
       NodeId sessionId,
       NodeId authToken,
-      boolean deleteSubscriptions) {
+      @Nullable Channel sessionChannel) {
+
+    boolean channelAvailable;
+    if (client.getTransport() instanceof ChannelBoundTransport) {
+      channelAvailable = sessionChannel != null && sessionChannel.isActive();
+    } else {
+      channelAvailable = isChannelConnected(client);
+    }
+
+    if (!channelAvailable) {
+      try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+          MDCCloseable ignoredSessionId = putSessionId(sessionId)) {
+
+        LOGGER.debug("Skipping abandon CloseSession: Session's SecureChannel is not available");
+      }
+      return completedFuture(Unit.VALUE);
+    }
+
+    return closeSession(
+        ctx.getUserContext().toString(), client, sessionId, authToken, false, sessionChannel);
+  }
+
+  /**
+   * Complete a caller's future on the client's executor, or on a fallback thread if the executor
+   * rejects it, so a full executor never leaves the caller waiting.
+   */
+  private static void completeOnExecutor(OpcUaClient client, Runnable completion) {
+    RejectedExecutionFallback.execute(client.getTransport().getConfig().getExecutor(), completion);
+  }
+
+  /**
+   * Send CloseSession for a Session.
+   *
+   * <p>Over a {@link ChannelBoundTransport}, the request goes out on {@code sessionChannel} only.
+   * When that channel is gone or unknown, it is not sent, and the returned future fails with {@code
+   * Bad_ServerNotConnected}.
+   *
+   * @param sessionChannel the channel the Session is bound to, or {@code null} if it is unknown.
+   * @return a future that completes when the Server answers, or fails with the request's failure.
+   */
+  static CompletableFuture<Unit> closeSession(
+      String instanceId,
+      OpcUaClient client,
+      NodeId sessionId,
+      NodeId authToken,
+      boolean deleteSubscriptions,
+      @Nullable Channel sessionChannel) {
 
     try {
       CompletableFuture<Unit> closeFuture = new CompletableFuture<>();
@@ -1298,22 +2231,68 @@ public class SessionFsmFactory {
 
       CloseSessionRequest request = new CloseSessionRequest(requestHeader, deleteSubscriptions);
 
-      try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+      try (MDCCloseable ignoredInstanceId = MDC.putCloseable("instance-id", instanceId);
           MDCCloseable ignoredSessionId = putSessionId(sessionId)) {
 
         LOGGER.debug("Sending CloseSessionRequest...");
       }
 
-      client
-          .getTransport()
-          .sendRequestMessage(request)
+      sendOnSessionChannel(client.getTransport(), sessionChannel, request)
           .whenCompleteAsync(
-              (csr, ex2) -> closeFuture.complete(Unit.VALUE),
-              client.getTransport().getConfig().getExecutor());
+              (csr, ex2) -> {
+                if (ex2 != null) {
+                  closeFuture.completeExceptionally(unwrapCompletionException(ex2));
+                } else {
+                  closeFuture.complete(Unit.VALUE);
+                }
+              },
+              RejectedExecutionFallback.wrap(client.getTransport().getConfig().getExecutor()));
 
       return closeFuture;
     } catch (Exception ex) {
       return failedFuture(ex);
+    }
+  }
+
+  /**
+   * Send a request that belongs to a Session on the channel the Session is bound to.
+   *
+   * <p>A {@link ChannelBoundTransport} sends it on {@code sessionChannel} and no other. When that
+   * channel is no longer active, or is unknown, the request is not sent, and the returned future
+   * fails with {@code Bad_ServerNotConnected}. Any other transport sends it on whatever channel it
+   * has.
+   *
+   * @param sessionChannel the channel the Session is bound to, or {@code null} if it is unknown.
+   */
+  private static CompletableFuture<UaResponseMessageType> sendOnSessionChannel(
+      OpcClientTransport transport,
+      @Nullable Channel sessionChannel,
+      UaRequestMessageType request) {
+
+    if (transport instanceof ChannelBoundTransport channelBound) {
+      if (sessionChannel == null) {
+        return failedFuture(
+            new UaException(StatusCodes.Bad_ServerNotConnected, "Session's channel is unknown"));
+      }
+
+      return channelBound.sendRequestMessageOn(sessionChannel, request);
+    }
+
+    return transport.sendRequestMessage(request);
+  }
+
+  /**
+   * Record the channel the Session in {@link SessionFsm#KEY_SESSION} is bound to.
+   *
+   * @param channel the channel that carried the Session's last successful ActivateSession, or
+   *     {@code null} if the transport does not report it.
+   */
+  private static void setSessionChannel(FsmContext<State, Event> ctx, @Nullable Channel channel) {
+
+    if (channel != null) {
+      KEY_SESSION_CHANNEL.set(ctx, channel);
+    } else {
+      KEY_SESSION_CHANNEL.remove(ctx);
     }
   }
 
@@ -1331,37 +2310,126 @@ public class SessionFsmFactory {
       ByteString clientCertificateChain,
       CreateSessionRequest request) {}
 
+  private static void startCreateSession(
+      ActionContext<State, Event> ctx,
+      OpcUaClient client,
+      Supplier<EndpointConfiguration> endpoints) {
+
+    var attempt = new SessionFsm.SessionAttempt();
+    KEY_SESSION_ATTEMPT.set(ctx, attempt);
+
+    createSession(ctx, client, endpoints, attempt)
+        .thenAccept(
+            event -> {
+              if (!attempt.isActive()) {
+                return;
+              }
+
+              if (event instanceof Event.CreateSessionSuccess success) {
+                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                    MDCCloseable ignoredSessionId = putSessionId(success.response.getSessionId())) {
+
+                  LOGGER.debug("CreateSession succeeded: {}", success.response.getSessionId());
+                }
+              } else if (event instanceof Event.CreateSessionFailure failure) {
+                try (MDCCloseable ignored = putInstanceId(ctx)) {
+
+                  LOGGER.debug(
+                      "CreateSession failed: {}",
+                      failure.failure != null ? failure.failure.getMessage() : null,
+                      failure.failure);
+                }
+              }
+
+              ctx.fireEvent(event);
+            });
+  }
+
   @SuppressWarnings("Duplicates")
-  private static CompletableFuture<CreateSessionResponse> createSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, Supplier<EndpointConfiguration> endpoints) {
+  private static CompletableFuture<Event> createSession(
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      Supplier<EndpointConfiguration> endpoints,
+      SessionFsm.SessionAttempt attempt) {
 
     // The request is built once the channel is ready, so the endpoint it captures is the one the
     // channel was established with, even if a refresh replaced it while reconnecting.
-    var attempt = new AtomicReference<CreateSessionAttempt>();
+    var created = new AtomicReference<CreateSessionAttempt>();
+    var pendingResponse = new AtomicReference<CreateSessionResponse>();
+    IdentityProvider identityProvider = getIdentityProvider(ctx, client);
+
+    Callable<UaRequestMessageType> requestSupplier =
+        () -> {
+          if (!attempt.isActive()) {
+            throw new UaException(StatusCodes.Bad_SessionClosed);
+          }
+          CreateSessionAttempt built =
+              buildCreateSession(ctx, client, endpoints.get(), identityProvider);
+          if (!attempt.isActive()) {
+            throw new UaException(StatusCodes.Bad_SessionClosed);
+          }
+          created.set(built);
+          return built.request();
+        };
 
     try {
-      return client
-          .getTransport()
-          .sendRequestMessage(
-              () -> {
-                CreateSessionAttempt built = buildCreateSession(ctx, client, endpoints.get());
-                attempt.set(built);
-                return built.request();
-              },
-              client.getConfig().getRequestTimeout().longValue())
+      // Tracked so that abandoning the attempt withdraws a CreateSession not yet written.
+      CompletableFuture<UaResponseMessageType> responseFuture =
+          attempt.track(
+              sendWhenChannelReady(
+                  client.getTransport(),
+                  requestSupplier,
+                  client.getConfig().getRequestTimeout().longValue(),
+                  attempt::setChannel));
+
+      return responseFuture
           .thenApply(CreateSessionResponse.class::cast)
-          .thenCompose(response -> verifyCreateSessionResponse(client, attempt.get(), response));
+          .thenCompose(
+              response -> {
+                if (!attempt.isActive()) {
+                  return failedFuture(new UaException(StatusCodes.Bad_SessionClosed));
+                }
+
+                // The Session now exists on the Server; remember it before verification runs so
+                // any refusal (UaException or unexpected runtime failure) closes it via
+                // handleFailureToOpenSession (OPC 10000-4 §5.7.2.1).
+                if (response != null) {
+                  pendingResponse.set(response);
+                }
+
+                return verifyCreateSessionResponse(client, created.get(), response);
+              })
+          .handle(
+              (csr, ex) -> {
+                CreateSessionAttempt built = created.get();
+                if (csr != null && built != null) {
+                  return new Event.CreateSessionSuccess(
+                      attempt,
+                      csr,
+                      built.endpoints().endpoint(),
+                      built.clientNonce(),
+                      built.clientCertificate());
+                }
+                Throwable failure =
+                    ex != null
+                        ? ex
+                        : new UaException(
+                            StatusCodes.Bad_UnexpectedError, "CreateSession returned null");
+                return new Event.CreateSessionFailure(attempt, failure, pendingResponse.get());
+              });
     } catch (Exception e) {
-      return failedFuture(e);
+      return completedFuture(new Event.CreateSessionFailure(attempt, e, null));
     }
   }
 
   private static CreateSessionAttempt buildCreateSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, EndpointConfiguration endpointConfiguration)
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      EndpointConfiguration endpointConfiguration,
+      IdentityProvider identityProvider)
       throws Exception {
 
     EndpointDescription endpoint = endpointConfiguration.endpoint();
-    KEY_CREATE_SESSION_ENDPOINT.set(ctx, endpoint);
     SecurityPolicy securityPolicy = SecurityPolicy.fromUri(endpoint.getSecurityPolicyUri());
     Optional<CertificateIdentity> certificateIdentity =
         getRequiredCertificateIdentity(client, securityPolicy);
@@ -1376,9 +2444,6 @@ public class SessionFsmFactory {
     }
 
     ByteString clientNonce = NonceUtil.generateNonce(32);
-    // ActivateSession signatures keep using the CreateSession client nonce, including later
-    // reactivation on a different SecureChannel.
-    KEY_CREATE_SESSION_CLIENT_NONCE.set(ctx, clientNonce);
 
     // The request carries the same chain the SecureChannel sent as its SenderCertificate. The
     // Session keeps only the leaf because the leaf identifies the client application.
@@ -1390,8 +2455,6 @@ public class SessionFsmFactory {
           CertificateUtil.getCertificateChainBytes(
               Arrays.asList(certificateIdentity.get().certificateChain()));
     }
-
-    KEY_CREATE_SESSION_CLIENT_CERTIFICATE.set(ctx, clientCertificate);
 
     ApplicationDescription clientDescription =
         new ApplicationDescription(
@@ -1407,9 +2470,7 @@ public class SessionFsmFactory {
         withAdditionalHeader(
             client.newRequestHeader(),
             buildCreateSessionAdditionalHeader(
-                client.getConfig().getIdentityProvider(),
-                client.getStaticEncodingContext(),
-                endpoint));
+                identityProvider, client.getStaticEncodingContext(), endpoint));
 
     CreateSessionRequest request =
         new CreateSessionRequest(
@@ -1447,7 +2508,8 @@ public class SessionFsmFactory {
 
     try {
       if (securityPolicy != SecurityPolicy.None) {
-        if (response.getServerCertificate().isNullOrEmpty()) {
+        if (response.getServerCertificate() == null
+            || response.getServerCertificate().isNullOrEmpty()) {
           throw new UaException(
               StatusCodes.Bad_SecurityChecksFailed,
               "Certificate missing from CreateSessionResponse");
@@ -1633,12 +2695,14 @@ public class SessionFsmFactory {
    *     be used as the reference for validation.
    * @param sessionEndpoints the list of endpoints from the session that need to be validated
    *     against the discovery endpoints.
+   * @throws SessionEndpointMismatchException if the session endpoints do not match the discovery
+   *     endpoints for {@code transportProfileUri}.
    */
   static void validateSessionEndpoints(
       String transportProfileUri,
       List<EndpointDescription> discoveryEndpoints,
       List<EndpointDescription> sessionEndpoints)
-      throws UaException {
+      throws SessionEndpointMismatchException {
 
     List<EndpointDescription> filteredDiscoveryEndpoints =
         discoveryEndpoints.stream()
@@ -1655,9 +2719,7 @@ public class SessionFsmFactory {
     }
 
     if (filteredDiscoveryEndpoints.size() != filteredSessionEndpoints.size()) {
-      throw new UaException(
-          StatusCodes.Bad_SecurityChecksFailed,
-          "endpoints returned during discovery do not match session endpoints");
+      throw new SessionEndpointMismatchException();
     }
 
     for (EndpointDescription discoveryEndpoint : filteredDiscoveryEndpoints) {
@@ -1670,9 +2732,7 @@ public class SessionFsmFactory {
         }
       }
       if (!matched) {
-        throw new UaException(
-            StatusCodes.Bad_SecurityChecksFailed,
-            "endpoints returned during discovery do not match session endpoints");
+        throw new SessionEndpointMismatchException();
       }
     }
   }
@@ -1680,8 +2740,14 @@ public class SessionFsmFactory {
   private static boolean checkEndpointEquivalence(
       EndpointDescription endpoint1, EndpointDescription endpoint2) {
 
-    return Objects.equals(
-            endpoint1.getServer().getApplicationUri(), endpoint2.getServer().getApplicationUri())
+    ApplicationDescription server1 = endpoint1.getServer();
+    ApplicationDescription server2 = endpoint2.getServer();
+
+    if (server1 == null || server2 == null) {
+      return false;
+    }
+
+    return Objects.equals(server1.getApplicationUri(), server2.getApplicationUri())
         && Objects.equals(endpoint1.getEndpointUrl(), endpoint2.getEndpointUrl())
         && Objects.equals(endpoint1.getSecurityMode(), endpoint2.getSecurityMode())
         && Objects.equals(endpoint1.getSecurityPolicyUri(), endpoint2.getSecurityPolicyUri())
@@ -1881,37 +2947,40 @@ public class SessionFsmFactory {
         receiverEphemeralPublicKey,
         keyPair,
         certificateChain,
-        channelSignatureInputs);
+        channelSignatureInputs,
+        client.getConfig().getCertificateValidator());
   }
 
   @SuppressWarnings("Duplicates")
   private static CompletableFuture<OpcUaSession> activateSession(
-      FsmContext<State, Event> ctx, OpcUaClient client, CreateSessionResponse csr) {
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      PendingSession pendingSession,
+      EndpointDescription endpoint,
+      ByteString clientNonce,
+      ByteString clientCertificate) {
 
     try {
-      EndpointDescription endpoint = KEY_CREATE_SESSION_ENDPOINT.get(ctx);
-      ByteString clientNonce = KEY_CREATE_SESSION_CLIENT_NONCE.get(ctx);
+      CreateSessionResponse csr = pendingSession.response();
+      IdentityProvider identityProvider = getIdentityProvider(ctx, client);
 
       ByteString csrNonce = csr.getServerNonce();
       Optional<SecurityPolicy> userTokenSecurityPolicy =
-          client.getConfig().getIdentityProvider().getEnhancedUserTokenSecurityPolicy(endpoint);
+          identityProvider.getEnhancedUserTokenSecurityPolicy(endpoint);
       Optional<ByteString> receiverEphemeralPublicKey =
           verifyCreateSessionEnhancedUserTokenKey(
               client, endpoint, csr, userTokenSecurityPolicy.orElse(null));
 
       SignedIdentityToken signedIdentityToken =
-          client
-              .getConfig()
-              .getIdentityProvider()
-              .getIdentityToken(
-                  buildIdentityProviderContext(
-                      client,
-                      endpoint,
-                      csrNonce,
-                      userTokenSecurityPolicy.orElse(null),
-                      receiverEphemeralPublicKey.orElse(null),
-                      csr.getServerCertificate(),
-                      clientNonce));
+          identityProvider.getIdentityToken(
+              buildIdentityProviderContext(
+                  client,
+                  endpoint,
+                  csrNonce,
+                  userTokenSecurityPolicy.orElse(null),
+                  receiverEphemeralPublicKey.orElse(null),
+                  csr.getServerCertificate(),
+                  clientNonce));
 
       UserIdentityToken userIdentityToken = signedIdentityToken.getToken();
       SignatureData userTokenSignature = signedIdentityToken.getSignature();
@@ -1935,9 +3004,7 @@ public class SessionFsmFactory {
         LOGGER.debug("Sending ActivateSessionRequest...");
       }
 
-      return client
-          .getTransport()
-          .sendRequestMessage(request)
+      return sendOnSessionChannel(client.getTransport(), pendingSession.channel(), request)
           .thenApply(ActivateSessionResponse.class::cast)
           .thenCompose(
               asr -> {
@@ -1956,24 +3023,26 @@ public class SessionFsmFactory {
                           csr.getServerCertificate(),
                           csr.getServerSoftwareCertificates(),
                           endpoint,
-                          KEY_CREATE_SESSION_CLIENT_CERTIFICATE.get(ctx));
+                          clientCertificate);
 
                   session.setLastActivateSessionServiceResult(
                       asr.getResponseHeader().getServiceResult());
                   session.setClientNonce(clientNonce);
                   session.setServerNonce(asrNonce);
 
-                  // Prefer the single-use key the server rotated in this response; fall back to the
-                  // CreateSession key when the server did not return a fresh one.
+                  // OPC 10000-6 §6.8.2: EphemeralKeys are single-use. Store only a freshly rotated
+                  // key returned by the Server; never re-cache the CreateSession key that this
+                  // ActivateSession just consumed.
                   Optional<ByteString> refreshedKey =
                       verifyActivateSessionEnhancedUserTokenKey(
                           client.getStaticEncodingContext(),
                           endpoint,
                           asr,
                           userTokenSecurityPolicy.orElse(null));
-                  refreshedKey
-                      .or(() -> receiverEphemeralPublicKey)
-                      .ifPresent(session::setUserTokenReceiverEphemeralPublicKey);
+                  if (userTokenSecurityPolicy.isPresent() && refreshedKey.isPresent()) {
+                    session.setUserTokenReceiverEphemeralPublicKey(
+                        refreshedKey.get(), userTokenSecurityPolicy.get());
+                  }
 
                   return completedFuture(session);
                 } catch (Exception ex) {
@@ -1990,17 +3059,18 @@ public class SessionFsmFactory {
   }
 
   private static CompletableFuture<OpcUaSession> reactivateSession(
-      FsmContext<State, Event> ctx, OpcUaClient client) {
+      FsmContext<State, Event> ctx, OpcUaClient client, SessionFsm.SessionAttempt attempt) {
 
     try {
       OpcUaSession session = KEY_SESSION.get(ctx);
       assert session != null;
 
+      IdentityProvider identityProvider = getIdentityProvider(ctx, client);
       EndpointDescription endpoint = session.getEndpoint().orElse(client.getConfig().getEndpoint());
 
       ByteString serverNonce = session.getServerNonce();
       Optional<SecurityPolicy> userTokenSecurityPolicy =
-          client.getConfig().getIdentityProvider().getEnhancedUserTokenSecurityPolicy(endpoint);
+          identityProvider.getEnhancedUserTokenSecurityPolicy(endpoint);
 
       // Reactivation may have to await an in-progress reconnection, so build the request (and
       // therefore the channel-bound client and user-token signatures) only once the new channel is
@@ -2009,6 +3079,10 @@ public class SessionFsmFactory {
       // because enhanced (ECC or RSA-DH) policies bind it to the same channel thumbprint.
       Callable<UaRequestMessageType> requestSupplier =
           () -> {
+            if (!attempt.isActive()) {
+              throw new UaException(StatusCodes.Bad_SessionClosed);
+            }
+
             ByteString originalClientCertificate = session.getClientCertificate().orElse(null);
             if (originalClientCertificate != null
                 && !originalClientCertificate.equals(
@@ -2019,36 +3093,57 @@ public class SessionFsmFactory {
               throw new UaException(
                   StatusCodes.Bad_SessionIdInvalid, "client application certificate changed");
             }
-            SignedIdentityToken signedIdentityToken =
-                client
-                    .getConfig()
-                    .getIdentityProvider()
-                    .getIdentityToken(
-                        buildIdentityProviderContext(
-                            client,
-                            endpoint,
-                            serverNonce,
-                            userTokenSecurityPolicy.orElse(null),
-                            session.getUserTokenReceiverEphemeralPublicKey().orElse(null),
-                            session.getServerCertificate(),
-                            session.getClientNonce()));
+            Optional<ByteString> receiverKey =
+                resolveReceiverEphemeralPublicKey(session, userTokenSecurityPolicy);
+            if (userTokenSecurityPolicy.isPresent() && receiverKey.isEmpty()) {
+              // OPC 10000-6 §6.8.2: no single-use EphemeralKey remains for the enhanced policy
+              // (for example, it was consumed by a failed ActivateSession or omitted by the
+              // server). Escalate to CreatingWait so CreateSession negotiates a fresh key.
+              throw new UaException(
+                  StatusCodes.Bad_SessionIdInvalid,
+                  "missing receiver ephemeral public key for enhanced user-token reactivation");
+            }
 
-            return new ActivateSessionRequest(
-                withAdditionalHeader(
-                    client.newRequestHeader(session.getAuthenticationToken()),
-                    buildActivateSessionAdditionalHeader(
-                        client.getStaticEncodingContext(), userTokenSecurityPolicy)),
-                buildClientSignature(
-                    client,
-                    endpoint,
-                    session.getServerCertificate(),
-                    serverNonce,
-                    session.getClientNonce()),
-                new SignedSoftwareCertificate[0],
-                client.getConfig().getSessionLocaleIds(),
-                ExtensionObject.encode(
-                    client.getStaticEncodingContext(), signedIdentityToken.getToken()),
-                signedIdentityToken.getSignature());
+            SignedIdentityToken signedIdentityToken =
+                identityProvider.getIdentityToken(
+                    buildIdentityProviderContext(
+                        client,
+                        endpoint,
+                        serverNonce,
+                        userTokenSecurityPolicy.orElse(null),
+                        receiverKey.orElse(null),
+                        session.getServerCertificate(),
+                        session.getClientNonce()));
+
+            ActivateSessionRequest request =
+                new ActivateSessionRequest(
+                    withAdditionalHeader(
+                        client.newRequestHeader(session.getAuthenticationToken()),
+                        buildActivateSessionAdditionalHeader(
+                            client.getStaticEncodingContext(), userTokenSecurityPolicy)),
+                    buildClientSignature(
+                        client,
+                        endpoint,
+                        session.getServerCertificate(),
+                        serverNonce,
+                        session.getClientNonce()),
+                    new SignedSoftwareCertificate[0],
+                    client.getConfig().getSessionLocaleIds(),
+                    ExtensionObject.encode(
+                        client.getStaticEncodingContext(), signedIdentityToken.getToken()),
+                    signedIdentityToken.getSignature());
+
+            if (!attempt.isActive()) {
+              throw new UaException(StatusCodes.Bad_SessionClosed);
+            }
+
+            // Discard the consumed single-use key before sending so a failure cannot leave a
+            // burned key cached on the Session.
+            if (userTokenSecurityPolicy.isPresent()) {
+              session.clearUserTokenReceiverEphemeralPublicKey();
+            }
+
+            return request;
           };
 
       try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
@@ -2057,26 +3152,43 @@ public class SessionFsmFactory {
         LOGGER.debug("Sending ActivateSessionRequest...");
       }
 
-      return sendWhenChannelReady(
-              client.getTransport(),
-              requestSupplier,
-              client.getConfig().getRequestTimeout().longValue())
+      // Tracked so that abandoning the attempt, as disconnectAsync() does, withdraws an
+      // ActivateSession not yet written.
+      CompletableFuture<UaResponseMessageType> responseFuture =
+          attempt.track(
+              sendWhenChannelReady(
+                  client.getTransport(),
+                  requestSupplier,
+                  client.getConfig().getRequestTimeout().longValue(),
+                  attempt::setChannel));
+
+      return responseFuture
           .thenApply(ActivateSessionResponse.class::cast)
           .thenCompose(
               asr -> {
+                if (!attempt.isActive()) {
+                  return failedFuture(new UaException(StatusCodes.Bad_SessionClosed));
+                }
+
                 try {
                   session.setLastActivateSessionServiceResult(
                       asr.getResponseHeader().getServiceResult());
                   session.setServerNonce(asr.getServerNonce());
 
-                  // Adopt the single-use key the server rotated for the next reactivation; keep the
-                  // existing key when the server returned no fresh one.
-                  verifyActivateSessionEnhancedUserTokenKey(
+                  // OPC 10000-6 §6.8.2: store only a freshly rotated key returned by the Server;
+                  // never retain a consumed single-use key when the Server omits a replacement.
+                  Optional<ByteString> refreshedKey =
+                      verifyActivateSessionEnhancedUserTokenKey(
                           client.getStaticEncodingContext(),
                           endpoint,
                           asr,
-                          userTokenSecurityPolicy.orElse(null))
-                      .ifPresent(session::setUserTokenReceiverEphemeralPublicKey);
+                          userTokenSecurityPolicy.orElse(null));
+                  if (userTokenSecurityPolicy.isPresent() && refreshedKey.isPresent()) {
+                    session.setUserTokenReceiverEphemeralPublicKey(
+                        refreshedKey.get(), userTokenSecurityPolicy.get());
+                  } else {
+                    session.clearUserTokenReceiverEphemeralPublicKey();
+                  }
 
                   return completedFuture(session);
                 } catch (Exception ex) {
@@ -2088,29 +3200,480 @@ public class SessionFsmFactory {
     }
   }
 
+  private static Optional<ByteString> resolveReceiverEphemeralPublicKey(
+      OpcUaSession session, Optional<SecurityPolicy> userTokenSecurityPolicy) {
+
+    if (userTokenSecurityPolicy.isEmpty()) {
+      return Optional.empty();
+    }
+
+    SecurityPolicy policy = userTokenSecurityPolicy.get();
+    return session
+        .getUserTokenReceiverEphemeralPublicKey(policy)
+        .or(
+            () ->
+                session.getUserTokenReceiverEphemeralPublicKeyPolicy().isEmpty()
+                    ? session.getUserTokenReceiverEphemeralPublicKey()
+                    : Optional.empty());
+  }
+
+  private static void startChangeIdentity(
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      OpcUaSession session,
+      IdentityProvider currentProvider,
+      SessionFsm.ChangeIdentityAttempt attempt) {
+
+    try {
+      EndpointDescription endpoint = session.getEndpoint().orElse(client.getConfig().getEndpoint());
+      IdentityProvider newProvider = attempt.event.identityProvider;
+
+      Optional<SecurityPolicy> currentEnhancedPolicy =
+          currentProvider.getEnhancedUserTokenSecurityPolicy(endpoint);
+      Optional<SecurityPolicy> newEnhancedPolicy =
+          newProvider.getEnhancedUserTokenSecurityPolicy(endpoint);
+
+      if (newEnhancedPolicy.isPresent()
+          && session.getUserTokenReceiverEphemeralPublicKey(newEnhancedPolicy.get()).isEmpty()) {
+        // OPC 10000-6 §6.8.2: obtain a receiver EphemeralKey for the target enhanced policy via a
+        // pre-negotiation ActivateSession under the current identity before encrypting the new
+        // user identity token.
+        preNegotiateEnhancedUserTokenKey(
+            ctx,
+            client,
+            session,
+            endpoint,
+            currentProvider,
+            currentEnhancedPolicy,
+            attempt,
+            newEnhancedPolicy.get());
+        return;
+      }
+
+      Optional<ByteString> existingKey =
+          newEnhancedPolicy.flatMap(session::getUserTokenReceiverEphemeralPublicKey);
+
+      sendChangeIdentityActivateSession(
+          ctx,
+          client,
+          session,
+          endpoint,
+          currentEnhancedPolicy,
+          attempt,
+          session.getServerNonce(),
+          newEnhancedPolicy,
+          existingKey);
+    } catch (Exception ex) {
+      fireChangeIdentityFailure(ctx, session, attempt, ex, false);
+    }
+  }
+
+  private static void preNegotiateEnhancedUserTokenKey(
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      OpcUaSession session,
+      EndpointDescription endpoint,
+      IdentityProvider currentProvider,
+      Optional<SecurityPolicy> currentEnhancedPolicy,
+      SessionFsm.ChangeIdentityAttempt attempt,
+      SecurityPolicy targetEnhancedPolicy) {
+
+    ActivateSessionRequest request;
+    try {
+      ByteString serverNonce = session.getServerNonce();
+      Optional<ByteString> currentKey =
+          resolveReceiverEphemeralPublicKey(session, currentEnhancedPolicy);
+
+      if (currentEnhancedPolicy.isPresent() && currentKey.isEmpty()) {
+        // The retained enhanced identity has no remaining single-use EphemeralKey on this Session,
+        // so neither pre-negotiation nor reactivation can succeed without establishing a fresh
+        // Session.
+        fireChangeIdentityFailure(
+            ctx,
+            session,
+            attempt,
+            new UaException(
+                StatusCodes.Bad_SecurityChecksFailed,
+                "missing receiver ephemeral public key for current enhanced user-token policy"),
+            true);
+        return;
+      }
+
+      SignedIdentityToken signedIdentityToken =
+          currentProvider.getIdentityToken(
+              buildIdentityProviderContext(
+                  client,
+                  endpoint,
+                  serverNonce,
+                  currentEnhancedPolicy.orElse(null),
+                  currentKey.orElse(null),
+                  session.getServerCertificate(),
+                  session.getClientNonce()));
+
+      request =
+          new ActivateSessionRequest(
+              withAdditionalHeader(
+                  client.newRequestHeader(session.getAuthenticationToken()),
+                  buildActivateSessionAdditionalHeader(
+                      client.getStaticEncodingContext(), Optional.of(targetEnhancedPolicy))),
+              buildClientSignature(
+                  client,
+                  endpoint,
+                  session.getServerCertificate(),
+                  serverNonce,
+                  session.getClientNonce()),
+              new SignedSoftwareCertificate[0],
+              client.getConfig().getSessionLocaleIds(),
+              ExtensionObject.encode(
+                  client.getStaticEncodingContext(), signedIdentityToken.getToken()),
+              signedIdentityToken.getSignature());
+
+      // Discard the consumed single-use key before sending so a failure cannot leave a burned key
+      // cached on the Session.
+      if (currentEnhancedPolicy.isPresent()) {
+        session.clearUserTokenReceiverEphemeralPublicKey();
+      }
+    } catch (Exception ex) {
+      fireChangeIdentityFailure(ctx, session, attempt, ex, false);
+      return;
+    }
+
+    try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+        MDCCloseable ignoredSessionId = putSessionId(session)) {
+
+      LOGGER.debug(
+          "Sending pre-negotiation ActivateSessionRequest for enhanced user-token policy {}...",
+          targetEnhancedPolicy.getUri());
+    }
+
+    final boolean burnedCurrentEnhancedKey = currentEnhancedPolicy.isPresent();
+
+    CompletableFuture<UaResponseMessageType> responseFuture;
+    try {
+      responseFuture = sendIdentityChangeRequest(ctx, client, attempt, request);
+    } catch (Exception ex) {
+      fireChangeIdentityFailure(ctx, session, attempt, ex, true);
+      return;
+    }
+
+    responseFuture
+        .thenApply(ActivateSessionResponse.class::cast)
+        .whenComplete(
+            (asr, ex) -> {
+              if (!attempt.isActive()) {
+                return;
+              }
+
+              if (ex != null) {
+                Throwable cause = unwrapCompletionException(ex);
+                boolean recoverSession =
+                    !isIdentityChangeNotApplied(cause) || burnedCurrentEnhancedKey;
+                fireChangeIdentityFailure(ctx, session, attempt, cause, recoverSession);
+                return;
+              }
+
+              try {
+                ByteString nextServerNonce = asr.getServerNonce();
+                ByteString negotiatedKey =
+                    verifyActivateSessionEnhancedUserTokenKey(
+                            client.getStaticEncodingContext(), endpoint, asr, targetEnhancedPolicy)
+                        .orElseThrow(
+                            () ->
+                                new UaException(
+                                    StatusCodes.Bad_SecurityChecksFailed,
+                                    "server did not return enhanced user-token key material"));
+
+                // Do not mutate session.serverNonce or receiverEphemeralPublicKey on the transport
+                // callback thread; commit them via the FSM actor while this attempt is active.
+                ctx.fireEvent(
+                    new Event.ChangeIdentityPreNegotiationSuccess(
+                        attempt,
+                        session,
+                        endpoint,
+                        currentEnhancedPolicy.orElse(null),
+                        nextServerNonce,
+                        targetEnhancedPolicy,
+                        negotiatedKey));
+              } catch (Exception verifyEx) {
+                // The Server already accepted step 1 and rotated serverNonce, so recover the
+                // Session rather than leaving it Active with a stale nonce or invalid key.
+                fireChangeIdentityFailure(ctx, session, attempt, verifyEx, true);
+              }
+            });
+  }
+
+  private static void sendChangeIdentityActivateSession(
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      OpcUaSession session,
+      EndpointDescription endpoint,
+      Optional<SecurityPolicy> retainedEnhancedPolicy,
+      SessionFsm.ChangeIdentityAttempt attempt,
+      ByteString serverNonce,
+      Optional<SecurityPolicy> newEnhancedPolicy,
+      Optional<ByteString> receiverEphemeralPublicKey) {
+
+    ActivateSessionRequest request;
+    try {
+      IdentityProvider newProvider = attempt.event.identityProvider;
+
+      SignedIdentityToken signedIdentityToken =
+          newProvider.getIdentityToken(
+              buildIdentityProviderContext(
+                  client,
+                  endpoint,
+                  serverNonce,
+                  newEnhancedPolicy.orElse(null),
+                  receiverEphemeralPublicKey.orElse(null),
+                  session.getServerCertificate(),
+                  session.getClientNonce()));
+
+      request =
+          new ActivateSessionRequest(
+              withAdditionalHeader(
+                  client.newRequestHeader(session.getAuthenticationToken()),
+                  buildActivateSessionAdditionalHeader(
+                      client.getStaticEncodingContext(), newEnhancedPolicy)),
+              buildClientSignature(
+                  client,
+                  endpoint,
+                  session.getServerCertificate(),
+                  serverNonce,
+                  session.getClientNonce()),
+              new SignedSoftwareCertificate[0],
+              client.getConfig().getSessionLocaleIds(),
+              ExtensionObject.encode(
+                  client.getStaticEncodingContext(), signedIdentityToken.getToken()),
+              signedIdentityToken.getSignature());
+
+      // Part 6 §6.8.2: once sent, the single-use EphemeralKey may be consumed by the Server even if
+      // authentication fails. Clear it before sending so a refused change never reuses a burned
+      // key; on success only a freshly rotated key from the Server is committed in the FSM
+      // transition.
+      if (newEnhancedPolicy.isPresent()) {
+        session.clearUserTokenReceiverEphemeralPublicKey();
+      }
+    } catch (Exception ex) {
+      // If step-1 pre-negotiation already replaced the retained enhanced provider's key before
+      // step-2 token construction failed, recover a fresh Session so the retained provider is not
+      // left without its single-use key.
+      boolean recoverSession =
+          retainedEnhancedPolicy.isPresent()
+              && resolveReceiverEphemeralPublicKey(session, retainedEnhancedPolicy).isEmpty();
+      fireChangeIdentityFailure(ctx, session, attempt, ex, recoverSession);
+      return;
+    }
+
+    try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+        MDCCloseable ignoredSessionId = putSessionId(session)) {
+
+      LOGGER.debug("Sending identity-change ActivateSessionRequest...");
+    }
+
+    CompletableFuture<UaResponseMessageType> responseFuture;
+    try {
+      responseFuture = sendIdentityChangeRequest(ctx, client, attempt, request);
+    } catch (Exception ex) {
+      fireChangeIdentityFailure(ctx, session, attempt, ex, true);
+      return;
+    }
+
+    responseFuture
+        .thenApply(ActivateSessionResponse.class::cast)
+        .whenComplete(
+            (asr, ex) -> {
+              if (!attempt.isActive()) {
+                return;
+              }
+
+              if (ex != null) {
+                Throwable cause = unwrapCompletionException(ex);
+                boolean recoverSession;
+                if (!isIdentityChangeNotApplied(cause)) {
+                  // Ambiguous outcome (for example, a transport timeout or post-commit response
+                  // encoding fault like Bad_ResponseTooLarge) or a session-level fault: recover
+                  // the Session under the retained provider before exposing it as Active again.
+                  recoverSession = true;
+                } else {
+                  // Definitive pre-commit refusal, or never sent because the Session's channel was
+                  // already gone: the Server retained currentProvider. Recover to a fresh Session
+                  // only if currentProvider itself requires an enhanced EphemeralKey that was just
+                  // consumed, since this Session can no longer reactivate or pre-negotiate under
+                  // currentProvider.
+                  recoverSession =
+                      retainedEnhancedPolicy.isPresent()
+                          && resolveReceiverEphemeralPublicKey(session, retainedEnhancedPolicy)
+                              .isEmpty();
+                }
+
+                fireChangeIdentityFailure(ctx, session, attempt, cause, recoverSession);
+                return;
+              }
+
+              try {
+                Optional<ByteString> refreshedKey =
+                    verifyActivateSessionEnhancedUserTokenKey(
+                        client.getStaticEncodingContext(),
+                        endpoint,
+                        asr,
+                        newEnhancedPolicy.orElse(null));
+
+                // OPC 10000-6 §6.8.2: never restore the consumed single-use key when the Server
+                // omits a replacement.
+                ByteString nextKey =
+                    newEnhancedPolicy.isPresent() ? refreshedKey.orElse(null) : null;
+                SecurityPolicy nextPolicy = nextKey != null ? newEnhancedPolicy.orElse(null) : null;
+
+                try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+                    MDCCloseable ignoredSessionId = putSessionId(session)) {
+
+                  LOGGER.debug("Session identity changed: {}", session);
+                }
+
+                ctx.fireEvent(
+                    new Event.ChangeIdentitySuccess(
+                        attempt,
+                        session,
+                        asr.getResponseHeader().getServiceResult(),
+                        asr.getServerNonce(),
+                        nextKey,
+                        nextPolicy));
+              } catch (Exception verifyEx) {
+                // The Server already accepted the identity change and rotated serverNonce, but
+                // local response verification failed. Recover under the retained previous provider
+                // so subsequent calls cannot run under the new identity.
+                fireChangeIdentityFailure(ctx, session, attempt, verifyEx, true);
+              }
+            });
+  }
+
+  /**
+   * Send an identity-change ActivateSession on the Session's own SecureChannel, tracked by {@code
+   * attempt}.
+   *
+   * <p>Over a {@link ChannelBoundTransport}, the request never waits for or moves to another
+   * channel: when the Session's channel is gone, it is not sent, and the returned future fails with
+   * {@code Bad_ServerNotConnected}. Aborting the change cancels the returned future, which
+   * withdraws the request if the transport has not written it yet.
+   */
+  private static CompletableFuture<UaResponseMessageType> sendIdentityChangeRequest(
+      FsmContext<State, Event> ctx,
+      OpcUaClient client,
+      SessionFsm.ChangeIdentityAttempt attempt,
+      ActivateSessionRequest request) {
+
+    Channel sessionChannel = KEY_SESSION_CHANNEL.get(ctx);
+
+    return attempt.track(sendOnSessionChannel(client.getTransport(), sessionChannel, request));
+  }
+
+  /**
+   * Return {@code true} when {@code failure} shows the Server did not apply an identity change:
+   * either it refused the change before replacing the Session's identity, or the request was never
+   * sent.
+   */
+  private static boolean isIdentityChangeNotApplied(Throwable failure) {
+    return isDefinitiveIdentityChangeRefusal(failure) || wasNotSent(failure);
+  }
+
+  /**
+   * Return {@code true} when {@code failure} is a {@link ChannelBoundTransport}'s refusal to send a
+   * request because its channel is no longer active: a {@code Bad_ServerNotConnected} raised by the
+   * client, not a fault the Server returned.
+   */
+  private static boolean wasNotSent(Throwable failure) {
+    return UaException.extract(failure)
+        .filter(ex -> !(ex instanceof UaServiceFaultException))
+        .map(ex -> ex.getStatusCode().value() == StatusCodes.Bad_ServerNotConnected)
+        .orElse(false);
+  }
+
+  /**
+   * Return {@code true} only when {@code failure} is a {@link UaServiceFaultException} carrying an
+   * OPC 10000-4 §5.7.3.3 rejection status code that proves the Server rejected {@code
+   * ActivateSession} before replacing the Session's identity. Post-commit response faults (such as
+   * {@link StatusCodes#Bad_ResponseTooLarge}), session faults, and unknown status codes return
+   * {@code false} so the client recovers the Session under its retained provider.
+   */
+  private static boolean isDefinitiveIdentityChangeRefusal(Throwable failure) {
+    return UaException.extract(failure)
+        .filter(UaServiceFaultException.class::isInstance)
+        .map(
+            ex -> {
+              long code = ex.getStatusCode().value();
+              return code == StatusCodes.Bad_IdentityTokenInvalid
+                  || code == StatusCodes.Bad_IdentityTokenRejected
+                  || code == StatusCodes.Bad_UserAccessDenied
+                  || code == StatusCodes.Bad_UserSignatureInvalid
+                  || code == StatusCodes.Bad_IdentityChangeNotSupported
+                  || code == StatusCodes.Bad_ApplicationSignatureInvalid
+                  || code == StatusCodes.Bad_SecurityPolicyRejected;
+            })
+        .orElse(false);
+  }
+
+  private static void fireChangeIdentityFailure(
+      FsmContext<State, Event> ctx,
+      OpcUaSession session,
+      SessionFsm.ChangeIdentityAttempt attempt,
+      Throwable failure,
+      boolean recoverSession) {
+
+    if (!attempt.isActive()) {
+      return;
+    }
+
+    try (MDCCloseable ignoredInstanceId = putInstanceId(ctx);
+        MDCCloseable ignoredSessionId = putSessionId(session)) {
+
+      LOGGER.debug(
+          "ChangeIdentity failed (recoverSession={}): {}",
+          recoverSession,
+          failure.getMessage(),
+          failure);
+    }
+
+    ctx.fireEvent(new Event.ChangeIdentityFailure(attempt, failure, recoverSession));
+  }
+
   /**
    * Send a request whose contents may bind to the carrying SecureChannel, building it only once the
    * transport's channel is ready.
    *
-   * <p>Delegates to {@link OpcClientTransport#sendRequestMessage(Callable, long)}. A channel-bound
-   * request built eagerly (e.g. an enhanced-policy ActivateSession signature over {@link
-   * OpcClientTransport#getChannelThumbprint()}) could sign over a dead channel's thumbprint during
-   * a reconnect; {@link OpcTcpClientTransport} invokes {@code requestSupplier} only after its
-   * ChannelFsm publishes the new channel. Transports without a channel binding build immediately.
-   * The initial ActivateSession does not use this: it follows a CreateSession response received on
-   * the same channel, so that channel is known to be ready when the request is built.
+   * <p>A channel-bound request built eagerly (e.g. an enhanced-policy ActivateSession signature
+   * over {@link OpcClientTransport#getChannelThumbprint()}) could sign over a dead channel's
+   * thumbprint during a reconnect; UASC transports invoke {@code requestSupplier} only once a
+   * channel is ready. Non-UASC transports build immediately. The initial ActivateSession does not
+   * use this: it goes out on the channel that carried CreateSession, which is known to be ready
+   * when the request is built.
+   *
+   * <p>A {@link ChannelBoundTransport} also reports the channel the request is written to, so the
+   * caller can bind a Session to it.
    *
    * @param transport the {@link OpcClientTransport} to send on.
    * @param requestSupplier supplies the request to send, invoked once the channel is ready; any
    *     exception it throws completes the returned future exceptionally.
    * @param channelTimeoutMillis the maximum wait for a channel, or zero for no deadline.
+   * @param carryingChannel receives the channel the request is written to, after the request is
+   *     built and before it is written; not called by a transport that doesn't report it.
    * @return a {@link CompletableFuture} that completes successfully with the {@link
    *     UaResponseMessageType} or completes exceptionally if an error occurred.
    */
   static CompletableFuture<UaResponseMessageType> sendWhenChannelReady(
       OpcClientTransport transport,
       Callable<UaRequestMessageType> requestSupplier,
-      long channelTimeoutMillis) {
+      long channelTimeoutMillis,
+      Consumer<Channel> carryingChannel) {
+
+    if (transport instanceof ChannelBoundTransport channelBound) {
+      return channelBound.sendRequestMessage(
+          channel -> {
+            UaRequestMessageType request = requestSupplier.call();
+            carryingChannel.accept(channel);
+            return request;
+          },
+          channelTimeoutMillis);
+    }
 
     return transport.sendRequestMessage(requestSupplier, channelTimeoutMillis);
   }
@@ -2545,12 +4108,25 @@ public class SessionFsmFactory {
 
     @Override
     public void onServiceFault(ServiceFault serviceFault) {
+      // OpcUaClient reports faults through the overload that carries the request. Without the
+      // request there is no telling which Session a session fault is about.
+    }
+
+    @Override
+    public void onServiceFault(UaRequestMessageType request, ServiceFault serviceFault) {
       StatusCode serviceResult = serviceFault.getResponseHeader().getServiceResult();
 
-      if (SESSION_ERROR.or(SECURE_CHANNEL_ERROR).test(serviceResult)) {
+      if (SECURE_CHANNEL_ERROR.test(serviceResult)) {
         logger.debug("ServiceFault: {}", serviceResult);
 
-        fsm.fireEvent(new Event.ServiceFault(serviceResult));
+        // The request went out on the current SecureChannel, whichever Session it named.
+        fsm.fireEvent(Event.ServiceFault.channelFault(serviceResult));
+      } else if (SESSION_ERROR.test(serviceResult)) {
+        logger.debug("ServiceFault: {}", serviceResult);
+
+        NodeId authenticationToken = request.getRequestHeader().getAuthenticationToken();
+
+        fsm.fireEvent(Event.ServiceFault.sessionFault(serviceResult, authenticationToken));
       }
     }
   }

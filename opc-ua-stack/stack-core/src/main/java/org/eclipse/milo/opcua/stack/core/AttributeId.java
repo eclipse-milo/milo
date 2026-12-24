@@ -12,13 +12,12 @@ package org.eclipse.milo.opcua.stack.core;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.jspecify.annotations.Nullable;
 
 public enum AttributeId {
   NodeId(1),
@@ -49,7 +48,7 @@ public enum AttributeId {
   AccessRestrictions(26),
   AccessLevelEx(27);
 
-  private static final List<AttributeId> ALL;
+  private static final AttributeId[] ALL = AttributeId.values();
 
   public static final Set<AttributeId> BASE_ATTRIBUTES;
 
@@ -69,9 +68,16 @@ public enum AttributeId {
 
   public static final Set<AttributeId> VIEW_ATTRIBUTES;
 
-  static {
-    ALL = Arrays.asList(AttributeId.values());
+  private static final long DATA_TYPE_MASK;
+  private static final long METHOD_MASK;
+  private static final long OBJECT_MASK;
+  private static final long OBJECT_TYPE_MASK;
+  private static final long REFERENCE_TYPE_MASK;
+  private static final long VARIABLE_MASK;
+  private static final long VARIABLE_TYPE_MASK;
+  private static final long VIEW_MASK;
 
+  static {
     var baseAttributes = new LinkedHashSet<AttributeId>();
     baseAttributes.add(NodeId);
     baseAttributes.add(NodeClass);
@@ -89,25 +95,30 @@ public enum AttributeId {
     dataTypeAttributes.add(IsAbstract);
     dataTypeAttributes.add(DataTypeDefinition);
     DATA_TYPE_ATTRIBUTES = Collections.unmodifiableSet(dataTypeAttributes);
+    DATA_TYPE_MASK = bitmaskOf(dataTypeAttributes);
 
     var methodAttributes = new LinkedHashSet<>(baseAttributes);
     methodAttributes.add(Executable);
     methodAttributes.add(UserExecutable);
     METHOD_ATTRIBUTES = Collections.unmodifiableSet(methodAttributes);
+    METHOD_MASK = bitmaskOf(methodAttributes);
 
     var objectAttributes = new LinkedHashSet<>(baseAttributes);
     objectAttributes.add(EventNotifier);
     OBJECT_ATTRIBUTES = Collections.unmodifiableSet(objectAttributes);
+    OBJECT_MASK = bitmaskOf(objectAttributes);
 
     var objectTypeAttributes = new LinkedHashSet<>(baseAttributes);
     objectTypeAttributes.add(IsAbstract);
     OBJECT_TYPE_ATTRIBUTES = Collections.unmodifiableSet(objectTypeAttributes);
+    OBJECT_TYPE_MASK = bitmaskOf(objectTypeAttributes);
 
     var referenceTypeAttributes = new LinkedHashSet<>(baseAttributes);
     referenceTypeAttributes.add(IsAbstract);
     referenceTypeAttributes.add(Symmetric);
     referenceTypeAttributes.add(InverseName);
     REFERENCE_TYPE_ATTRIBUTES = Collections.unmodifiableSet(referenceTypeAttributes);
+    REFERENCE_TYPE_MASK = bitmaskOf(referenceTypeAttributes);
 
     var variableAttributes = new LinkedHashSet<>(baseAttributes);
     variableAttributes.add(Value);
@@ -120,6 +131,7 @@ public enum AttributeId {
     variableAttributes.add(Historizing);
     variableAttributes.add(AccessLevelEx);
     VARIABLE_ATTRIBUTES = Collections.unmodifiableSet(variableAttributes);
+    VARIABLE_MASK = bitmaskOf(variableAttributes);
 
     var variableTypeAttributes = new LinkedHashSet<>(baseAttributes);
     variableTypeAttributes.add(Value);
@@ -128,17 +140,29 @@ public enum AttributeId {
     variableTypeAttributes.add(ArrayDimensions);
     variableTypeAttributes.add(IsAbstract);
     VARIABLE_TYPE_ATTRIBUTES = Collections.unmodifiableSet(variableTypeAttributes);
+    VARIABLE_TYPE_MASK = bitmaskOf(variableTypeAttributes);
 
     var viewAttributes = new LinkedHashSet<>(baseAttributes);
     viewAttributes.add(ContainsNoLoops);
     viewAttributes.add(EventNotifier);
     VIEW_ATTRIBUTES = Collections.unmodifiableSet(viewAttributes);
+    VIEW_MASK = bitmaskOf(viewAttributes);
+  }
+
+  private static long bitmaskOf(Set<AttributeId> attributes) {
+    long mask = 0L;
+    for (AttributeId attribute : attributes) {
+      mask |= 1L << attribute.ordinal();
+    }
+    return mask;
   }
 
   private final int id;
+  private final UInteger uid;
 
   AttributeId(int id) {
     this.id = id;
+    this.uid = uint(id);
   }
 
   public final int id() {
@@ -146,7 +170,7 @@ public enum AttributeId {
   }
 
   public final UInteger uid() {
-    return uint(id);
+    return uid;
   }
 
   public static Optional<AttributeId> from(UInteger attributeId) {
@@ -154,11 +178,33 @@ public enum AttributeId {
   }
 
   public static Optional<AttributeId> from(int attributeId) {
+    AttributeId resolved = fromOrNull(attributeId);
+    return resolved != null ? Optional.of(resolved) : Optional.empty();
+  }
 
-    if (attributeId > 0 && attributeId <= ALL.size()) {
-      return Optional.of(ALL.get(attributeId - 1));
+  /**
+   * Resolve {@code attributeId} to an {@link AttributeId}, or return {@code null} if invalid.
+   *
+   * @param attributeId the unsigned attribute id.
+   * @return the matching {@link AttributeId}, or {@code null} if {@code attributeId} is null or
+   *     outside the valid range.
+   */
+  public static @Nullable AttributeId fromOrNull(@Nullable UInteger attributeId) {
+    return attributeId != null ? fromOrNull(attributeId.intValue()) : null;
+  }
+
+  /**
+   * Resolve {@code attributeId} to an {@link AttributeId}, or return {@code null} if invalid.
+   *
+   * @param attributeId the attribute id.
+   * @return the matching {@link AttributeId}, or {@code null} if {@code attributeId} is outside the
+   *     valid range.
+   */
+  public static @Nullable AttributeId fromOrNull(int attributeId) {
+    if (attributeId > 0 && attributeId <= ALL.length) {
+      return ALL[attributeId - 1];
     } else {
-      return Optional.empty();
+      return null;
     }
   }
 
@@ -175,7 +221,7 @@ public enum AttributeId {
    * @return {@code true} if {@code attributeId} is valid.
    */
   public static boolean isValid(UInteger attributeId) {
-    return from(attributeId).isPresent();
+    return isValid(attributeId.intValue());
   }
 
   /**
@@ -183,7 +229,7 @@ public enum AttributeId {
    * @return {@code true} if {@code attributeId} is valid.
    */
   public static boolean isValid(int attributeId) {
-    return from(attributeId).isPresent();
+    return attributeId > 0 && attributeId <= ALL.length;
   }
 
   /**
@@ -207,5 +253,36 @@ public enum AttributeId {
       case View -> VIEW_ATTRIBUTES;
       default -> Set.of();
     };
+  }
+
+  /**
+   * Test whether {@code attributeId} is defined for {@code nodeClass}.
+   *
+   * @param nodeClass the {@link org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass}.
+   * @param attributeId the {@link AttributeId} to test.
+   * @return {@code true} if {@code attributeId} is defined for {@code nodeClass}.
+   */
+  public static boolean isValidForNodeClass(
+      org.eclipse.milo.opcua.stack.core.types.enumerated.@Nullable NodeClass nodeClass,
+      @Nullable AttributeId attributeId) {
+
+    if (nodeClass == null || attributeId == null) {
+      return false;
+    }
+
+    long mask =
+        switch (nodeClass) {
+          case Object -> OBJECT_MASK;
+          case Variable -> VARIABLE_MASK;
+          case Method -> METHOD_MASK;
+          case ObjectType -> OBJECT_TYPE_MASK;
+          case VariableType -> VARIABLE_TYPE_MASK;
+          case ReferenceType -> REFERENCE_TYPE_MASK;
+          case DataType -> DATA_TYPE_MASK;
+          case View -> VIEW_MASK;
+          default -> 0L;
+        };
+
+    return (mask & (1L << attributeId.ordinal())) != 0L;
   }
 }

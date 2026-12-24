@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -45,7 +46,7 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
 
   private final ExtensionObject historyReadDetails;
 
-  private final TimestampsToReturn timestampsToReturn;
+  private final @Nullable UaEnumeratedType timestampsToReturn;
 
   private final Boolean releaseContinuationPoints;
 
@@ -55,6 +56,20 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
       RequestHeader requestHeader,
       ExtensionObject historyReadDetails,
       TimestampsToReturn timestampsToReturn,
+      Boolean releaseContinuationPoints,
+      HistoryReadValueId @Nullable [] nodesToRead) {
+    this(
+        requestHeader,
+        historyReadDetails,
+        (UaEnumeratedType) timestampsToReturn,
+        releaseContinuationPoints,
+        nodesToRead);
+  }
+
+  private HistoryReadRequest(
+      RequestHeader requestHeader,
+      ExtensionObject historyReadDetails,
+      UaEnumeratedType timestampsToReturn,
       Boolean releaseContinuationPoints,
       HistoryReadValueId @Nullable [] nodesToRead) {
     this.requestHeader = requestHeader;
@@ -92,8 +107,25 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
     return historyReadDetails;
   }
 
-  public TimestampsToReturn getTimestampsToReturn() {
-    return timestampsToReturn;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getTimestampsToReturnValue()} for the number.
+   */
+  public @Nullable TimestampsToReturn getTimestampsToReturn() {
+    return this.timestampsToReturn instanceof TimestampsToReturn
+        ? (TimestampsToReturn) this.timestampsToReturn
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTimestampsToReturn() {
+    TimestampsToReturn known = getTimestampsToReturn();
+    return known != null ? known : this.timestampsToReturn;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getTimestampsToReturnValue() {
+    return EnumValues.number(opcUaEnumTimestampsToReturn());
   }
 
   public Boolean getReleaseContinuationPoints() {
@@ -115,7 +147,7 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
     var eqb = new EqualsBuilder();
     eqb.append(getRequestHeader(), that.getRequestHeader());
     eqb.append(getHistoryReadDetails(), that.getHistoryReadDetails());
-    eqb.append(getTimestampsToReturn(), that.getTimestampsToReturn());
+    eqb.append(opcUaEnumTimestampsToReturn(), that.opcUaEnumTimestampsToReturn());
     eqb.append(getReleaseContinuationPoints(), that.getReleaseContinuationPoints());
     eqb.append(getNodesToRead(), that.getNodesToRead());
     return eqb.build();
@@ -126,7 +158,7 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
     var hcb = new HashCodeBuilder();
     hcb.append(getRequestHeader());
     hcb.append(getHistoryReadDetails());
-    hcb.append(getTimestampsToReturn());
+    hcb.append(opcUaEnumTimestampsToReturn());
     hcb.append(getReleaseContinuationPoints());
     hcb.append(getNodesToRead());
     return hcb.build();
@@ -137,7 +169,7 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
     var joiner = new StringJoiner(", ", HistoryReadRequest.class.getSimpleName() + "[", "]");
     joiner.add("requestHeader=" + getRequestHeader());
     joiner.add("historyReadDetails=" + getHistoryReadDetails());
-    joiner.add("timestampsToReturn=" + getTimestampsToReturn());
+    joiner.add("timestampsToReturn=" + opcUaEnumTimestampsToReturn());
     joiner.add("releaseContinuationPoints=" + getReleaseContinuationPoints());
     joiner.add("nodesToRead=" + java.util.Arrays.toString(getNodesToRead()));
     return joiner.toString();
@@ -202,12 +234,16 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
     public HistoryReadRequest decodeType(EncodingContext context, UaDecoder decoder) {
       final RequestHeader requestHeader;
       final ExtensionObject historyReadDetails;
-      final TimestampsToReturn timestampsToReturn;
+      final UaEnumeratedType timestampsToReturn;
       final Boolean releaseContinuationPoints;
       final HistoryReadValueId[] nodesToRead;
       requestHeader = (RequestHeader) decoder.decodeStruct("RequestHeader", RequestHeader.TYPE_ID);
       historyReadDetails = decoder.decodeExtensionObject("HistoryReadDetails");
-      timestampsToReturn = TimestampsToReturn.from(decoder.decodeEnum("TimestampsToReturn"));
+      timestampsToReturn =
+          EnumValues.decode(
+              decoder.decodeEnum("TimestampsToReturn"),
+              TimestampsToReturn::from,
+              TimestampsToReturn.TypeInfo.TYPE_ID);
       releaseContinuationPoints = decoder.decodeBoolean("ReleaseContinuationPoints");
       nodesToRead =
           (HistoryReadValueId[])
@@ -224,7 +260,7 @@ public class HistoryReadRequest extends Structure implements UaRequestMessageTyp
     public void encodeType(EncodingContext context, UaEncoder encoder, HistoryReadRequest value) {
       encoder.encodeStruct("RequestHeader", value.getRequestHeader(), RequestHeader.TYPE_ID);
       encoder.encodeExtensionObject("HistoryReadDetails", value.getHistoryReadDetails());
-      encoder.encodeEnum("TimestampsToReturn", value.getTimestampsToReturn());
+      encoder.encodeEnum("TimestampsToReturn", value.opcUaEnumTimestampsToReturn());
       encoder.encodeBoolean("ReleaseContinuationPoints", value.getReleaseContinuationPoints());
       encoder.encodeStructArray("NodesToRead", value.getNodesToRead(), HistoryReadValueId.TYPE_ID);
     }

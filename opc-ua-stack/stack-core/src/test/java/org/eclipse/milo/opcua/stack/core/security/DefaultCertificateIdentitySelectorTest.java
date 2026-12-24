@@ -19,6 +19,7 @@ import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.CertIOException;
@@ -30,12 +31,34 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 @NullMarked
 class DefaultCertificateIdentitySelectorTest {
 
   private static final int LEGACY_KEY_USAGE = KeyUsage.digitalSignature | KeyUsage.keyEncipherment;
+
+  private static final AtomicInteger NEXT_STANDARD = new AtomicInteger();
+  private static final AtomicInteger NEXT_LEGACY = new AtomicInteger();
+
+  private static KeyPair rsaKeyPair;
+  private static X509Certificate[] standardCertificates;
+  private static X509Certificate[] legacyCertificates;
+
+  @BeforeAll
+  static void generateRsaFixtures() throws Exception {
+    rsaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    standardCertificates =
+        new X509Certificate[] {
+          buildStandardCertificate("standard-1"), buildStandardCertificate("standard-2")
+        };
+    legacyCertificates =
+        new X509Certificate[] {
+          buildLegacyCertificate("legacy-1", LEGACY_KEY_USAGE),
+          buildLegacyCertificate("legacy-2", LEGACY_KEY_USAGE)
+        };
+  }
 
   // CA-issued and ad-hoc RSA certificates commonly omit nonRepudiation/dataEncipherment (and
   // keyCertSign on self-signed certs). Those bits are a remote-side legacy requirement; gating the
@@ -237,26 +260,39 @@ class DefaultCertificateIdentitySelectorTest {
         certificateTypeIds);
   }
 
-  private static Material rsaMaterial(NodeId certificateTypeId) throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+  private static Material rsaMaterial(NodeId certificateTypeId) {
     X509Certificate certificate =
-        new SelfSignedCertificateBuilder(keyPair)
-            .setApplicationUri("urn:eclipse:milo:test")
-            .addDnsName("localhost")
-            .build();
+        standardCertificates[
+            Math.floorMod(NEXT_STANDARD.getAndIncrement(), standardCertificates.length)];
 
-    return new Material(certificateTypeId, keyPair, new X509Certificate[] {certificate});
+    return new Material(certificateTypeId, rsaKeyPair, new X509Certificate[] {certificate});
   }
 
   private static Material rsaMaterial(NodeId certificateTypeId, int keyUsage) throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate certificate =
-        new SelfSignedCertificateBuilder(keyPair, new KeyUsageCertificateGenerator(keyUsage))
-            .setApplicationUri("urn:eclipse:milo:test")
-            .addDnsName("localhost")
-            .build();
+        keyUsage == LEGACY_KEY_USAGE
+            ? legacyCertificates[
+                Math.floorMod(NEXT_LEGACY.getAndIncrement(), legacyCertificates.length)]
+            : buildLegacyCertificate("custom-" + keyUsage, keyUsage);
 
-    return new Material(certificateTypeId, keyPair, new X509Certificate[] {certificate});
+    return new Material(certificateTypeId, rsaKeyPair, new X509Certificate[] {certificate});
+  }
+
+  private static X509Certificate buildStandardCertificate(String commonName) throws Exception {
+    return new SelfSignedCertificateBuilder(rsaKeyPair)
+        .setCommonName(commonName)
+        .setApplicationUri("urn:eclipse:milo:test:" + commonName)
+        .addDnsName("localhost")
+        .build();
+  }
+
+  private static X509Certificate buildLegacyCertificate(String commonName, int keyUsage)
+      throws Exception {
+    return new SelfSignedCertificateBuilder(rsaKeyPair, new KeyUsageCertificateGenerator(keyUsage))
+        .setCommonName(commonName)
+        .setApplicationUri("urn:eclipse:milo:test:" + commonName)
+        .addDnsName("localhost")
+        .build();
   }
 
   private record Material(

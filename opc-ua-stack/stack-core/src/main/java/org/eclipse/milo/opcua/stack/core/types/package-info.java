@@ -28,8 +28,10 @@
  * and later replacements survive cleanup.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.types.DefaultDataTypeManager} coordinates
- * registration, lookup, and release. A sequence of lookups is not a snapshot. Callers coordinate
- * codec lifetime with node installation and removal, and remain responsible for model definition
- * compatibility. Type dictionaries are registered independently of codec handles.
+ * registration, lookup, and release. Initialized managers install the built-in codecs together.
+ * Later registration and release operations each publish a new snapshot for lock-free codec lookup.
+ * A sequence of lookups is not a snapshot. Callers coordinate codec lifetime with node installation
+ * and removal, and remain responsible for model definition compatibility. Type dictionaries are
+ * registered independently of codec handles.
  */
 package org.eclipse.milo.opcua.stack.core.types;

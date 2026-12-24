@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.server.typetree;
 
-import java.util.List;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataTypeTree;
@@ -18,7 +17,6 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
-import org.eclipse.milo.opcua.stack.core.ReferenceTypes;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
@@ -29,76 +27,52 @@ import org.jspecify.annotations.Nullable;
 public class DataTypeTreeBuilder {
 
   /**
-   * Build a {@link DataTypeTree} by recursively traversing the {@link UaDataTypeNode} hierarchy
-   * starting at {@link NodeIds#BaseDataType}.
+   * Build a {@link DataTypeTree} from the {@link UaDataTypeNode}s held by the server's
+   * NodeManagers, following HasSubtype References in both directions from {@link
+   * NodeIds#BaseDataType}.
    *
    * @param server the {@link OpcUaServer} to build the tree for.
    * @return the {@link DataTypeTree}.
    */
   public static DataTypeTree build(OpcUaServer server) {
-    UaNode rootNode =
-        server.getAddressSpaceManager().getManagedNode(NodeIds.BaseDataType).orElseThrow();
-
-    var tree =
-        new Tree<DataType>(null, new ServerDataType((UaDataTypeNode) rootNode, null, null, null));
-
-    addChildren(tree, server);
+    Tree<DataType> tree =
+        SubtypeHierarchy.build(
+            server,
+            NodeIds.BaseDataType,
+            UaDataTypeNode.class,
+            (node, supertypeId) -> newServerDataType(server, node));
 
     return new DataTypeTree(tree);
   }
 
-  private static void addChildren(Tree<DataType> tree, OpcUaServer server) {
-    NodeId nodeId = tree.getValue().getNodeId();
+  private static ServerDataType newServerDataType(OpcUaServer server, UaDataTypeNode node) {
+    NodeId binaryEncodingId = null;
+    NodeId xmlEncodingId = null;
+    NodeId jsonEncodingId = null;
 
-    List<Reference> references =
-        server
-            .getAddressSpaceManager()
-            .getManagedReferences(
-                nodeId,
-                r -> r.isForward() && r.getReferenceTypeId().equals(ReferenceTypes.HasSubtype));
+    for (Reference reference : node.getReferences()) {
+      if (reference.getReferenceTypeId().equals(NodeIds.HasEncoding)) {
+        QualifiedName browseName =
+            server
+                .getAddressSpaceManager()
+                .getManagedNode(reference.getTargetNodeId())
+                .map(UaNode::getBrowseName)
+                .orElse(null);
 
-    List<UaNode> childNodes =
-        references.stream()
-            .flatMap(
-                r -> server.getAddressSpaceManager().getManagedNode(r.getTargetNodeId()).stream())
-            .toList();
-
-    for (UaNode childNode : childNodes) {
-      UaDataTypeNode dataTypeNode = (UaDataTypeNode) childNode;
-
-      NodeId binaryEncodingId = null;
-      NodeId xmlEncodingId = null;
-      NodeId jsonEncodingId = null;
-
-      for (Reference reference : dataTypeNode.getReferences()) {
-        if (reference.getReferenceTypeId().equals(NodeIds.HasEncoding)) {
-          QualifiedName browseName =
-              server
-                  .getAddressSpaceManager()
-                  .getManagedNode(reference.getTargetNodeId())
-                  .map(UaNode::getBrowseName)
-                  .orElse(null);
-
-          if (DataTypeEncoding.BINARY_ENCODING_NAME.equals(browseName)) {
-            binaryEncodingId =
-                reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElse(null);
-          } else if (DataTypeEncoding.XML_ENCODING_NAME.equals(browseName)) {
-            xmlEncodingId =
-                reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElse(null);
-          } else if (DataTypeEncoding.JSON_ENCODING_NAME.equals(browseName)) {
-            jsonEncodingId =
-                reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElse(null);
-          }
+        if (DataTypeEncoding.BINARY_ENCODING_NAME.equals(browseName)) {
+          binaryEncodingId =
+              reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElse(null);
+        } else if (DataTypeEncoding.XML_ENCODING_NAME.equals(browseName)) {
+          xmlEncodingId =
+              reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElse(null);
+        } else if (DataTypeEncoding.JSON_ENCODING_NAME.equals(browseName)) {
+          jsonEncodingId =
+              reference.getTargetNodeId().toNodeId(server.getNamespaceTable()).orElse(null);
         }
       }
-
-      tree.addChild(
-          new ServerDataType(dataTypeNode, binaryEncodingId, xmlEncodingId, jsonEncodingId));
     }
 
-    for (Tree<DataType> child : tree.getChildren()) {
-      addChildren(child, server);
-    }
+    return new ServerDataType(node, binaryEncodingId, xmlEncodingId, jsonEncodingId);
   }
 
   private static class ServerDataType implements DataType {

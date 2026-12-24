@@ -325,7 +325,7 @@ public final class CertificateCompatibility {
 
   private static UaException incompatiblePublicKey(AuthAxis authAxis, PublicKey publicKey) {
     return new UaException(
-        StatusCodes.Bad_CertificateUseNotAllowed,
+        StatusCodes.Bad_CertificatePolicyCheckFailed,
         String.format(
             "certificate public key algorithm '%s' is not compatible with %s",
             publicKey.getAlgorithm(), authAxis));

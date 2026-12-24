@@ -28,6 +28,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.Security;
 import java.security.cert.CertPathValidator;
@@ -49,19 +50,25 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.asn1.x509.KeyUsage;
+import org.bouncycastle.cert.CertIOException;
+import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.util.CrlTestUtil;
+import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateBuilder;
 import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.core.util.validation.TestCertificateGenerator.TestCertificates;
 import org.jspecify.annotations.NullMarked;
-import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -325,6 +332,7 @@ class CertificateRevocationTest {
    * be contacted; validation then has no network dependency or delay.
    */
   @Nested
+  @TestInstance(TestInstance.Lifecycle.PER_CLASS)
   class DistributionPoints {
 
     private final AtomicInteger requests = new AtomicInteger();
@@ -332,7 +340,7 @@ class CertificateRevocationTest {
     private HttpServer distributionPoint;
     private X509Certificate leafWithDistributionPoint;
 
-    @BeforeEach
+    @BeforeAll
     void startDistributionPoint() throws Exception {
       byte[] servedCrl = intermediateCrl().getEncoded();
 
@@ -372,7 +380,12 @@ class CertificateRevocationTest {
               .build();
     }
 
-    @AfterEach
+    @BeforeEach
+    void resetRequests() {
+      requests.set(0);
+    }
+
+    @AfterAll
     void stopDistributionPoint() {
       distributionPoint.stop(0);
     }
@@ -444,23 +457,59 @@ class CertificateRevocationTest {
       Security.setProperty("ocsp.responderURL", "http://ocsp.example/not a uri");
       Security.setProperty("ocsp.responderCertSubjectName", "CN=Unrelated OCSP Responder");
 
-      TestCertificates certificates = TestCertificateGenerator.generateAll();
-      X509Certificate root = certificates.getCertificate(ALIAS_CA_ROOT);
-      X509Certificate intermediate = certificates.getCertificate(ALIAS_CA_INTERMEDIATE);
-      X509Certificate leaf = certificates.getCertificate(ALIAS_LEAF_INTERMEDIATE_SIGNED);
+      KeyPair rootKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+      X509Certificate root =
+          new SelfSignedCertificateBuilder(rootKeyPair, new CaCertificateGenerator())
+              .setCommonName("OCSP Test Root CA")
+              .setOrganization("Eclipse Milo")
+              .setApplicationUri("urn:eclipse:milo:test:ocsp-root")
+              .build();
 
-      PKIXCertPathBuilderResult path =
-          buildTrustedCertPath(List.of(leaf), Set.of(intermediate), Set.of(root));
-      List<X509CRL> crls =
-          List.of(
-              CrlTestUtil.generateCrl(root, certificates.getPrivateKey(ALIAS_CA_ROOT)),
-              CrlTestUtil.generateCrl(
-                  intermediate, certificates.getPrivateKey(ALIAS_CA_INTERMEDIATE)));
+      KeyPair leafKeyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+      X509Certificate leaf =
+          new CaSignedCertificateBuilder(leafKeyPair, root, rootKeyPair.getPrivate())
+              .setCommonName("OCSP Test Leaf")
+              .setOrganization("Eclipse Milo")
+              .setApplicationUri("urn:eclipse:milo:test:ocsp-leaf")
+              .addDnsName("localhost")
+              .addIpAddress("127.0.0.1")
+              .setIsCa(false)
+              .setKeyUsage(
+                  KeyUsage.digitalSignature
+                      | KeyUsage.nonRepudiation
+                      | KeyUsage.keyEncipherment
+                      | KeyUsage.dataEncipherment)
+              .setExtendedKeyUsage(
+                  List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
+              .build();
+
+      PKIXCertPathBuilderResult path = buildTrustedCertPath(List.of(leaf), Set.of(root), Set.of());
+      List<X509CRL> crls = List.of(CrlTestUtil.generateCrl(root, rootKeyPair.getPrivate()));
 
       System.out.println("JDK=" + jdkOutcome(path, crls));
       System.out.println(
           "MILO_TOLERATE_UNKNOWN=" + miloOutcome(path, crls, TOLERATE_UNKNOWN_STATUS));
       System.out.println("MILO_REQUIRE_CRLS=" + miloOutcome(path, crls, REQUIRE_CRLS));
+    }
+
+    private static final class CaCertificateGenerator extends SelfSignedCertificateGenerator {
+      @Override
+      protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
+
+      @Override
+      protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder)
+          throws CertIOException {
+        certificateBuilder.addExtension(
+            Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+      }
+
+      @Override
+      protected void addBasicConstraints(
+          X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
+          throws CertIOException {
+        certificateBuilder.addExtension(
+            Extension.basicConstraints, true, new BasicConstraints(true));
+      }
     }
 
     /** The JDK checker configured as Milo configures it, minus Milo's isolation. */

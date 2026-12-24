@@ -44,6 +44,14 @@ import org.slf4j.LoggerFactory;
 /**
  * Builds a {@link DataTypeTree} by recursively browsing the DataType hierarchy starting at {@link
  * NodeIds#BaseDataType}.
+ *
+ * <p>The builder browses forward {@code HasSubtype} References from each supertype, so the tree
+ * holds only the DataTypes reachable that way. OPC 10000-3 §5.8.3 requires only the subtype's
+ * inverse {@code HasSubtype} Reference to its supertype. A DataType the server links only that way
+ * is missing from the tree, and {@link DataTypeManagerFactory#eager()} registers no codec for it.
+ * For such servers, use {@link DataTypeTreeFactory#lazy()} with {@link
+ * DataTypeManagerFactory#lazy()}: they resolve a DataType when it is first needed by browsing its
+ * inverse {@code HasSubtype} References.
  */
 public class DataTypeTreeBuilder {
 

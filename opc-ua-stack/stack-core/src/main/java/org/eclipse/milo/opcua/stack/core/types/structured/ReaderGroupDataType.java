@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -51,6 +52,30 @@ public class ReaderGroupDataType extends PubSubGroupDataType implements UaStruct
       @Nullable String name,
       Boolean enabled,
       MessageSecurityMode securityMode,
+      @Nullable String securityGroupId,
+      EndpointDescription @Nullable [] securityKeyServices,
+      UInteger maxNetworkMessageSize,
+      KeyValuePair @Nullable [] groupProperties,
+      ReaderGroupTransportDataType transportSettings,
+      ReaderGroupMessageDataType messageSettings,
+      DataSetReaderDataType @Nullable [] dataSetReaders) {
+    this(
+        name,
+        enabled,
+        (UaEnumeratedType) securityMode,
+        securityGroupId,
+        securityKeyServices,
+        maxNetworkMessageSize,
+        groupProperties,
+        transportSettings,
+        messageSettings,
+        dataSetReaders);
+  }
+
+  private ReaderGroupDataType(
+      @Nullable String name,
+      Boolean enabled,
+      UaEnumeratedType securityMode,
       @Nullable String securityGroupId,
       EndpointDescription @Nullable [] securityKeyServices,
       UInteger maxNetworkMessageSize,
@@ -237,7 +262,7 @@ public class ReaderGroupDataType extends PubSubGroupDataType implements UaStruct
     public ReaderGroupDataType decodeType(EncodingContext context, UaDecoder decoder) {
       final String name;
       final Boolean enabled;
-      final MessageSecurityMode securityMode;
+      final UaEnumeratedType securityMode;
       final String securityGroupId;
       final EndpointDescription[] securityKeyServices;
       final UInteger maxNetworkMessageSize;
@@ -247,7 +272,11 @@ public class ReaderGroupDataType extends PubSubGroupDataType implements UaStruct
       final DataSetReaderDataType[] dataSetReaders;
       name = decoder.decodeString("Name");
       enabled = decoder.decodeBoolean("Enabled");
-      securityMode = MessageSecurityMode.from(decoder.decodeEnum("SecurityMode"));
+      securityMode =
+          EnumValues.decode(
+              decoder.decodeEnum("SecurityMode"),
+              MessageSecurityMode::from,
+              MessageSecurityMode.TypeInfo.TYPE_ID);
       securityGroupId = decoder.decodeString("SecurityGroupId");
       securityKeyServices =
           (EndpointDescription[])
@@ -257,11 +286,13 @@ public class ReaderGroupDataType extends PubSubGroupDataType implements UaStruct
           (KeyValuePair[]) decoder.decodeStructArray("GroupProperties", KeyValuePair.TYPE_ID);
       {
         ExtensionObject xo = decoder.decodeExtensionObject("TransportSettings");
-        transportSettings = (ReaderGroupTransportDataType) xo.decode(context);
+        transportSettings =
+            xo == null || xo.isNull() ? null : (ReaderGroupTransportDataType) xo.decode(context);
       }
       {
         ExtensionObject xo = decoder.decodeExtensionObject("MessageSettings");
-        messageSettings = (ReaderGroupMessageDataType) xo.decode(context);
+        messageSettings =
+            xo == null || xo.isNull() ? null : (ReaderGroupMessageDataType) xo.decode(context);
       }
       dataSetReaders =
           (DataSetReaderDataType[])
@@ -283,7 +314,7 @@ public class ReaderGroupDataType extends PubSubGroupDataType implements UaStruct
     public void encodeType(EncodingContext context, UaEncoder encoder, ReaderGroupDataType value) {
       encoder.encodeString("Name", value.getName());
       encoder.encodeBoolean("Enabled", value.getEnabled());
-      encoder.encodeEnum("SecurityMode", value.getSecurityMode());
+      encoder.encodeEnum("SecurityMode", value.opcUaEnumSecurityMode());
       encoder.encodeString("SecurityGroupId", value.getSecurityGroupId());
       encoder.encodeStructArray(
           "SecurityKeyServices", value.getSecurityKeyServices(), EndpointDescription.TYPE_ID);
@@ -291,11 +322,15 @@ public class ReaderGroupDataType extends PubSubGroupDataType implements UaStruct
       encoder.encodeStructArray(
           "GroupProperties", value.getGroupProperties(), KeyValuePair.TYPE_ID);
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getTransportSettings());
+        ReaderGroupTransportDataType fieldValue = value.getTransportSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("TransportSettings", xo);
       }
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getMessageSettings());
+        ReaderGroupMessageDataType fieldValue = value.getMessageSettings();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("MessageSettings", xo);
       }
       encoder.encodeStructArray(

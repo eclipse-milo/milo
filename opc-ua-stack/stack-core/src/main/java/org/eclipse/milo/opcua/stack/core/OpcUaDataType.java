@@ -10,9 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.core;
 
-import com.google.common.collect.BiMap;
-import com.google.common.collect.HashBiMap;
-import com.google.common.collect.ImmutableBiMap;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -79,42 +76,32 @@ public enum OpcUaDataType {
     return backingClass;
   }
 
-  private static final BiMap<Integer, Class<?>> BACKING_CLASSES_BY_ID;
-  private static final BiMap<NodeId, Class<?>> BACKING_CLASSES_BY_NODE_ID;
-  private static final BiMap<NodeId, OpcUaDataType> DATA_TYPES_BY_NODE_ID;
-  private static final Map<Integer, OpcUaDataType> DATA_TYPES_BY_ID;
-  private static final Map<Class<?>, Integer> PRIMITIVE_BUILTIN_TYPES;
+  private static final Map<Class<?>, Integer> TYPE_IDS_BY_BACKING_CLASS;
+  private static final OpcUaDataType[] DATA_TYPES_BY_ID_ARRAY = new OpcUaDataType[26];
+  private static final Class<?>[] BACKING_CLASSES_BY_ID_ARRAY = new Class<?>[26];
   private static final Map<Integer, Class<?>> PRIMITIVE_BUILTIN_TYPES_INVERSE;
 
   static {
-    ImmutableBiMap.Builder<Integer, Class<?>> builder = ImmutableBiMap.builder();
-    ImmutableBiMap.Builder<NodeId, Class<?>> builder2 = ImmutableBiMap.builder();
-    ImmutableBiMap.Builder<NodeId, OpcUaDataType> builder3 = ImmutableBiMap.builder();
-    Map<Integer, OpcUaDataType> dataTypesById = new HashMap<>();
+    Map<Class<?>, Integer> typeIdsByBackingClass = new HashMap<>();
 
     for (OpcUaDataType dataType : values()) {
-      builder.put(dataType.getTypeId(), dataType.getBackingClass());
-      builder2.put(dataType.getNodeId(), dataType.getBackingClass());
-      builder3.put(dataType.getNodeId(), dataType);
-      dataTypesById.put(dataType.typeId, dataType);
+      typeIdsByBackingClass.put(dataType.backingClass, dataType.typeId);
+      DATA_TYPES_BY_ID_ARRAY[dataType.typeId] = dataType;
+      BACKING_CLASSES_BY_ID_ARRAY[dataType.typeId] = dataType.backingClass;
     }
 
-    BACKING_CLASSES_BY_ID = builder.build();
-    BACKING_CLASSES_BY_NODE_ID = builder2.build();
-    DATA_TYPES_BY_NODE_ID = builder3.build();
-    DATA_TYPES_BY_ID = Map.copyOf(dataTypesById);
+    TYPE_IDS_BY_BACKING_CLASS = Map.copyOf(typeIdsByBackingClass);
 
-    HashBiMap<Class<?>, Integer> primitiveBuiltinTypes = HashBiMap.create();
-    primitiveBuiltinTypes.put(boolean.class, 1);
-    primitiveBuiltinTypes.put(byte.class, 2);
-    primitiveBuiltinTypes.put(short.class, 4);
-    primitiveBuiltinTypes.put(int.class, 6);
-    primitiveBuiltinTypes.put(long.class, 8);
-    primitiveBuiltinTypes.put(float.class, 10);
-    primitiveBuiltinTypes.put(double.class, 11);
+    Map<Integer, Class<?>> primitiveBuiltinTypesInverse = new HashMap<>();
+    primitiveBuiltinTypesInverse.put(1, boolean.class);
+    primitiveBuiltinTypesInverse.put(2, byte.class);
+    primitiveBuiltinTypesInverse.put(4, short.class);
+    primitiveBuiltinTypesInverse.put(6, int.class);
+    primitiveBuiltinTypesInverse.put(8, long.class);
+    primitiveBuiltinTypesInverse.put(10, float.class);
+    primitiveBuiltinTypesInverse.put(11, double.class);
 
-    PRIMITIVE_BUILTIN_TYPES = Map.copyOf(primitiveBuiltinTypes);
-    PRIMITIVE_BUILTIN_TYPES_INVERSE = Map.copyOf(primitiveBuiltinTypes.inverse());
+    PRIMITIVE_BUILTIN_TYPES_INVERSE = Map.copyOf(primitiveBuiltinTypesInverse);
   }
 
   /**
@@ -123,7 +110,7 @@ public enum OpcUaDataType {
    *     backingClass} does not back a builtin type.
    */
   public static int getBuiltinTypeId(Class<?> backingClass) {
-    Integer typeId = BACKING_CLASSES_BY_ID.inverse().get(maybeTransformClass(backingClass));
+    Integer typeId = TYPE_IDS_BY_BACKING_CLASS.get(maybeTransformClass(backingClass));
 
     return typeId != null ? typeId : -1;
   }
@@ -133,17 +120,25 @@ public enum OpcUaDataType {
    * @return the {@link Class} backing the builtin type.
    */
   public static @Nullable Class<?> getBackingClass(int typeId) {
-    return BACKING_CLASSES_BY_ID.get(typeId);
+    return (typeId >= 1 && typeId <= 25) ? BACKING_CLASSES_BY_ID_ARRAY[typeId] : null;
   }
 
   public static @Nullable Class<?> getBackingClass(NodeId typeId) {
-    return BACKING_CLASSES_BY_NODE_ID.get(typeId);
+    if (typeId != null
+        && typeId.getNamespaceIndex().intValue() == 0
+        && typeId.getIdentifier() instanceof UInteger id) {
+      long v = id.longValue();
+      return (v >= 1 && v <= 25) ? BACKING_CLASSES_BY_ID_ARRAY[(int) v] : null;
+    }
+    return null;
   }
 
   public static @Nullable Class<?> getBackingClass(ExpandedNodeId typeId) {
-    if (typeId.isOpcUaNamespace() && typeId.getType() == IdType.Numeric) {
-      Number id = (Number) typeId.getIdentifier();
-      return BACKING_CLASSES_BY_ID.get(id.intValue());
+    if (typeId.isOpcUaNamespace()
+        && typeId.getType() == IdType.Numeric
+        && typeId.getIdentifier() instanceof Number id) {
+      long v = id.longValue();
+      return (v >= 1 && v <= 25) ? BACKING_CLASSES_BY_ID_ARRAY[(int) v] : null;
     }
 
     return null;
@@ -154,36 +149,41 @@ public enum OpcUaDataType {
   }
 
   public static @Nullable OpcUaDataType fromTypeId(int typeId) {
-    return DATA_TYPES_BY_ID.get(typeId);
+    return (typeId >= 1 && typeId <= 25) ? DATA_TYPES_BY_ID_ARRAY[typeId] : null;
   }
 
   @Nullable
   public static OpcUaDataType fromBackingClass(Class<?> backingClass) {
-    NodeId nodeId = BACKING_CLASSES_BY_NODE_ID.inverse().get(maybeTransformClass(backingClass));
-
-    return nodeId != null ? DATA_TYPES_BY_NODE_ID.get(nodeId) : null;
+    return fromTypeId(getBuiltinTypeId(backingClass));
   }
 
   @Nullable
   public static OpcUaDataType fromNodeId(NodeId nodeId) {
-    return DATA_TYPES_BY_NODE_ID.get(nodeId);
+    if (nodeId != null
+        && nodeId.getNamespaceIndex().intValue() == 0
+        && nodeId.getIdentifier() instanceof UInteger id) {
+      long v = id.longValue();
+      return (v >= 1 && v <= 25) ? DATA_TYPES_BY_ID_ARRAY[(int) v] : null;
+    }
+    return null;
   }
 
   @Nullable
   public static OpcUaDataType fromNodeId(ExpandedNodeId nodeId) {
     if (nodeId.isOpcUaNamespace() && nodeId.getIdentifier() instanceof UInteger id) {
-      return fromNodeId(new NodeId(0, id));
+      long v = id.longValue();
+      return (v >= 1 && v <= 25) ? DATA_TYPES_BY_ID_ARRAY[(int) v] : null;
     } else {
       return null;
     }
   }
 
   public static boolean isBuiltin(int typeId) {
-    return BACKING_CLASSES_BY_ID.containsKey(typeId);
+    return typeId >= 1 && typeId <= 25;
   }
 
   public static boolean isBuiltin(NodeId typeId) {
-    return BACKING_CLASSES_BY_NODE_ID.containsKey(typeId);
+    return fromNodeId(typeId) != null;
   }
 
   public static boolean isBuiltin(ExpandedNodeId typeId) {
@@ -191,7 +191,7 @@ public enum OpcUaDataType {
   }
 
   public static boolean isBuiltin(Class<?> clazz) {
-    return BACKING_CLASSES_BY_ID.inverse().containsKey(maybeTransformClass(clazz));
+    return TYPE_IDS_BY_BACKING_CLASS.containsKey(maybeTransformClass(clazz));
   }
 
   private static Class<?> maybeTransformClass(Class<?> clazz) {

@@ -49,6 +49,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.TransferSubscriptionsR
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 /**
  * The ordering between failed-Subscription cleanup and reconnect initialization.
@@ -59,6 +61,7 @@ import org.junit.jupiter.api.Test;
  * deterministically: cleanup must already be complete and the multi-threaded Session FSM must be
  * free to enter Initializing while application notification remains held.
  */
+@Execution(ExecutionMode.CONCURRENT)
 public class TransferFailureOrderingTest {
 
   private static final long AWAIT_TIMEOUT_MILLIS = 10_000;

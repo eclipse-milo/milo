@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -23,6 +24,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
@@ -192,7 +195,18 @@ public class NonBlockingLazyTest {
 
       assertTrue(computeStarted.await(5, TimeUnit.SECONDS));
 
-      Future<String> waiting = executor.submit(() -> lazy.get(() -> "unexpected"));
+      var waiterStarted = new CountDownLatch(1);
+      var waiterThread = new AtomicReference<Thread>();
+      Future<String> waiting =
+          executor.submit(
+              () -> {
+                waiterThread.set(Thread.currentThread());
+                waiterStarted.countDown();
+                return lazy.get(() -> "unexpected");
+              });
+
+      assertTrue(waiterStarted.await(5, TimeUnit.SECONDS));
+      awaitBlockedInLazyGet(waiterThread.get());
 
       computeRelease.countDown();
 
@@ -200,6 +214,7 @@ public class NonBlockingLazyTest {
       assertEquals("value", waiting.get(5, TimeUnit.SECONDS));
       assertEquals(1, supplierInvocations.get());
     } finally {
+      computeRelease.countDown();
       executor.shutdownNow();
     }
   }
@@ -229,24 +244,46 @@ public class NonBlockingLazyTest {
 
       assertTrue(computeStarted.await(5, TimeUnit.SECONDS));
 
+      var waiterStarted = new CountDownLatch(1);
+      var waiterThread = new AtomicReference<Thread>();
       Future<String> waiting =
-          executor.submit(() -> lazy.<Exception>getOrThrow(() -> "after failure"));
+          executor.submit(
+              () -> {
+                waiterThread.set(Thread.currentThread());
+                waiterStarted.countDown();
+                return lazy.<Exception>getOrThrow(() -> "after failure");
+              });
+
+      assertTrue(waiterStarted.await(5, TimeUnit.SECONDS));
+      awaitBlockedInLazyGet(waiterThread.get());
 
       computeRelease.countDown();
 
       assertThrows(Exception.class, () -> computing.get(5, TimeUnit.SECONDS));
 
-      // The waiter either observes the failure, or raced past it and computed (and cached) a
-      // fresh value. Either way the failure itself is never cached.
-      try {
-        assertEquals("after failure", waiting.get(5, TimeUnit.SECONDS));
-        assertEquals("after failure", lazy.getOrThrow(() -> "recovered"));
-      } catch (ExecutionException e) {
-        assertEquals("boom", e.getCause().getMessage());
-        assertEquals("recovered", lazy.getOrThrow(() -> "recovered"));
-      }
+      ExecutionException waiterException =
+          assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS));
+      assertEquals("boom", waiterException.getCause().getMessage());
+      assertEquals("recovered", lazy.getOrThrow(() -> "recovered"));
     } finally {
+      computeRelease.countDown();
       executor.shutdownNow();
     }
+  }
+
+  private static void awaitBlockedInLazyGet(Thread thread) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+
+    while (System.nanoTime() < deadline) {
+      if (thread.getState() == Thread.State.WAITING
+          && Arrays.stream(thread.getStackTrace())
+              .anyMatch(frame -> frame.getClassName().equals(NonBlockingLazy.class.getName()))) {
+        return;
+      }
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+    }
+
+    throw new AssertionError(
+        "waiter thread did not block inside NonBlockingLazy.get(); state=" + thread.getState());
   }
 }

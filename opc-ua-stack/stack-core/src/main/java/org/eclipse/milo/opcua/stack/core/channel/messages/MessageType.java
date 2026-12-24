@@ -17,7 +17,7 @@ import org.eclipse.milo.opcua.stack.core.UaException;
  * UA-TCP message type identifiers as they appear in the first three bytes of a message header.
  *
  * <p>The integer values exposed by this type are arranged for Netty's little-endian medium integer
- * encoding. For example, {@link #ReverseHello} is represented by the wire bytes {@code RHE}.
+ * encoding. For example, {@link #Hello} is represented by the wire bytes {@code HEL}.
  */
 public enum MessageType {
   Hello,
@@ -25,11 +25,9 @@ public enum MessageType {
   Error,
   OpenSecureChannel,
   CloseSecureChannel,
-  SecureMessage,
-  ReverseHello;
+  SecureMessage;
 
   private static final int HEL = ('L' << 16) | ('E' << 8) | 'H';
-  private static final int RHE = ('E' << 16) | ('H' << 8) | 'R';
   private static final int ACK = ('K' << 16) | ('C' << 8) | 'A';
   private static final int ERR = ('R' << 16) | ('R' << 8) | 'E';
   private static final int OPN = ('N' << 16) | ('P' << 8) | 'O';
@@ -45,7 +43,6 @@ public enum MessageType {
   public static int toMediumInt(MessageType messageType) {
     return switch (messageType) {
       case Hello -> HEL;
-      case ReverseHello -> RHE;
       case Acknowledge -> ACK;
       case Error -> ERR;
       case OpenSecureChannel -> OPN;
@@ -64,7 +61,6 @@ public enum MessageType {
   public static MessageType fromMediumInt(int messageType) throws UaException {
     return switch (messageType) {
       case HEL -> Hello;
-      case RHE -> ReverseHello;
       case ACK -> Acknowledge;
       case ERR -> Error;
       case OPN -> OpenSecureChannel;

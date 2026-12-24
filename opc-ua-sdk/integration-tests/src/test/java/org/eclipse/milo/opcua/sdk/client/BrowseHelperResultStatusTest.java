@@ -91,30 +91,17 @@ class BrowseHelperResultStatusTest extends AbstractClientServerTest {
         .forEach(s -> s.getBrowseContinuationPoints().clear());
   }
 
-  /** Control: the Server reports an unknown NodeId as Bad_NodeIdUnknown (Part 4 Table 36). */
-  @Test
-  void lowLevelBrowseOfUnknownNodeReturnsBadNodeIdUnknown() throws UaException {
-    BrowseResult result = client.browse(browseDescription(UNKNOWN_NODE_ID));
-
-    assertEquals(StatusCodes.Bad_NodeIdUnknown, result.getStatusCode().value());
-  }
-
   // An empty list would be indistinguishable from a Node that has no references.
   @Test
-  void addressSpaceBrowseOfUnknownNodeThrowsBadNodeIdUnknown() {
-    UaException e =
+  void addressSpaceBrowseAndBrowseNodesOfUnknownNodeThrowBadNodeIdUnknown() {
+    UaException browseException =
         assertThrows(UaException.class, () -> client.getAddressSpace().browse(UNKNOWN_NODE_ID));
+    assertEquals(StatusCodes.Bad_NodeIdUnknown, browseException.getStatusCode().value());
 
-    assertEquals(StatusCodes.Bad_NodeIdUnknown, e.getStatusCode().value());
-  }
-
-  @Test
-  void addressSpaceBrowseNodesOfUnknownNodeThrowsBadNodeIdUnknown() {
-    UaException e =
+    UaException browseNodesException =
         assertThrows(
             UaException.class, () -> client.getAddressSpace().browseNodes(UNKNOWN_NODE_ID));
-
-    assertEquals(StatusCodes.Bad_NodeIdUnknown, e.getStatusCode().value());
+    assertEquals(StatusCodes.Bad_NodeIdUnknown, browseNodesException.getStatusCode().value());
   }
 
   // A UaNode can outlive the Server Node it was created for.

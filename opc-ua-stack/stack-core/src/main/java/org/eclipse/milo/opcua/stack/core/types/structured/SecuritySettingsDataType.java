@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -41,7 +42,7 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=16644");
 
-  private final MessageSecurityMode @Nullable [] securityModes;
+  private final @Nullable EnumValues<MessageSecurityMode[]> securityModes;
 
   private final String @Nullable [] securityPolicyUris;
 
@@ -51,6 +52,20 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
       @Nullable String name,
       KeyValuePair @Nullable [] recordProperties,
       MessageSecurityMode @Nullable [] securityModes,
+      String @Nullable [] securityPolicyUris,
+      @Nullable String certificateGroupName) {
+    this(
+        name,
+        recordProperties,
+        EnumValues.of(securityModes),
+        securityPolicyUris,
+        certificateGroupName);
+  }
+
+  private SecuritySettingsDataType(
+      @Nullable String name,
+      KeyValuePair @Nullable [] recordProperties,
+      EnumValues<MessageSecurityMode[]> securityModes,
       String @Nullable [] securityPolicyUris,
       @Nullable String certificateGroupName) {
     super(name, recordProperties);
@@ -79,8 +94,19 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
     return JSON_ENCODING_ID;
   }
 
-  public MessageSecurityMode @Nullable [] getSecurityModes() {
-    return securityModes;
+  /** Unknown elements are null. See {@link #getSecurityModesValues()} for the numbers. */
+  public @Nullable MessageSecurityMode @Nullable [] getSecurityModes() {
+    return this.securityModes == null ? null : this.securityModes.known();
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected UaEnumeratedType @Nullable [] opcUaEnumSecurityModes() {
+    return EnumValues.merge(getSecurityModes(), this.securityModes);
+  }
+
+  /** Returns a numeric snapshot including unknown Int32 values, or null if absent. */
+  public Integer @Nullable [] getSecurityModesValues() {
+    return EnumValues.numbers(opcUaEnumSecurityModes());
   }
 
   public String @Nullable [] getSecurityPolicyUris() {
@@ -101,7 +127,7 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
     SecuritySettingsDataType that = (SecuritySettingsDataType) object;
     var eqb = new EqualsBuilder();
     eqb.appendSuper(super.equals(object));
-    eqb.append(getSecurityModes(), that.getSecurityModes());
+    eqb.append(opcUaEnumSecurityModes(), that.opcUaEnumSecurityModes());
     eqb.append(getSecurityPolicyUris(), that.getSecurityPolicyUris());
     eqb.append(getCertificateGroupName(), that.getCertificateGroupName());
     return eqb.build();
@@ -110,7 +136,7 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
   @Override
   public int hashCode() {
     var hcb = new HashCodeBuilder();
-    hcb.append(getSecurityModes());
+    hcb.append(opcUaEnumSecurityModes());
     hcb.append(getSecurityPolicyUris());
     hcb.append(getCertificateGroupName());
     hcb.appendSuper(super.hashCode());
@@ -120,7 +146,7 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
   @Override
   public String toString() {
     var joiner = new StringJoiner(", ", SecuritySettingsDataType.class.getSimpleName() + "[", "]");
-    joiner.add("securityModes=" + java.util.Arrays.toString(getSecurityModes()));
+    joiner.add("securityModes=" + java.util.Arrays.toString(opcUaEnumSecurityModes()));
     joiner.add("securityPolicyUris=" + java.util.Arrays.toString(getSecurityPolicyUris()));
     joiner.add("certificateGroupName='" + getCertificateGroupName() + "'");
     return joiner.toString();
@@ -185,23 +211,18 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
     public SecuritySettingsDataType decodeType(EncodingContext context, UaDecoder decoder) {
       final String name;
       final KeyValuePair[] recordProperties;
-      final MessageSecurityMode[] securityModes;
+      final EnumValues<MessageSecurityMode[]> securityModes;
       final String[] securityPolicyUris;
       final String certificateGroupName;
       name = decoder.decodeString("Name");
       recordProperties =
           (KeyValuePair[]) decoder.decodeStructArray("RecordProperties", KeyValuePair.TYPE_ID);
-      {
-        Integer[] values = decoder.decodeEnumArray("SecurityModes");
-        if (values != null) {
-          securityModes = new MessageSecurityMode[values.length];
-          for (int i = 0; i < values.length; i++) {
-            securityModes[i] = MessageSecurityMode.from(values[i]);
-          }
-        } else {
-          securityModes = null;
-        }
-      }
+      securityModes =
+          EnumValues.decodeArray(
+              decoder.decodeEnumArray("SecurityModes"),
+              MessageSecurityMode::from,
+              MessageSecurityMode[]::new,
+              MessageSecurityMode.TypeInfo.TYPE_ID);
       securityPolicyUris = decoder.decodeStringArray("SecurityPolicyUris");
       certificateGroupName = decoder.decodeString("CertificateGroupName");
       return new SecuritySettingsDataType(
@@ -214,7 +235,7 @@ public class SecuritySettingsDataType extends BaseConfigurationRecordDataType
       encoder.encodeString("Name", value.getName());
       encoder.encodeStructArray(
           "RecordProperties", value.getRecordProperties(), KeyValuePair.TYPE_ID);
-      encoder.encodeEnumArray("SecurityModes", value.getSecurityModes());
+      encoder.encodeEnumArray("SecurityModes", value.opcUaEnumSecurityModes());
       encoder.encodeStringArray("SecurityPolicyUris", value.getSecurityPolicyUris());
       encoder.encodeString("CertificateGroupName", value.getCertificateGroupName());
     }

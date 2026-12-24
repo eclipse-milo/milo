@@ -32,6 +32,8 @@ public enum AccessLevel {
   public static final Set<AccessLevel> HISTORY_READ_ONLY = Set.of(HistoryRead);
   public static final Set<AccessLevel> HISTORY_READ_WRITE = Set.of(HistoryRead, HistoryWrite);
 
+  private static final AccessLevel[] VALUES = values();
+
   private final int value;
 
   AccessLevel(int value) {
@@ -40,6 +42,28 @@ public enum AccessLevel {
 
   public int getValue() {
     return value;
+  }
+
+  /**
+   * Test whether {@code level} is set in {@code accessLevel}.
+   *
+   * @param accessLevel a {@link UByte} value.
+   * @param level the {@link AccessLevel} flag to test.
+   * @return {@code true} if the bit for {@code level} is set.
+   */
+  public static boolean isSet(UByte accessLevel, AccessLevel level) {
+    return (accessLevel.intValue() & level.value) != 0;
+  }
+
+  /**
+   * Test whether {@code level} is set in {@code accessLevel}.
+   *
+   * @param accessLevel an int bitmask.
+   * @param level the {@link AccessLevel} flag to test.
+   * @return {@code true} if the bit for {@code level} is set.
+   */
+  public static boolean isSet(int accessLevel, AccessLevel level) {
+    return (accessLevel & level.value) != 0;
   }
 
   /**
@@ -60,7 +84,7 @@ public enum AccessLevel {
    */
   public static EnumSet<AccessLevel> fromValue(int accessLevel) {
     EnumSet<AccessLevel> e = EnumSet.noneOf(AccessLevel.class);
-    for (AccessLevel al : values()) {
+    for (AccessLevel al : VALUES) {
       if ((al.value & accessLevel) != 0) {
         e.add(al);
       }

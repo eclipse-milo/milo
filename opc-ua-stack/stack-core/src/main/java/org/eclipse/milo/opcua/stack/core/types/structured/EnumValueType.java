@@ -38,14 +38,14 @@ public class EnumValueType extends Structure implements UaStructuredType {
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=15082");
 
-  private final Long value;
+  private final Long value2;
 
   private final LocalizedText displayName;
 
   private final LocalizedText description;
 
-  public EnumValueType(Long value, LocalizedText displayName, LocalizedText description) {
-    this.value = value;
+  public EnumValueType(Long value2, LocalizedText displayName, LocalizedText description) {
+    this.value2 = value2;
     this.displayName = displayName;
     this.description = description;
   }
@@ -71,7 +71,7 @@ public class EnumValueType extends Structure implements UaStructuredType {
   }
 
   public Long getValue() {
-    return value;
+    return value2;
   }
 
   public LocalizedText getDisplayName() {
@@ -156,13 +156,13 @@ public class EnumValueType extends Structure implements UaStructuredType {
 
     @Override
     public EnumValueType decodeType(EncodingContext context, UaDecoder decoder) {
-      final Long value;
+      final Long value2;
       final LocalizedText displayName;
       final LocalizedText description;
-      value = decoder.decodeInt64("Value");
+      value2 = decoder.decodeInt64("Value");
       displayName = decoder.decodeLocalizedText("DisplayName");
       description = decoder.decodeLocalizedText("Description");
-      return new EnumValueType(value, displayName, description);
+      return new EnumValueType(value2, displayName, description);
     }
 
     @Override

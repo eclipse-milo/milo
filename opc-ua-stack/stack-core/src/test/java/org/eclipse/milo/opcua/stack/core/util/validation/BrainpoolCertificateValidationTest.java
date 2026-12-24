@@ -51,6 +51,7 @@ import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -63,7 +64,10 @@ import org.junit.jupiter.params.provider.ValueSource;
  * default certificate validators without requiring operators to insert BC at JCA position 1.
  */
 @NullMarked
+@Isolated
 class BrainpoolCertificateValidationTest {
+
+  private static final BouncyCastleProvider BOUNCY_CASTLE_PROVIDER = new BouncyCastleProvider();
 
   private static final SecurityPolicyProfile BRAINPOOL_P384_PROFILE =
       SecurityPolicy.ECC_brainpoolP384r1_AesGcm.getProfile();
@@ -79,7 +83,7 @@ class BrainpoolCertificateValidationTest {
     if (registeredNow && !bcWasRegistered) {
       Security.removeProvider("BC");
     } else if (!registeredNow && bcWasRegistered) {
-      Security.addProvider(new BouncyCastleProvider());
+      Security.addProvider(BOUNCY_CASTLE_PROVIDER);
     }
   }
 
@@ -95,7 +99,7 @@ class BrainpoolCertificateValidationTest {
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(selfSigned));
     assertDoesNotThrow(
         () ->
-            serverValidator(selfSigned)
+            serverValidator(selfSigned, Set.of())
                 .validateCertificateChain(List.of(selfSigned), null, null, BRAINPOOL_P384_PROFILE));
   }
 
@@ -110,7 +114,7 @@ class BrainpoolCertificateValidationTest {
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(selfSigned));
     assertDoesNotThrow(
         () ->
-            serverValidator(selfSigned)
+            serverValidator(selfSigned, Set.of())
                 .validateCertificateChain(List.of(selfSigned), null, null, BRAINPOOL_P384_PROFILE));
   }
 
@@ -126,7 +130,7 @@ class BrainpoolCertificateValidationTest {
     assertTrue(CertificateValidationUtil.certificateIsSelfSigned(chain.root()));
     assertDoesNotThrow(
         () ->
-            serverValidator(chain.root())
+            serverValidator(chain.root(), Set.of(chain.root()))
                 .validateCertificateChain(
                     List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
   }
@@ -139,7 +143,7 @@ class BrainpoolCertificateValidationTest {
 
     assertDoesNotThrow(
         () ->
-            serverValidator(chain.root())
+            serverValidator(chain.root(), Set.of(chain.root()))
                 .validateCertificateChain(
                     List.of(chain.leaf()), null, null, BRAINPOOL_P384_PROFILE));
   }
@@ -177,9 +181,11 @@ class BrainpoolCertificateValidationTest {
 
   private static void validateChain(BrainpoolChain chain, X509CRL crl, Set<ValidationCheck> checks)
       throws UaException {
+    // This root has a URI and permits digitalSignature. Approving its use as a CA must still
+    // leave signature verification and revocation checking in force.
     PKIXCertPathBuilderResult path =
         CertificateValidationUtil.buildTrustedCertPath(
-            List.of(chain.leaf()), Set.of(chain.root()), Set.of());
+            List.of(chain.leaf()), Set.of(chain.root()), Set.of(), Set.of(chain.root()));
 
     CertificateValidationUtil.validateTrustedCertPath(
         path.getCertPath(), path.getTrustAnchor(), List.of(crl), checks, true, chain.profile());
@@ -205,7 +211,7 @@ class BrainpoolCertificateValidationTest {
 
     ContentSigner signer =
         new JcaContentSignerBuilder("SHA384withECDSA")
-            .setProvider(new BouncyCastleProvider())
+            .setProvider(BOUNCY_CASTLE_PROVIDER)
             .build(chain.rootKey());
 
     // Use the same decoder as trust-list ingestion, rather than a BC CRL object.
@@ -220,18 +226,22 @@ class BrainpoolCertificateValidationTest {
   private void startWithBouncyCastleAppended() {
     bcWasRegistered = Security.getProvider("BC") != null;
     if (!bcWasRegistered) {
-      Security.addProvider(new BouncyCastleProvider());
+      Security.addProvider(BOUNCY_CASTLE_PROVIDER);
     }
   }
 
-  private static DefaultServerCertificateValidator serverValidator(X509Certificate trusted) {
+  private static DefaultServerCertificateValidator serverValidator(
+      X509Certificate trusted, Set<X509Certificate> approvedUriIssuers) {
     MemoryTrustListManager trustListManager = new MemoryTrustListManager();
     trustListManager.addTrustedCertificate(trusted);
 
     // NO_OPTIONAL_CHECKS mirrors the default server validator: it isolates the signature/trust-path
     // verification under test rather than failing on absent CRLs for the CA-signed chain.
     return new DefaultServerCertificateValidator(
-        trustListManager, ValidationCheck.NO_OPTIONAL_CHECKS, new MemoryCertificateQuarantine());
+        trustListManager,
+        ValidationCheck.NO_OPTIONAL_CHECKS,
+        new MemoryCertificateQuarantine(),
+        approvedUriIssuers);
   }
 
   private static X509Certificate generateSelfSignedBrainpoolP384() throws Exception {

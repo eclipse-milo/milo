@@ -23,9 +23,16 @@ final class GuidConversions {
 
   @NonNull
   static ByteString guidToByteString(@NonNull UUID uuid) {
-    ByteBuffer bb = ByteBuffer.wrap(new byte[16]);
-    bb.putLong(uuid.getMostSignificantBits());
-    bb.putLong(uuid.getLeastSignificantBits());
+    // write the Part 6 §5.2.2.6 binary encoding, as OpcUaBinaryEncoder.encodeGuid does:
+    // Data1, Data2 and Data3 are little-endian, and Data4 is copied in order.
+    ByteBuffer bb = ByteBuffer.allocate(16);
+    long msb = uuid.getMostSignificantBits();
+    long lsb = uuid.getLeastSignificantBits();
+
+    bb.putInt(Integer.reverseBytes((int) (msb >>> 32)));
+    bb.putShort(Short.reverseBytes((short) ((msb >>> 16) & 0xFFFF)));
+    bb.putShort(Short.reverseBytes((short) (msb & 0xFFFF)));
+    bb.putLong(lsb); // intentionally Big Endian
 
     return ByteString.of(bb.array());
   }

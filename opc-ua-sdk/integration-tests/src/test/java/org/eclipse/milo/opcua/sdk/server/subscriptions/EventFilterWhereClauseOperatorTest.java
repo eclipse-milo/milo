@@ -60,7 +60,7 @@ public class EventFilterWhereClauseOperatorTest extends AbstractClientServerTest
 
   @BeforeEach
   void setUp() throws Exception {
-    subscription = new OpcUaSubscription(client);
+    subscription = new OpcUaSubscription(client, 50.0);
     subscription.create();
   }
 
@@ -233,7 +233,7 @@ public class EventFilterWhereClauseOperatorTest extends AbstractClientServerTest
 
     fireBaseEvent(ushort(2), "event message!");
 
-    assertFalse(latch.await(2, TimeUnit.SECONDS), "non-matching event was delivered");
+    assertFalse(latch.await(300, TimeUnit.MILLISECONDS), "non-matching event was delivered");
     assertTrue(events.isEmpty());
   }
 

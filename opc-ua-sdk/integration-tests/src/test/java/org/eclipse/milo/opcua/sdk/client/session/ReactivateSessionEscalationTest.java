@@ -37,6 +37,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransport;
 import org.eclipse.milo.opcua.stack.transport.client.tcp.OpcTcpClientTransportConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 /**
  * Reactivation abandoned in favor of a new Session when ActivateSession tells the Client the
@@ -61,6 +63,7 @@ import org.junit.jupiter.api.Test;
  * ServiceFault and cannot be made to emit a channel-level Error through a {@code
  * SessionServiceSet}.
  */
+@Execution(ExecutionMode.CONCURRENT)
 public class ReactivateSessionEscalationTest {
 
   /**
@@ -176,8 +179,10 @@ public class ReactivateSessionEscalationTest {
     }
 
     @Override
-    protected CompletableFuture<UaResponseMessageType> sendRequestMessage(
-        UaRequestMessageType requestMessage, Channel channel) {
+    protected void sendRequestMessage(
+        UaRequestMessageType requestMessage,
+        Channel channel,
+        CompletableFuture<UaResponseMessageType> result) {
 
       if (requestMessage instanceof CreateSessionRequest) {
         createSessionRequests.incrementAndGet();
@@ -186,16 +191,14 @@ public class ReactivateSessionEscalationTest {
       if (armed && requestMessage instanceof ActivateSessionRequest) {
         interceptedActivations.incrementAndGet();
 
-        var future = new CompletableFuture<UaResponseMessageType>();
-
         // Completed on the transport's executor, which is where AbstractUascClientTransport fails a
         // request, rather than inline on the caller's thread.
-        getConfig().getExecutor().execute(() -> future.completeExceptionally(failure.create()));
+        getConfig().getExecutor().execute(() -> result.completeExceptionally(failure.create()));
 
-        return future;
+        return;
       }
 
-      return super.sendRequestMessage(requestMessage, channel);
+      super.sendRequestMessage(requestMessage, channel, result);
     }
   }
 

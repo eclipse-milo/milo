@@ -57,9 +57,9 @@ public interface ServerApplicationContext {
   CertificateManager getCertificateManager();
 
   /**
-   * Get the server's static {@link EncodingContext}.
+   * Get the {@link EncodingContext} the server decodes requests and encodes responses with.
    *
-   * @return the server's static {@link EncodingContext}.
+   * @return the {@link EncodingContext} the server decodes requests and encodes responses with.
    */
   EncodingContext getEncodingContext();
 
@@ -80,12 +80,37 @@ public interface ServerApplicationContext {
   /**
    * Handle an inbound service request.
    *
+   * <p>The transport answers the request when the returned future completes. If it completes
+   * exceptionally, the answer is a ServiceFault with the failure's StatusCode when that StatusCode
+   * is Bad, and {@code Bad_UnexpectedError} otherwise. The future must not complete with {@code
+   * null}; the transport logs one that does and answers with a {@code Bad_InternalError}
+   * ServiceFault.
+   *
    * @param context the {@link ServiceRequestContext}.
    * @param requestMessage the {@link UaRequestMessageType} to handle.
-   * @return the {@link UaResponseMessageType} service response.
+   * @return a future that completes with the {@link UaResponseMessageType} service response.
    */
   CompletableFuture<UaResponseMessageType> handleServiceRequest(
       ServiceRequestContext context, UaRequestMessageType requestMessage);
+
+  /**
+   * Get the largest response body, in bytes, the client that sent a request accepts.
+   *
+   * <p>A client sets this limit for its Session with the MaxResponseMessageSize it sends in
+   * CreateSession (Part 4 §5.7.2.2). The transport asks for it when the request arrives, before
+   * {@link #handleServiceRequest}, measures the response as it encodes it, and sends a
+   * Bad_ResponseTooLarge ServiceFault in place of a response over it.
+   *
+   * @param context the {@link ServiceRequestContext} the request arrived with.
+   * @param requestMessage the {@link UaRequestMessageType} being answered.
+   * @return the largest response body the client accepts, or 0 if there is no limit beyond the
+   *     channel's.
+   */
+  default long getMaxResponseBodySize(
+      ServiceRequestContext context, UaRequestMessageType requestMessage) {
+
+    return 0L;
+  }
 
   /**
    * Get the {@link SecurityKeysListener}, if configured.

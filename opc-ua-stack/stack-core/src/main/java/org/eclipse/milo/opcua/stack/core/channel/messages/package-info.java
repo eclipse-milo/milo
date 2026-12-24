@@ -14,10 +14,9 @@
  * <p>This package covers the simple UACP messages that are exchanged before or outside normal
  * SecureChannel chunk processing: {@link
  * org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage HelloMessage}, {@link
- * org.eclipse.milo.opcua.stack.core.channel.messages.ReverseHelloMessage ReverseHelloMessage},
- * {@link org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage AcknowledgeMessage},
- * and {@link org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage ErrorMessage}. Each
- * value class owns the body layout for one message, while {@link
+ * org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage AcknowledgeMessage}, and
+ * {@link org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage ErrorMessage}. Each value
+ * class owns the body layout for one message, while {@link
  * org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder TcpMessageEncoder}, {@link
  * org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder TcpMessageDecoder}, and
  * {@link org.eclipse.milo.opcua.stack.core.channel.messages.MessageType MessageType} own the common

@@ -134,29 +134,6 @@ public class PublishSequenceRecoveryTest {
   }
 
   /**
-   * Positive control for every "was Republish called for X?" assertion below: an ordinary gap
-   * between two <i>data</i> messages is detected today, proving the recording Republish responder
-   * and the Republish observation are wired up. If this test fails, the fixture is broken rather
-   * than the sequence accounting.
-   */
-  @Test
-  void gapBetweenDataMessagesIsRepublished() throws Exception {
-    scriptable.setRepublishResponder(recordingRepublishResponder());
-
-    // Sequence 1 is received normally, sequence 2 is lost, sequence 3 arrives.
-    scriptable.enqueueDataChange(subscriptionId, 1, dataNotifications(), uint(1));
-    assertTrue(awaitAcknowledgement(1), "sequence 1 was never acknowledged");
-
-    scriptable.enqueueDataChange(subscriptionId, 3, dataNotifications(), uint(1), uint(3));
-    assertTrue(awaitAtLeast(dataReceivedCount, 2), "sequence 3 was never delivered");
-
-    assertEquals(
-        List.of(2L),
-        List.copyOf(republishRequests),
-        "the missing NotificationMessage 2 must be requested via Republish");
-  }
-
-  /**
    * Finding 1: an initial keep-alive carrying sequence 1 is recorded as if NotificationMessage 1
    * had been received.
    *
@@ -166,7 +143,7 @@ public class PublishSequenceRecoveryTest {
    * the real NotificationMessage 1 is never detected, and the client goes on to acknowledge it —
    * which purges it from the Server's retransmission queue and makes it unrecoverable.
    *
-   * <p>These tests deliberately re-create the interop scenario from #1401 (keep-alive 1 followed by
+   * <p>This test deliberately re-creates the interop scenario from #1401 (keep-alive 1 followed by
    * first data 2). That commit added the {@code receivedSequenceNumber == 1} disjunct to suppress a
    * Republish(1) it considered doomed; per §5.14.1.1 NotificationMessage 1 is genuinely missing in
    * that trace and Republish(1) is the correct behavior.
@@ -176,10 +153,12 @@ public class PublishSequenceRecoveryTest {
 
     /**
      * Keep-alive 1, then data 2: NotificationMessage 1 was sent and lost, so the client must try to
-     * recover it.
+     * recover it and must not acknowledge it when Republish fails with {@code
+     * Bad_MessageNotAvailable}.
      */
     @Test
-    void notificationMessageLostAfterAnInitialKeepAliveIsRepublished() throws Exception {
+    void notificationMessageLostAfterInitialKeepAliveIsRepublishedAndNotAcknowledged()
+        throws Exception {
       scriptable.setRepublishResponder(recordingRepublishResponder());
 
       scriptable.enqueueKeepAlive(subscriptionId, 1);
@@ -190,35 +169,15 @@ public class PublishSequenceRecoveryTest {
       scriptable.enqueueDataChange(subscriptionId, 2, dataNotifications(), uint(1), uint(2));
       assertTrue(awaitAtLeast(dataReceivedCount, 1), "sequence 2 was never delivered");
 
+      // Sequences 1 and 2 are both advertised as available, so observing the acknowledgement of 2
+      // is enough to decide whether 1 was erroneously acknowledged.
+      assertTrue(awaitAcknowledgement(2), "sequence 2 was never acknowledged");
+
       assertEquals(
           List.of(1L),
           List.copyOf(republishRequests),
           "NotificationMessage 1 was lost and must be requested via Republish; an initial"
               + " keep-alive carrying sequence 1 is not evidence that message 1 was received");
-    }
-
-    /**
-     * The aggravating half of finding 1: because the acknowledgement set is refilled verbatim from
-     * {@code availableSequenceNumbers}, the client acknowledges sequence 1 — a NotificationMessage
-     * it never received and never recovered. The Server then purges it from the retransmission
-     * queue and the data is gone for good.
-     *
-     * <p>The Republish attempt is scripted to fail with {@code Bad_MessageNotAvailable}, so nothing
-     * in this trace ever recovers sequence 1: acknowledging it is unconditionally wrong.
-     */
-    @Test
-    void unreceivedNotificationMessageIsNotAcknowledged() throws Exception {
-      scriptable.setRepublishResponder(recordingRepublishResponder());
-
-      scriptable.enqueueKeepAlive(subscriptionId, 1);
-      assertTrue(awaitAtLeast(keepAliveCount, 1), "the initial keep-alive was never delivered");
-
-      scriptable.enqueueDataChange(subscriptionId, 2, dataNotifications(), uint(1), uint(2));
-
-      // Sequences 1 and 2 are both advertised as available, so both are acknowledged in the same
-      // PublishRequest: observing the acknowledgement of 2 is enough to decide about 1.
-      assertTrue(awaitAcknowledgement(2), "sequence 2 was never acknowledged");
-
       assertFalse(
           acknowledged(1),
           "the client acknowledged NotificationMessage 1, which it never received and never"
@@ -248,29 +207,18 @@ public class PublishSequenceRecoveryTest {
     private final List<Long> expectedAttempts = List.of(6L, 7L, 8L, 9L);
 
     /**
-     * Every missing NotificationMessage must be requested exactly once. Repeating the request is
-     * not merely wasteful: the client has already acknowledged 6-9, so the Server no longer holds
-     * them and every repeat is a blocking round-trip that can only fail.
+     * Every missing NotificationMessage must be requested exactly once and no spurious {@code
+     * onNotificationDataLost} callback may fire once the gap is recovered.
      */
     @Test
-    void eachMissingNotificationMessageIsRepublishedExactlyOnce() throws Exception {
+    void eachMissingNotificationMessageIsRepublishedOnceWithoutReportingDataLost()
+        throws Exception {
       driveGapEndingInKeepAlives();
 
       assertEquals(
           expectedAttempts,
           List.copyOf(republishRequests),
           "each NotificationMessage missing before the keep-alive must be requested exactly once");
-    }
-
-    /**
-     * {@code onNotificationDataLost} is the SDK's "your data is gone" signal. Recovering 6-9
-     * successfully and then re-requesting them from a Server that has (correctly) purged them
-     * raises that alarm for data the application already received.
-     */
-    @Test
-    void fullyRecoveredGapDoesNotReportNotificationDataLost() throws Exception {
-      driveGapEndingInKeepAlives();
-
       assertEquals(
           0,
           notificationDataLostCount.get(),

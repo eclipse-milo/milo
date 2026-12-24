@@ -5,46 +5,62 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 import org.eclipse.milo.opcua.stack.core.types.structured.ThreeDVector;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 class ExtensionObjectTest {
 
-  private static final Logger LOGGER = LoggerFactory.getLogger(ExtensionObjectTest.class);
-
   @Test
-  void ofByteString() {
-    ByteString byteString = new ByteString(new byte[] {1, 2, 3});
-    ExtensionObject extensionObject = ExtensionObject.of(byteString, NodeId.NULL_VALUE);
+  void nullBinarySingletonDoesNotCacheDecodedValuesAcrossCustomEncodings() {
+    ExtensionObject first = ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
+    ExtensionObject second = ExtensionObject.of(ByteString.NULL_VALUE, NodeId.NULL_VALUE);
+    assertSame(first, second);
 
-    LOGGER.debug("{}", extensionObject);
-    assertEquals(byteString, extensionObject.getBody());
-    assertInstanceOf(ExtensionObject.Binary.class, extensionObject);
-  }
+    ThreeDVector firstResult = new ThreeDVector(1.0, 2.0, 3.0);
+    Range secondResult = new Range(0.0, 10.0);
 
-  @Test
-  void ofXmlElement() {
-    XmlElement xmlElement = new XmlElement("<test>Test</test>");
-    ExtensionObject extensionObject = ExtensionObject.of(xmlElement, NodeId.NULL_VALUE);
+    DataTypeEncoding firstEncoding =
+        new DataTypeEncoding() {
+          @Override
+          public org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName getEncodingName() {
+            return DataTypeEncoding.BINARY_ENCODING_NAME;
+          }
 
-    LOGGER.debug("{}", extensionObject);
-    assertEquals(xmlElement, extensionObject.getBody());
-    assertInstanceOf(ExtensionObject.Xml.class, extensionObject);
-  }
+          @Override
+          public ExtensionObject encode(EncodingContext context, UaStructuredType struct) {
+            throw new UnsupportedOperationException();
+          }
 
-  @Test
-  void ofJsonString() {
-    String jsonString = "{\"test\": \"Test\"}";
-    ExtensionObject extensionObject = ExtensionObject.of(jsonString, NodeId.NULL_VALUE);
+          @Override
+          public UaStructuredType decode(EncodingContext context, ExtensionObject encoded) {
+            return firstResult;
+          }
+        };
 
-    LOGGER.debug("{}", extensionObject);
-    assertEquals(jsonString, extensionObject.getBody());
-    assertInstanceOf(ExtensionObject.Json.class, extensionObject);
+    DataTypeEncoding secondEncoding =
+        new DataTypeEncoding() {
+          @Override
+          public org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName getEncodingName() {
+            return DataTypeEncoding.BINARY_ENCODING_NAME;
+          }
+
+          @Override
+          public ExtensionObject encode(EncodingContext context, UaStructuredType struct) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public UaStructuredType decode(EncodingContext context, ExtensionObject encoded) {
+            return secondResult;
+          }
+        };
+
+    assertSame(firstResult, first.decode(DefaultEncodingContext.INSTANCE, firstEncoding));
+    assertSame(secondResult, second.decode(DefaultEncodingContext.INSTANCE, secondEncoding));
   }
 
   @Nested

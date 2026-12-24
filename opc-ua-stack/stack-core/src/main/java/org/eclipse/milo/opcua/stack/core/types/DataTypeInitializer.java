@@ -11,6 +11,8 @@
 package org.eclipse.milo.opcua.stack.core.types;
 
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
+import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActionMethodDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActionTargetDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActivateSessionRequest;
@@ -352,15 +354,19 @@ import org.eclipse.milo.opcua.stack.core.types.structured.XVType;
 
 public class DataTypeInitializer {
   public static void initialize(NamespaceTable namespaceTable, DataTypeManager dataTypeManager) {
+    registerTypes(namespaceTable, dataTypeManager::registerType);
+  }
+
+  static void registerTypes(NamespaceTable namespaceTable, TypeRegistrar registrar) {
     try {
-      registerStructCodecs(namespaceTable, dataTypeManager);
+      registerStructCodecs(namespaceTable, registrar);
     } catch (Exception e) {
       throw new RuntimeException("DataType initialization failed", e);
     }
   }
 
   private static void registerStructCodecs(
-      NamespaceTable namespaceTable, DataTypeManager dataTypeManager) throws Exception {
+      NamespaceTable namespaceTable, TypeRegistrar dataTypeManager) throws Exception {
     dataTypeManager.registerType(
         KeyValuePair.TYPE_ID.toNodeIdOrThrow(namespaceTable),
         new KeyValuePair.Codec(),
@@ -2390,5 +2396,11 @@ public class DataTypeInitializer {
         DeleteSubscriptionsResponse.BINARY_ENCODING_ID.toNodeIdOrThrow(namespaceTable),
         DeleteSubscriptionsResponse.XML_ENCODING_ID.toNodeIdOrThrow(namespaceTable),
         DeleteSubscriptionsResponse.JSON_ENCODING_ID.toNodeIdOrThrow(namespaceTable));
+  }
+
+  @FunctionalInterface
+  interface TypeRegistrar {
+    void registerType(
+        NodeId typeId, DataTypeCodec codec, NodeId binaryId, NodeId xmlId, NodeId jsonId);
   }
 }

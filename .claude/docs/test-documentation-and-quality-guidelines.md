@@ -6,12 +6,15 @@ A test earns its place by verifying a **behavior that matters** — something th
 users, correctness, or OPC UA (IEC 62541) spec compliance. If you can't articulate what would go wrong if the test were
 deleted, the test probably shouldn't exist.
 
+The retention criteria and the pruning step before merge live in the Testing section of `AGENTS.md`. This guide covers
+how to write and structure the tests that stay.
+
 ## Name the WHAT, comment the WHY
 
-Write test method names as camelCase sentences that describe the behavior being tested. Use a Javadoc or `//` comment
-above the test to explain *why* it matters — what invariant is being protected, what bug it prevents, or what contract
-it enforces. When the behavior comes from the OPC UA specification, cite the part and clause (e.g., "Part 3 §6.3.3.2")
-so a future reader can check the test against the source of truth.
+Write test method names as camelCase sentences that describe the behavior being tested. Give every kept test a Javadoc
+or `//` comment above it that explains *why* it matters — the bug it reproduces or the constraint it protects. When the
+behavior comes from the OPC UA specification, cite the part and clause (e.g., "Part 3 §6.3.3.2") so a future reader can
+check the test against the source of truth.
 
 ```java
 // Part 6 requires the decoder to consume the entire chunk body;
@@ -45,15 +48,12 @@ void readUnknownNodeIdReturnsBadNodeIdUnknownPerItem() {
 Single-line comments are fine. The goal is a sentence that a future reader (or LLM) can use to decide whether this test
 is still relevant.
 
-### Tests that don't need comments
-
-If the WHY is obvious from the test name alone, skip the comment. A test named
-`invalidEndpointUrlThrowsIllegalArgumentException` doesn't need a comment explaining that invalid input should be
-rejected. Use judgment — but when in doubt, add the comment.
+If the only comment you can write restates the test name, the test probably protects nothing a reader could miss in the
+code. Delete it rather than keep it without a comment.
 
 ## What makes a good test
 
-**Good tests challenge the code.** They verify:
+**Good tests challenge the code.** They verify a constraint that a reasonable rewrite could silently break, such as:
 
 - **Behavioral contracts** — "connect then disconnect leaves the client in the Disconnected state"
 - **Edge cases with real consequences** — "an unknown type ID in an ExtensionObject must decode to the raw body, not

@@ -22,7 +22,9 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import java.io.StringReader;
 import java.util.stream.Stream;
+import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataTypeTree;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
@@ -62,6 +64,20 @@ class JsonStructCodecNullMatrixTest {
 
   private static final String NULL_MATRIX_THEN_TAIL = "{\"Values\":null,\"Tail\":42}";
   private static final String TAIL_ONLY = "{\"Tail\":42}";
+
+  private static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY =
+      createDocumentBuilderFactory();
+
+  private static DocumentBuilderFactory createDocumentBuilderFactory() {
+    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+    factory.setNamespaceAware(true);
+    return factory;
+  }
+
+  private static synchronized DocumentBuilder newDocumentBuilder()
+      throws ParserConfigurationException {
+    return DOCUMENT_BUILDER_FACTORY.newDocumentBuilder();
+  }
 
   /** The Matrix element type decides which decode and encode branch the codec takes. */
   enum ElementType {
@@ -136,11 +152,15 @@ class JsonStructCodecNullMatrixTest {
   }
 
   static Stream<Arguments> encodeCases() {
-    return Stream.of(ElementType.values())
-        .flatMap(
-            e ->
-                Stream.of(Format.values())
-                    .flatMap(f -> Stream.of(Member.values()).map(m -> Arguments.of(e, f, m))));
+    Stream<Arguments> jsonNullCases =
+        Stream.of(ElementType.values())
+            .flatMap(
+                e -> Stream.of(Format.values()).map(f -> Arguments.of(e, f, Member.JSON_NULL)));
+    Stream<Arguments> omittedCases =
+        Stream.of(
+            Arguments.of(ElementType.BUILTIN, Format.BINARY, Member.OMITTED),
+            Arguments.of(ElementType.STRUCT, Format.COMPACT, Member.OMITTED));
+    return Stream.concat(jsonNullCases, omittedCases);
   }
 
   // Each encoding has its own representation of a null Matrix field. The decoders map all of them
@@ -165,18 +185,25 @@ class JsonStructCodecNullMatrixTest {
   }
 
   static Stream<Arguments> decodeCases() {
-    Stream<Wire> wires =
-        Stream.of(
-            new Wire(Format.BINARY, "ffffffff2a000000"),
-            new Wire(
-                Format.XML,
-                "<Value xmlns:xsi=\""
-                    + XSI_NS
-                    + "\"><Values xsi:nil=\"true\"/><Tail>42</Tail></Value>"),
-            new Wire(Format.XML, "<Value><Tail>42</Tail></Value>"),
-            new Wire(Format.COMPACT, TAIL_ONLY),
-            new Wire(Format.VERBOSE, NULL_MATRIX_THEN_TAIL));
-    return wires.flatMap(w -> Stream.of(ElementType.values()).map(e -> Arguments.of(e, w)));
+    Wire binary = new Wire(Format.BINARY, "ffffffff2a000000");
+    Wire xmlNil =
+        new Wire(
+            Format.XML,
+            "<Value xmlns:xsi=\""
+                + XSI_NS
+                + "\"><Values xsi:nil=\"true\"/><Tail>42</Tail></Value>");
+    Wire xmlOmitted = new Wire(Format.XML, "<Value><Tail>42</Tail></Value>");
+    Wire compact = new Wire(Format.COMPACT, TAIL_ONLY);
+    Wire verbose = new Wire(Format.VERBOSE, NULL_MATRIX_THEN_TAIL);
+    return Stream.of(
+        Arguments.of(ElementType.BUILTIN, binary),
+        Arguments.of(ElementType.BUILTIN, xmlNil),
+        Arguments.of(ElementType.BUILTIN, xmlOmitted),
+        Arguments.of(ElementType.BUILTIN, compact),
+        Arguments.of(ElementType.BUILTIN, verbose),
+        Arguments.of(ElementType.ENUM, xmlOmitted),
+        Arguments.of(ElementType.STRUCT, xmlNil),
+        Arguments.of(ElementType.SUBTYPED, binary));
   }
 
   // Control: a populated Matrix member still encodes its dimensions and elements, so the null
@@ -313,9 +340,7 @@ class JsonStructCodecNullMatrixTest {
 
   /** Part 6 §5.3.1.2 allows a null XML field to be omitted or written with xsi:nil="true". */
   private static void assertNullValuesElement(String xml) throws Exception {
-    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-    factory.setNamespaceAware(true);
-    Document document = factory.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
+    Document document = newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
 
     NodeList values = document.getElementsByTagNameNS("*", "Values");
     if (values.getLength() == 1) {

@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Semaphore;
+import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.items.DataItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
@@ -30,6 +31,7 @@ import org.eclipse.milo.opcua.sdk.server.sampling.SamplingGroupFactory;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingManager;
 import org.eclipse.milo.opcua.sdk.server.sampling.SamplingManagerConfig;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
+import org.eclipse.milo.opcua.stack.core.Diagnostic;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -61,6 +63,8 @@ import org.slf4j.LoggerFactory;
  * sampler supports other intervals.
  */
 public abstract class ManagedAddressSpace implements AddressSpace {
+
+  private static final Consumer<Diagnostic> NOOP_DIAGNOSTIC = diagnostic -> {};
 
   private final Logger logger = LoggerFactory.getLogger(getClass());
 
@@ -342,10 +346,20 @@ public abstract class ManagedAddressSpace implements AddressSpace {
 
     var results = new ArrayList<DataValue>(readValueIds.size());
 
-    for (ReadValueId readValueId : readValueIds) {
+    OperationDiagnostics<ReadValueId> diagnostics = context.getOperationDiagnostics();
+    boolean reportDiagnostics = diagnostics.isRequested();
+    boolean debug = logger.isDebugEnabled();
+
+    for (int i = 0, size = readValueIds.size(); i < size; i++) {
+      ReadValueId readValueId = readValueIds.get(i);
       UaServerNode node = nodeManager.get(readValueId.getNodeId());
 
       if (node != null) {
+        Consumer<Diagnostic> diagnosticConsumer =
+            reportDiagnostics
+                ? diagnostic -> diagnostics.report(readValueId, diagnostic)
+                : NOOP_DIAGNOSTIC;
+
         DataValue value =
             AttributeReader.readAttribute(
                 context,
@@ -353,15 +367,15 @@ public abstract class ManagedAddressSpace implements AddressSpace {
                 readValueId.getAttributeId(),
                 timestamps,
                 readValueId.getIndexRange(),
-                readValueId.getDataEncoding());
+                readValueId.getDataEncoding(),
+                diagnosticConsumer);
 
-        if (logger.isDebugEnabled()) {
+        if (debug) {
+          AttributeId aid = AttributeId.fromOrNull(readValueId.getAttributeId());
           logger.debug(
               "read: nodeId={}, attributeId={}, value={}",
               node.getNodeId(),
-              AttributeId.from(readValueId.getAttributeId())
-                  .map(Object::toString)
-                  .orElse("unknown"),
+              aid != null ? aid.toString() : "unknown",
               value);
         }
 
@@ -379,25 +393,37 @@ public abstract class ManagedAddressSpace implements AddressSpace {
 
     var results = new ArrayList<StatusCode>(writeValues.size());
 
-    for (WriteValue writeValue : writeValues) {
+    OperationDiagnostics<WriteValue> diagnostics = context.getOperationDiagnostics();
+    boolean reportDiagnostics = diagnostics.isRequested();
+    boolean debug = logger.isDebugEnabled();
+
+    for (int i = 0, size = writeValues.size(); i < size; i++) {
+      WriteValue writeValue = writeValues.get(i);
       UaServerNode node = nodeManager.get(writeValue.getNodeId());
 
       if (node != null) {
+        Consumer<Diagnostic> diagnosticConsumer =
+            reportDiagnostics
+                ? diagnostic -> diagnostics.report(writeValue, diagnostic)
+                : NOOP_DIAGNOSTIC;
+
         StatusCode result =
             AttributeWriter.writeAttribute(
                 context,
                 node,
                 writeValue.getAttributeId(),
                 writeValue.getValue(),
-                writeValue.getIndexRange());
+                writeValue.getIndexRange(),
+                diagnosticConsumer);
 
         results.add(result);
 
-        if (logger.isDebugEnabled()) {
+        if (debug) {
+          AttributeId aid = AttributeId.fromOrNull(writeValue.getAttributeId());
           logger.debug(
               "write: nodeId={}, attributeId={}, value={}, result={}",
               node.getNodeId(),
-              AttributeId.from(writeValue.getAttributeId()).map(Object::toString).orElse("unknown"),
+              aid != null ? aid.toString() : "unknown",
               writeValue.getValue().value(),
               result);
         }
@@ -429,6 +455,10 @@ public abstract class ManagedAddressSpace implements AddressSpace {
 
           results.add(handler.invoke(context, request));
         } catch (UaException e) {
+          e.getDiagnostic()
+              .ifPresent(
+                  diagnostic -> context.getOperationDiagnostics().report(request, diagnostic));
+
           results.add(
               new CallMethodResult(
                   e.getStatusCode(), new StatusCode[0], new DiagnosticInfo[0], new Variant[0]));

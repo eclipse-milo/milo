@@ -16,17 +16,18 @@ import io.netty.util.ReferenceCountUtil;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.headers.AsymmetricSecurityHeader;
 import org.eclipse.milo.opcua.stack.core.channel.headers.SecureMessageHeader;
-import org.eclipse.milo.opcua.stack.core.channel.headers.SequenceHeader;
-import org.eclipse.milo.opcua.stack.core.channel.headers.SymmetricSecurityHeader;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
+import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
@@ -64,6 +65,11 @@ public final class ChunkDecoder {
 
   private final AsymmetricDecoder asymmetricDecoder = new AsymmetricDecoder();
   private final SymmetricDecoder symmetricDecoder = new SymmetricDecoder();
+
+  void setSymmetricCipherForTest(Cipher cipher, long tokenId) {
+    symmetricDecoder.cipher = cipher;
+    symmetricDecoder.cipherId = tokenId;
+  }
 
   private volatile long lastSequenceNumber = -1L;
 
@@ -129,12 +135,74 @@ public final class ChunkDecoder {
     return decode(symmetricDecoder, channel, chunkBuffers, null);
   }
 
+  /**
+   * Decodes one single-chunk service message carrying a symmetric security header without
+   * allocating an intermediate chunk list or composite buffer.
+   *
+   * <p>Ownership of {@code chunkBuffer} transfers to this method: on success the returned {@link
+   * DecodedMessage#getMessage()} retains it and the caller must release that buffer; on failure
+   * this method releases {@code chunkBuffer}.
+   */
+  public DecodedMessage decodeSymmetric(SecureChannel channel, ByteBuf chunkBuffer)
+      throws MessageAbortException, MessageDecodeException {
+
+    boolean decoded = false;
+    try {
+      validateSymmetricSecurityHeader(channel, chunkBuffer);
+      DecodedMessage decodedMessage =
+          symmetricDecoder.decodeSingleChunk(channel, chunkBuffer, null);
+      decoded = true;
+      return decodedMessage;
+    } catch (UaException e) {
+      throw new MessageDecodeException(e);
+    } finally {
+      if (!decoded) {
+        ReferenceCountUtil.safeRelease(chunkBuffer);
+      }
+    }
+  }
+
+  /**
+   * Decode a single symmetric chunk in place within {@code chunkBuffer}'s current readable window
+   * ({@code [readerIndex, writerIndex)}) without transferring ownership or allocating a {@link
+   * DecodedMessage}.
+   *
+   * <p>On normal return, {@code chunkBuffer}'s reader and writer indices bound the decoded message
+   * body and the request id is returned.
+   */
+  public long decodeSymmetricSingleChunkInPlace(SecureChannel channel, ByteBuf chunkBuffer)
+      throws MessageAbortException, MessageDecodeException {
+
+    try {
+      return symmetricDecoder.decodeSingleChunkInPlace(channel, chunkBuffer);
+    } catch (UaException e) {
+      throw new MessageDecodeException(e);
+    }
+  }
+
   private static DecodedMessage decode(
       AbstractDecoder decoder,
       SecureChannel channel,
       List<ByteBuf> chunkBuffers,
       byte @Nullable [] additionalSignedBytes)
       throws MessageAbortException, MessageDecodeException {
+
+    if (chunkBuffers.size() == 1) {
+      ByteBuf singleChunk = chunkBuffers.get(0);
+      boolean decoded = false;
+      try {
+        DecodedMessage decodedMessage =
+            decoder.decodeSingleChunk(channel, singleChunk, additionalSignedBytes);
+        decoded = true;
+        return decodedMessage;
+      } catch (UaException e) {
+        throw new MessageDecodeException(e);
+      } finally {
+        if (!decoded) {
+          ReferenceCountUtil.safeRelease(singleChunk);
+        }
+      }
+    }
 
     CompositeByteBuf composite = BufferUtil.compositeBuffer();
     List<ByteBuf> buffersToDecode = new ArrayList<>(chunkBuffers);
@@ -159,22 +227,29 @@ public final class ChunkDecoder {
     chunkBuffers.forEach(ReferenceCountUtil::safeRelease);
   }
 
-  private static void validateSymmetricSecurityHeaders(
-      SecureChannel secureChannel, List<ByteBuf> chunkBuffers) throws UaException {
+  private static void validateSymmetricSecurityHeader(
+      SecureChannel secureChannel, ByteBuf chunkBuffer) throws UaException {
+
+    if (chunkBuffer.readableBytes() < SecureMessageHeader.SECURE_MESSAGE_HEADER_SIZE + 4) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed,
+          "chunk shorter than symmetric security header: " + chunkBuffer.readableBytes());
+    }
 
     ChannelSecurity channelSecurity = secureChannel.getChannelSecurity();
     long currentTokenId =
         channelSecurity != null ? channelSecurity.getCurrentToken().getTokenId().longValue() : 0L;
-    long previousTokenId =
-        channelSecurity != null
-            ? channelSecurity.getPreviousToken().map(t -> t.getTokenId().longValue()).orElse(-1L)
-            : -1L;
 
-    for (ByteBuf chunkBuffer : chunkBuffers) {
-      // tokenId starts after messageType + chunkType + messageSize + secureChannelId
-      long tokenId = chunkBuffer.getUnsignedIntLE(3 + 1 + 4 + 4);
+    // tokenId starts after messageType + chunkType + messageSize + secureChannelId
+    long tokenId = chunkBuffer.getUnsignedIntLE(chunkBuffer.readerIndex() + 3 + 1 + 4 + 4);
 
-      if (tokenId != currentTokenId && tokenId != previousTokenId) {
+    if (tokenId != currentTokenId) {
+      long previousTokenId =
+          channelSecurity != null
+              ? channelSecurity.getPreviousToken().map(t -> t.getTokenId().longValue()).orElse(-1L)
+              : -1L;
+
+      if (tokenId != previousTokenId) {
         String message =
             String.format(
                 "received unknown secure channel token: "
@@ -182,6 +257,47 @@ public final class ChunkDecoder {
                 tokenId, currentTokenId, previousTokenId);
 
         throw new UaException(StatusCodes.Bad_SecureChannelTokenUnknown, message);
+      }
+    }
+  }
+
+  private static void validateSymmetricSecurityHeaders(
+      SecureChannel secureChannel, List<ByteBuf> chunkBuffers) throws UaException {
+
+    ChannelSecurity channelSecurity = secureChannel.getChannelSecurity();
+    long currentTokenId =
+        channelSecurity != null ? channelSecurity.getCurrentToken().getTokenId().longValue() : 0L;
+    long previousTokenId = -2L;
+
+    for (ByteBuf chunkBuffer : chunkBuffers) {
+      if (chunkBuffer.readableBytes() < SecureMessageHeader.SECURE_MESSAGE_HEADER_SIZE + 4) {
+        throw new UaException(
+            StatusCodes.Bad_SecurityChecksFailed,
+            "chunk shorter than symmetric security header: " + chunkBuffer.readableBytes());
+      }
+
+      // tokenId starts after messageType + chunkType + messageSize + secureChannelId
+      long tokenId = chunkBuffer.getUnsignedIntLE(chunkBuffer.readerIndex() + 3 + 1 + 4 + 4);
+
+      if (tokenId != currentTokenId) {
+        if (previousTokenId == -2L) {
+          previousTokenId =
+              channelSecurity != null
+                  ? channelSecurity
+                      .getPreviousToken()
+                      .map(t -> t.getTokenId().longValue())
+                      .orElse(-1L)
+                  : -1L;
+        }
+        if (tokenId != previousTokenId) {
+          String message =
+              String.format(
+                  "received unknown secure channel token: "
+                      + "tokenId=%s currentTokenId=%s previousTokenId=%s",
+                  tokenId, currentTokenId, previousTokenId);
+
+          throw new UaException(StatusCodes.Bad_SecureChannelTokenUnknown, message);
+        }
       }
     }
   }
@@ -222,6 +338,101 @@ public final class ChunkDecoder {
 
   private abstract class AbstractDecoder {
 
+    DecodedMessage decodeSingleChunk(
+        SecureChannel channel, ByteBuf chunkBuffer, byte @Nullable [] additionalSignedBytes)
+        throws MessageAbortException, UaException {
+
+      int cipherTextBlockSize = getCipherTextBlockSize(channel);
+      boolean encrypted = isEncryptionEnabled(channel);
+      boolean signed = isSigningEnabled(channel);
+      int signatureSize = signed || encrypted ? getSignatureSize(channel) : 0;
+      boolean aead = isAead(channel);
+      boolean aeadEncryption = encrypted && aead;
+
+      final char chunkType = (char) chunkBuffer.getByte(3);
+
+      chunkBuffer.skipBytes(SecureMessageHeader.SECURE_MESSAGE_HEADER_SIZE);
+
+      readSecurityHeader(channel, chunkBuffer);
+
+      int encryptedStart = chunkBuffer.readerIndex();
+      byte[] lastSignature = null;
+
+      if (!isAsymmetric() && !aead && (encrypted || signed)) {
+        unprotectSymmetricCbcChunk(
+            channel, chunkBuffer, encrypted, signed, cipherTextBlockSize, signatureSize);
+      } else {
+        if (encrypted) {
+          decryptChunk(channel, chunkBuffer);
+        }
+
+        chunkBuffer.readerIndex(0);
+
+        if (signed && !aeadEncryption) {
+          lastSignature =
+              verifyChunk(channel, chunkBuffer, additionalSignedBytes, lastSequenceNumber);
+        }
+      }
+
+      chunkBuffer.readerIndex(0);
+      final int paddingOverhead = encrypted ? getPaddingOverhead(channel, cipherTextBlockSize) : 0;
+      final int paddingSize =
+          encrypted ? getPaddingSize(channel, cipherTextBlockSize, signatureSize, chunkBuffer) : 0;
+      final int footerSignatureSize = aeadEncryption ? 0 : signatureSize;
+      final int bodyEnd =
+          chunkBuffer.readableBytes() - footerSignatureSize - paddingOverhead - paddingSize;
+
+      chunkBuffer.readerIndex(encryptedStart);
+
+      long sequenceNumber = chunkBuffer.readUnsignedIntLE();
+      long requestId = chunkBuffer.readUnsignedIntLE();
+
+      int bodyStart = chunkBuffer.readerIndex();
+      if (bodyEnd < bodyStart) {
+        throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "bad padding size");
+      }
+
+      if (encrypted) {
+        chunkBuffer.readerIndex(bodyEnd);
+        verifyPadding(
+            channel, cipherTextBlockSize, signatureSize, paddingOverhead, paddingSize, chunkBuffer);
+      }
+
+      if (!validateSequenceNumber(
+          channel.getSecurityPolicyProfile(), lastSequenceNumber, sequenceNumber)) {
+        throw new UaException(
+            StatusCodes.Bad_SecurityChecksFailed,
+            String.format(
+                "bad sequence number: %s, lastSequenceNumber=%s",
+                sequenceNumber, lastSequenceNumber));
+      }
+
+      lastSequenceNumber = sequenceNumber;
+
+      chunkBuffer.setIndex(bodyStart, bodyEnd);
+      ByteBuf bodyBuffer = chunkBuffer;
+
+      if (chunkType == 'A') {
+        ErrorMessage errorMessage = ErrorMessage.decode(bodyBuffer);
+
+        throw new MessageAbortException(
+            errorMessage.getReason(), requestId, errorMessage.getError());
+      }
+
+      if (parameters.getLocalMaxMessageSize() > 0
+          && bodyBuffer.readableBytes() > parameters.getLocalMaxMessageSize()) {
+
+        String errorMessage =
+            String.format(
+                "message size exceeds configured limit: %s > %s",
+                bodyBuffer.readableBytes(), parameters.getLocalMaxMessageSize());
+
+        throw new UaException(StatusCodes.Bad_TcpMessageTooLarge, errorMessage);
+      }
+
+      return new DecodedMessage(bodyBuffer, requestId, lastSignature);
+    }
+
     DecodedMessage decode(
         SecureChannel channel,
         CompositeByteBuf composite,
@@ -248,16 +459,23 @@ public final class ChunkDecoder {
 
         readSecurityHeader(channel, chunkBuffer);
 
-        if (encrypted) {
-          decryptChunk(channel, chunkBuffer);
-        }
-
         int encryptedStart = chunkBuffer.readerIndex();
-        chunkBuffer.readerIndex(0);
 
-        if (signed && !aeadEncryption) {
-          lastSignature =
-              verifyChunk(channel, chunkBuffer, additionalSignedBytes, lastSequenceNumber);
+        if (!isAsymmetric() && !aead && (encrypted || signed)) {
+          unprotectSymmetricCbcChunk(
+              channel, chunkBuffer, encrypted, signed, cipherTextBlockSize, signatureSize);
+          chunkBuffer.readerIndex(0);
+        } else {
+          if (encrypted) {
+            decryptChunk(channel, chunkBuffer);
+          }
+
+          chunkBuffer.readerIndex(0);
+
+          if (signed && !aeadEncryption) {
+            lastSignature =
+                verifyChunk(channel, chunkBuffer, additionalSignedBytes, lastSequenceNumber);
+          }
         }
 
         final int paddingOverhead =
@@ -272,9 +490,25 @@ public final class ChunkDecoder {
 
         chunkBuffer.readerIndex(encryptedStart);
 
-        SequenceHeader sequenceHeader = SequenceHeader.decode(chunkBuffer);
-        long sequenceNumber = sequenceHeader.getSequenceNumber();
-        requestId = sequenceHeader.getRequestId();
+        long sequenceNumber = chunkBuffer.readUnsignedIntLE();
+        requestId = chunkBuffer.readUnsignedIntLE();
+
+        int bodyStart = chunkBuffer.readerIndex();
+        if (bodyEnd < bodyStart) {
+          throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "bad padding size");
+        }
+
+        ByteBuf bodyBuffer = chunkBuffer.readSlice(bodyEnd - bodyStart);
+
+        if (encrypted) {
+          verifyPadding(
+              channel,
+              cipherTextBlockSize,
+              signatureSize,
+              paddingOverhead,
+              paddingSize,
+              chunkBuffer);
+        }
 
         if (!validateSequenceNumber(
             channel.getSecurityPolicyProfile(), lastSequenceNumber, sequenceNumber)) {
@@ -286,18 +520,6 @@ public final class ChunkDecoder {
         }
 
         lastSequenceNumber = sequenceNumber;
-
-        ByteBuf bodyBuffer = chunkBuffer.readSlice(bodyEnd - chunkBuffer.readerIndex());
-
-        if (encrypted) {
-          verifyPadding(
-              channel,
-              cipherTextBlockSize,
-              signatureSize,
-              paddingOverhead,
-              paddingSize,
-              chunkBuffer);
-        }
 
         if (chunkType == 'A') {
           ErrorMessage errorMessage = ErrorMessage.decode(bodyBuffer);
@@ -323,6 +545,17 @@ public final class ChunkDecoder {
       }
 
       return new DecodedMessage(composite, requestId, lastSignature);
+    }
+
+    protected void unprotectSymmetricCbcChunk(
+        SecureChannel channel,
+        ByteBuf chunkBuffer,
+        boolean encrypted,
+        boolean signed,
+        int cipherTextBlockSize,
+        int signatureSize)
+        throws UaException {
+      throw new UnsupportedOperationException();
     }
 
     private void decryptChunk(SecureChannel channel, ByteBuf chunkBuffer) throws UaException {
@@ -512,11 +745,17 @@ public final class ChunkDecoder {
     private volatile ChannelSecurity.SecurityKeys securityKeys;
     private volatile Cipher cipher = null;
     private volatile long cipherId = -1;
+    private volatile Mac mac = null;
+    private volatile long macId = -1;
     private volatile long receivedTokenId = 0L;
 
     @Override
     public void readSecurityHeader(SecureChannel channel, ByteBuf chunkBuffer) throws UaException {
-      receivedTokenId = SymmetricSecurityHeader.decode(chunkBuffer).getTokenId();
+      readSecurityHeader(channel, chunkBuffer.readUnsignedIntLE());
+    }
+
+    private void readSecurityHeader(SecureChannel channel, long tokenId) throws UaException {
+      receivedTokenId = tokenId;
 
       ChannelSecurity channelSecurity = channel.getChannelSecurity();
 
@@ -551,13 +790,330 @@ public final class ChunkDecoder {
           securityKeys = channelSecurity.getPreviousKeys().orElse(null);
         }
 
-        if (cipherId != receivedTokenId
-            && channel.isSymmetricEncryptionEnabled()
-            && !chunkProtection(channel).isAead()) {
-          cipher = initCipher(channel);
-          cipherId = receivedTokenId;
+        boolean encrypted = channel.isSymmetricEncryptionEnabled();
+        boolean signed = channel.isSymmetricSigningEnabled();
+        if ((encrypted || signed) && !chunkProtection(channel).isAead()) {
+          if ((cipher == null || cipherId != receivedTokenId) && encrypted) {
+            cipher = initCipher(channel);
+            cipherId = receivedTokenId;
+          }
+          if ((mac == null || macId != receivedTokenId) && signed) {
+            mac = initMac(channel);
+            macId = receivedTokenId;
+          }
         }
       }
+    }
+
+    long decodeSingleChunkInPlace(SecureChannel channel, ByteBuf chunkBuffer)
+        throws MessageAbortException, UaException {
+
+      int chunkStart = chunkBuffer.readerIndex();
+      int chunkSize = chunkBuffer.readableBytes();
+      if (chunkSize < ChunkEncoder.SYMMETRIC_HEADER_SIZE) {
+        throw new UaException(
+            StatusCodes.Bad_SecurityChecksFailed,
+            "chunk shorter than symmetric header: " + chunkSize);
+      }
+
+      long tokenId = chunkBuffer.getUnsignedIntLE(chunkStart + 12);
+      readSecurityHeader(channel, tokenId);
+
+      boolean encrypted = channel.isSymmetricEncryptionEnabled();
+      boolean signed = channel.isSymmetricSigningEnabled();
+      char chunkType = (char) chunkBuffer.getByte(chunkStart + 3);
+
+      if (!encrypted && !signed) {
+        long sequenceNumber = chunkBuffer.getUnsignedIntLE(chunkStart + 16);
+        long requestId = chunkBuffer.getUnsignedIntLE(chunkStart + 20);
+
+        boolean validSequence =
+            channel.getSecurityPolicy() == SecurityPolicy.None
+                ? LegacySequenceNumberValidator.validateSequenceNumber(
+                    lastSequenceNumber, sequenceNumber)
+                : validateSequenceNumber(
+                    channel.getSecurityPolicyProfile(), lastSequenceNumber, sequenceNumber);
+
+        if (!validSequence) {
+          throw new UaException(
+              StatusCodes.Bad_SecurityChecksFailed,
+              String.format(
+                  "bad sequence number: %s, lastSequenceNumber=%s",
+                  sequenceNumber, lastSequenceNumber));
+        }
+
+        lastSequenceNumber = sequenceNumber;
+
+        int bodyStart = chunkStart + ChunkEncoder.SYMMETRIC_HEADER_SIZE;
+        int bodyEnd = chunkStart + chunkSize;
+        chunkBuffer.setIndex(bodyStart, bodyEnd);
+
+        if (chunkType == 'A') {
+          ErrorMessage errorMessage = ErrorMessage.decode(chunkBuffer);
+          throw new MessageAbortException(
+              errorMessage.getReason(), requestId, errorMessage.getError());
+        }
+
+        int bodyLength = bodyEnd - bodyStart;
+        if (parameters.getLocalMaxMessageSize() > 0
+            && bodyLength > parameters.getLocalMaxMessageSize()) {
+          throw new UaException(
+              StatusCodes.Bad_TcpMessageTooLarge,
+              String.format(
+                  "message size exceeds configured limit: %s > %s",
+                  bodyLength, parameters.getLocalMaxMessageSize()));
+        }
+
+        return requestId;
+      }
+
+      if (isAead(channel)) {
+        ByteBuf slice = chunkBuffer.slice(chunkStart, chunkSize);
+        DecodedMessage decoded = decodeSingleChunk(channel, slice, null);
+        ByteBuf msg = decoded.getMessage();
+        chunkBuffer.setIndex(chunkStart + msg.readerIndex(), chunkStart + msg.writerIndex());
+        return decoded.getRequestId();
+      }
+
+      int cipherTextBlockSize = getCipherTextBlockSize(channel);
+      int signatureSize = getSignatureSize(channel);
+      int encStartOffset = 16;
+
+      byte[] plainScratch =
+          unprotectSymmetricCbcToScratch(
+              channel,
+              chunkBuffer,
+              chunkStart,
+              chunkSize,
+              encStartOffset,
+              encrypted,
+              signed,
+              cipherTextBlockSize,
+              signatureSize);
+
+      int paddingOverhead = encrypted ? getPaddingOverhead(channel, cipherTextBlockSize) : 0;
+      int paddingSize = 0;
+      if (encrypted) {
+        int lastPaddingByteOffset = chunkSize - signatureSize - 1;
+        if (lastPaddingByteOffset < ChunkEncoder.SYMMETRIC_HEADER_SIZE
+            || (cipherTextBlockSize > 256
+                && lastPaddingByteOffset < ChunkEncoder.SYMMETRIC_HEADER_SIZE + 1)) {
+          throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "bad padding size");
+        }
+        paddingSize =
+            cipherTextBlockSize <= 256
+                ? (plainScratch[lastPaddingByteOffset] & 0xFF)
+                : ((plainScratch[lastPaddingByteOffset - 1] & 0xFF)
+                    | ((plainScratch[lastPaddingByteOffset] & 0xFF) << 8));
+      }
+
+      int bodyEndOffset = chunkSize - signatureSize - paddingOverhead - paddingSize;
+      if (bodyEndOffset < ChunkEncoder.SYMMETRIC_HEADER_SIZE) {
+        throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "bad padding size");
+      }
+
+      if (encrypted) {
+        byte expectedPaddingByte = (byte) (paddingSize & 0xFF);
+        for (int i = bodyEndOffset; i < bodyEndOffset + paddingSize + 1; i++) {
+          if (plainScratch[i] != expectedPaddingByte) {
+            throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "bad padding sequence");
+          }
+        }
+      }
+
+      long sequenceNumber = readUnsignedIntLE(plainScratch, 16);
+      long requestId = readUnsignedIntLE(plainScratch, 20);
+
+      if (!validateSequenceNumber(
+          channel.getSecurityPolicyProfile(), lastSequenceNumber, sequenceNumber)) {
+        throw new UaException(
+            StatusCodes.Bad_SecurityChecksFailed,
+            String.format(
+                "bad sequence number: %s, lastSequenceNumber=%s",
+                sequenceNumber, lastSequenceNumber));
+      }
+
+      lastSequenceNumber = sequenceNumber;
+
+      if (encrypted) {
+        int bodyLen = bodyEndOffset - ChunkEncoder.SYMMETRIC_HEADER_SIZE;
+        if (bodyLen > 0) {
+          chunkBuffer.setBytes(
+              chunkStart + ChunkEncoder.SYMMETRIC_HEADER_SIZE,
+              plainScratch,
+              ChunkEncoder.SYMMETRIC_HEADER_SIZE,
+              bodyLen);
+        }
+      }
+
+      chunkBuffer.setIndex(
+          chunkStart + ChunkEncoder.SYMMETRIC_HEADER_SIZE, chunkStart + bodyEndOffset);
+
+      if (chunkType == 'A') {
+        ErrorMessage errorMessage = ErrorMessage.decode(chunkBuffer);
+        throw new MessageAbortException(
+            errorMessage.getReason(), requestId, errorMessage.getError());
+      }
+
+      int bodyLength = bodyEndOffset - ChunkEncoder.SYMMETRIC_HEADER_SIZE;
+      if (parameters.getLocalMaxMessageSize() > 0
+          && bodyLength > parameters.getLocalMaxMessageSize()) {
+        throw new UaException(
+            StatusCodes.Bad_TcpMessageTooLarge,
+            String.format(
+                "message size exceeds configured limit: %s > %s",
+                bodyLength, parameters.getLocalMaxMessageSize()));
+      }
+
+      return requestId;
+    }
+
+    @Override
+    protected void unprotectSymmetricCbcChunk(
+        SecureChannel channel,
+        ByteBuf chunkBuffer,
+        boolean encrypted,
+        boolean signed,
+        int cipherTextBlockSize,
+        int signatureSize)
+        throws UaException {
+
+      int chunkSize = chunkBuffer.writerIndex();
+      int encStart = chunkBuffer.readerIndex();
+      byte[] plainScratch =
+          unprotectSymmetricCbcToScratch(
+              channel,
+              chunkBuffer,
+              0,
+              chunkSize,
+              encStart,
+              encrypted,
+              signed,
+              cipherTextBlockSize,
+              signatureSize);
+
+      if (encrypted) {
+        chunkBuffer.setBytes(encStart, plainScratch, encStart, chunkSize - encStart);
+      }
+    }
+
+    private byte[] unprotectSymmetricCbcToScratch(
+        SecureChannel channel,
+        ByteBuf chunkBuffer,
+        int chunkStart,
+        int chunkSize,
+        int encStartOffset,
+        boolean encrypted,
+        boolean signed,
+        int cipherTextBlockSize,
+        int signatureSize)
+        throws UaException {
+
+      if (chunkSize < ChunkEncoder.SYMMETRIC_HEADER_SIZE) {
+        throw new UaException(
+            StatusCodes.Bad_SecurityChecksFailed,
+            "chunk shorter than symmetric header: " + chunkSize);
+      }
+      if (signed && chunkSize < ChunkEncoder.SYMMETRIC_HEADER_SIZE + signatureSize) {
+        throw new UaException(
+            StatusCodes.Bad_SecurityChecksFailed, "chunk shorter than header and signature");
+      }
+
+      SymmetricCryptoScratch scratch = SymmetricCryptoScratch.current();
+      byte[] inScratch = scratch.input(chunkSize);
+      chunkBuffer.getBytes(chunkStart, inScratch, 0, chunkSize);
+
+      byte[] plainScratch;
+      if (encrypted) {
+        int encLen = chunkSize - encStartOffset;
+        if (encLen <= 0 || encLen % cipherTextBlockSize != 0) {
+          throw new UaException(
+              StatusCodes.Bad_SecurityChecksFailed, "invalid ciphertext length: " + encLen);
+        }
+        plainScratch = scratch.output(chunkSize);
+        System.arraycopy(inScratch, 0, plainScratch, 0, encStartOffset);
+
+        Cipher decryptionCipher = cipher;
+        if (decryptionCipher == null || cipherId != receivedTokenId) {
+          decryptionCipher = initCipher(channel);
+          cipher = decryptionCipher;
+          cipherId = receivedTokenId;
+        }
+
+        try {
+          // Use distinct input and output arrays so SunJCE CipherCore.prepareInputBuffer skips its
+          // per-call overlap copy allocation, and process large chunks in 4 KB L1-resident blocks.
+          int plainLen =
+              SymmetricCryptoScratch.cipherDoFinalBlocked(
+                  decryptionCipher,
+                  inScratch,
+                  encStartOffset,
+                  encLen,
+                  plainScratch,
+                  encStartOffset,
+                  cipherTextBlockSize);
+          if (plainLen != encLen) {
+            cipher = null;
+            cipherId = -1;
+            throw new UaException(
+                StatusCodes.Bad_SecurityChecksFailed,
+                "decrypted length mismatch: " + plainLen + " != " + encLen);
+          }
+        } catch (GeneralSecurityException e) {
+          cipher = null;
+          cipherId = -1;
+          throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
+        }
+      } else {
+        plainScratch = inScratch;
+      }
+
+      if (signed) {
+        int signedLen = chunkSize - signatureSize;
+
+        Mac verificationMac = mac;
+        if (verificationMac == null || macId != receivedTokenId) {
+          verificationMac = initMac(channel);
+          mac = verificationMac;
+          macId = receivedTokenId;
+        }
+
+        byte[] computed = scratch.computedSignature(signatureSize);
+        byte[] expected = scratch.expectedSignature(signatureSize);
+
+        try {
+          verificationMac.update(plainScratch, 0, signedLen);
+          verificationMac.doFinal(computed, 0);
+        } catch (GeneralSecurityException e) {
+          verificationMac.reset();
+          throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
+        }
+
+        System.arraycopy(plainScratch, signedLen, expected, 0, signatureSize);
+
+        if (!MessageDigest.isEqual(computed, expected)) {
+          throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "could not verify signature");
+        }
+      }
+
+      return plainScratch;
+    }
+
+    private static long readUnsignedIntLE(byte[] bytes, int offset) {
+      return (bytes[offset] & 0xFFL)
+          | ((bytes[offset + 1] & 0xFFL) << 8)
+          | ((bytes[offset + 2] & 0xFFL) << 16)
+          | ((bytes[offset + 3] & 0xFFL) << 24);
+    }
+
+    private Mac initMac(SecureChannel channel) throws UaException {
+      Mac verificationMac = chunkProtection(channel).getVerificationMac(channel, securityKeys);
+      if (verificationMac == null) {
+        throw new UaException(
+            StatusCodes.Bad_InternalError,
+            "verification Mac unavailable for " + channel.getSecurityPolicy().getUri());
+      }
+      return verificationMac;
     }
 
     @Override

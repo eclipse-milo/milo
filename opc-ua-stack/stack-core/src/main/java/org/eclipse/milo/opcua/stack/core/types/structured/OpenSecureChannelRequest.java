@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -27,6 +28,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.SecurityTokenRequestTy
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 public class OpenSecureChannelRequest extends Structure implements UaRequestMessageType {
   public static final ExpandedNodeId TYPE_ID = ExpandedNodeId.parse("i=444");
@@ -41,9 +43,9 @@ public class OpenSecureChannelRequest extends Structure implements UaRequestMess
 
   private final UInteger clientProtocolVersion;
 
-  private final SecurityTokenRequestType requestType;
+  private final @Nullable UaEnumeratedType requestType;
 
-  private final MessageSecurityMode securityMode;
+  private final @Nullable UaEnumeratedType securityMode;
 
   private final ByteString clientNonce;
 
@@ -54,6 +56,22 @@ public class OpenSecureChannelRequest extends Structure implements UaRequestMess
       UInteger clientProtocolVersion,
       SecurityTokenRequestType requestType,
       MessageSecurityMode securityMode,
+      ByteString clientNonce,
+      UInteger requestedLifetime) {
+    this(
+        requestHeader,
+        clientProtocolVersion,
+        (UaEnumeratedType) requestType,
+        (UaEnumeratedType) securityMode,
+        clientNonce,
+        requestedLifetime);
+  }
+
+  private OpenSecureChannelRequest(
+      RequestHeader requestHeader,
+      UInteger clientProtocolVersion,
+      UaEnumeratedType requestType,
+      UaEnumeratedType securityMode,
       ByteString clientNonce,
       UInteger requestedLifetime) {
     this.requestHeader = requestHeader;
@@ -92,12 +110,46 @@ public class OpenSecureChannelRequest extends Structure implements UaRequestMess
     return clientProtocolVersion;
   }
 
-  public SecurityTokenRequestType getRequestType() {
-    return requestType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getRequestTypeValue()}
+   * for the number.
+   */
+  public @Nullable SecurityTokenRequestType getRequestType() {
+    return this.requestType instanceof SecurityTokenRequestType
+        ? (SecurityTokenRequestType) this.requestType
+        : null;
   }
 
-  public MessageSecurityMode getSecurityMode() {
-    return securityMode;
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumRequestType() {
+    SecurityTokenRequestType known = getRequestType();
+    return known != null ? known : this.requestType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getRequestTypeValue() {
+    return EnumValues.number(opcUaEnumRequestType());
+  }
+
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getSecurityModeValue()}
+   * for the number.
+   */
+  public @Nullable MessageSecurityMode getSecurityMode() {
+    return this.securityMode instanceof MessageSecurityMode
+        ? (MessageSecurityMode) this.securityMode
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumSecurityMode() {
+    MessageSecurityMode known = getSecurityMode();
+    return known != null ? known : this.securityMode;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getSecurityModeValue() {
+    return EnumValues.number(opcUaEnumSecurityMode());
   }
 
   public ByteString getClientNonce() {
@@ -119,8 +171,8 @@ public class OpenSecureChannelRequest extends Structure implements UaRequestMess
     var eqb = new EqualsBuilder();
     eqb.append(getRequestHeader(), that.getRequestHeader());
     eqb.append(getClientProtocolVersion(), that.getClientProtocolVersion());
-    eqb.append(getRequestType(), that.getRequestType());
-    eqb.append(getSecurityMode(), that.getSecurityMode());
+    eqb.append(opcUaEnumRequestType(), that.opcUaEnumRequestType());
+    eqb.append(opcUaEnumSecurityMode(), that.opcUaEnumSecurityMode());
     eqb.append(getClientNonce(), that.getClientNonce());
     eqb.append(getRequestedLifetime(), that.getRequestedLifetime());
     return eqb.build();
@@ -131,8 +183,8 @@ public class OpenSecureChannelRequest extends Structure implements UaRequestMess
     var hcb = new HashCodeBuilder();
     hcb.append(getRequestHeader());
     hcb.append(getClientProtocolVersion());
-    hcb.append(getRequestType());
-    hcb.append(getSecurityMode());
+    hcb.append(opcUaEnumRequestType());
+    hcb.append(opcUaEnumSecurityMode());
     hcb.append(getClientNonce());
     hcb.append(getRequestedLifetime());
     return hcb.build();
@@ -143,8 +195,8 @@ public class OpenSecureChannelRequest extends Structure implements UaRequestMess
     var joiner = new StringJoiner(", ", OpenSecureChannelRequest.class.getSimpleName() + "[", "]");
     joiner.add("requestHeader=" + getRequestHeader());
     joiner.add("clientProtocolVersion=" + getClientProtocolVersion());
-    joiner.add("requestType=" + getRequestType());
-    joiner.add("securityMode=" + getSecurityMode());
+    joiner.add("requestType=" + opcUaEnumRequestType());
+    joiner.add("securityMode=" + opcUaEnumSecurityMode());
     joiner.add("clientNonce=" + getClientNonce());
     joiner.add("requestedLifetime=" + getRequestedLifetime());
     return joiner.toString();
@@ -217,14 +269,22 @@ public class OpenSecureChannelRequest extends Structure implements UaRequestMess
     public OpenSecureChannelRequest decodeType(EncodingContext context, UaDecoder decoder) {
       final RequestHeader requestHeader;
       final UInteger clientProtocolVersion;
-      final SecurityTokenRequestType requestType;
-      final MessageSecurityMode securityMode;
+      final UaEnumeratedType requestType;
+      final UaEnumeratedType securityMode;
       final ByteString clientNonce;
       final UInteger requestedLifetime;
       requestHeader = (RequestHeader) decoder.decodeStruct("RequestHeader", RequestHeader.TYPE_ID);
       clientProtocolVersion = decoder.decodeUInt32("ClientProtocolVersion");
-      requestType = SecurityTokenRequestType.from(decoder.decodeEnum("RequestType"));
-      securityMode = MessageSecurityMode.from(decoder.decodeEnum("SecurityMode"));
+      requestType =
+          EnumValues.decode(
+              decoder.decodeEnum("RequestType"),
+              SecurityTokenRequestType::from,
+              SecurityTokenRequestType.TypeInfo.TYPE_ID);
+      securityMode =
+          EnumValues.decode(
+              decoder.decodeEnum("SecurityMode"),
+              MessageSecurityMode::from,
+              MessageSecurityMode.TypeInfo.TYPE_ID);
       clientNonce = decoder.decodeByteString("ClientNonce");
       requestedLifetime = decoder.decodeUInt32("RequestedLifetime");
       return new OpenSecureChannelRequest(
@@ -241,8 +301,8 @@ public class OpenSecureChannelRequest extends Structure implements UaRequestMess
         EncodingContext context, UaEncoder encoder, OpenSecureChannelRequest value) {
       encoder.encodeStruct("RequestHeader", value.getRequestHeader(), RequestHeader.TYPE_ID);
       encoder.encodeUInt32("ClientProtocolVersion", value.getClientProtocolVersion());
-      encoder.encodeEnum("RequestType", value.getRequestType());
-      encoder.encodeEnum("SecurityMode", value.getSecurityMode());
+      encoder.encodeEnum("RequestType", value.opcUaEnumRequestType());
+      encoder.encodeEnum("SecurityMode", value.opcUaEnumSecurityMode());
       encoder.encodeByteString("ClientNonce", value.getClientNonce());
       encoder.encodeUInt32("RequestedLifetime", value.getRequestedLifetime());
     }

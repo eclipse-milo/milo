@@ -123,7 +123,7 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
     @Test
     void callerSelectedEffectiveStateDrivesOneCoherentCrossSideEvent() throws Exception {
       NonExclusiveLimitAlarm alarm = createNonExclusiveAlarm("CrossSideSelection", false);
-      var subscription = new OpcUaSubscription(client);
+      OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
       subscription.create();
 
       try {
@@ -178,7 +178,7 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
     @Test
     void replacementClearsOmittedStatesWithOneSharedTransitionTime() throws Exception {
       NonExclusiveLimitAlarm alarm = createNonExclusiveAlarm("FullReplacement", false);
-      var subscription = new OpcUaSubscription(client);
+      OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
       subscription.create();
 
       try {
@@ -444,7 +444,7 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
       ByteString acknowledgedEventId = alarm.currentBranch().getLastEventId();
       DateTime acknowledgedEventTime = alarm.currentBranch().getLastEventTime();
 
-      var subscription = new OpcUaSubscription(client);
+      OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
       subscription.create();
 
       try {
@@ -504,7 +504,7 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
       DateTime ackedTime = ackedState.getTransitionTime();
       ByteString firstEventId = alarm.currentBranch().getLastEventId();
 
-      var subscription = new OpcUaSubscription(client);
+      OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
       subscription.create();
 
       try {
@@ -653,7 +653,7 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
       assertFalse(alarm.isRetained());
       assertEquals(disabledEventId, alarm.currentBranch().getLastEventId());
 
-      var subscription = new OpcUaSubscription(client);
+      OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
       subscription.create();
 
       try {
@@ -697,7 +697,7 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
       makeShelvingExpiryDue(alarm);
       ByteString shelvedEventId = alarm.currentBranch().getLastEventId();
 
-      var subscription = new OpcUaSubscription(client);
+      OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
       subscription.create();
 
       try {
@@ -766,7 +766,7 @@ public class AppDrivenLimitAlarmStateTest extends AbstractClientServerTest {
       NonExclusiveLimitAlarm incoherent = createLoadedAlarm("IncoherentLoaded", false);
       NonExclusiveLimitAlarm coherent = createLoadedAlarm("CoherentLoaded", true);
 
-      var subscription = new OpcUaSubscription(client);
+      OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
       subscription.create();
 
       try {

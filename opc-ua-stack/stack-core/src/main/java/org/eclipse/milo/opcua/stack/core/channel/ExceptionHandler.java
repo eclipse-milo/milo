@@ -14,8 +14,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
-import org.eclipse.milo.opcua.stack.core.UaException;
-import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
+import org.eclipse.milo.opcua.stack.core.UaExceptionStatus;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageEncoder;
 
@@ -23,25 +22,15 @@ public class ExceptionHandler {
 
   public static ErrorMessage sendErrorMessage(ChannelHandlerContext ctx, Throwable cause)
       throws Exception {
-    String message = cause.getMessage();
-    long statusCode = StatusCodes.Bad_UnexpectedError;
+    // The status may come from a UaRuntimeException, such as a UaSerializationException, as well
+    // as from a UaException, and from the cause itself or any exception that caused it.
+    UaExceptionStatus status = UaExceptionStatus.extract(cause).orElse(null);
 
-    if (cause instanceof UaException ex) {
-      message = ex.getMessage();
-      statusCode = ex.getStatusCode().value();
-    } else {
-      Throwable innerCause = cause.getCause();
+    ErrorMessage error =
+        status != null
+            ? new ErrorMessage(status.getStatusCode().value(), status.getMessage())
+            : new ErrorMessage(StatusCodes.Bad_UnexpectedError, cause.getMessage());
 
-      if (innerCause instanceof UaException ex) {
-        message = ex.getMessage();
-        statusCode = ex.getStatusCode().value();
-      } else if (innerCause instanceof UaRuntimeException ex) {
-        message = ex.getMessage();
-        statusCode = ex.getStatusCode().value();
-      }
-    }
-
-    ErrorMessage error = new ErrorMessage(statusCode, message);
     ByteBuf messageBuffer = TcpMessageEncoder.encode(error);
 
     ctx.writeAndFlush(messageBuffer).addListener(future -> ctx.close());

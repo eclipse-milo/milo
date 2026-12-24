@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -95,7 +96,8 @@ class SendWhenChannelReadyTest {
               thumbprintAtBuild.set(transport.getChannelThumbprint());
               return readRequest();
             },
-            5000);
+            5000,
+            channel -> {});
 
     // The handshake has not completed, so the request must not have been built or sent yet.
     assertNull(thumbprintAtBuild.get());
@@ -109,15 +111,15 @@ class SendWhenChannelReadyTest {
     assertEquals(1, transport.sentRequests.size());
   }
 
-  // Transports without a channel binding (e.g. HTTP, WebSocket) keep the eager build behavior;
-  // their requests contain nothing that depends on channel readiness.
+  // Non-UASC transports without a channel binding (e.g. HTTP or custom transports) keep the eager
+  // build behavior; their requests contain nothing that depends on channel readiness.
   @Test
   void transportWithoutChannelBindingBuildsAndSendsImmediately() throws Exception {
     var transport = new RecordingTransport();
     ReadRequest request = readRequest();
 
     CompletableFuture<UaResponseMessageType> responseFuture =
-        SessionFsmFactory.sendWhenChannelReady(transport, () -> request, 5000);
+        SessionFsmFactory.sendWhenChannelReady(transport, () -> request, 5000, channel -> {});
 
     responseFuture.get(5, TimeUnit.SECONDS);
 
@@ -137,13 +139,37 @@ class SendWhenChannelReadyTest {
             () -> {
               throw failure;
             },
-            5000);
+            5000,
+            channel -> {});
 
     ExecutionException e =
         assertThrows(ExecutionException.class, () -> responseFuture.get(5, TimeUnit.SECONDS));
 
     assertSame(failure, e.getCause());
     assertEquals(0, transport.sentRequests.size());
+  }
+
+  // Regression test for #2296 (A12): if a UASC subclass's getChannel() throws synchronously,
+  // sendRequestMessage(Callable, long) must return a failed future rather than letting the
+  // exception escape before callers can attach completion handlers.
+  @Test
+  void synchronousGetChannelExceptionFailsReturnedFuture() {
+    var failure = new IllegalStateException("channel lookup failed");
+    var transport =
+        new OpcTcpClientTransport(
+            OpcTcpClientTransportConfig.newBuilder().setExecutor(executor).build()) {
+          @Override
+          protected CompletableFuture<Channel> getChannel() {
+            throw failure;
+          }
+        };
+
+    CompletableFuture<UaResponseMessageType> responseFuture =
+        transport.sendRequestMessage(SendWhenChannelReadyTest::readRequest, 5000);
+
+    ExecutionException e =
+        assertThrows(ExecutionException.class, () -> responseFuture.get(5, TimeUnit.SECONDS));
+    assertSame(failure, e.getCause());
   }
 
   // A channel-bound signature must fail with its channel if it closes during construction;
@@ -155,6 +181,7 @@ class SendWhenChannelReadyTest {
     var handshakeFuture = new CompletableFuture<Channel>();
     var connectInvoked = new CountDownLatch(1);
     ChannelFsm channelFsm = newTcpTransport(handshakeFuture, connectInvoked).getChannelFsm();
+    var firstGetChannel = new AtomicBoolean(true);
     var transport =
         new OpcTcpClientTransport(
             OpcTcpClientTransportConfig.newBuilder().setExecutor(executor).build()) {
@@ -165,6 +192,9 @@ class SendWhenChannelReadyTest {
 
           @Override
           protected CompletableFuture<Channel> getChannel() {
+            if (firstGetChannel.compareAndSet(true, false)) {
+              return channelFsm.getChannel();
+            }
             return CompletableFuture.completedFuture(replacement);
           }
         };
@@ -181,7 +211,8 @@ class SendWhenChannelReadyTest {
                 original.close();
                 return readRequest();
               },
-              5000);
+              5000,
+              channel -> {});
 
       assertThrows(ExecutionException.class, () -> response.get(5, TimeUnit.SECONDS));
       assertNull(replacement.readOutbound(), "the replacement must not carry the old signature");
@@ -209,7 +240,8 @@ class SendWhenChannelReadyTest {
               built.complete(null);
               return readRequest();
             },
-            50);
+            50,
+            channel -> {});
 
     ExecutionException failure =
         assertThrows(ExecutionException.class, () -> response.get(5, TimeUnit.SECONDS));
@@ -309,11 +341,13 @@ class SendWhenChannelReadyTest {
     }
 
     @Override
-    protected CompletableFuture<UaResponseMessageType> sendRequestMessage(
-        UaRequestMessageType requestMessage, Channel channel) {
+    protected void sendRequestMessage(
+        UaRequestMessageType requestMessage,
+        Channel channel,
+        CompletableFuture<UaResponseMessageType> result) {
 
       sentRequests.add(requestMessage);
-      return CompletableFuture.completedFuture(new ReadResponse(null, null, null));
+      result.complete(new ReadResponse(null, null, null));
     }
   }
 

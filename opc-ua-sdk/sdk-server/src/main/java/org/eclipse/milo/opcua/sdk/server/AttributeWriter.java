@@ -10,9 +10,9 @@
 
 package org.eclipse.milo.opcua.sdk.server;
 
-import java.util.EnumSet;
+import java.lang.reflect.Array;
 import java.util.Optional;
-import java.util.Set;
+import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.NumericRange;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
@@ -20,6 +20,7 @@ import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableNode;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableTypeNode;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataTypeTree;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaServerNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
@@ -43,6 +44,7 @@ import org.slf4j.LoggerFactory;
 public class AttributeWriter {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(AttributeWriter.class);
+  private static final Consumer<Diagnostic> NOOP_DIAGNOSTIC = diagnostic -> {};
 
   public static StatusCode writeAttribute(
       AccessContext context,
@@ -51,13 +53,7 @@ public class AttributeWriter {
       DataValue value,
       @Nullable String indexRange) {
 
-    Optional<AttributeId> aid = AttributeId.from(attributeId);
-
-    if (aid.isPresent()) {
-      return writeAttribute(context, node, aid.get(), value, indexRange);
-    } else {
-      return new StatusCode(StatusCodes.Bad_AttributeIdInvalid);
-    }
+    return writeAttribute(context, node, attributeId, value, indexRange, NOOP_DIAGNOSTIC);
   }
 
   public static StatusCode writeAttribute(
@@ -67,7 +63,43 @@ public class AttributeWriter {
       DataValue value,
       @Nullable String indexRange) {
 
-    if (!AttributeId.getAttributes(node.getNodeClass()).contains(attributeId)) {
+    return writeAttribute(context, node, attributeId, value, indexRange, NOOP_DIAGNOSTIC);
+  }
+
+  /**
+   * Write an attribute, passing the {@link Diagnostic} of any exception that fails the write to
+   * {@code diagnostics}.
+   */
+  static StatusCode writeAttribute(
+      AccessContext context,
+      UaServerNode node,
+      UInteger attributeId,
+      DataValue value,
+      @Nullable String indexRange,
+      Consumer<Diagnostic> diagnostics) {
+
+    AttributeId aid = AttributeId.fromOrNull(attributeId);
+
+    if (aid != null) {
+      return writeAttribute(context, node, aid, value, indexRange, diagnostics);
+    } else {
+      return new StatusCode(StatusCodes.Bad_AttributeIdInvalid);
+    }
+  }
+
+  /**
+   * Write an attribute, passing the {@link Diagnostic} of any exception that fails the write to
+   * {@code diagnostics}.
+   */
+  static StatusCode writeAttribute(
+      AccessContext context,
+      UaServerNode node,
+      AttributeId attributeId,
+      DataValue value,
+      @Nullable String indexRange,
+      Consumer<Diagnostic> diagnostics) {
+
+    if (!AttributeId.isValidForNodeClass(node.getNodeClass(), attributeId)) {
       return new StatusCode(StatusCodes.Bad_AttributeIdInvalid);
     }
 
@@ -89,26 +121,35 @@ public class AttributeWriter {
             return new StatusCode(StatusCodes.Bad_NotWritable);
           }
         } else {
-          Set<AccessLevel> accessLevels = AccessLevel.fromValue(variableNode.getAccessLevel());
-          if (!accessLevels.contains(AccessLevel.CurrentWrite)) {
+          if (!AccessLevel.isSet(variableNode.getAccessLevel(), AccessLevel.CurrentWrite)) {
             return new StatusCode(StatusCodes.Bad_NotWritable);
           }
         }
       } else if (node instanceof UaVariableTypeNode variableTypeNode) {
-        EnumSet<WriteMask> writeMasks = WriteMask.fromMask(variableTypeNode.getWriteMask());
-
-        if (!writeMasks.contains(WriteMask.ValueForVariableType)) {
+        UInteger rawWriteMask = variableTypeNode.getWriteMask();
+        if (rawWriteMask == null
+            || !WriteMask.isSet(rawWriteMask, WriteMask.ValueForVariableType)) {
           return new StatusCode(StatusCodes.Bad_NotWritable);
         }
       } else {
         return new StatusCode(StatusCodes.Bad_AttributeIdInvalid);
       }
+    } else if (attributeId == AttributeId.RolePermissions) {
+      try {
+        if (!WriteMask.isSet(readWriteMask(context, node), WriteMask.RolePermissions)) {
+          return new StatusCode(StatusCodes.Bad_NotWritable);
+        }
+      } catch (UaException e) {
+        e.getDiagnostic().ifPresent(diagnostics);
+        return e.getStatusCode();
+      }
     } else {
       // attributeId != AttributeId.Value && attributeId != AttributeId.UserRolePermissions
+      // && attributeId != AttributeId.RolePermissions
       WriteMask writeMask = WriteMask.forAttribute(attributeId);
 
-      Set<WriteMask> writeMasks = WriteMask.fromMask(node.getWriteMask());
-      if (!writeMasks.contains(writeMask)) {
+      UInteger rawWriteMask = node.getWriteMask();
+      if (rawWriteMask == null || !WriteMask.isSet(rawWriteMask, writeMask)) {
         return new StatusCode(StatusCodes.Bad_NotWritable);
       }
     }
@@ -120,14 +161,16 @@ public class AttributeWriter {
       updateVariant = Variant.NULL_VALUE;
     }
 
-    if (indexRange != null && !indexRange.isEmpty()) {
+    Object suppliedContent = updateVariant.value();
+    boolean hasIndexRange = indexRange != null && !indexRange.isEmpty();
+    Object rangeCurrentValue = null;
+
+    if (hasIndexRange) {
       try {
         NumericRange range = NumericRange.parse(indexRange);
 
-        Object currentValue = node.getAttribute(AccessContext.INTERNAL, attributeId);
-        if (currentValue instanceof DataValue dataValue) {
-          currentValue = dataValue.value().value();
-        }
+        Object currentValue = readCurrentValue(node, attributeId);
+        rangeCurrentValue = currentValue;
         if (currentValue instanceof Matrix matrix) {
           currentValue = matrix.isNull() ? null : matrix.nestedArrayValue();
         }
@@ -145,56 +188,97 @@ public class AttributeWriter {
 
         updateVariant = new Variant(valueAtRange);
       } catch (UaException e) {
+        e.getDiagnostic().ifPresent(diagnostics);
         return e.getStatusCode();
       }
     }
 
     DateTime sourceTime = value.sourceTime();
     DateTime serverTime = value.serverTime();
+    boolean missingSource = sourceTime == null || sourceTime.isNull();
+    boolean missingServer = serverTime == null || serverTime.isNull();
+    DateTime now = (missingSource || missingServer) ? DateTime.now() : null;
 
     value =
         new DataValue(
             updateVariant,
             value.statusCode(),
-            (sourceTime == null || sourceTime.isNull()) ? DateTime.now() : sourceTime,
-            (serverTime == null || serverTime.isNull()) ? DateTime.now() : serverTime);
+            missingSource ? now : sourceTime,
+            missingServer ? now : serverTime);
 
     if (attributeId == AttributeId.Value) {
       try {
         NodeId dataTypeId;
-        if (node instanceof VariableNode) {
-          dataTypeId = ((VariableNode) node).getDataType();
-        } else if (node instanceof VariableTypeNode) {
-          dataTypeId = ((VariableTypeNode) node).getDataType();
-        } else {
-          dataTypeId = null;
-        }
-
-        if (dataTypeId != null) {
-          boolean allowNulls = false;
-          if (node instanceof UaVariableNode) {
-            Boolean b = ((UaVariableNode) node).getAllowNulls();
-            allowNulls = b != null ? b : false;
-          }
-          value =
-              validateDataType(node.getNodeContext().getServer(), dataTypeId, value, allowNulls);
-        }
-
         Integer valueRank;
         UInteger[] arrayDimensions;
-        if (node instanceof VariableNode) {
-          valueRank = ((VariableNode) node).getValueRank();
-          arrayDimensions = ((VariableNode) node).getArrayDimensions();
-        } else if (node instanceof VariableTypeNode) {
-          valueRank = ((VariableTypeNode) node).getValueRank();
-          arrayDimensions = ((VariableTypeNode) node).getArrayDimensions();
+        if (node instanceof VariableNode variableNode) {
+          dataTypeId = variableNode.getDataType();
+          valueRank = variableNode.getValueRank();
+          arrayDimensions = variableNode.getArrayDimensions();
+        } else if (node instanceof VariableTypeNode variableTypeNode) {
+          dataTypeId = variableTypeNode.getDataType();
+          valueRank = variableTypeNode.getValueRank();
+          arrayDimensions = variableTypeNode.getArrayDimensions();
         } else {
+          dataTypeId = null;
           valueRank = ValueRanks.Any;
           arrayDimensions = null;
         }
 
+        Object raw = value.value().value();
+        OpcUaDataType builtin = dataTypeId != null ? OpcUaDataType.fromNodeId(dataTypeId) : null;
+        // Fast path for non-Structure, non-Variant built-in types: skip DataTypeTree and content
+        // checks when the backing class matches directly.
+        boolean directBuiltin =
+            raw != null
+                && builtin != null
+                && builtin != OpcUaDataType.ExtensionObject
+                && builtin != OpcUaDataType.Variant
+                && elementClassOf(raw) == builtin.getBackingClass();
+
+        OpcUaServer server = null;
+        boolean allowNulls = false;
+        if (dataTypeId != null && !directBuiltin) {
+          if (!hasIndexRange
+              && node instanceof UaVariableNode variableNode
+              && (raw == null || (raw instanceof ExtensionObject xo && xo.isNull()))) {
+            Boolean b = variableNode.getAllowNulls();
+            allowNulls = b != null && b;
+          }
+
+          server = node.getNodeContext().getServer();
+          value = validateDataType(server, dataTypeId, value, allowNulls);
+        }
+
         value = validateArrayType(valueRank, arrayDimensions, value);
+
+        if (dataTypeId != null && !directBuiltin) {
+          if (!hasIndexRange && raw instanceof ExtensionObject xo && xo.isNull() && !allowNulls) {
+            throw new UaException(StatusCodes.Bad_TypeMismatch);
+          }
+
+          // For indexed writes, validate only the elements supplied by the write (Part 4
+          // §5.11.4.2).
+          ValueContentValidator.validate(
+              server, dataTypeId, hasIndexRange ? suppliedContent : value.value().value());
+
+          if (isOptionSet(server, dataTypeId)) {
+            // OPC 10000-3 §8.40: an OptionSet Write changes only the bits its ValidBits select.
+            Object current =
+                hasIndexRange ? rangeCurrentValue : readCurrentValue(node, attributeId);
+            Object merged =
+                OptionSetMerger.merge(server, dataTypeId, value.value().value(), current);
+
+            value =
+                new DataValue(
+                    new Variant(merged),
+                    value.statusCode(),
+                    value.sourceTime(),
+                    value.serverTime());
+          }
+        }
       } catch (UaException e) {
+        e.getDiagnostic().ifPresent(diagnostics);
         return e.getStatusCode();
       }
     }
@@ -205,6 +289,7 @@ public class AttributeWriter {
         attributeValue =
             convertAttributeValue(node.getNodeContext(), attributeId, value.value().value());
       } catch (UaException e) {
+        e.getDiagnostic().ifPresent(diagnostics);
         return e.getStatusCode();
       }
     }
@@ -213,15 +298,50 @@ public class AttributeWriter {
       node.writeAttribute(context, attributeId, attributeValue);
       return StatusCode.GOOD;
     } catch (UaException e) {
+      e.getDiagnostic().ifPresent(diagnostics);
       return e.getStatusCode();
     } catch (UaRuntimeException e) {
+      e.getDiagnostic().ifPresent(diagnostics);
       return e.getStatusCode();
     } catch (ClassCastException e) {
       return new StatusCode(StatusCodes.Bad_TypeMismatch);
     }
   }
 
-  private static Object convertAttributeValue(
+  private static @Nullable Object readCurrentValue(UaServerNode node, AttributeId attributeId) {
+    Object currentValue = node.getAttribute(AccessContext.INTERNAL, attributeId);
+
+    return currentValue instanceof DataValue dataValue ? dataValue.value().value() : currentValue;
+  }
+
+  private static boolean isOptionSet(OpcUaServer server, NodeId dataTypeId) {
+    return dataTypeId.equals(NodeIds.OptionSet)
+        || server.getDataTypeTree().isSubtypeOf(dataTypeId, NodeIds.OptionSet);
+  }
+
+  private static UInteger readWriteMask(AccessContext context, UaServerNode node)
+      throws UaException {
+
+    Object writeMask;
+    try {
+      writeMask = node.readAttribute(context, AttributeId.WriteMask);
+    } catch (UaException e) {
+      if (e.getStatusCode().getValue() == StatusCodes.Bad_AttributeIdInvalid) {
+        return UInteger.MIN;
+      }
+      throw e;
+    }
+
+    if (writeMask == null) {
+      return UInteger.MIN;
+    } else if (writeMask instanceof UInteger mask) {
+      return mask;
+    } else {
+      throw new UaException(StatusCodes.Bad_TypeMismatch);
+    }
+  }
+
+  private static @Nullable Object convertAttributeValue(
       UaNodeContext nodeContext, AttributeId attributeId, @Nullable Object value)
       throws UaException {
     if (value == null) {
@@ -278,6 +398,8 @@ public class AttributeWriter {
       if (nodeClass != null) {
         return nodeClass;
       }
+      // OPC 10000-4 Table 55: an Int32 not in the NodeClass enumeration is Bad_OutOfRange.
+      throw new UaException(StatusCodes.Bad_OutOfRange);
     }
 
     throw new UaException(StatusCodes.Bad_TypeMismatch);
@@ -318,13 +440,14 @@ public class AttributeWriter {
     throw new UaException(StatusCodes.Bad_TypeMismatch);
   }
 
-  private static RolePermissionType[] convertRolePermissions(
+  private static RolePermissionType @Nullable [] convertRolePermissions(
       UaNodeContext nodeContext, Object value) throws UaException {
 
-    if (value instanceof RolePermissionType[] rolePermissions) {
-      return rolePermissions;
+    RolePermissionType[] rolePermissions;
+    if (value instanceof RolePermissionType[] rpt) {
+      rolePermissions = rpt;
     } else if (value instanceof ExtensionObject[] extensionObjects) {
-      RolePermissionType[] rolePermissions = new RolePermissionType[extensionObjects.length];
+      rolePermissions = new RolePermissionType[extensionObjects.length];
 
       for (int i = 0; i < extensionObjects.length; i++) {
         UaStructuredType decoded = decodeExtensionObject(nodeContext, extensionObjects[i]);
@@ -334,21 +457,48 @@ public class AttributeWriter {
           throw new UaException(StatusCodes.Bad_TypeMismatch);
         }
       }
-
-      return rolePermissions;
+    } else {
+      throw new UaException(StatusCodes.Bad_TypeMismatch);
     }
 
-    throw new UaException(StatusCodes.Bad_TypeMismatch);
+    // OPC 10000-3 §5.2.9: writing an empty RolePermissions array removes the Node's override so
+    // it reverts to inherited or default permissions.
+    return rolePermissions.length == 0 ? null : rolePermissions;
   }
 
   private static UaStructuredType decodeExtensionObject(
-      UaNodeContext nodeContext, ExtensionObject extensionObject) throws UaException {
+      UaNodeContext nodeContext, @Nullable ExtensionObject extensionObject) throws UaException {
+
+    if (extensionObject == null || extensionObject.isNull()) {
+      throw new UaException(StatusCodes.Bad_TypeMismatch);
+    }
 
     try {
       return extensionObject.decode(nodeContext.getServer().getStaticEncodingContext());
     } catch (UaSerializationException e) {
       throw new UaException(StatusCodes.Bad_TypeMismatch, e);
     }
+  }
+
+  private static Class<?> elementClassOf(Object o) {
+    Object elements = (o instanceof Matrix matrix) ? matrix.getElements() : o;
+    Class<?> rawClass = elements.getClass();
+    if (rawClass.isArray()) {
+      Class<?> component = rawClass.getComponentType();
+      // A primitive array such as int[] holds the same builtin type as its boxed form, and the
+      // DataTypeTree only knows the boxed backing classes.
+      return (!component.isArray() && !component.isPrimitive())
+          ? component
+          : ArrayUtil.getBoxedType(elements);
+    }
+    return rawClass;
+  }
+
+  private static boolean isManagedDataTypeNode(OpcUaServer server, NodeId dataTypeId) {
+    AddressSpaceManager addressSpaceManager = server.getAddressSpaceManager();
+
+    return addressSpaceManager != null
+        && addressSpaceManager.getManagedNode(dataTypeId).orElse(null) instanceof UaDataTypeNode;
   }
 
   private static DataValue validateDataType(
@@ -365,18 +515,15 @@ public class AttributeWriter {
       }
     }
 
-    if (o instanceof Matrix matrix) {
-      o = matrix.nestedArrayValue();
-    }
-
-    // A primitive array such as int[] holds the same builtin type as its boxed form, and the
-    // DataTypeTree only knows the boxed backing classes.
-    Class<?> valueClass = o.getClass().isArray() ? ArrayUtil.getBoxedType(o) : o.getClass();
+    Class<?> valueClass = elementClassOf(o);
 
     DataTypeTree dataTypeTree = server.getDataTypeTree();
 
     if (!dataTypeTree.containsType(dataType)) {
-      dataTypeTree = server.updateDataTypeTree();
+      // A rebuilt tree can only gain a DataType Node that a NodeManager holds.
+      if (isManagedDataTypeNode(server, dataType)) {
+        dataTypeTree = server.updateDataTypeTree();
+      }
 
       if (!dataTypeTree.containsType(dataType)) {
         throw new UaException(StatusCodes.Bad_TypeMismatch);
@@ -384,6 +531,23 @@ public class AttributeWriter {
     }
 
     Class<?> expectedClass = dataTypeTree.getBackingClass(dataType);
+
+    // Fast path for exact match on a builtin backing class (e.g. Int32 -> Integer / Integer[]),
+    // skipping Optional<OpcUaDataType> boxing and duplicate backing-class resolution.
+    if (valueClass == expectedClass
+        && expectedClass != Object.class
+        && expectedClass != Variant.class
+        && OpcUaDataType.fromBackingClass(valueClass) != null) {
+      if (LOGGER.isDebugEnabled()) {
+        LOGGER.debug(
+            "dataTypeId={}, valueClass={}, expectedClass={}, assignable=true",
+            dataType,
+            valueClass.getSimpleName(),
+            expectedClass.getSimpleName());
+      }
+      return value;
+    }
+
     Optional<OpcUaDataType> valueDataType = variant.getDataType();
 
     // Part 4, 5.11.4.2: a written value must be the same type or a subtype of the
@@ -402,14 +566,18 @@ public class AttributeWriter {
       }
     }
 
-    LOGGER.debug(
-        "dataTypeId={}, valueClass={}, expectedClass={}, assignable={}",
-        dataType,
-        valueClass.getSimpleName(),
-        expectedClass.getSimpleName(),
-        dataTypeTree.isAssignable(dataType, valueClass));
+    boolean assignable = dataTypeTree.isAssignable(dataType, valueClass);
 
-    if (!dataTypeTree.isAssignable(dataType, valueClass)) {
+    if (LOGGER.isDebugEnabled()) {
+      LOGGER.debug(
+          "dataTypeId={}, valueClass={}, expectedClass={}, assignable={}",
+          dataType,
+          valueClass.getSimpleName(),
+          expectedClass.getSimpleName(),
+          assignable);
+    }
+
+    if (!assignable) {
       // Part 4, 5.11.4.2 and Part 6, 5.1.5: ByteString is structurally equivalent
       // to a one-dimensional Byte array and must be accepted when Byte[] is expected.
       if (o instanceof ByteString byteString && expectedClass == UByte.class) {
@@ -486,6 +654,19 @@ public class AttributeWriter {
           throw new UaException(StatusCodes.Bad_TypeMismatch);
         }
 
+        if (valueRank == ValueRanks.OneDimension && !o.getClass().getComponentType().isArray()) {
+          if (arrayDimensions != null && arrayDimensions.length > 0) {
+            if (arrayDimensions.length != 1) {
+              throw new UaException(StatusCodes.Bad_TypeMismatch);
+            }
+            int maxDim = arrayDimensions[0].intValue();
+            if (maxDim > 0 && Array.getLength(o) > maxDim) {
+              throw new UaException(StatusCodes.Bad_TypeMismatch);
+            }
+          }
+          break;
+        }
+
         int[] valueDimensions = ArrayUtil.getDimensions(o);
 
         if (valueDimensions.length != valueRank) {
@@ -504,25 +685,14 @@ public class AttributeWriter {
           throw new UaException(StatusCodes.Bad_TypeMismatch);
         }
 
-        int[] nodeDimensions =
-            Optional.ofNullable(arrayDimensions)
-                .map(
-                    uia -> {
-                      int[] dims = new int[uia.length];
-                      for (int i = 0; i < uia.length; i++) {
-                        dims[i] = uia[i].intValue();
-                      }
-                      return dims;
-                    })
-                .orElse(new int[0]);
-
-        if (nodeDimensions.length > 0) {
-          if (nodeDimensions.length != valueDimensions.length) {
+        if (arrayDimensions != null && arrayDimensions.length > 0) {
+          if (arrayDimensions.length != valueDimensions.length) {
             throw new UaException(StatusCodes.Bad_TypeMismatch);
           }
 
-          for (int i = 0; i < nodeDimensions.length; i++) {
-            if (nodeDimensions[i] > 0 && valueDimensions[i] > nodeDimensions[i]) {
+          for (int i = 0; i < arrayDimensions.length; i++) {
+            int maxDim = arrayDimensions[i].intValue();
+            if (maxDim > 0 && valueDimensions[i] > maxDim) {
               throw new UaException(StatusCodes.Bad_TypeMismatch);
             }
           }

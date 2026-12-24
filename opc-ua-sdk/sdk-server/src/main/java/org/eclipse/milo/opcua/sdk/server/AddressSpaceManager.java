@@ -87,10 +87,13 @@ public class AddressSpaceManager extends AddressSpaceComposite {
    * @return the managed {@link UaNode} identified by {@code nodeId}, if there is one.
    */
   public Optional<UaNode> getManagedNode(NodeId nodeId) {
-    return nodeManagers.stream()
-        .filter(n -> n.containsNode(nodeId))
-        .findFirst()
-        .flatMap(n -> n.getNode(nodeId));
+    for (NodeManager<UaNode> nodeManager : nodeManagers) {
+      Optional<UaNode> node = nodeManager.getNode(nodeId);
+      if (node.isPresent()) {
+        return node;
+      }
+    }
+    return Optional.empty();
   }
 
   /**
@@ -131,6 +134,24 @@ public class AddressSpaceManager extends AddressSpaceComposite {
   public List<Reference> getManagedReferences(NodeId nodeId, Predicate<Reference> filter) {
     return nodeManagers.stream()
         .map(n -> n.getReferences(nodeId, filter))
+        .flatMap(Collection::stream)
+        .collect(Collectors.toList());
+  }
+
+  /**
+   * Find every {@link Reference} that passes {@code filter} in every registered {@link
+   * NodeManager}, whatever its source Node.
+   *
+   * <p>Each NodeManager answers through {@link NodeManager#findReferences(Predicate)}, so one that
+   * keeps the default contributes nothing. The NodeManagers are asked one after another, so the
+   * result is not a single snapshot across them.
+   *
+   * @param filter the test a Reference must pass to be returned.
+   * @return the References that pass {@code filter}, in no particular order.
+   */
+  public List<Reference> findManagedReferences(Predicate<Reference> filter) {
+    return nodeManagers.stream()
+        .map(n -> n.findReferences(filter))
         .flatMap(Collection::stream)
         .collect(Collectors.toList());
   }

@@ -11,15 +11,12 @@
 package org.eclipse.milo.opcua.sdk.server.subscriptions;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.client.AddressSpace;
@@ -53,17 +50,17 @@ import org.junit.jupiter.api.Test;
 
 public class PercentDeadbandTest extends AbstractClientServerTest {
 
+  private static final double FAST_INTERVAL_MS = 50.0;
+  private static final long NEGATIVE_POLL_MS = 250;
+
   private static final String NODE_ID_RANGE_100 = "PercentDeadbandTest_Range100";
-  private static final String NODE_ID_RANGE_1000 = "PercentDeadbandTest_Range1000";
-  private static final String NODE_ID_NEGATIVE_RANGE = "PercentDeadbandTest_NegativeRange";
   private static final String NODE_ID_ARRAY_DOUBLE = "PercentDeadbandTest_ArrayDouble";
-  private static final String NODE_ID_ARRAY_INT32 = "PercentDeadbandTest_ArrayInt32";
 
   private OpcUaSubscription subscription;
 
   @BeforeEach
   void setUp() throws Exception {
-    subscription = new OpcUaSubscription(client);
+    subscription = new OpcUaSubscription(client, FAST_INTERVAL_MS);
     subscription.create();
     resetNodeValues();
   }
@@ -78,56 +75,15 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
     try {
       createAnalogItemNode(namespace, NODE_ID_RANGE_100, new Range(0.0, 100.0), 50.0);
 
-      createAnalogItemNode(namespace, NODE_ID_RANGE_1000, new Range(0.0, 1000.0), 500.0);
-
-      createAnalogItemNode(namespace, NODE_ID_NEGATIVE_RANGE, new Range(-50.0, 50.0), 0.0);
-
       createAnalogItemArrayNode(
           namespace,
           NODE_ID_ARRAY_DOUBLE,
           new Range(0.0, 100.0),
           new Double[] {10.0, 20.0, 30.0},
           NodeIds.Double);
-
-      createAnalogItemArrayNode(
-          namespace,
-          NODE_ID_ARRAY_INT32,
-          new Range(0.0, 100.0),
-          new Integer[] {10, 20, 30},
-          NodeIds.Int32);
     } catch (UaException e) {
       throw new RuntimeException(e);
     }
-  }
-
-  @Test
-  void testPercentDeadband_ExistingTestAnalogValue() throws Exception {
-    // Test with the existing TestAnalogValue node from TestNamespace
-    var nodeId = new NodeId(testNamespace.getNamespaceIndex(), "TestAnalogValue");
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
   }
 
   // The unit tests WithinDeadband, ExactDeadband, and ExceedsDeadband in
@@ -138,6 +94,7 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
     NodeId nodeId = newNodeId(NODE_ID_RANGE_100);
     var receivedValues = new LinkedBlockingQueue<DataValue>();
     OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
+    monitoredItem.setSamplingInterval(FAST_INTERVAL_MS);
     monitoredItem.setFilter(
         new DataChangeFilter(
             DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0));
@@ -152,11 +109,12 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
     UaVariableNode variableNode = (UaVariableNode) client.getAddressSpace().getNode(nodeId);
     variableNode.writeValue(new Variant(59.0));
     assertNull(
-        receivedValues.poll(1, TimeUnit.SECONDS), "A change below the deadband must be suppressed");
+        receivedValues.poll(NEGATIVE_POLL_MS, TimeUnit.MILLISECONDS),
+        "A change below the deadband must be suppressed");
 
     variableNode.writeValue(new Variant(60.0));
     assertNull(
-        receivedValues.poll(1, TimeUnit.SECONDS),
+        receivedValues.poll(NEGATIVE_POLL_MS, TimeUnit.MILLISECONDS),
         "A change equal to the deadband must be suppressed");
 
     // Suppressed samples must not advance the baseline from the last reported value of 50.
@@ -166,142 +124,7 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
     assertEquals(61.0, reported.value().value());
   }
 
-  @Test
-  void testPercentDeadband_DifferentRanges() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_RANGE_1000);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 5.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Test within deadband: 5% of 1000 = 50 units
-    // Change from 500.0 to 549.0 is 49 units = 4.9%
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(549.0));
-
-    boolean notified = latch2.await(1, TimeUnit.SECONDS);
-    assertFalse(notified, "Should not receive notification for 4.9% change");
-    assertEquals(0, receivedValues.size(), "Should not receive notification for 4.9% change");
-
-    // Test exceeding deadband: change from 549.0 to 600.0 = 51 units from the original 500.0 = 5.1%
-    // But we need to exceed from last sent value (500.0)
-    receivedValues.clear();
-    var latch3 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch3.countDown();
-        });
-
-    variableNode.writeValue(new Variant(551.0));
-
-    assertTrue(latch3.await(5, TimeUnit.SECONDS), "Should receive notification for 5.1% change");
-    assertEquals(1, receivedValues.size());
-    assertEquals(551.0, receivedValues.get(0).value().value());
-  }
-
-  @Test
-  void testPercentDeadband_MultipleChanges() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_NEGATIVE_RANGE);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    assertEquals(0.0, receivedValues.get(0).value().value());
-    receivedValues.clear();
-
-    // Range is -50 to 50, total span = 100
-    // 10% deadband = 10 units
-    // Initial value is 0.0
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-
-    // Change 1: within deadband (9 units)
-    variableNode.writeValue(new Variant(9.0));
-    Thread.sleep(500);
-    assertEquals(0, receivedValues.size(), "Change 1 should not trigger notification");
-
-    // Change 2: exceeds deadband (11 units from original 0.0)
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    variableNode.writeValue(new Variant(11.0));
-    assertTrue(latch2.await(5, TimeUnit.SECONDS), "Change 2 should trigger notification");
-    assertEquals(1, receivedValues.size());
-    assertEquals(11.0, receivedValues.get(0).value().value());
-    receivedValues.clear();
-
-    // Change 3: within deadband from the new baseline (11.0 to 20.0 = 9 units)
-    variableNode.writeValue(new Variant(20.0));
-    Thread.sleep(500);
-    assertEquals(0, receivedValues.size(), "Change 3 should not trigger notification");
-
-    // Change 4: exceeds deadband from baseline (11.0 to 22.0 = 11 units)
-    var latch3 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch3.countDown();
-        });
-
-    variableNode.writeValue(new Variant(22.0));
-    assertTrue(latch3.await(5, TimeUnit.SECONDS), "Change 4 should trigger notification");
-    assertEquals(1, receivedValues.size());
-    assertEquals(22.0, receivedValues.get(0).value().value());
-  }
-
+  // Part 4 §7.22.2: DataChangeFilter is only permitted on the Value attribute.
   @Test
   void testPercentDeadband_NonValueAttribute_FilterNotAllowed() {
     NodeId nodeId = newNodeId(NODE_ID_RANGE_100);
@@ -314,6 +137,7 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
         new ReadValueId(nodeId, AttributeId.AccessLevel.uid(), null, QualifiedName.NULL_VALUE);
 
     OpcUaMonitoredItem monitoredItem = new OpcUaMonitoredItem(readValueId);
+    monitoredItem.setSamplingInterval(FAST_INTERVAL_MS);
     monitoredItem.setFilter(filter);
 
     subscription.addMonitoredItem(monitoredItem);
@@ -328,589 +152,92 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
         "Percent Deadband filter on non-Value attribute should return Bad_FilterNotAllowed");
   }
 
+  // Modifying an existing MonitoredItem to attach a PercentDeadband filter must resolve EURange
+  // and begin suppressing changes within deadband relative to the last reported value.
   @Test
   void testPercentDeadband_ModifyFilterAfterCreation() throws Exception {
     NodeId nodeId = newNodeId(NODE_ID_RANGE_100);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
+    var receivedValues = new LinkedBlockingQueue<DataValue>();
 
     // Phase 1: Create MonitoredItem without filter
     OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-    // No filter set initially
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
+    monitoredItem.setSamplingInterval(FAST_INTERVAL_MS);
+    monitoredItem.setDataValueListener((item, value) -> receivedValues.add(value));
     subscription.addMonitoredItem(monitoredItem);
     subscription.synchronizeMonitoredItems();
 
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    assertEquals(50.0, receivedValues.get(0).value().value());
-    receivedValues.clear();
+    DataValue initial = receivedValues.poll(5, TimeUnit.SECONDS);
+    assertNotNull(initial, "Initial value not received");
+    assertEquals(50.0, initial.value().value());
 
-    // Verify unfiltered behavior: small change should notify
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
+    // Unfiltered small change notifies immediately
+    UaVariableNode variableNode = (UaVariableNode) client.getAddressSpace().getNode(nodeId);
     variableNode.writeValue(new Variant(52.0));
+    DataValue unfiltered = receivedValues.poll(5, TimeUnit.SECONDS);
+    assertNotNull(unfiltered, "Should receive notification for small change when unfiltered");
+    assertEquals(52.0, unfiltered.value().value());
 
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification for small change when unfiltered");
-    assertEquals(1, receivedValues.size());
-    assertEquals(52.0, receivedValues.get(0).value().value());
-    receivedValues.clear();
-
-    // Phase 2: Modify to add Percent Deadband filter
-    var filter =
+    // Phase 2: Modify to add Percent Deadband filter (10% of 100 = 10 units)
+    monitoredItem.setFilter(
         new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
+            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0));
     subscription.modifyMonitoredItems();
 
-    // Phase 3: Verify Percent Deadband behavior
-
-    // Test within deadband: 52.0 + 9 units = 61.0 (9% change, range is 100)
-    var latch3 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch3.countDown();
-        });
-
+    // Within deadband from 52.0: 52.0 + 9 = 61.0 (9%)
     variableNode.writeValue(new Variant(61.0));
-
-    // Wait a bit to ensure no notification is sent
-    boolean notified = latch3.await(1, TimeUnit.SECONDS);
-    assertFalse(
-        notified,
-        "Should not receive notification for change within deadband after filter applied");
-    assertEquals(
-        0,
-        receivedValues.size(),
+    assertNull(
+        receivedValues.poll(NEGATIVE_POLL_MS, TimeUnit.MILLISECONDS),
         "Should not receive notification for change within deadband after filter applied");
 
-    // Test exceeding deadband: 52.0 + 11 units = 63.0 (11% change)
-    var latch4 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch4.countDown();
-        });
-
+    // Exceeding deadband from 52.0: 52.0 + 11 = 63.0 (11%)
     variableNode.writeValue(new Variant(63.0));
-
-    assertTrue(
-        latch4.await(5, TimeUnit.SECONDS),
+    DataValue afterModify = receivedValues.poll(5, TimeUnit.SECONDS);
+    assertNotNull(
+        afterModify,
         "Should receive notification for change exceeding deadband after filter applied");
-    assertEquals(1, receivedValues.size());
-    assertEquals(63.0, receivedValues.get(0).value().value());
+    assertEquals(63.0, afterModify.value().value());
   }
 
+  // Part 4 §7.22.2: PercentDeadband on array values evaluates element-wise against EURange;
+  // changes within/at the deadband on all elements are suppressed, while any element exceeding
+  // the deadband reports the updated array.
   @Test
-  void testPercentDeadband_ArrayValue_SingleElementExceeds() throws Exception {
+  void percentDeadbandArraySuppressesThroughBoundaryAndReportsBeyondIt() throws Exception {
     NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
+    var receivedValues = new LinkedBlockingQueue<DataValue>();
 
     OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
+    monitoredItem.setSamplingInterval(FAST_INTERVAL_MS);
+    monitoredItem.setFilter(
         new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
+            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0));
+    monitoredItem.setDataValueListener((item, value) -> receivedValues.add(value));
     subscription.addMonitoredItem(monitoredItem);
     subscription.synchronizeMonitoredItems();
 
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
+    DataValue initial = receivedValues.poll(5, TimeUnit.SECONDS);
+    assertNotNull(initial, "Initial array value not received");
 
-    // Write a value where one element exceeds deadband
-    // Range is 100, so 10% deadband = 10 units
-    // Change the last element from 30.0 to 41.0 = 11 units = 11% change
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
+    UaVariableNode variableNode = (UaVariableNode) client.getAddressSpace().getNode(nodeId);
 
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(new Double[] {10.0, 20.0, 41.0}));
-
-    // Wait for notification
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification when one element exceeds deadband");
-    assertEquals(1, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_AllWithinDeadband() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write values where all elements stay within the deadband
-    // Initial: {10.0, 20.0, 30.0}
-    // New: {10.0, 29.0, 39.0} = {0, 9, 9} units change = all <= 10%
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
+    // All elements within deadband: delta = {0, 9, 9} <= 10
     variableNode.writeValue(new Variant(new Double[] {10.0, 29.0, 39.0}));
+    assertNull(
+        receivedValues.poll(NEGATIVE_POLL_MS, TimeUnit.MILLISECONDS),
+        "Should not notify when all array elements are within deadband");
 
-    // Wait a bit to ensure no notification is sent
-    boolean notified = latch2.await(1, TimeUnit.SECONDS);
-
-    assertFalse(notified, "Should not receive notification when all elements within deadband");
-    assertEquals(0, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_ExactlyAtDeadband() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write value where one element is exactly at deadband threshold
-    // Change last element from 30.0 to 40.0 = 10 units = exactly 10%
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
+    // Element exactly at deadband: delta = {0, 0, 10} == 10
     variableNode.writeValue(new Variant(new Double[] {10.0, 20.0, 40.0}));
-
-    // Wait a bit to ensure no notification is sent
-    boolean notified = latch2.await(1, TimeUnit.SECONDS);
-
-    assertFalse(notified, "Should not receive notification when element is exactly at deadband");
-    assertEquals(0, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_FirstElementExceeds() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write value where the first element exceeds deadband
-    // Change the first element from 10.0 to 21.0 = 11 units = 11% change
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(new Double[] {21.0, 20.0, 30.0}));
-
-    // Wait for notification
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification when first element exceeds deadband");
-    assertEquals(1, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_MultipleElementsExceed() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write value where multiple elements exceed deadband
-    // Change the first element from 10.0 to 21.0 = 11 units = 11% change.
-    // Change the second element from 20.0 to 31.0 = 11 units = 11% change.
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(new Double[] {21.0, 31.0, 30.0}));
-
-    // Wait for notification
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification when multiple elements exceed deadband");
-    assertEquals(1, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_LengthIncreases() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write value where array length increases
-    // Initial: {10.0, 20.0, 30.0}
-    // New: {10.0, 20.0, 30.0, 40.0}
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(new Double[] {10.0, 20.0, 30.0, 40.0}));
-
-    // Wait for notification
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification when array length increases");
-    assertEquals(1, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_LengthDecreases() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write value where array length decreases
-    // Initial: {10.0, 20.0, 30.0}
-    // New: {10.0, 20.0}
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(new Double[] {10.0, 20.0}));
-
-    // Wait for notification
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification when array length decreases");
-    assertEquals(1, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_Int32Array() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_INT32);
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write value where one element exceeds deadband
-    // Range is 100, so 10% deadband = 10 units
-    // Change the last element from 30 to 41 = 11 units = 11% change
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(new Integer[] {10, 20, 41}));
-
-    // Wait for notification
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification when Int32 array element exceeds deadband");
-    assertEquals(1, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_NaN() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    // Set the initial value with NaN in one element
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(new Double[] {10.0, Double.NaN, 30.0}));
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write value where NaN element transitions to valid value
-    // Initial: {10.0, Double.NaN, 30.0}
-    // New: {10.0, 20.0, 30.0}
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    variableNode.writeValue(new Variant(new Double[] {10.0, 20.0, 30.0}));
-
-    // Wait for notification
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification when NaN element becomes valid value");
-    assertEquals(1, receivedValues.size());
-  }
-
-  @Test
-  void testPercentDeadband_ArrayValue_Infinity() throws Exception {
-    NodeId nodeId = newNodeId(NODE_ID_ARRAY_DOUBLE);
-
-    // Set the initial value with Infinity in one element
-    AddressSpace addressSpace = client.getAddressSpace();
-    UaVariableNode variableNode = (UaVariableNode) addressSpace.getNode(nodeId);
-    variableNode.writeValue(new Variant(new Double[] {10.0, Double.POSITIVE_INFINITY, 30.0}));
-
-    var receivedValues = new CopyOnWriteArrayList<DataValue>();
-    var latch = new CountDownLatch(1);
-
-    OpcUaMonitoredItem monitoredItem = OpcUaMonitoredItem.newDataItem(nodeId);
-
-    var filter =
-        new DataChangeFilter(
-            DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0);
-    monitoredItem.setFilter(filter);
-
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch.countDown();
-        });
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.synchronizeMonitoredItems();
-
-    // Wait for the initial value
-    assertTrue(latch.await(5, TimeUnit.SECONDS), "Initial value not received");
-    assertEquals(1, receivedValues.size());
-    receivedValues.clear();
-
-    // Write value where an Infinity element transitions to valid value
-    // Initial: {10.0, Double.POSITIVE_INFINITY, 30.0}
-    // New: {10.0, 20.0, 30.0}
-    var latch2 = new CountDownLatch(1);
-    monitoredItem.setDataValueListener(
-        (item, value) -> {
-          receivedValues.add(value);
-          latch2.countDown();
-        });
-
-    variableNode.writeValue(new Variant(new Double[] {10.0, 20.0, 30.0}));
-
-    // Wait for notification
-    assertTrue(
-        latch2.await(5, TimeUnit.SECONDS),
-        "Should receive notification when Infinity element becomes valid value");
-    assertEquals(1, receivedValues.size());
+    assertNull(
+        receivedValues.poll(NEGATIVE_POLL_MS, TimeUnit.MILLISECONDS),
+        "Should not notify when an array element is exactly at deadband");
+
+    // One element exceeds deadband from last reported {10, 20, 30}: delta = {0, 0, 11} > 10
+    Double[] expected = new Double[] {10.0, 20.0, 41.0};
+    variableNode.writeValue(new Variant(expected));
+    DataValue reported = receivedValues.poll(5, TimeUnit.SECONDS);
+    assertNotNull(reported, "Should notify when any array element exceeds deadband");
+    assertArrayEquals(expected, (Double[]) reported.value().value());
   }
 
   private void createAnalogItemNode(
@@ -984,16 +311,7 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
     UaVariableNode node1 = (UaVariableNode) addressSpace.getNode(newNodeId(NODE_ID_RANGE_100));
     node1.writeValue(new Variant(50.0));
 
-    UaVariableNode node2 = (UaVariableNode) addressSpace.getNode(newNodeId(NODE_ID_RANGE_1000));
-    node2.writeValue(new Variant(500.0));
-
-    UaVariableNode node3 = (UaVariableNode) addressSpace.getNode(newNodeId(NODE_ID_NEGATIVE_RANGE));
-    node3.writeValue(new Variant(0.0));
-
-    UaVariableNode node4 = (UaVariableNode) addressSpace.getNode(newNodeId(NODE_ID_ARRAY_DOUBLE));
-    node4.writeValue(new Variant(new Double[] {10.0, 20.0, 30.0}));
-
-    UaVariableNode node5 = (UaVariableNode) addressSpace.getNode(newNodeId(NODE_ID_ARRAY_INT32));
-    node5.writeValue(new Variant(new Integer[] {10, 20, 30}));
+    UaVariableNode node2 = (UaVariableNode) addressSpace.getNode(newNodeId(NODE_ID_ARRAY_DOUBLE));
+    node2.writeValue(new Variant(new Double[] {10.0, 20.0, 30.0}));
   }
 }

@@ -60,7 +60,8 @@ public class VariantSerializationTest extends BinarySerializationFixture {
       {new Variant(Matrix.ofInt64(new Long[][] {{0L, 1L}, {2L, 3L}}))},
       {new Variant(new UInteger[] {uint(0), uint(1), uint(2), uint(3)})},
       {new Variant(Matrix.ofUInt32(new UInteger[][] {{uint(0), uint(1)}, {uint(2), uint(3)}}))},
-      {new Variant(new Variant[] {new Variant(0), new Variant(1), new Variant(2)})}
+      {new Variant(new Variant[] {new Variant(0), new Variant(1), new Variant(2)})},
+      {new Variant(new XmlElement(null))}
     };
   }
 

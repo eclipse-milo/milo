@@ -31,8 +31,8 @@ public class SubscriptionWatchdogTimerTest extends AbstractClientServerTest {
 
   @Test
   void subscriptionWatchdogTimerCallback() throws UaException, InterruptedException {
-    var subscription = new OpcUaSubscription(client);
-    subscription.setTargetKeepAliveInterval(2000.0);
+    var subscription = new OpcUaSubscription(client, 100.0);
+    subscription.setTargetKeepAliveInterval(200.0);
     subscription.setWatchdogMultiplier(1.5);
     subscription.create();
 

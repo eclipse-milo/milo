@@ -19,10 +19,13 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.cert.CertPathBuilderException;
+import java.security.cert.PKIXCertPathBuilderResult;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
@@ -33,12 +36,16 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.CertIOException;
+import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -54,6 +61,7 @@ import org.eclipse.milo.opcua.stack.core.util.validation.ValidationCheck;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -70,6 +78,14 @@ class DefaultCertificateValidatorTest {
   private static PrivateKey caIntermediateKey;
   private static PrivateKey caRootKey;
 
+  private static KeyPair rsaKeyPair;
+  private static X509Certificate rsaCertificate;
+  private static X509Certificate rsaCertificateWithoutKeyUsage;
+  private static X509Certificate rsaCertificateMissingLegacyKeyUsageBits;
+  private static X509Certificate expiredSelfSigned;
+  private static X509Certificate notYetValidSelfSigned;
+  private static X509Certificate minimalEccCertificate;
+
   @BeforeAll
   static void generateCaSignedChain() throws Exception {
     TestCertificates certificates = TestCertificateGenerator.generateAll();
@@ -79,6 +95,28 @@ class DefaultCertificateValidatorTest {
     caSignedLeaf = certificates.getCertificate(ALIAS_LEAF_INTERMEDIATE_SIGNED);
     caIntermediateKey = certificates.getPrivateKey(ALIAS_CA_INTERMEDIATE);
     caRootKey = certificates.getPrivateKey(ALIAS_CA_ROOT);
+
+    rsaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    rsaCertificate =
+        new SelfSignedCertificateBuilder(rsaKeyPair)
+            .setCommonName("Eclipse Milo OPC UA Test")
+            .setOrganization("digitalpetri")
+            .setApplicationUri("urn:eclipse:milo:test")
+            .addDnsName("localhost")
+            .build();
+    rsaCertificateWithoutKeyUsage = buildSelfSignedRsaCertificate(new NoKeyUsageGenerator());
+    rsaCertificateMissingLegacyKeyUsageBits =
+        buildSelfSignedRsaCertificate(
+            new NonCriticalKeyUsageGenerator(
+                KeyUsage.digitalSignature | KeyUsage.keyEncipherment | KeyUsage.keyCertSign));
+    expiredSelfSigned = buildSelfSignedCertificate(rsaKeyPair, -2, -1);
+    notYetValidSelfSigned = buildSelfSignedCertificate(rsaKeyPair, 1, 2);
+    minimalEccCertificate =
+        SelfSignedCertificateBuilder.forEccApplicationCertificate(
+                SelfSignedCertificateGenerator.generateNistP256KeyPair())
+            .setApplicationUri("urn:eclipse:milo:test")
+            .addDnsName("localhost")
+            .build();
   }
 
   @Test
@@ -99,6 +137,7 @@ class DefaultCertificateValidatorTest {
                 List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
   }
 
+  // Part 4 §6.1.3 assigns distinct statuses to the Security Policy and Certificate Usage checks.
   @Test
   void defaultClientValidatorRejectsRsaCertificateForEccProfile() {
     X509Certificate certificate = createRsaCertificate();
@@ -108,11 +147,17 @@ class DefaultCertificateValidatorTest {
             ValidationCheck.ALL_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
 
-    assertThrows(
-        UaException.class,
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateCertificateChain(
+                    List.of(certificate),
+                    null,
+                    null,
+                    SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   // The policy name says Curve25519, but the peer's application certificate must be Ed25519; X25519
@@ -139,7 +184,7 @@ class DefaultCertificateValidatorTest {
                     null,
                     SecurityPolicy.ECC_curve25519_ChaChaPoly.getProfile()));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   // Curve448 has the same certificate/key-agreement split: Ed448 authenticates the application, and
@@ -166,7 +211,7 @@ class DefaultCertificateValidatorTest {
                     null,
                     SecurityPolicy.ECC_curve448_ChaChaPoly.getProfile()));
 
-    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().getValue());
+    assertEquals(StatusCodes.Bad_CertificatePolicyCheckFailed, exception.getStatusCode().value());
   }
 
   @Test
@@ -187,6 +232,7 @@ class DefaultCertificateValidatorTest {
                 List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
   }
 
+  // Part 4 §6.1.3 requires the server to mask a policy failure even after the trust check passes.
   @Test
   void defaultServerValidatorRejectsRsaCertificateForEccProfile() {
     X509Certificate certificate = createRsaCertificate();
@@ -196,11 +242,17 @@ class DefaultCertificateValidatorTest {
             ValidationCheck.ALL_OPTIONAL_CHECKS,
             new MemoryCertificateQuarantine());
 
-    assertThrows(
-        UaException.class,
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateCertificateChain(
+                    List.of(certificate),
+                    null,
+                    null,
+                    SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
+
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, exception.getStatusCode().value());
   }
 
   // Legacy RSA dev certs (e.g. openssl defaults) commonly omit the KeyUsage extension. The
@@ -286,6 +338,7 @@ class DefaultCertificateValidatorTest {
                 List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
   }
 
+  // Part 4 §6.1.3 leaves Certificate Usage errors visible to the client.
   @Test
   void defaultServerValidatorRejectsRsaCertificateWithoutKeyUsageWhenKeyUsageCheckEnabled() {
     X509Certificate certificate = createRsaCertificateWithoutKeyUsage();
@@ -295,11 +348,14 @@ class DefaultCertificateValidatorTest {
             Set.of(ValidationCheck.KEY_USAGE_END_ENTITY),
             new MemoryCertificateQuarantine());
 
-    assertThrows(
-        UaException.class,
-        () ->
-            validator.validateCertificateChain(
-                List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateCertificateChain(
+                    List.of(certificate), null, null, SecurityPolicy.Basic256Sha256.getProfile()));
+
+    assertEquals(StatusCodes.Bad_CertificateUseNotAllowed, exception.getStatusCode().value());
   }
 
   // Certificate path construction and revocation checks must use the same trust-list generation.
@@ -330,6 +386,35 @@ class DefaultCertificateValidatorTest {
 
     assertDoesNotThrow(() -> validator.validateCertificateChain(List.of(certificate), null, null));
     assertEquals(1, trustListManager.snapshotReads.get());
+  }
+
+  // A CA renewal shares the original's name and key, so path building can complete the same chain
+  // with either. A path built again after validation can therefore name an anchor that validation
+  // never checked; here the trust list swaps in the renewal right after validation reads it. The
+  // result must be the path that was validated.
+  @Test
+  void defaultClientValidatorReturnsTheValidatedTrustAnchor() throws Exception {
+    var trustListManager = new RootRenewedAfterFirstSnapshot(renewRoot());
+    var validator =
+        new DefaultClientCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+
+    PKIXCertPathBuilderResult result =
+        validator.validateCertificateChainAndGetPath(List.of(caSignedLeaf), null, null, null);
+
+    assertEquals(caRoot, result.getTrustAnchor().getTrustedCert(), "validated trust anchor");
+  }
+
+  // Servers return the validated path the same way.
+  @Test
+  void defaultServerValidatorReturnsTheValidatedTrustAnchor() throws Exception {
+    var trustListManager = new RootRenewedAfterFirstSnapshot(renewRoot());
+    var validator =
+        new DefaultServerCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+
+    PKIXCertPathBuilderResult result =
+        validator.validateCertificateChainAndGetPath(List.of(caSignedLeaf), null, null, null);
+
+    assertEquals(caRoot, result.getTrustAnchor().getTrustedCert(), "validated trust anchor");
   }
 
   // The convenience constructors select NO_OPTIONAL_CHECKS. Part 4 §6.1.3 lets the missing-CRL
@@ -419,7 +504,7 @@ class DefaultCertificateValidatorTest {
             UaException.class,
             () -> validator.validateCertificateChain(List.of(caSignedLeaf, unrelated), null, null));
 
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, baseline.getStatusCode().value());
+    assertEquals(StatusCodes.Bad_CertificateChainIncomplete, baseline.getStatusCode().value());
     assertInstanceOf(CertPathBuilderException.class, baseline.getCause());
     assertEquals(baseline.getStatusCode(), withUnrelatedCertificate.getStatusCode());
     assertInstanceOf(CertPathBuilderException.class, withUnrelatedCertificate.getCause());
@@ -478,30 +563,106 @@ class DefaultCertificateValidatorTest {
     assertEquals(StatusCodes.Bad_CertificateTimeInvalid, clientError.getStatusCode().value());
   }
 
-  // The JDK rejects an expired CA-issued leaf during path construction. A trusted issuer alone
-  // does not establish a path, so the server must still report the Part 4 §6.1.3 chain error.
+  // Part 4 §6.1.3, Table 100: once the Trust List Check passes, a server reports the Validity
+  // Period error, as it does for a trusted self-signed certificate (CTT 007/008). Milo offers no
+  // way to suppress that error for a CA-issued certificate, so the default checks, which leave
+  // VALIDITY out, still reject it (#2332).
   @Test
-  void defaultServerValidatorMasksValidityFailureDuringCaPathConstruction() throws Exception {
-    Instant now = Instant.now();
-    X509Certificate certificate =
-        new CaSignedCertificateBuilder(
-                SelfSignedCertificateGenerator.generateRsaKeyPair(2048),
-                caIntermediate,
-                caIntermediateKey)
-            .setCommonName("Expired CA-issued leaf")
-            .setValidity(
-                Date.from(now.minus(2, ChronoUnit.DAYS)), Date.from(now.minus(1, ChronoUnit.DAYS)))
-            .build();
+  void defaultServerValidatorReportsTimeInvalidForTrustedCaIssuedCertificate() throws Exception {
+    X509Certificate certificate = createExpiredCaIssuedCertificate();
     var validator =
-        new DefaultServerCertificateValidator(
-            caTrustList(), Set.of(ValidationCheck.VALIDITY), new MemoryCertificateQuarantine());
+        new DefaultServerCertificateValidator(caTrustList(), new MemoryCertificateQuarantine());
 
     UaException e =
         assertThrows(
             UaException.class,
             () -> validator.validateCertificateChain(List.of(certificate), null, null));
 
-    assertEquals(StatusCodes.Bad_SecurityChecksFailed, e.getStatusCode().value());
+    assertEquals(StatusCodes.Bad_CertificateTimeInvalid, e.getStatusCode().value());
+  }
+
+  // Part 4 §6.1.3, Table 100: the Security Policy Check comes before the Validity Period check,
+  // and a server reports its failure as Bad_SecurityChecksFailed. An expired RSA certificate from a
+  // trusted CA, presented for an ECC policy, must not be reported as only expired.
+  @ParameterizedTest
+  @MethodSource("expiredRsaCertificatePolicies")
+  void defaultValidatorsCheckSecurityPolicyBeforeReportingTimeInvalid(
+      SecurityPolicy securityPolicy, long serverStatus, long clientStatus) throws Exception {
+
+    X509Certificate certificate = createExpiredCaIssuedCertificate();
+    SecurityPolicyProfile profile = securityPolicy.getProfile();
+    var serverValidator =
+        new DefaultServerCertificateValidator(caTrustList(), new MemoryCertificateQuarantine());
+    var clientValidator =
+        new DefaultClientCertificateValidator(caTrustList(), new MemoryCertificateQuarantine());
+
+    UaException serverError =
+        assertThrows(
+            UaException.class,
+            () ->
+                serverValidator.validateCertificateChain(
+                    List.of(certificate), null, null, profile));
+    UaException clientError =
+        assertThrows(
+            UaException.class,
+            () ->
+                clientValidator.validateCertificateChain(
+                    List.of(certificate), null, null, profile));
+
+    assertEquals(serverStatus, serverError.getStatusCode().value(), "server");
+    assertEquals(clientStatus, clientError.getStatusCode().value(), "client");
+  }
+
+  private static Stream<Arguments> expiredRsaCertificatePolicies() {
+    return Stream.of(
+        // Control: an RSA certificate meets an RSA policy, so its validity error is reported.
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256,
+            StatusCodes.Bad_CertificateTimeInvalid,
+            StatusCodes.Bad_CertificateTimeInvalid),
+        Arguments.of(
+            SecurityPolicy.ECC_nistP256_AesGcm,
+            StatusCodes.Bad_SecurityChecksFailed,
+            StatusCodes.Bad_CertificatePolicyCheckFailed));
+  }
+
+  // A trusted intermediate under a root that only the peer sends anchors a trusted path (Part 4
+  // §6.1.3). The build that diagnoses an expired end-entity certificate must try that root too, or
+  // the expired leaf is reported as Bad_SecurityChecksFailed instead of Bad_CertificateTimeInvalid.
+  // The server reports the validity error only because a trusted certificate is on the path; with
+  // nothing trusted, it must not tell an untrusted peer about its certificate's dates (CTT 033).
+  @ParameterizedTest
+  @MethodSource("expiredLeafUnderPeerSuppliedRootTrustLists")
+  void defaultValidatorsReportTimeInvalidUnderPeerSuppliedRootOnlyWhenTrusted(
+      List<X509Certificate> trustedCertificates, long expectedStatus) throws Exception {
+
+    X509Certificate certificate = createExpiredCaIssuedCertificate();
+    List<X509Certificate> chain = List.of(certificate, caIntermediate, caRoot);
+
+    var trustListManager = new MemoryTrustListManager();
+    trustListManager.setTrustedCertificates(trustedCertificates);
+
+    var serverValidator =
+        new DefaultServerCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+    var clientValidator =
+        new DefaultClientCertificateValidator(trustListManager, new MemoryCertificateQuarantine());
+
+    UaException serverError =
+        assertThrows(
+            UaException.class, () -> serverValidator.validateCertificateChain(chain, null, null));
+    UaException clientError =
+        assertThrows(
+            UaException.class, () -> clientValidator.validateCertificateChain(chain, null, null));
+
+    assertEquals(expectedStatus, serverError.getStatusCode().value(), "server");
+    assertEquals(expectedStatus, clientError.getStatusCode().value(), "client");
+  }
+
+  private static Stream<Arguments> expiredLeafUnderPeerSuppliedRootTrustLists() {
+    return Stream.of(
+        Arguments.of(List.of(caIntermediate), StatusCodes.Bad_CertificateTimeInvalid),
+        // Control: the same chain with nothing on it trusted keeps the path-building failure.
+        Arguments.of(List.of(), StatusCodes.Bad_SecurityChecksFailed));
   }
 
   // Part 4 §6.1.3 recommends masking both missing-CRL errors in server responses (CTT 002/042/043).
@@ -530,6 +691,34 @@ class DefaultCertificateValidatorTest {
     assertEquals(clientStatus, clientError.getStatusCode().value());
   }
 
+  // When a FileBasedCertificateQuarantine cannot access its directory while recording a rejected
+  // certificate, neither validator may let a quarantine I/O error replace the UaException
+  // validation result.
+  @Test
+  void defaultValidatorsPreserveValidationFailureWhenFileQuarantineFails(@TempDir Path tempDir)
+      throws Exception {
+    Path missingDir = Files.createDirectory(tempDir.resolve("missing-rejected"));
+    var quarantine = new FileBasedCertificateQuarantine(missingDir.toFile());
+    Files.delete(missingDir);
+
+    X509Certificate untrusted = createRsaCertificate();
+    var emptyTrustList = new MemoryTrustListManager();
+    var clientValidator = new DefaultClientCertificateValidator(emptyTrustList, quarantine);
+    var serverValidator = new DefaultServerCertificateValidator(emptyTrustList, quarantine);
+
+    UaException clientError =
+        assertThrows(
+            UaException.class,
+            () -> clientValidator.validateCertificateChain(List.of(untrusted), null, null));
+    UaException serverError =
+        assertThrows(
+            UaException.class,
+            () -> serverValidator.validateCertificateChain(List.of(untrusted), null, null));
+
+    assertEquals(StatusCodes.Bad_CertificateUntrusted, clientError.getStatusCode().value());
+    assertEquals(StatusCodes.Bad_SecurityChecksFailed, serverError.getStatusCode().value());
+  }
+
   private static Stream<Arguments> missingCrlTrustLists() throws Exception {
     MemoryTrustListManager missingLeafIssuerCrl = caTrustList();
     missingLeafIssuerCrl.setTrustedCrls(List.of(CrlTestUtil.generateCrl(caRoot, caRootKey)));
@@ -543,7 +732,17 @@ class DefaultCertificateValidatorTest {
 
   private static X509Certificate createSelfSignedCertificate(int notBeforeDays, int notAfterDays)
       throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    if (notBeforeDays == -2 && notAfterDays == -1) {
+      return expiredSelfSigned;
+    }
+    if (notBeforeDays == 1 && notAfterDays == 2) {
+      return notYetValidSelfSigned;
+    }
+    return buildSelfSignedCertificate(rsaKeyPair, notBeforeDays, notAfterDays);
+  }
+
+  private static X509Certificate buildSelfSignedCertificate(
+      KeyPair keyPair, int notBeforeDays, int notAfterDays) throws Exception {
     var subject = new X500Name("CN=Validity test");
     Instant now = Instant.now();
     var builder =
@@ -561,41 +760,37 @@ class DefaultCertificateValidatorTest {
                 new JcaContentSignerBuilder("SHA256withRSA").build(keyPair.getPrivate())));
   }
 
-  private static X509Certificate createMinimalEccCertificate() throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+  /** An RSA certificate issued by the test intermediate CA that expired a day ago. */
+  private static X509Certificate createExpiredCaIssuedCertificate() throws Exception {
+    Instant now = Instant.now();
 
-    return SelfSignedCertificateBuilder.forEccApplicationCertificate(keyPair)
-        .setApplicationUri("urn:eclipse:milo:test")
-        .addDnsName("localhost")
+    return new CaSignedCertificateBuilder(rsaKeyPair, caIntermediate, caIntermediateKey)
+        .setCommonName("Expired CA-issued leaf")
+        .setValidity(
+            Date.from(now.minus(2, ChronoUnit.DAYS)), Date.from(now.minus(1, ChronoUnit.DAYS)))
         .build();
   }
 
-  private static X509Certificate createRsaCertificate() {
-    TestCertificateFactory factory = new TestCertificateFactory();
-    KeyPair keyPair = factory.createRsaSha256KeyPair();
+  private static X509Certificate createMinimalEccCertificate() {
+    return minimalEccCertificate;
+  }
 
-    return factory.createRsaSha256CertificateChain(keyPair)[0];
+  private static X509Certificate createRsaCertificate() {
+    return rsaCertificate;
   }
 
   private static X509Certificate createRsaCertificateWithoutKeyUsage() {
-    return buildSelfSignedRsaCertificate(new NoKeyUsageGenerator());
+    return rsaCertificateWithoutKeyUsage;
   }
 
   private static X509Certificate createRsaCertificateMissingLegacyKeyUsageBits() {
-    // digitalSignature + keyEncipherment + keyCertSign, omitting nonRepudiation and
-    // dataEncipherment, written as a non-critical KeyUsage extension so the failure is
-    // suppressible.
-    return buildSelfSignedRsaCertificate(
-        new NonCriticalKeyUsageGenerator(
-            KeyUsage.digitalSignature | KeyUsage.keyEncipherment | KeyUsage.keyCertSign));
+    return rsaCertificateMissingLegacyKeyUsageBits;
   }
 
   private static X509Certificate buildSelfSignedRsaCertificate(
       SelfSignedCertificateGenerator generator) {
     try {
-      KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-
-      return new SelfSignedCertificateBuilder(keyPair, generator)
+      return new SelfSignedCertificateBuilder(rsaKeyPair, generator)
           .setCommonName("Eclipse Milo OPC UA Test")
           .setOrganization("digitalpetri")
           .setApplicationUri("urn:eclipse:milo:test")
@@ -630,12 +825,33 @@ class DefaultCertificateValidatorTest {
     protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
   }
 
+  /** Generates a self-signed CA certificate: BasicConstraints cA lets it issue certificates. */
+  private static final class CaCertificateGenerator extends SelfSignedCertificateGenerator {
+
+    @Override
+    protected void addBasicConstraints(
+        X509v3CertificateBuilder certificateBuilder, BasicConstraints basicConstraints)
+        throws CertIOException {
+
+      super.addBasicConstraints(certificateBuilder, new BasicConstraints(true));
+    }
+
+    @Override
+    protected void addKeyUsage(X509v3CertificateBuilder certificateBuilder) throws CertIOException {
+      certificateBuilder.addExtension(
+          Extension.keyUsage, false, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+    }
+
+    @Override
+    protected void addExtendedKeyUsage(X509v3CertificateBuilder certificateBuilder) {}
+  }
+
   private static CertificateChain createX25519CertificateChain() throws Exception {
     KeyPair issuerKeyPair = SelfSignedCertificateGenerator.generateEd25519KeyPair();
     X509Certificate issuerCertificate =
-        SelfSignedCertificateBuilder.forEccApplicationCertificate(issuerKeyPair)
+        new SelfSignedCertificateBuilder(issuerKeyPair, new CaCertificateGenerator())
+            .setCommonName("Ed25519 Test CA")
             .setApplicationUri("urn:eclipse:milo:test:issuer")
-            .addDnsName("localhost")
             .build();
     KeyPair x25519KeyPair = KeyPairGenerator.getInstance("X25519").generateKeyPair();
     X509Certificate certificate =
@@ -653,9 +869,9 @@ class DefaultCertificateValidatorTest {
   private static CertificateChain createX448CertificateChain() throws Exception {
     KeyPair issuerKeyPair = SelfSignedCertificateGenerator.generateEd448KeyPair();
     X509Certificate issuerCertificate =
-        SelfSignedCertificateBuilder.forEccApplicationCertificate(issuerKeyPair)
+        new SelfSignedCertificateBuilder(issuerKeyPair, new CaCertificateGenerator())
+            .setCommonName("Ed448 Test CA")
             .setApplicationUri("urn:eclipse:milo:test:issuer")
-            .addDnsName("localhost")
             .build();
     KeyPair x448KeyPair = KeyPairGenerator.getInstance("X448").generateKeyPair();
     X509Certificate certificate =
@@ -711,6 +927,54 @@ class DefaultCertificateValidatorTest {
     public List<X509Certificate> getTrustedCertificates() {
       throw new AssertionError("validator must use getSnapshot()");
     }
+  }
+
+  /**
+   * Trusts the test root CA for the first snapshot, then replaces it with its renewal, as if the
+   * trust list were updated right after validation read it.
+   */
+  private static final class RootRenewedAfterFirstSnapshot extends MemoryTrustListManager {
+
+    private final X509Certificate renewedRoot;
+
+    RootRenewedAfterFirstSnapshot(X509Certificate renewedRoot) {
+      this.renewedRoot = renewedRoot;
+
+      addTrustedCertificate(caRoot);
+      addIssuerCertificate(caIntermediate);
+    }
+
+    @Override
+    public TrustListSnapshot getSnapshot() {
+      TrustListSnapshot snapshot = super.getSnapshot();
+
+      setTrustedCertificates(List.of(renewedRoot));
+
+      return snapshot;
+    }
+  }
+
+  /** A renewal of the test root CA: same name, key, and extensions, with a new serial number. */
+  private static X509Certificate renewRoot() throws Exception {
+    X509CertificateHolder root = new JcaX509CertificateHolder(caRoot);
+    Instant now = Instant.now();
+
+    var builder =
+        new JcaX509v3CertificateBuilder(
+            caRoot.getSubjectX500Principal(),
+            caRoot.getSerialNumber().add(BigInteger.ONE),
+            Date.from(now.minus(1, ChronoUnit.DAYS)),
+            Date.from(now.plus(730, ChronoUnit.DAYS)),
+            caRoot.getSubjectX500Principal(),
+            caRoot.getPublicKey());
+
+    for (ASN1ObjectIdentifier oid : root.getExtensions().getExtensionOIDs()) {
+      builder.copyAndAddExtension(oid, root.getExtension(oid).isCritical(), root);
+    }
+
+    return new JcaX509CertificateConverter()
+        .getCertificate(
+            builder.build(new JcaContentSignerBuilder("SHA256withRSA").build(caRootKey)));
   }
 
   private record CertificateChain(X509Certificate certificate, X509Certificate issuerCertificate) {}

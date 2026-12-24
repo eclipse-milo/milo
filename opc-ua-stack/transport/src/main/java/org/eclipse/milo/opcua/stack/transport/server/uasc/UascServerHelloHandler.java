@@ -58,7 +58,7 @@ public class UascServerHelloHandler extends ByteToMessageDecoder implements Head
   @SuppressWarnings("WeakerAccess")
   public static final AtomicLong CUMULATIVE_DEADLINES_MISSED = new AtomicLong(0L);
 
-  public static final int MAX_HELLO_MESSAGE_SIZE = 8 + 20 + 4 + 4096;
+  private static final int MAX_HELLO_MESSAGE_SIZE = 8 + 20 + 4 + 4096;
 
   private static final Logger LOGGER = LoggerFactory.getLogger(UascServerHelloHandler.class);
 

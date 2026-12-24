@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.sdk.server;
 
 import static java.util.Objects.requireNonNull;
 
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Optional;
@@ -25,7 +24,6 @@ import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SessionSecurityDiagnosticsAccessMode;
 import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.IdentityValidator;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
 import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
@@ -38,7 +36,6 @@ import org.jspecify.annotations.Nullable;
 public class OpcUaServerConfigBuilder {
 
   private Set<EndpointConfig> endpoints = new LinkedHashSet<>();
-  private Set<ReverseConnectTarget> reverseConnectTargets = new HashSet<>();
 
   private LocalizedText applicationName =
       LocalizedText.english("server application name not configured");
@@ -66,6 +63,8 @@ public class OpcUaServerConfigBuilder {
 
   private @Nullable SecurityKeysListener securityKeysListener;
 
+  private DiagnosticsPolicy diagnosticsPolicy = DiagnosticsPolicy.defaults();
+
   private ExecutorService executor;
   private ScheduledExecutorService scheduledExecutor;
 
@@ -81,36 +80,6 @@ public class OpcUaServerConfigBuilder {
   public OpcUaServerConfigBuilder setEndpoints(Set<EndpointConfig> endpointConfigs) {
     Objects.requireNonNull(endpointConfigs, "endpointConfigs");
     this.endpoints = new LinkedHashSet<>(endpointConfigs);
-    return this;
-  }
-
-  /**
-   * Set the server-side Reverse Connect targets to register when the server starts.
-   *
-   * <p>The builder copies the supplied set so later changes to {@code reverseConnectTargets} do not
-   * affect the built configuration.
-   *
-   * @param reverseConnectTargets the complete set of initial Reverse Connect targets.
-   * @return this builder.
-   */
-  public OpcUaServerConfigBuilder setReverseConnectTargets(
-      Set<ReverseConnectTarget> reverseConnectTargets) {
-
-    Objects.requireNonNull(reverseConnectTargets, "reverseConnectTargets");
-    reverseConnectTargets.forEach(t -> Objects.requireNonNull(t, "reverseConnectTargets[i]"));
-    this.reverseConnectTargets = new HashSet<>(reverseConnectTargets);
-    return this;
-  }
-
-  /**
-   * Add one server-side Reverse Connect target to the initial server configuration.
-   *
-   * @param target the target to register when the server starts.
-   * @return this builder.
-   */
-  public OpcUaServerConfigBuilder addReverseConnectTarget(ReverseConnectTarget target) {
-    Objects.requireNonNull(target, "target");
-    this.reverseConnectTargets.add(target);
     return this;
   }
 
@@ -198,6 +167,20 @@ public class OpcUaServerConfigBuilder {
     return this;
   }
 
+  /**
+   * Set the policy that decides which diagnostics the server returns to clients.
+   *
+   * <p>The default, {@link DiagnosticsPolicy#defaults()}, sends nothing without an activated
+   * Session and nothing for security-related statuses.
+   *
+   * @param diagnosticsPolicy the {@link DiagnosticsPolicy}.
+   * @return this builder.
+   */
+  public OpcUaServerConfigBuilder setDiagnosticsPolicy(DiagnosticsPolicy diagnosticsPolicy) {
+    this.diagnosticsPolicy = requireNonNull(diagnosticsPolicy);
+    return this;
+  }
+
   public OpcUaServerConfigBuilder setExecutor(ExecutorService executor) {
     this.executor = executor;
     return this;
@@ -218,7 +201,6 @@ public class OpcUaServerConfigBuilder {
 
     return new OpcUaServerConfigImpl(
         endpoints,
-        reverseConnectTargets,
         applicationName,
         applicationUri,
         productUri,
@@ -231,6 +213,7 @@ public class OpcUaServerConfigBuilder {
         accessControllerFactory,
         sessionSecurityDiagnosticsAccessMode,
         securityKeysListener,
+        diagnosticsPolicy,
         executor,
         scheduledExecutor);
   }
@@ -238,7 +221,6 @@ public class OpcUaServerConfigBuilder {
   public static final class OpcUaServerConfigImpl implements OpcUaServerConfig {
 
     private final Set<EndpointConfig> endpoints;
-    private final Set<ReverseConnectTarget> reverseConnectTargets;
     private final LocalizedText applicationName;
     private final String applicationUri;
     private final String productUri;
@@ -251,12 +233,12 @@ public class OpcUaServerConfigBuilder {
     private final @Nullable Function<OpcUaServer, AccessController> accessControllerFactory;
     private final SessionSecurityDiagnosticsAccessMode sessionSecurityDiagnosticsAccessMode;
     private final @Nullable SecurityKeysListener securityKeysListener;
+    private final DiagnosticsPolicy diagnosticsPolicy;
     private final ExecutorService executor;
     private final ScheduledExecutorService scheduledExecutorService;
 
     public OpcUaServerConfigImpl(
         Set<EndpointConfig> endpoints,
-        Set<ReverseConnectTarget> reverseConnectTargets,
         LocalizedText applicationName,
         String applicationUri,
         String productUri,
@@ -272,7 +254,6 @@ public class OpcUaServerConfigBuilder {
 
       this(
           endpoints,
-          reverseConnectTargets,
           applicationName,
           applicationUri,
           productUri,
@@ -296,7 +277,6 @@ public class OpcUaServerConfigBuilder {
      */
     public OpcUaServerConfigImpl(
         Set<EndpointConfig> endpoints,
-        Set<ReverseConnectTarget> reverseConnectTargets,
         LocalizedText applicationName,
         String applicationUri,
         String productUri,
@@ -313,7 +293,6 @@ public class OpcUaServerConfigBuilder {
 
       this(
           endpoints,
-          reverseConnectTargets,
           applicationName,
           applicationUri,
           productUri,
@@ -330,9 +309,14 @@ public class OpcUaServerConfigBuilder {
           scheduledExecutorService);
     }
 
+    /**
+     * Source-compatibility overload for callers that pre-date the configurable {@link
+     * DiagnosticsPolicy}.
+     *
+     * <p>Equivalent to the canonical constructor with {@link DiagnosticsPolicy#defaults()}.
+     */
     public OpcUaServerConfigImpl(
         Set<EndpointConfig> endpoints,
-        Set<ReverseConnectTarget> reverseConnectTargets,
         LocalizedText applicationName,
         String applicationUri,
         String productUri,
@@ -348,8 +332,44 @@ public class OpcUaServerConfigBuilder {
         ExecutorService executor,
         ScheduledExecutorService scheduledExecutorService) {
 
+      this(
+          endpoints,
+          applicationName,
+          applicationUri,
+          productUri,
+          buildInfo,
+          identityValidator,
+          encodingLimits,
+          limits,
+          certificateManager,
+          roleMapper,
+          accessControllerFactory,
+          sessionSecurityDiagnosticsAccessMode,
+          securityKeysListener,
+          DiagnosticsPolicy.defaults(),
+          executor,
+          scheduledExecutorService);
+    }
+
+    public OpcUaServerConfigImpl(
+        Set<EndpointConfig> endpoints,
+        LocalizedText applicationName,
+        String applicationUri,
+        String productUri,
+        BuildInfo buildInfo,
+        IdentityValidator identityValidator,
+        EncodingLimits encodingLimits,
+        OpcUaServerConfigLimits limits,
+        CertificateManager certificateManager,
+        RoleMapper roleMapper,
+        @Nullable Function<OpcUaServer, AccessController> accessControllerFactory,
+        SessionSecurityDiagnosticsAccessMode sessionSecurityDiagnosticsAccessMode,
+        @Nullable SecurityKeysListener securityKeysListener,
+        DiagnosticsPolicy diagnosticsPolicy,
+        ExecutorService executor,
+        ScheduledExecutorService scheduledExecutorService) {
+
       this.endpoints = endpoints;
-      this.reverseConnectTargets = Set.copyOf(reverseConnectTargets);
       this.applicationName = applicationName;
       this.applicationUri = applicationUri;
       this.productUri = productUri;
@@ -363,87 +383,9 @@ public class OpcUaServerConfigBuilder {
       this.sessionSecurityDiagnosticsAccessMode =
           requireNonNull(sessionSecurityDiagnosticsAccessMode);
       this.securityKeysListener = securityKeysListener;
+      this.diagnosticsPolicy = requireNonNull(diagnosticsPolicy);
       this.executor = executor;
       this.scheduledExecutorService = scheduledExecutorService;
-    }
-
-    /**
-     * Source-compatibility overload for callers that configure Session security diagnostics but
-     * pre-date Reverse Connect target support.
-     *
-     * <p>Equivalent to the canonical constructor with {@link Set#of()} as the {@code
-     * reverseConnectTargets} set.
-     */
-    public OpcUaServerConfigImpl(
-        Set<EndpointConfig> endpoints,
-        LocalizedText applicationName,
-        String applicationUri,
-        String productUri,
-        BuildInfo buildInfo,
-        IdentityValidator identityValidator,
-        EncodingLimits encodingLimits,
-        OpcUaServerConfigLimits limits,
-        CertificateManager certificateManager,
-        RoleMapper roleMapper,
-        SessionSecurityDiagnosticsAccessMode sessionSecurityDiagnosticsAccessMode,
-        @Nullable SecurityKeysListener securityKeysListener,
-        ExecutorService executor,
-        ScheduledExecutorService scheduledExecutorService) {
-
-      this(
-          endpoints,
-          Set.of(),
-          applicationName,
-          applicationUri,
-          productUri,
-          buildInfo,
-          identityValidator,
-          encodingLimits,
-          limits,
-          certificateManager,
-          roleMapper,
-          sessionSecurityDiagnosticsAccessMode,
-          securityKeysListener,
-          executor,
-          scheduledExecutorService);
-    }
-
-    /**
-     * Source-compatibility overload for callers that pre-date Reverse Connect target support.
-     *
-     * <p>Equivalent to the canonical constructor with {@link Set#of()} as the {@code
-     * reverseConnectTargets} set.
-     */
-    public OpcUaServerConfigImpl(
-        Set<EndpointConfig> endpoints,
-        LocalizedText applicationName,
-        String applicationUri,
-        String productUri,
-        BuildInfo buildInfo,
-        IdentityValidator identityValidator,
-        EncodingLimits encodingLimits,
-        OpcUaServerConfigLimits limits,
-        CertificateManager certificateManager,
-        RoleMapper roleMapper,
-        @Nullable SecurityKeysListener securityKeysListener,
-        ExecutorService executor,
-        ScheduledExecutorService scheduledExecutorService) {
-
-      this(
-          endpoints,
-          Set.of(),
-          applicationName,
-          applicationUri,
-          productUri,
-          buildInfo,
-          identityValidator,
-          encodingLimits,
-          limits,
-          certificateManager,
-          roleMapper,
-          securityKeysListener,
-          executor,
-          scheduledExecutorService);
     }
 
     @Override
@@ -459,11 +401,6 @@ public class OpcUaServerConfigBuilder {
     @Override
     public Set<EndpointConfig> getEndpoints() {
       return endpoints;
-    }
-
-    @Override
-    public Set<ReverseConnectTarget> getReverseConnectTargets() {
-      return reverseConnectTargets;
     }
 
     @Override
@@ -514,6 +451,11 @@ public class OpcUaServerConfigBuilder {
     @Override
     public Optional<SecurityKeysListener> getSecurityKeysListener() {
       return Optional.ofNullable(securityKeysListener);
+    }
+
+    @Override
+    public DiagnosticsPolicy getDiagnosticsPolicy() {
+      return diagnosticsPolicy;
     }
 
     @Override

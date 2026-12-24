@@ -12,10 +12,8 @@ package org.eclipse.milo.opcua.sdk.client.subscriptions;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 public class ClientHandleSequenceTest {
@@ -35,14 +33,5 @@ public class ClientHandleSequenceTest {
     ClientHandleSequence sequence = new ClientHandleSequence(h -> h.longValue() < 10);
 
     assertEquals(uint(10), sequence.nextClientHandle());
-  }
-
-  // Slow; enable to test manually.
-  @Test
-  @Disabled
-  public void testThrowsIfAllUsed() {
-    ClientHandleSequence sequence = new ClientHandleSequence(h -> true);
-
-    assertThrows(IllegalStateException.class, sequence::nextClientHandle);
   }
 }

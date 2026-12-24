@@ -17,6 +17,8 @@ import java.util.List;
 
 final class ChunkBufferAccumulator {
 
+  private static final int MAX_INITIAL_CAPACITY = 4;
+
   private final int initialCapacity;
 
   private List<ByteBuf> chunkBuffers;
@@ -26,13 +28,17 @@ final class ChunkBufferAccumulator {
   }
 
   ChunkBufferAccumulator(int initialCapacity) {
-    this.initialCapacity = initialCapacity;
+    this.initialCapacity = Math.max(0, Math.min(initialCapacity, MAX_INITIAL_CAPACITY));
 
-    chunkBuffers = new ArrayList<>(initialCapacity);
+    chunkBuffers = new ArrayList<>(this.initialCapacity);
   }
 
   void add(ByteBuf buffer) {
     chunkBuffers.add(buffer.retain());
+  }
+
+  boolean isEmpty() {
+    return chunkBuffers.isEmpty();
   }
 
   int size() {
@@ -46,6 +52,9 @@ final class ChunkBufferAccumulator {
   }
 
   void releaseAll() {
+    if (chunkBuffers.isEmpty()) {
+      return;
+    }
     List<ByteBuf> buffers = takeAll();
     buffers.forEach(ReferenceCountUtil::safeRelease);
     buffers.clear();

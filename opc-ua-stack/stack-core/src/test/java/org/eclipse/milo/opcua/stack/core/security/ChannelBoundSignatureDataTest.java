@@ -34,6 +34,8 @@ import org.junit.jupiter.api.Test;
 
 class ChannelBoundSignatureDataTest {
 
+  private static KeyPair issuerKeyPair;
+  private static KeyPair leafKeyPair;
   private static X509Certificate issuer;
   private static X509Certificate serverLeaf;
   private static X509Certificate serverChannelLeaf;
@@ -42,16 +44,17 @@ class ChannelBoundSignatureDataTest {
 
   @BeforeAll
   static void createCertificates() throws Exception {
-    KeyPair issuerKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    issuerKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    leafKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     issuer =
         new SelfSignedCertificateBuilder(issuerKeyPair)
             .setCommonName("Test CA")
             .setApplicationUri("urn:eclipse:milo:test:ca")
             .build();
-    serverLeaf = caSignedCertificate(issuerKeyPair, "server");
-    serverChannelLeaf = caSignedCertificate(issuerKeyPair, "server-channel");
-    clientLeaf = caSignedCertificate(issuerKeyPair, "client");
-    clientChannelLeaf = caSignedCertificate(issuerKeyPair, "client-channel");
+    serverLeaf = caSignedCertificate("server");
+    serverChannelLeaf = caSignedCertificate("server-channel");
+    clientLeaf = caSignedCertificate("client");
+    clientChannelLeaf = caSignedCertificate("client-channel");
   }
 
   // SecureChannelEnhancements bind CreateSession server signatures to the first OpenSecureChannel
@@ -216,8 +219,9 @@ class ChannelBoundSignatureDataTest {
   @Test
   void legacyClientSignatureDataKeepsSuppliedServerCertificateChain() throws Exception {
     SecurityPolicyProfile profile = SecurityPolicy.Basic256Sha256.getProfile();
-    byte[] leafBytes = selfSignedCertificate("Leaf").getEncoded();
-    byte[] chainBytes = Bytes.concat(leafBytes, selfSignedCertificate("Issuer").getEncoded());
+    byte[] leafBytes = selfSignedCertificate(leafKeyPair, "Leaf").getEncoded();
+    byte[] chainBytes =
+        Bytes.concat(leafBytes, selfSignedCertificate(issuerKeyPair, "Issuer").getEncoded());
     ByteString serverNonce = bytes(0x0a, 0x0b, 0x0c);
 
     byte[] data =
@@ -398,22 +402,16 @@ class ChannelBoundSignatureDataTest {
   @Test
   void signAndVerifyRoundTripLegacyPolicyCarriesWireUri() throws Exception {
     SecurityPolicy policy = SecurityPolicy.Basic256Sha256;
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate certificate =
-        new SelfSignedCertificateBuilder(keyPair)
-            .setCommonName("sign-verify")
-            .setApplicationUri("urn:eclipse:milo:test:sign-verify")
-            .build();
     byte[] data = {0x01, 0x02, 0x03, 0x04};
 
-    SignatureData signature = ChannelBoundSignatureData.sign(policy, keyPair.getPrivate(), data);
+    SignatureData signature =
+        ChannelBoundSignatureData.sign(policy, leafKeyPair.getPrivate(), data);
 
     assertEquals(policy.getAsymmetricSignatureAlgorithm().getUri(), signature.getAlgorithm());
-    assertDoesNotThrow(
-        () -> ChannelBoundSignatureData.verify(policy, certificate, data, signature));
+    assertDoesNotThrow(() -> ChannelBoundSignatureData.verify(policy, serverLeaf, data, signature));
     assertThrows(
         UaException.class,
-        () -> ChannelBoundSignatureData.verify(policy, certificate, new byte[] {0x09}, signature));
+        () -> ChannelBoundSignatureData.verify(policy, serverLeaf, new byte[] {0x09}, signature));
   }
 
   private static ByteString bytes(int... values) {
@@ -439,17 +437,15 @@ class ChannelBoundSignatureDataTest {
     return ByteString.of(Bytes.concat(certificate.getEncoded(), issuer.getEncoded()));
   }
 
-  private static X509Certificate caSignedCertificate(KeyPair issuerKeyPair, String commonName)
-      throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    return new CaSignedCertificateBuilder(keyPair, issuer, issuerKeyPair.getPrivate())
+  private static X509Certificate caSignedCertificate(String commonName) throws Exception {
+    return new CaSignedCertificateBuilder(leafKeyPair, issuer, issuerKeyPair.getPrivate())
         .setCommonName(commonName)
         .setApplicationUri("urn:eclipse:milo:test:" + commonName)
         .build();
   }
 
-  private static X509Certificate selfSignedCertificate(String commonName) throws Exception {
-    KeyPair keyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+  private static X509Certificate selfSignedCertificate(KeyPair keyPair, String commonName)
+      throws Exception {
     return new SelfSignedCertificateBuilder(keyPair)
         .setCommonName(commonName)
         .setApplicationUri("urn:eclipse:milo:test:" + commonName.toLowerCase().replace(" ", "-"))

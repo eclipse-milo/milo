@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -48,7 +49,7 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
 
   private final UInteger addrLen;
 
-  private final ManAddrIfSubtype ifSubtype;
+  private final @Nullable UaEnumeratedType ifSubtype;
 
   private final UInteger ifId;
 
@@ -58,6 +59,16 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
       Boolean txEnable,
       UInteger addrLen,
       ManAddrIfSubtype ifSubtype,
+      UInteger ifId) {
+    this(addressSubtype, manAddress, txEnable, addrLen, (UaEnumeratedType) ifSubtype, ifId);
+  }
+
+  private LldpManagementAddressTxPortType(
+      UInteger addressSubtype,
+      @Nullable String manAddress,
+      Boolean txEnable,
+      UInteger addrLen,
+      UaEnumeratedType ifSubtype,
       UInteger ifId) {
     this.addressSubtype = addressSubtype;
     this.manAddress = manAddress;
@@ -103,8 +114,23 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
     return addrLen;
   }
 
-  public ManAddrIfSubtype getIfSubtype() {
-    return ifSubtype;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getIfSubtypeValue()} for
+   * the number.
+   */
+  public @Nullable ManAddrIfSubtype getIfSubtype() {
+    return this.ifSubtype instanceof ManAddrIfSubtype ? (ManAddrIfSubtype) this.ifSubtype : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumIfSubtype() {
+    ManAddrIfSubtype known = getIfSubtype();
+    return known != null ? known : this.ifSubtype;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getIfSubtypeValue() {
+    return EnumValues.number(opcUaEnumIfSubtype());
   }
 
   public UInteger getIfId() {
@@ -124,7 +150,7 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
     eqb.append(getManAddress(), that.getManAddress());
     eqb.append(getTxEnable(), that.getTxEnable());
     eqb.append(getAddrLen(), that.getAddrLen());
-    eqb.append(getIfSubtype(), that.getIfSubtype());
+    eqb.append(opcUaEnumIfSubtype(), that.opcUaEnumIfSubtype());
     eqb.append(getIfId(), that.getIfId());
     return eqb.build();
   }
@@ -136,7 +162,7 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
     hcb.append(getManAddress());
     hcb.append(getTxEnable());
     hcb.append(getAddrLen());
-    hcb.append(getIfSubtype());
+    hcb.append(opcUaEnumIfSubtype());
     hcb.append(getIfId());
     return hcb.build();
   }
@@ -149,7 +175,7 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
     joiner.add("manAddress='" + getManAddress() + "'");
     joiner.add("txEnable=" + getTxEnable());
     joiner.add("addrLen=" + getAddrLen());
-    joiner.add("ifSubtype=" + getIfSubtype());
+    joiner.add("ifSubtype=" + opcUaEnumIfSubtype());
     joiner.add("ifId=" + getIfId());
     return joiner.toString();
   }
@@ -223,13 +249,17 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
       final String manAddress;
       final Boolean txEnable;
       final UInteger addrLen;
-      final ManAddrIfSubtype ifSubtype;
+      final UaEnumeratedType ifSubtype;
       final UInteger ifId;
       addressSubtype = decoder.decodeUInt32("AddressSubtype");
       manAddress = decoder.decodeString("ManAddress");
       txEnable = decoder.decodeBoolean("TxEnable");
       addrLen = decoder.decodeUInt32("AddrLen");
-      ifSubtype = ManAddrIfSubtype.from(decoder.decodeEnum("IfSubtype"));
+      ifSubtype =
+          EnumValues.decode(
+              decoder.decodeEnum("IfSubtype"),
+              ManAddrIfSubtype::from,
+              ManAddrIfSubtype.TypeInfo.TYPE_ID);
       ifId = decoder.decodeUInt32("IfId");
       return new LldpManagementAddressTxPortType(
           addressSubtype, manAddress, txEnable, addrLen, ifSubtype, ifId);
@@ -242,7 +272,7 @@ public class LldpManagementAddressTxPortType extends Structure implements UaStru
       encoder.encodeString("ManAddress", value.getManAddress());
       encoder.encodeBoolean("TxEnable", value.getTxEnable());
       encoder.encodeUInt32("AddrLen", value.getAddrLen());
-      encoder.encodeEnum("IfSubtype", value.getIfSubtype());
+      encoder.encodeEnum("IfSubtype", value.opcUaEnumIfSubtype());
       encoder.encodeUInt32("IfId", value.getIfId());
     }
   }

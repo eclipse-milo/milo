@@ -291,7 +291,7 @@ public class LimitAlarmTest extends AbstractClientServerTest {
 
   @Test
   void exclusiveEvaluateSweep() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -363,7 +363,7 @@ public class LimitAlarmTest extends AbstractClientServerTest {
 
   @Test
   void deadbandHysteresis() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -408,7 +408,7 @@ public class LimitAlarmTest extends AbstractClientServerTest {
 
   @Test
   void nonExclusiveIndependentStates() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -594,7 +594,7 @@ public class LimitAlarmTest extends AbstractClientServerTest {
 
   @Test
   void runtimePerLimitSeverityWritesAreObservedWithoutDuplicateEvents() throws Exception {
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -714,7 +714,7 @@ public class LimitAlarmTest extends AbstractClientServerTest {
   void deviationAlarmExposesSetpointNode() throws Exception {
     assertEquals(setpointNodeId, deviationAlarm.getNode().getSetpointNode());
 
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -816,7 +816,7 @@ public class LimitAlarmTest extends AbstractClientServerTest {
   void setLimitStateActivatesAndNullClearsWithOneCoherentEventEach() throws Exception {
     appDrivenAlarm.setLimitState(null);
 
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -917,7 +917,7 @@ public class LimitAlarmTest extends AbstractClientServerTest {
   void duplicateLimitStateCallIsSilentWithoutDueShelvingOrSeverityCorrection() throws Exception {
     appDrivenAlarm.setLimitState(null);
 
-    var subscription = new OpcUaSubscription(client);
+    OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
     subscription.create();
 
     try {
@@ -965,7 +965,7 @@ public class LimitAlarmTest extends AbstractClientServerTest {
       makeShelvingExpiryDue(shelvedExclusiveAlarm);
       ByteString shelvedEventId = shelvedExclusiveAlarm.currentBranch().getLastEventId();
 
-      var subscription = new OpcUaSubscription(client);
+      OpcUaSubscription subscription = EventTestSupport.newFastSubscription(client);
       subscription.create();
 
       try {

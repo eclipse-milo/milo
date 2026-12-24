@@ -14,15 +14,19 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 
 import java.lang.reflect.Array;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.core.QualifiedProperty;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.core.ValueRanks;
+import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.core.nodes.Node;
 import org.eclipse.milo.opcua.sdk.core.nodes.ObjectNode;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableNode;
@@ -30,6 +34,9 @@ import org.eclipse.milo.opcua.sdk.core.typetree.ReferenceTypeTree;
 import org.eclipse.milo.opcua.sdk.server.AccessContext;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.NodeManager;
+import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsReadScope;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsSupport;
 import org.eclipse.milo.opcua.sdk.server.model.variables.PropertyTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilterChain;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -37,6 +44,7 @@ import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
+import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -56,7 +64,12 @@ public abstract class UaNode implements UaServerNode {
 
   private List<AttributeObserver> observers;
 
-  final AttributeFilterChain filterChain = new AttributeFilterChain();
+  /**
+   * Starts with {@link RolePermissionsSupport#derivedUserRolePermissionsFilter()}, so the Node's
+   * {@code RolePermissions} shape what a Session reads of its user access attributes.
+   */
+  final AttributeFilterChain filterChain =
+      new AttributeFilterChain(RolePermissionsSupport.derivedUserRolePermissionsFilter());
 
   private final UaNodeContext context;
 
@@ -419,17 +432,18 @@ public abstract class UaNode implements UaServerNode {
 
     if (namespaceIndex != null) {
       QualifiedName browseName = new QualifiedName(namespaceIndex, property.getBrowseName());
+      EncodingContext encodingContext = context.getServer().getEncodingContext();
 
       try {
         Object v = getProperty(browseName).orElse(null);
 
         if (v instanceof ExtensionObject xo) {
-          v = xo.decode(context.getServer().getStaticEncodingContext());
+          v = xo.decode(encodingContext);
         } else if (v instanceof ExtensionObject[] xos) {
           Object array = Array.newInstance(property.getJavaType().getComponentType(), xos.length);
 
           for (int i = 0; i < xos.length; i++) {
-            Array.set(array, i, xos[i].decode(context.getServer().getStaticEncodingContext()));
+            Array.set(array, i, xos[i].decode(encodingContext));
           }
 
           v = array;
@@ -440,7 +454,7 @@ public abstract class UaNode implements UaServerNode {
               matrix.transform(
                   e -> {
                     if (e instanceof ExtensionObject xo) {
-                      return xo.decode(context.getServer().getStaticEncodingContext());
+                      return xo.decode(encodingContext);
                     } else {
                       return e;
                     }
@@ -739,24 +753,253 @@ public abstract class UaNode implements UaServerNode {
 
   @Override
   public @Nullable Object getAttribute(AccessContext context, AttributeId attributeId) {
-    return getFilterChain().getAttribute(context.getSession().orElse(null), this, attributeId);
+    return getFilterChain().getAttribute(context.getSessionOrNull(), this, attributeId);
   }
 
   @Override
   public @Nullable Object readAttribute(AccessContext context, AttributeId attributeId)
       throws UaException {
-    return getFilterChain().readAttribute(context.getSession().orElse(null), this, attributeId);
+    Session session = context.getSessionOrNull();
+
+    if (session != null && attributeId == AttributeId.RolePermissions) {
+      RolePermissionsReadScope localScope =
+          RolePermissionsReadScope.isActive(session)
+              ? null
+              : RolePermissionsReadScope.open(session);
+      try {
+        Object value = readRolePermissionsAttribute(session);
+
+        if (value != null) {
+          if (value instanceof RolePermissionType[] rolePermissions) {
+            RolePermissionType[] sanitized = sanitizeRolePermissions(rolePermissions);
+            if (hasFallbackUserRolePermissionsFilter()
+                && !hasEffectiveReadRolePermissions(context, session, sanitized)) {
+              throw new UaException(StatusCodes.Bad_UserAccessDenied);
+            }
+            return sanitized;
+          } else if (hasFallbackUserRolePermissionsFilter()) {
+            throw new UaException(StatusCodes.Bad_UserAccessDenied);
+          }
+        } else if (isRolePermissionsWritable(context)) {
+          // OPC 10000-3 §5.2.9: a Node supporting RolePermissions overrides exposes an empty array
+          // when no override is configured, while fallback-governed nodes still enforce
+          // ReadRolePermissions against their effective explicit or fallback policy.
+          if (hasFallbackUserRolePermissionsFilter()
+              && !hasEffectiveReadRolePermissions(context, session, null)) {
+            throw new UaException(StatusCodes.Bad_UserAccessDenied);
+          }
+          return new RolePermissionType[0];
+        }
+
+        return value;
+      } finally {
+        if (localScope != null) {
+          localScope.close();
+        }
+      }
+    }
+
+    Object value = getFilterChain().readAttribute(session, this, attributeId);
+
+    if (session != null
+        && attributeId == AttributeId.UserRolePermissions
+        && value instanceof RolePermissionType[] rolePermissions) {
+      return sanitizeRolePermissions(rolePermissions);
+    }
+
+    return value;
+  }
+
+  private @Nullable Object readRolePermissionsAttribute(Session session) throws UaException {
+    RolePermissionsReadScope.RolePermissionsResult cached =
+        RolePermissionsReadScope.getRolePermissions(session, this);
+    if (cached != null) {
+      if (cached instanceof RolePermissionsReadScope.RolePermissionsResult.Value v) {
+        return v.value();
+      } else {
+        throw ((RolePermissionsReadScope.RolePermissionsResult.Failure) cached).exception();
+      }
+    }
+
+    try {
+      Object value = getFilterChain().readAttribute(session, this, AttributeId.RolePermissions);
+      RolePermissionsReadScope.putRolePermissionsValue(session, this, value);
+      return value;
+    } catch (UaException e) {
+      RolePermissionsReadScope.putRolePermissionsFailure(session, this, e);
+      throw e;
+    }
+  }
+
+  private static final ThreadLocal<@Nullable Set<NodeSessionKey>> RESOLVING_WRITE_MASK =
+      new ThreadLocal<>();
+
+  private static final ThreadLocal<@Nullable Set<NodeSessionKey>> RESOLVING_READ_ROLE_PERMISSIONS =
+      new ThreadLocal<>();
+
+  private static final class NodeSessionKey {
+    private final UaNode node;
+    private final @Nullable Session session;
+
+    private NodeSessionKey(UaNode node, @Nullable Session session) {
+      this.node = node;
+      this.session = session;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (!(o instanceof NodeSessionKey other)) {
+        return false;
+      }
+      return node == other.node && session == other.session;
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * System.identityHashCode(node) + System.identityHashCode(session);
+    }
+  }
+
+  private boolean isRolePermissionsWritable(AccessContext context) throws UaException {
+    var key = new NodeSessionKey(this, context.getSessionOrNull());
+    Set<NodeSessionKey> active = RESOLVING_WRITE_MASK.get();
+    if (active != null && active.contains(key)) {
+      throw new UaException(
+          StatusCodes.Bad_InternalError,
+          "Cyclic WriteMask/RolePermissions attribute resolution detected");
+    }
+
+    boolean created = false;
+    if (active == null) {
+      active = new HashSet<>(2);
+      RESOLVING_WRITE_MASK.set(active);
+      created = true;
+    }
+
+    active.add(key);
+    Object maskValue;
+    try {
+      maskValue = readAttribute(context, AttributeId.WriteMask);
+    } catch (UaException e) {
+      if (e.getStatusCode().getValue() == StatusCodes.Bad_AttributeIdInvalid) {
+        return false;
+      }
+      throw e;
+    } finally {
+      active.remove(key);
+      if (created) {
+        RESOLVING_WRITE_MASK.remove();
+      }
+    }
+
+    if (maskValue == null) {
+      return false;
+    } else if (maskValue instanceof UInteger mask) {
+      return WriteMask.fromMask(mask).contains(WriteMask.RolePermissions);
+    } else {
+      throw new UaException(StatusCodes.Bad_TypeMismatch);
+    }
+  }
+
+  private boolean hasEffectiveReadRolePermissions(
+      AccessContext context,
+      Session session,
+      RolePermissionType @Nullable [] fallbackRolePermissions) {
+
+    var key = new NodeSessionKey(this, session);
+    Set<NodeSessionKey> active = RESOLVING_READ_ROLE_PERMISSIONS.get();
+    if (active != null && active.contains(key)) {
+      // Fail closed on a RolePermissions <-> UserRolePermissions cycle.
+      return false;
+    }
+
+    boolean created = false;
+    if (active == null) {
+      active = new HashSet<>(2);
+      RESOLVING_READ_ROLE_PERMISSIONS.set(active);
+      created = true;
+    }
+
+    active.add(key);
+    try {
+      try {
+        Object userRolePermissions = readAttribute(context, AttributeId.UserRolePermissions);
+        if (userRolePermissions != null) {
+          if (userRolePermissions instanceof RolePermissionType[] permissions) {
+            return hasReadRolePermissions(session, permissions);
+          } else {
+            return false;
+          }
+        }
+      } catch (UaException e) {
+        if (e.getStatusCode().getValue() != StatusCodes.Bad_AttributeIdInvalid) {
+          return false;
+        }
+      }
+
+      if (fallbackRolePermissions != null) {
+        return hasReadRolePermissions(session, fallbackRolePermissions);
+      }
+
+      RolePermissionType[] permissions =
+          getFilterChain().getFallbackUserRolePermissions(session, this);
+      return permissions == null || hasReadRolePermissions(session, permissions);
+    } finally {
+      active.remove(key);
+      if (created) {
+        RESOLVING_READ_ROLE_PERMISSIONS.remove();
+      }
+    }
+  }
+
+  private boolean hasFallbackUserRolePermissionsFilter() {
+    return getFilterChain().hasFallbackUserRolePermissionsFilter(null);
+  }
+
+  private static boolean hasReadRolePermissions(
+      Session session, RolePermissionType[] rolePermissions) {
+
+    List<NodeId> mappedRoles = RolePermissionsReadScope.getRoleIds(session).orElse(List.of());
+
+    for (RolePermissionType rp : rolePermissions) {
+      if (isValidRolePermission(rp)
+          && (NodeIds.WellKnownRole_Anonymous.equals(rp.getRoleId())
+              || mappedRoles.contains(rp.getRoleId()))
+          && rp.getPermissions().getReadRolePermissions()) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static RolePermissionType[] sanitizeRolePermissions(
+      RolePermissionType[] rolePermissions) {
+
+    return Stream.of(rolePermissions)
+        .filter(UaNode::isValidRolePermission)
+        .toArray(RolePermissionType[]::new);
+  }
+
+  private static boolean isValidRolePermission(@Nullable RolePermissionType rolePermission) {
+    return rolePermission != null
+        && rolePermission.getRoleId() != null
+        && rolePermission.getPermissions() != null
+        && rolePermission.getPermissions().getValue() != null;
   }
 
   @Override
   public void setAttribute(AccessContext context, AttributeId attributeId, @Nullable Object value) {
-    getFilterChain().setAttribute(context.getSession().orElse(null), this, attributeId, value);
+    getFilterChain().setAttribute(context.getSessionOrNull(), this, attributeId, value);
   }
 
   @Override
   public void writeAttribute(AccessContext context, AttributeId attributeId, @Nullable Object value)
       throws UaException {
 
-    getFilterChain().writeAttribute(context.getSession().orElse(null), this, attributeId, value);
+    getFilterChain().writeAttribute(context.getSessionOrNull(), this, attributeId, value);
   }
 }

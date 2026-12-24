@@ -20,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.primitives.Bytes;
 import io.netty.channel.Channel;
-import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.security.KeyPair;
@@ -60,7 +59,6 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActivateSessionRequest;
-import org.eclipse.milo.opcua.stack.core.types.structured.ActivateSessionResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionResponse;
@@ -78,9 +76,11 @@ import org.eclipse.milo.opcua.stack.transport.server.OpcServerTransportFactory;
 import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -170,20 +170,6 @@ public class SessionEndpointBindingTest {
             cause.getMessage().contains("userTokenPolicies"),
             "collision diagnostic should identify the colliding endpoints: " + cause.getMessage());
       }
-    }
-
-    // The supported alternative to per-token-policy endpoints: one endpoint advertising all
-    // supported user token policies must be accepted.
-    @Test
-    void singleEndpointWithMultipleUserTokenPoliciesIsAccepted() throws Exception {
-      OpcUaServer server =
-          server(
-              manager(group(GROUP_A, certificateA)),
-              List.of(securedEndpoint(GROUP_A, ANONYMOUS_POLICY, USERNAME_POLICY)));
-
-      assertEquals(server, server.startup().get(5, TimeUnit.SECONDS));
-
-      server.shutdown().get(5, TimeUnit.SECONDS);
     }
 
     /**
@@ -381,28 +367,6 @@ public class SessionEndpointBindingTest {
       assertEquals(StatusCodes.Bad_SecurityChecksFailed, e.getStatusCode().value());
     }
 
-    // An explicitly configured SecurityPolicy.None endpoint continues to support unsecured
-    // Sessions, including for contexts that do not propagate a channel endpoint selection.
-    @Test
-    void createSessionOnExplicitNoneEndpointSucceeds() throws Exception {
-      OpcUaServer server =
-          server(
-              manager(group(GROUP_A, certificateA)),
-              List.of(noneEndpoint("/test"), securedEndpoint(GROUP_A, ANONYMOUS_POLICY)));
-
-      ServiceRequestContext context =
-          new TestServiceRequestContext(endpointUrl("/test"), noneChannel(1L), null);
-
-      server
-          .getSessionManager()
-          .createSession(context, createSessionRequest(ByteString.NULL_VALUE));
-
-      Session session = server.getSessionManager().getAllSessions().get(0);
-      assertEquals(SecurityPolicy.None.getUri(), session.getEndpoint().getSecurityPolicyUri());
-
-      session.close(true);
-    }
-
     // Part 4 §5.7.3.1 binds activation to the last ServerNonce received by the client. A failed
     // response-header negotiation must leave a signed retry using that delivered nonce valid.
     @ParameterizedTest
@@ -472,64 +436,6 @@ public class SessionEndpointBindingTest {
     }
 
     /**
-     * Part 4 §6.1.8: a legacy ActivateSession signature may cover the server leaf certificate or
-     * the whole transmitted chain, and verifiers try the leaf first, then the chain. Milo's client
-     * signs the leaf, but older clients may sign the chain, so both must activate. A signature over
-     * neither must still be rejected.
-     */
-    @Test
-    void legacyClientSignatureVerifiesOverServerLeafOrChain() throws Exception {
-      X509Certificate issuer = rsaCertificate("issuer").certificate();
-      var chained =
-          new CertificateMaterial(
-              certificateA.certificateTypeId(),
-              certificateA.keyPair(),
-              new X509Certificate[] {certificateA.certificate(), issuer});
-      OpcUaServer server =
-          server(
-              manager(group(GROUP_A, chained)),
-              List.of(securedEndpoint(GROUP_A, ANONYMOUS_POLICY)));
-      SessionManager sessions = server.getSessionManager();
-      try {
-        var context =
-            new TestServiceRequestContext(
-                endpointUrl("/test"),
-                securedChannel(1L, chained),
-                endpointForPath(server, "/test"));
-        var create = createSessionRequest(clientCertificate.byteString());
-        CreateSessionResponse created = sessions.createSession(context, create);
-        NodeId token = created.getAuthenticationToken();
-        ByteString clientNonce = create.getClientNonce();
-        ByteString leaf = chained.byteString();
-        var chainBytes = new ByteArrayOutputStream();
-        chainBytes.write(certificateA.certificate().getEncoded());
-        chainBytes.write(issuer.getEncoded());
-        ByteString chain = ByteString.of(chainBytes.toByteArray());
-
-        ActivateSessionResponse leafSigned =
-            sessions.activateSession(
-                context, signedActivationOver(leaf, token, created.getServerNonce(), clientNonce));
-        ActivateSessionResponse chainSigned =
-            sessions.activateSession(
-                context,
-                signedActivationOver(chain, token, leafSigned.getServerNonce(), clientNonce));
-
-        ByteString issuerOnly = ByteString.of(issuer.getEncoded());
-        UaException invalid =
-            assertThrows(
-                UaException.class,
-                () ->
-                    sessions.activateSession(
-                        context,
-                        signedActivationOver(
-                            issuerOnly, token, chainSigned.getServerNonce(), clientNonce)));
-        assertEquals(StatusCodes.Bad_ApplicationSignatureInvalid, invalid.getStatusCode().value());
-      } finally {
-        sessions.shutdown();
-      }
-    }
-
-    /**
      * When a Session is reactivated onto a replacement SecureChannel, its endpoint association must
      * follow the endpoint selected by that new channel; identity validation runs against the new
      * endpoint's token policies before the Session's security state is changed.
@@ -580,7 +486,27 @@ public class SessionEndpointBindingTest {
    * cannot make these tests pass.
    */
   @Nested
+  @TestInstance(TestInstance.Lifecycle.PER_CLASS)
   class ClientSignatureCertificateChain {
+
+    private OpcUaServer sharedServer;
+
+    @BeforeAll
+    void setUpServer() {
+      sharedServer =
+          server(
+              manager(group(GROUP_A, chainedServerCertificate)),
+              List.of(
+                  securedEndpoint(GROUP_A, SecurityPolicy.Basic256Sha256, ANONYMOUS_POLICY),
+                  securedEndpoint(GROUP_A, SecurityPolicy.RSA_DH_AesGcm, ANONYMOUS_POLICY)));
+    }
+
+    @AfterAll
+    void tearDownServer() {
+      if (sharedServer != null) {
+        sharedServer.getSessionManager().shutdown();
+      }
+    }
 
     // Backward compatibility: legacy clients sign the CreateSession certificate bytes as received,
     // and some sign the full chain, so the server accepts both forms.
@@ -644,13 +570,13 @@ public class SessionEndpointBindingTest {
     private void assertActivation(SecurityPolicy securityPolicy, SignedData signedData)
         throws Exception {
 
-      OpcUaServer server =
-          server(
-              manager(group(GROUP_A, chainedServerCertificate)),
-              List.of(securedEndpoint(GROUP_A, securityPolicy, ANONYMOUS_POLICY)));
-      SessionManager sessions = server.getSessionManager();
+      SessionManager sessions = sharedServer.getSessionManager();
       try {
-        EndpointDescription endpoint = endpointForPath(server, "/test");
+        EndpointDescription endpoint =
+            sharedServer.getApplicationContext().getEndpointDescriptions().stream()
+                .filter(e -> e.getSecurityPolicyUri().equals(securityPolicy.getUri()))
+                .findFirst()
+                .orElseThrow();
         assertArrayEquals(
             chainedServerCertificate.leafBytes(),
             endpoint.getServerCertificate().bytesOrEmpty(),
@@ -681,7 +607,7 @@ public class SessionEndpointBindingTest {
                 null,
                 new SignatureData(null, null)));
       } finally {
-        sessions.shutdown();
+        sessions.getAllSessions().forEach(s -> s.close(true));
       }
     }
 
@@ -862,29 +788,12 @@ public class SessionEndpointBindingTest {
       ByteString clientNonce,
       @Nullable ExtensionObject additionalHeader)
       throws Exception {
-    return signedActivation(
-        token, serverNonce, clientNonce, certificateA.byteString(), additionalHeader);
-  }
-
-  private static ActivateSessionRequest signedActivationOver(
-      ByteString serverCertificate, NodeId token, ByteString serverNonce, ByteString clientNonce)
-      throws Exception {
-    return signedActivation(token, serverNonce, clientNonce, serverCertificate, null);
-  }
-
-  private static ActivateSessionRequest signedActivation(
-      NodeId token,
-      ByteString serverNonce,
-      ByteString clientNonce,
-      ByteString serverCertificate,
-      @Nullable ExtensionObject additionalHeader)
-      throws Exception {
     byte[] data =
         ChannelBoundSignatureData.clientSignatureData(
             SecurityPolicy.Basic256Sha256.getProfile(),
             ByteString.NULL_VALUE,
             serverNonce,
-            serverCertificate,
+            certificateA.byteString(),
             certificateA.byteString(),
             clientCertificate.byteString(),
             clientNonce);

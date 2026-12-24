@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -25,6 +26,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.DataChangeTrigger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @see <a
@@ -39,13 +41,17 @@ public class DataChangeFilter extends MonitoringFilter implements UaStructuredTy
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=15294");
 
-  private final DataChangeTrigger trigger;
+  private final @Nullable UaEnumeratedType trigger;
 
   private final UInteger deadbandType;
 
   private final Double deadbandValue;
 
   public DataChangeFilter(DataChangeTrigger trigger, UInteger deadbandType, Double deadbandValue) {
+    this((UaEnumeratedType) trigger, deadbandType, deadbandValue);
+  }
+
+  private DataChangeFilter(UaEnumeratedType trigger, UInteger deadbandType, Double deadbandValue) {
     this.trigger = trigger;
     this.deadbandType = deadbandType;
     this.deadbandValue = deadbandValue;
@@ -71,8 +77,23 @@ public class DataChangeFilter extends MonitoringFilter implements UaStructuredTy
     return JSON_ENCODING_ID;
   }
 
-  public DataChangeTrigger getTrigger() {
-    return trigger;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getTriggerValue()} for
+   * the number.
+   */
+  public @Nullable DataChangeTrigger getTrigger() {
+    return this.trigger instanceof DataChangeTrigger ? (DataChangeTrigger) this.trigger : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTrigger() {
+    DataChangeTrigger known = getTrigger();
+    return known != null ? known : this.trigger;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getTriggerValue() {
+    return EnumValues.number(opcUaEnumTrigger());
   }
 
   public UInteger getDeadbandType() {
@@ -92,7 +113,7 @@ public class DataChangeFilter extends MonitoringFilter implements UaStructuredTy
     }
     DataChangeFilter that = (DataChangeFilter) object;
     var eqb = new EqualsBuilder();
-    eqb.append(getTrigger(), that.getTrigger());
+    eqb.append(opcUaEnumTrigger(), that.opcUaEnumTrigger());
     eqb.append(getDeadbandType(), that.getDeadbandType());
     eqb.append(getDeadbandValue(), that.getDeadbandValue());
     return eqb.build();
@@ -101,7 +122,7 @@ public class DataChangeFilter extends MonitoringFilter implements UaStructuredTy
   @Override
   public int hashCode() {
     var hcb = new HashCodeBuilder();
-    hcb.append(getTrigger());
+    hcb.append(opcUaEnumTrigger());
     hcb.append(getDeadbandType());
     hcb.append(getDeadbandValue());
     return hcb.build();
@@ -110,7 +131,7 @@ public class DataChangeFilter extends MonitoringFilter implements UaStructuredTy
   @Override
   public String toString() {
     var joiner = new StringJoiner(", ", DataChangeFilter.class.getSimpleName() + "[", "]");
-    joiner.add("trigger=" + getTrigger());
+    joiner.add("trigger=" + opcUaEnumTrigger());
     joiner.add("deadbandType=" + getDeadbandType());
     joiner.add("deadbandValue=" + getDeadbandValue());
     return joiner.toString();
@@ -157,10 +178,14 @@ public class DataChangeFilter extends MonitoringFilter implements UaStructuredTy
 
     @Override
     public DataChangeFilter decodeType(EncodingContext context, UaDecoder decoder) {
-      final DataChangeTrigger trigger;
+      final UaEnumeratedType trigger;
       final UInteger deadbandType;
       final Double deadbandValue;
-      trigger = DataChangeTrigger.from(decoder.decodeEnum("Trigger"));
+      trigger =
+          EnumValues.decode(
+              decoder.decodeEnum("Trigger"),
+              DataChangeTrigger::from,
+              DataChangeTrigger.TypeInfo.TYPE_ID);
       deadbandType = decoder.decodeUInt32("DeadbandType");
       deadbandValue = decoder.decodeDouble("DeadbandValue");
       return new DataChangeFilter(trigger, deadbandType, deadbandValue);
@@ -168,7 +193,7 @@ public class DataChangeFilter extends MonitoringFilter implements UaStructuredTy
 
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, DataChangeFilter value) {
-      encoder.encodeEnum("Trigger", value.getTrigger());
+      encoder.encodeEnum("Trigger", value.opcUaEnumTrigger());
       encoder.encodeUInt32("DeadbandType", value.getDeadbandType());
       encoder.encodeDouble("DeadbandValue", value.getDeadbandValue());
     }

@@ -13,27 +13,41 @@ package org.eclipse.milo.opcua.sdk.server.servicesets.impl;
 import static java.util.Objects.requireNonNullElse;
 import static org.eclipse.milo.opcua.sdk.core.util.GroupMapCollate.groupMapCollate;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.HistoryReadContext;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.HistoryUpdateContext;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.ReadContext;
 import org.eclipse.milo.opcua.sdk.server.AddressSpace.WriteContext;
-import org.eclipse.milo.opcua.sdk.server.DiagnosticsContext;
+import org.eclipse.milo.opcua.sdk.server.HistoryUpdateOperationDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
+import org.eclipse.milo.opcua.sdk.server.OperationDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
+import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsReadScope;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AbstractServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AttributeServiceSet;
+import org.eclipse.milo.opcua.sdk.server.servicesets.Service;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
+import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.structured.DeleteEventDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.HistoryReadDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.HistoryReadRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.HistoryReadResponse;
@@ -43,10 +57,12 @@ import org.eclipse.milo.opcua.stack.core.types.structured.HistoryUpdateDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.HistoryUpdateRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.HistoryUpdateResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.HistoryUpdateResult;
+import org.eclipse.milo.opcua.stack.core.types.structured.ReadEventDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.UpdateEventDetails;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.WriteValue;
@@ -154,10 +170,29 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
       throw new UaException(StatusCodes.Bad_TimestampsToReturnInvalid);
     }
 
-    Map<ReadValueId, AccessResult> accessResults =
-        server.getAccessController().checkReadAccess(session, nodesToRead);
+    AccessController accessController = server.getAccessController();
+    if (accessController.getClass() == DefaultAccessController.class) {
+      try (RolePermissionsReadScope ignored = RolePermissionsReadScope.open(session)) {
+        return executeRead(request, session, nodesToRead, accessController);
+      }
+    } else {
+      return executeRead(request, session, nodesToRead, accessController);
+    }
+  }
 
-    var diagnosticsContext = new DiagnosticsContext<ReadValueId>();
+  private ReadResponse executeRead(
+      ReadRequest request,
+      Session session,
+      List<ReadValueId> nodesToRead,
+      AccessController accessController) {
+
+    Map<ReadValueId, AccessResult> accessResults =
+        accessController.checkReadAccess(session, nodesToRead);
+
+    ServiceDiagnostics diagnostics =
+        ServiceDiagnostics.create(server, session, Service.ATTRIBUTE_READ, request);
+
+    OperationDiagnostics<ReadValueId> operationDiagnostics = diagnostics.collect(nodesToRead);
 
     List<DataValue> values =
         groupMapCollate(
@@ -172,7 +207,7 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
                         new ReadContext(
                             server,
                             session,
-                            diagnosticsContext,
+                            operationDiagnostics,
                             request.getRequestHeader().getAuditEntryId(),
                             request.getRequestHeader().getTimeoutHint(),
                             request.getRequestHeader().getAdditionalHeader());
@@ -187,9 +222,10 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
                   }
                 });
 
-    DiagnosticInfo[] diagnosticInfos = diagnosticsContext.getDiagnosticInfos(nodesToRead);
+    DiagnosticInfo[] diagnosticInfos =
+        diagnostics.encodeOperations(operationDiagnostics, values, DataValue::statusCode);
 
-    ResponseHeader header = createResponseHeader(request);
+    ResponseHeader header = diagnostics.responseHeader(request);
 
     return new ReadResponse(header, values.toArray(DataValue[]::new), diagnosticInfos);
   }
@@ -202,7 +238,10 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
       throw new UaException(StatusCodes.Bad_NothingToDo);
     }
 
-    if (nodesToRead.size() > server.getConfig().getLimits().getMaxNodesPerRead().longValue()) {
+    ExtensionObject xo = request.getHistoryReadDetails();
+    HistoryReadDetails details = (HistoryReadDetails) xo.decode(server.getStaticEncodingContext());
+
+    if (nodesToRead.size() > maxNodesPerHistoryRead(details).longValue()) {
       throw new UaException(StatusCodes.Bad_TooManyOperations);
     }
 
@@ -210,28 +249,46 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
       throw new UaException(StatusCodes.Bad_TimestampsToReturnInvalid);
     }
 
-    var diagnosticsContext = new DiagnosticsContext<HistoryReadValueId>();
+    Map<HistoryReadValueId, AccessResult> accessResults =
+        server.getAccessController().checkHistoryReadAccess(session, nodesToRead);
 
-    var historyReadContext =
-        new HistoryReadContext(
-            server,
-            session,
-            diagnosticsContext,
-            request.getRequestHeader().getAuditEntryId(),
-            request.getRequestHeader().getTimeoutHint(),
-            request.getRequestHeader().getAdditionalHeader());
+    ServiceDiagnostics diagnostics =
+        ServiceDiagnostics.create(server, session, Service.ATTRIBUTE_HISTORY_READ, request);
 
-    ExtensionObject xo = request.getHistoryReadDetails();
-    HistoryReadDetails details = (HistoryReadDetails) xo.decode(server.getStaticEncodingContext());
+    OperationDiagnostics<HistoryReadValueId> operationDiagnostics =
+        diagnostics.collect(nodesToRead);
 
     List<HistoryReadResult> results =
-        server
-            .getAddressSpaceManager()
-            .historyRead(historyReadContext, details, request.getTimestampsToReturn(), nodesToRead);
+        groupMapCollate(
+            nodesToRead,
+            accessResults::get,
+            accessResult ->
+                group -> {
+                  if (accessResult instanceof AccessResult.Denied denied) {
+                    return Collections.nCopies(
+                        group.size(), new HistoryReadResult(denied.statusCode(), null, null));
+                  } else {
+                    var historyReadContext =
+                        new HistoryReadContext(
+                            server,
+                            session,
+                            operationDiagnostics,
+                            request.getRequestHeader().getAuditEntryId(),
+                            request.getRequestHeader().getTimeoutHint(),
+                            request.getRequestHeader().getAdditionalHeader());
 
-    ResponseHeader header = createResponseHeader(request);
+                    return server
+                        .getAddressSpaceManager()
+                        .historyRead(
+                            historyReadContext, details, request.getTimestampsToReturn(), group);
+                  }
+                });
 
-    DiagnosticInfo[] diagnosticInfos = diagnosticsContext.getDiagnosticInfos(nodesToRead);
+    DiagnosticInfo[] diagnosticInfos =
+        diagnostics.encodeOperations(
+            operationDiagnostics, results, HistoryReadResult::getStatusCode);
+
+    ResponseHeader header = diagnostics.responseHeader(request);
 
     return new HistoryReadResponse(
         header, results.toArray(HistoryReadResult[]::new), diagnosticInfos);
@@ -251,7 +308,10 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
     Map<WriteValue, AccessResult> accessResults =
         server.getAccessController().checkWriteAccess(session, nodesToWrite);
 
-    var diagnosticsContext = new DiagnosticsContext<WriteValue>();
+    ServiceDiagnostics diagnostics =
+        ServiceDiagnostics.create(server, session, Service.ATTRIBUTE_WRITE, request);
+
+    OperationDiagnostics<WriteValue> operationDiagnostics = diagnostics.collect(nodesToWrite);
 
     List<StatusCode> results =
         groupMapCollate(
@@ -266,7 +326,7 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
                         new WriteContext(
                             server,
                             session,
-                            diagnosticsContext,
+                            operationDiagnostics,
                             request.getRequestHeader().getAuditEntryId(),
                             request.getRequestHeader().getTimeoutHint(),
                             request.getRequestHeader().getAdditionalHeader());
@@ -275,11 +335,39 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
                   }
                 });
 
-    ResponseHeader header = createResponseHeader(request);
+    invalidateAccessAfterWrite(nodesToWrite, results);
 
-    DiagnosticInfo[] diagnosticInfos = diagnosticsContext.getDiagnosticInfos(nodesToWrite);
+    DiagnosticInfo[] diagnosticInfos =
+        diagnostics.encodeOperations(operationDiagnostics, results, Function.identity());
+
+    ResponseHeader header = diagnostics.responseHeader(request);
 
     return new WriteResponse(header, results.toArray(StatusCode[]::new), diagnosticInfos);
+  }
+
+  /**
+   * A successful Write can change what other Sessions may read or which Events they may receive.
+   * Drop their cached decisions for the affected Nodes before returning the Write response.
+   */
+  private void invalidateAccessAfterWrite(List<WriteValue> nodesToWrite, List<StatusCode> results) {
+    var nodeIds = new ArrayList<NodeId>();
+
+    for (int i = 0; i < nodesToWrite.size(); i++) {
+      WriteValue writeValue = nodesToWrite.get(i);
+      AttributeId attributeId = AttributeId.fromOrNull(writeValue.getAttributeId());
+
+      if (results.get(i).isGood()
+          && (attributeId == AttributeId.AccessLevel
+              || attributeId == AttributeId.AccessLevelEx
+              || attributeId == AttributeId.AccessRestrictions
+              || attributeId == AttributeId.RolePermissions)) {
+        nodeIds.add(writeValue.getNodeId());
+      }
+    }
+
+    if (!nodeIds.isEmpty()) {
+      server.getAccessControlManager().invalidateReadAccess(ReadAccessScope.nodes(nodeIds));
+    }
   }
 
   private HistoryUpdateResponse historyUpdate(HistoryUpdateRequest request, Session session)
@@ -287,42 +375,106 @@ public class DefaultAttributeServiceSet extends AbstractServiceSet implements At
     var historyUpdateDetails =
         requireNonNullElse(request.getHistoryUpdateDetails(), new ExtensionObject[0]);
 
+    if (historyUpdateDetails.length == 0) {
+      throw new UaException(StatusCodes.Bad_NothingToDo);
+    }
+
+    OpcUaServerConfigLimits limits = server.getConfig().getLimits();
+    long maxDataEntries = limits.getMaxNodesPerHistoryUpdateData().longValue();
+    long maxEventEntries = limits.getMaxNodesPerHistoryUpdateEvents().longValue();
+
+    // No valid request is longer than the larger limit, so reject those before decoding anything.
+    if (historyUpdateDetails.length > Math.max(maxDataEntries, maxEventEntries)) {
+      throw new UaException(StatusCodes.Bad_TooManyOperations);
+    }
+
     List<HistoryUpdateDetails> historyUpdateDetailsList =
         Stream.of(historyUpdateDetails)
             .map(xo -> (HistoryUpdateDetails) xo.decode(server.getStaticEncodingContext()))
             .collect(Collectors.toList());
 
-    if (historyUpdateDetailsList.isEmpty()) {
-      throw new UaException(StatusCodes.Bad_NothingToDo);
-    }
+    long eventEntries =
+        historyUpdateDetailsList.stream()
+            .filter(DefaultAttributeServiceSet::isEventHistoryUpdate)
+            .count();
+    long dataEntries = historyUpdateDetailsList.size() - eventEntries;
 
-    if (historyUpdateDetailsList.size()
-        > server.getConfig().getLimits().getMaxNodesPerWrite().intValue()) {
+    if (dataEntries > maxDataEntries || eventEntries > maxEventEntries) {
       throw new UaException(StatusCodes.Bad_TooManyOperations);
     }
 
-    var diagnosticsContext = new DiagnosticsContext<HistoryUpdateDetails>();
+    Map<HistoryUpdateDetails, AccessResult> accessResults =
+        server.getAccessController().checkHistoryUpdateAccess(session, historyUpdateDetailsList);
+
+    ServiceDiagnostics diagnostics =
+        ServiceDiagnostics.create(server, session, Service.ATTRIBUTE_HISTORY_UPDATE, request);
+
+    HistoryUpdateOperationDiagnostics operationDiagnostics =
+        diagnostics.collectHistoryUpdate(historyUpdateDetailsList);
 
     var historyUpdateContext =
         new HistoryUpdateContext(
             server,
             session,
-            diagnosticsContext,
+            operationDiagnostics,
             request.getRequestHeader().getAuditEntryId(),
             request.getRequestHeader().getTimeoutHint(),
             request.getRequestHeader().getAdditionalHeader());
 
     List<HistoryUpdateResult> results =
-        server
-            .getAddressSpaceManager()
-            .historyUpdate(historyUpdateContext, historyUpdateDetailsList);
+        groupMapCollate(
+            historyUpdateDetailsList,
+            accessResults::get,
+            accessResult ->
+                group -> {
+                  if (accessResult instanceof AccessResult.Denied denied) {
+                    var result = new HistoryUpdateResult(denied.statusCode(), null, null);
 
-    ResponseHeader header = createResponseHeader(request);
+                    return Collections.nCopies(group.size(), result);
+                  } else {
+                    return server
+                        .getAddressSpaceManager()
+                        .historyUpdate(historyUpdateContext, group);
+                  }
+                });
+
+    HistoryUpdateResult[] normalized =
+        NestedDiagnostics.normalizeHistoryUpdateResults(
+            diagnostics,
+            operationDiagnostics,
+            results,
+            server.getConfig().getEncodingLimits().getMaxRecursionDepth());
 
     DiagnosticInfo[] diagnosticInfos =
-        diagnosticsContext.getDiagnosticInfos(historyUpdateDetailsList);
+        diagnostics.encodeOperations(
+            operationDiagnostics, Arrays.asList(normalized), HistoryUpdateResult::getStatusCode);
 
-    return new HistoryUpdateResponse(
-        header, results.toArray(HistoryUpdateResult[]::new), diagnosticInfos);
+    ResponseHeader header = diagnostics.responseHeader(request);
+
+    return new HistoryUpdateResponse(header, normalized, diagnosticInfos);
+  }
+
+  /**
+   * Get the operation limit that applies to a HistoryRead request with the given details.
+   *
+   * <p>OPC 10000-5 6.3.11: MaxNodesPerHistoryReadEvents limits requests that read events, and
+   * MaxNodesPerHistoryReadData limits all other requests.
+   */
+  private UInteger maxNodesPerHistoryRead(HistoryReadDetails details) {
+    OpcUaServerConfigLimits limits = server.getConfig().getLimits();
+
+    if (details instanceof ReadEventDetails) {
+      return limits.getMaxNodesPerHistoryReadEvents();
+    } else {
+      return limits.getMaxNodesPerHistoryReadData();
+    }
+  }
+
+  /**
+   * Check whether a HistoryUpdate entry counts against MaxNodesPerHistoryUpdateEvents instead of
+   * MaxNodesPerHistoryUpdateData.
+   */
+  private static boolean isEventHistoryUpdate(HistoryUpdateDetails details) {
+    return details instanceof UpdateEventDetails || details instanceof DeleteEventDetails;
   }
 }

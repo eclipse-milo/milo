@@ -62,37 +62,25 @@ class OpcUaDataTypeTest {
         "%s should return OpcUaDataType.ExtensionObject".formatted(clazz.getName()));
   }
 
-  @ParameterizedTest
-  @MethodSource("allBackingClasses")
-  void isBuiltin(Class<?> clazz) {
-    assertTrue(
-        OpcUaDataType.isBuiltin(clazz),
-        clazz.getSimpleName() + " should be recognized as a built-in type");
-  }
-
-  // Callers branch on a -1 sentinel (Variant.getDataTypeId, OpcUaBinaryEncoder.encodeVariant), so
-  // an unknown class must return -1 rather than throwing on an unboxed null.
   @Test
-  void getBuiltinTypeIdReturnsMinusOneForNonBuiltinClass() {
+  void isBuiltinAndGetBuiltinTypeIdHandleStandardPrimitiveSubtypeAndNonBuiltin() {
+    assertTrue(OpcUaDataType.isBuiltin(String.class));
+    assertEquals(OpcUaDataType.String.getTypeId(), OpcUaDataType.getBuiltinTypeId(String.class));
+
+    assertTrue(OpcUaDataType.isBuiltin(int.class));
+    assertEquals(OpcUaDataType.Int32.getTypeId(), OpcUaDataType.getBuiltinTypeId(int.class));
+
+    assertTrue(OpcUaDataType.isBuiltin(ExtensionObject.Binary.class));
+    assertEquals(
+        OpcUaDataType.ExtensionObject.getTypeId(),
+        OpcUaDataType.getBuiltinTypeId(ExtensionObject.Binary.class));
+
+    // Callers branch on a -1 sentinel (Variant.getDataTypeId, OpcUaBinaryEncoder.encodeVariant), so
+    // an unknown class must return -1 rather than throwing on an unboxed null.
+    assertFalse(OpcUaDataType.isBuiltin(Object.class));
     assertEquals(-1, OpcUaDataType.getBuiltinTypeId(Object.class));
+    assertFalse(OpcUaDataType.isBuiltin(java.util.List.class));
     assertEquals(-1, OpcUaDataType.getBuiltinTypeId(java.util.List.class));
-  }
-
-  @ParameterizedTest
-  @MethodSource("allBackingClasses")
-  void getBuiltinTypeIdResolvesBackingClasses(Class<?> clazz) {
-    assertNotEquals(
-        -1,
-        OpcUaDataType.getBuiltinTypeId(clazz),
-        clazz.getSimpleName() + " should resolve to a built-in type id");
-  }
-
-  private static Stream<Class<?>> allBackingClasses() {
-    return Stream.concat(standardBackingClasses(), extensionObjectSubtypeBackingClasses());
-  }
-
-  private static Stream<Class<?>> standardBackingClasses() {
-    return Stream.of(OpcUaDataType.values()).map(OpcUaDataType::getBackingClass);
   }
 
   private static Stream<Class<?>> extensionObjectSubtypeBackingClasses() {

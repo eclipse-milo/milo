@@ -10,6 +10,8 @@
 
 package org.eclipse.milo.opcua.sdk.server.items;
 
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+
 import com.google.common.primitives.Ints;
 import java.util.HashMap;
 import java.util.List;
@@ -34,8 +36,12 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
   protected volatile boolean triggered = false;
 
   protected volatile RingBuffer<T> queue;
+  // Seqlock counter guarding queue replacement in modify(): odd while resizing, even when idle.
+  // Writes happen under synchronized (this).
+  private volatile int queueResizeSeq = 0;
 
   protected volatile long clientHandle;
+  private volatile UInteger cachedClientHandle;
   protected volatile int queueSize;
   protected volatile double samplingInterval;
   protected volatile boolean discardOldest;
@@ -69,6 +75,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     this.monitoringMode = monitoringMode;
     this.timestamps = timestamps;
     this.clientHandle = clientHandle.longValue();
+    this.cachedClientHandle = clientHandle;
     this.samplingInterval = samplingInterval;
     this.discardOldest = discardOldest;
 
@@ -84,12 +91,28 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     this.queueSize = qs;
   }
 
+  /**
+   * Add up to {@code max} of this item's queued notifications to the end of {@code notifications}.
+   *
+   * <p>The Subscription that publishes the list tells what an item contributed by what the list
+   * gained during the call, and nothing looks again at what the list held before it. An override
+   * may therefore only add to the end of the list. The entries already there are other items', or
+   * an earlier call's, and must stay as they were, in number, order, and content.
+   *
+   * @param notifications the list to add the notifications to.
+   * @param max the largest number of queued values to take.
+   * @return {@code true} if this item has nothing more to gather in this publishing cycle.
+   */
   public synchronized boolean getNotifications(List<UaStructuredType> notifications, int max) {
     int queueSize = queue.size();
     int count = Math.min(queueSize, max);
 
     for (int i = 0; i < count; i++) {
-      notifications.add(wrapQueueValue(queue.remove()));
+      T value = queue.remove();
+      UaStructuredType notification = wrapQueueValue(value);
+
+      notifications.add(notification);
+      onGathered(value, notification, notifications);
     }
 
     boolean queueIsEmpty = queue.isEmpty();
@@ -101,8 +124,31 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     return queueIsEmpty;
   }
 
-  public synchronized boolean hasNotifications() {
-    return (!queue.isEmpty() && monitoringMode == MonitoringMode.Reporting);
+  /**
+   * Called under this item's lock each time {@link #getNotifications} has taken a value from the
+   * queue and added the notification it became to {@code notifications}.
+   *
+   * <p>An item that must know what it has gathered overrides this. It is told of each value as the
+   * value leaves the queue, so it neither has to read the queue to find out, which would cost a
+   * pass over the queue for every gather, nor depends on how a subclass wraps a value.
+   *
+   * @param value the value taken from the queue.
+   * @param notification the notification {@link #wrapQueueValue} made of it.
+   * @param notifications the list the notification was added to.
+   */
+  void onGathered(T value, UaStructuredType notification, List<UaStructuredType> notifications) {}
+
+  public boolean hasNotifications() {
+    int seq = queueResizeSeq;
+    if ((seq & 1) == 0) {
+      boolean ready = !queue.isEmpty() && monitoringMode == MonitoringMode.Reporting;
+      if (queueResizeSeq == seq) {
+        return ready;
+      }
+    }
+    synchronized (this) {
+      return !queue.isEmpty() && monitoringMode == MonitoringMode.Reporting;
+    }
   }
 
   public synchronized void modify(
@@ -118,24 +164,32 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
 
     this.timestamps = timestamps;
     this.clientHandle = clientHandle.longValue();
+    this.cachedClientHandle = clientHandle;
     this.samplingInterval = samplingInterval;
     this.discardOldest = discardOldest;
 
-    if (queueSize.intValue() != this.queueSize) {
-      setQueueSize(queueSize);
+    // Compare revised sizes; a requested size outside the bounds never equals the revised size.
+    int previousQueueSize = this.queueSize;
+    setQueueSize(queueSize);
 
-      RingBuffer<T> oldQueue = queue;
-      queue = new RingBuffer<>(this.queueSize);
+    if (this.queueSize != previousQueueSize) {
+      queueResizeSeq = queueResizeSeq + 1;
+      try {
+        RingBuffer<T> oldQueue = queue;
+        queue = new RingBuffer<>(this.queueSize);
 
-      while (!oldQueue.isEmpty()) {
-        enqueue(oldQueue.remove());
+        while (!oldQueue.isEmpty()) {
+          enqueue(oldQueue.remove());
+        }
+      } finally {
+        queueResizeSeq = queueResizeSeq + 1;
       }
     }
   }
 
   protected abstract void enqueue(T value);
 
-  public void setMonitoringMode(MonitoringMode monitoringMode) {
+  public synchronized void setMonitoringMode(MonitoringMode monitoringMode) {
     this.monitoringMode = monitoringMode;
 
     if (monitoringMode == MonitoringMode.Disabled) {
@@ -176,6 +230,19 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     return clientHandle;
   }
 
+  /**
+   * Return the {@link UInteger} client handle, reusing the cached instance when {@link
+   * #getClientHandle()} matches it.
+   */
+  protected UInteger getClientHandleUInt() {
+    long handle = getClientHandle();
+    UInteger cached = cachedClientHandle;
+    if (cached != null && cached.longValue() == handle) {
+      return cached;
+    }
+    return uint(handle);
+  }
+
   public int getQueueSize() {
     return queueSize;
   }
@@ -198,7 +265,7 @@ public abstract class BaseMonitoredItem<T> implements MonitoredItem {
     return triggeredItems;
   }
 
-  public synchronized boolean isTriggered() {
+  public boolean isTriggered() {
     return triggered;
   }
 

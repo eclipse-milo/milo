@@ -58,7 +58,9 @@ class OpcUaDefaultBinaryEncodingTest {
     int maxRecursionDepth = 4;
     EncodingContext context = limitedContext(maxRecursionDepth);
 
-    ExtensionObject recursive = recursiveDataSetWriter(context, maxRecursionDepth + 1);
+    // The innermost TransportSettings is a null ExtensionObject, which the generated codec returns
+    // as null without decoding, so the chain needs two levels more than the limit to exceed it.
+    ExtensionObject recursive = recursiveDataSetWriter(context, maxRecursionDepth + 2);
 
     UaSerializationException exception =
         assertThrows(UaSerializationException.class, () -> recursive.decode(context));
@@ -69,15 +71,17 @@ class OpcUaDefaultBinaryEncodingTest {
     assertEquals(value, ExtensionObject.encode(context, value).decode(context));
   }
 
+  // decodeChain(n) nests n + 1 ExtensionObject bodies. MaxRecursionDepth bodies decode and one more
+  // is refused, the rule every other nesting count follows; this count allowed one body more.
   @Test
   void extensionObjectRecursionLimitBoundary() {
     int maxRecursionDepth = 4;
     EncodingContext context = limitedContext(maxRecursionDepth);
 
-    DecodeChain atLimit = decodeChain(maxRecursionDepth);
+    DecodeChain atLimit = decodeChain(maxRecursionDepth - 1);
     assertInstanceOf(XVType.class, atLimit.root.decode(context, atLimit.encoding));
 
-    DecodeChain overLimit = decodeChain(maxRecursionDepth + 1);
+    DecodeChain overLimit = decodeChain(maxRecursionDepth);
     UaSerializationException exception =
         assertThrows(
             UaSerializationException.class,

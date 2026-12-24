@@ -88,7 +88,7 @@ class TransferSubscriptionsResultBoundsTest {
    * {@code Active} again it has almost certainly already run; this is the margin, not the
    * expectation.
    */
-  private static final long SETTLE_TIMEOUT_MILLIS = 2_000;
+  private static final long SETTLE_TIMEOUT_MILLIS = 400;
 
   /**
    * Long enough that nothing times out on its own: no parked Publish request and no Session

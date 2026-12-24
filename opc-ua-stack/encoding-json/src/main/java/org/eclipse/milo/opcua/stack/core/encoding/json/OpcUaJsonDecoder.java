@@ -34,9 +34,11 @@ import java.util.UUID;
 import java.util.function.Function;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonEncoder.Encoding;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -58,6 +60,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.ULong;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
+import org.eclipse.milo.opcua.stack.core.util.UriUtil;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -66,7 +69,8 @@ import org.jspecify.annotations.Nullable;
  * <p>Structure members and buffered Variant/ExtensionObject bodies reject duplicate names. Unread
  * structure members are rejected; built-in value decoders retain their unknown-field rules. Input
  * is bounded in UTF-16 code units by the context's maximum message size (or the default message
- * size when unlimited). Buffered JSON containers obey the maximum recursion depth.
+ * size when unlimited). Structures, Variants, and DiagnosticInfos may nest as deep as the maximum
+ * recursion depth, counted as {@code OpcUaBinaryDecoder} counts them.
  */
 public class OpcUaJsonDecoder implements UaDecoder {
 
@@ -75,6 +79,13 @@ public class OpcUaJsonDecoder implements UaDecoder {
   private String peekedNextName = null;
   private JsonObject structureFields;
   private boolean structureFieldSelected;
+
+  /**
+   * The Variants and DiagnosticInfos being decoded, each nested in the one before it. Structures
+   * are counted per thread by {@link NestingLevels#DECODED_STRUCTURES}, because each
+   * ExtensionObject body is decoded by a new decoder.
+   */
+  private int depth = 0;
 
   JsonReader jsonReader;
   EncodingContext context;
@@ -152,7 +163,12 @@ public class OpcUaJsonDecoder implements UaDecoder {
       }
 
       if (jsonReader.peek() == JsonToken.NUMBER) {
-        return (byte) jsonReader.nextInt();
+        int value = jsonReader.nextInt();
+        if (value < Byte.MIN_VALUE || value > Byte.MAX_VALUE) {
+          throw new UaSerializationException(
+              StatusCodes.Bad_DecodingError, "readSByte: value out of range: " + value);
+        }
+        return (byte) value;
       } else {
         throw new UaSerializationException(
             StatusCodes.Bad_DecodingError, "readSByte: unexpected token: " + jsonReader.peek());
@@ -174,7 +190,12 @@ public class OpcUaJsonDecoder implements UaDecoder {
       }
 
       if (jsonReader.peek() == JsonToken.NUMBER) {
-        return (short) jsonReader.nextInt();
+        int value = jsonReader.nextInt();
+        if (value < Short.MIN_VALUE || value > Short.MAX_VALUE) {
+          throw new UaSerializationException(
+              StatusCodes.Bad_DecodingError, "readInt16: value out of range: " + value);
+        }
+        return (short) value;
       } else {
         throw new UaSerializationException(
             StatusCodes.Bad_DecodingError, "readInt16: unexpected token: " + jsonReader.peek());
@@ -305,6 +326,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
   @Override
   public UInteger decodeEncodingMask(String... optionalFieldNames) throws UaSerializationException {
     if (encoding == Encoding.COMPACT) {
+      // Part 6 §5.4.7 defines the JSON mask "(see 5.2.7)", so unassigned bits fail as in Binary.
       return UaDecoder.super.decodeEncodingMask(optionalFieldNames);
     }
     if (optionalFieldNames.length > 32) {
@@ -644,7 +666,12 @@ public class OpcUaJsonDecoder implements UaDecoder {
       }
 
       return ExpandedNodeId.parse(jsonReader.nextString());
-    } catch (IOException | IllegalStateException | IllegalArgumentException e) {
+    } catch (UaSerializationException e) {
+      throw e;
+    } catch (IOException
+        | IllegalStateException
+        | IllegalArgumentException
+        | UaRuntimeException e) {
       throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
     }
   }
@@ -730,7 +757,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
               StatusCodes.Bad_DecodingError,
               "readQualifiedName: malformed 'nsu=' value (missing ';'): " + s);
         }
-        String uri = s.substring(4, sep);
+        String uri = UriUtil.unescape(s.substring(4, sep));
         String name = s.substring(sep + 1);
         UShort index = context.getNamespaceTable().getIndex(uri);
 
@@ -846,8 +873,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
         return null;
       }
 
-      JsonElement value =
-          JsonValueBuffer.read(jsonReader, context.getEncodingLimits().getMaxRecursionDepth());
+      JsonElement value = JsonValueBuffer.read(jsonReader, context.getEncodingLimits());
       if (!value.isJsonObject()) {
         throw new UaSerializationException(
             StatusCodes.Bad_DecodingError, "Expected ExtensionObject object");
@@ -965,7 +991,15 @@ public class OpcUaJsonDecoder implements UaDecoder {
 
       jsonReader.endObject();
 
-      b.setValue(readVariant(variantFields));
+      // The binary encoding reads a DataValue's Variant only when it has one, and counts it then.
+      if (variantFields.body != null) {
+        enterNestedValue();
+        try {
+          b.setValue(readVariant(variantFields));
+        } finally {
+          depth--;
+        }
+      }
 
       return b.build();
     } catch (IOException | IllegalStateException | IllegalArgumentException e) {
@@ -984,25 +1018,30 @@ public class OpcUaJsonDecoder implements UaDecoder {
         }
       }
 
-      if (jsonReader.peek() == JsonToken.NULL) {
-        jsonReader.nextNull();
-        return Variant.NULL_VALUE;
+      enterNestedValue();
+      try {
+        if (jsonReader.peek() == JsonToken.NULL) {
+          jsonReader.nextNull();
+          return Variant.NULL_VALUE;
+        }
+
+        jsonReader.beginObject();
+
+        var fields = new VariantFields();
+
+        while (jsonReader.peek() == JsonToken.NAME) {
+          String nextName = nextName();
+          if (nextName == null) continue;
+
+          readVariantField(nextName, fields);
+        }
+
+        jsonReader.endObject();
+
+        return readVariant(fields);
+      } finally {
+        depth--;
       }
-
-      jsonReader.beginObject();
-
-      var fields = new VariantFields();
-
-      while (jsonReader.peek() == JsonToken.NAME) {
-        String nextName = nextName();
-        if (nextName == null) continue;
-
-        readVariantField(nextName, fields);
-      }
-
-      jsonReader.endObject();
-
-      return readVariant(fields);
     } catch (IOException | IllegalStateException | IllegalArgumentException e) {
       throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
     }
@@ -1028,8 +1067,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
         return true;
       case "Value":
       case "Body":
-        fields.body =
-            JsonValueBuffer.read(jsonReader, context.getEncodingLimits().getMaxRecursionDepth());
+        fields.body = JsonValueBuffer.read(jsonReader, context.getEncodingLimits());
         return true;
       case "Dimensions":
         var dims = new ArrayList<Integer>();
@@ -1062,7 +1100,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
       // scalar or one-dimensional array value
       JsonReader reader = jsonReader;
       try {
-        jsonReader = new JsonReader(new StringReader(bodyElement.toString()));
+        jsonReader = JsonValueBuffer.newReader(bodyElement, context.getEncodingLimits());
 
         if (bodyElement.isJsonArray()) {
           var elements = new ArrayList<>();
@@ -1088,7 +1126,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
       // multi-dimensional array value
       JsonReader reader = jsonReader;
       try {
-        jsonReader = new JsonReader(new StringReader(bodyElement.toString()));
+        jsonReader = JsonValueBuffer.newReader(bodyElement, context.getEncodingLimits());
 
         var elements = new ArrayList<>();
         jsonReader.beginArray();
@@ -1122,6 +1160,24 @@ public class OpcUaJsonDecoder implements UaDecoder {
         jsonReader = reader;
       }
     }
+  }
+
+  /**
+   * Count one more level of nesting, refusing it past the context's MaxRecursionDepth, the same
+   * limit {@code OpcUaBinaryDecoder} applies to Variants and DiagnosticInfos.
+   *
+   * <p>The caller must decrement {@link #depth} when the nested value is decoded, in a {@code
+   * finally} block.
+   */
+  private void enterNestedValue() throws UaSerializationException {
+    int maxDepth = context.getEncodingLimits().getMaxRecursionDepth();
+
+    if (depth >= maxDepth) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded, "max recursion depth exceeded: " + maxDepth);
+    }
+
+    depth++;
   }
 
   /**
@@ -1243,60 +1299,65 @@ public class OpcUaJsonDecoder implements UaDecoder {
         }
       }
 
-      if (jsonReader.peek() == JsonToken.NULL) {
-        jsonReader.nextNull();
-        return null;
-      }
-
-      jsonReader.beginObject();
-
-      int symbolicId = -1;
-      int namespaceUri = -1;
-      int locale = -1;
-      int localizedText = -1;
-      String additionalInfo = null;
-      StatusCode innerStatusCode = null;
-      DiagnosticInfo innerDiagnosticInfo = null;
-
-      while (jsonReader.peek() == JsonToken.NAME) {
-        String nextName = nextName();
-        if (nextName == null) continue;
-
-        switch (nextName) {
-          case "SymbolicId":
-            symbolicId = jsonReader.nextInt();
-            break;
-          case "NamespaceUri":
-            namespaceUri = jsonReader.nextInt();
-            break;
-          case "Locale":
-            locale = jsonReader.nextInt();
-            break;
-          case "LocalizedText":
-            localizedText = jsonReader.nextInt();
-            break;
-          case "AdditionalInfo":
-            additionalInfo = jsonReader.nextString();
-            break;
-          case "InnerStatusCode":
-            innerStatusCode = decodeStatusCode(null);
-            break;
-          case "InnerDiagnosticInfo":
-            innerDiagnosticInfo = decodeDiagnosticInfo(null);
-            break;
+      enterNestedValue();
+      try {
+        if (jsonReader.peek() == JsonToken.NULL) {
+          jsonReader.nextNull();
+          return null;
         }
+
+        jsonReader.beginObject();
+
+        int symbolicId = -1;
+        int namespaceUri = -1;
+        int locale = -1;
+        int localizedText = -1;
+        String additionalInfo = null;
+        StatusCode innerStatusCode = null;
+        DiagnosticInfo innerDiagnosticInfo = null;
+
+        while (jsonReader.peek() == JsonToken.NAME) {
+          String nextName = nextName();
+          if (nextName == null) continue;
+
+          switch (nextName) {
+            case "SymbolicId":
+              symbolicId = jsonReader.nextInt();
+              break;
+            case "NamespaceUri":
+              namespaceUri = jsonReader.nextInt();
+              break;
+            case "Locale":
+              locale = jsonReader.nextInt();
+              break;
+            case "LocalizedText":
+              localizedText = jsonReader.nextInt();
+              break;
+            case "AdditionalInfo":
+              additionalInfo = jsonReader.nextString();
+              break;
+            case "InnerStatusCode":
+              innerStatusCode = decodeStatusCode(null);
+              break;
+            case "InnerDiagnosticInfo":
+              innerDiagnosticInfo = decodeDiagnosticInfo(null);
+              break;
+          }
+        }
+
+        jsonReader.endObject();
+
+        return new DiagnosticInfo(
+            namespaceUri,
+            symbolicId,
+            locale,
+            localizedText,
+            additionalInfo,
+            innerStatusCode,
+            innerDiagnosticInfo);
+      } finally {
+        depth--;
       }
-
-      jsonReader.endObject();
-
-      return new DiagnosticInfo(
-          namespaceUri,
-          symbolicId,
-          locale,
-          localizedText,
-          additionalInfo,
-          innerStatusCode,
-          innerDiagnosticInfo);
     } catch (IOException | IllegalStateException | IllegalArgumentException e) {
       throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
     }
@@ -1388,8 +1449,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
       boolean parentFieldSelected = structureFieldSelected;
       String parentPeekedName = peekedNextName;
       try {
-        JsonElement value =
-            JsonValueBuffer.read(jsonReader, context.getEncodingLimits().getMaxRecursionDepth());
+        JsonElement value = JsonValueBuffer.read(jsonReader, context.getEncodingLimits());
         if (!value.isJsonObject()) {
           throw new UaSerializationException(
               StatusCodes.Bad_DecodingError, "Expected structure object");
@@ -1398,7 +1458,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
         structureFieldSelected = false;
         peekedNextName = null;
 
-        UaStructuredType decoded = codec.decode(context, this);
+        UaStructuredType decoded = decodeNested(codec);
         requireFieldConsumed();
         if (!structureFields.isEmpty()) {
           throw new UaSerializationException(
@@ -1414,6 +1474,21 @@ public class OpcUaJsonDecoder implements UaDecoder {
       }
     } catch (IOException | IllegalStateException | IllegalArgumentException e) {
       throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
+    }
+  }
+
+  /**
+   * Decode a structure one nesting level deeper, refusing it past MaxRecursionDepth.
+   *
+   * <p>The level is counted per thread, so nesting through ExtensionObject bodies, each decoded by
+   * a new decoder, adds up.
+   */
+  private UaStructuredType decodeNested(DataTypeCodec codec) throws UaSerializationException {
+    int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
+    try {
+      return codec.decode(context, this);
+    } finally {
+      NestingLevels.DECODED_STRUCTURES.exit(previous);
     }
   }
 
@@ -1846,7 +1921,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
     JsonElement value = structureFields.remove(field);
     if (value == null) return null;
 
-    jsonReader = new JsonReader(new StringReader(value.toString()));
+    jsonReader = JsonValueBuffer.newReader(value, context.getEncodingLimits());
     structureFieldSelected = true;
     return field;
   }

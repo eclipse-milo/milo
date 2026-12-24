@@ -17,9 +17,16 @@ import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 
 public interface BinaryDataTypeCodec extends DataTypeCodec {
+
+  @Override
+  default boolean supportsEncoding(QualifiedName encodingName) {
+    return DataTypeEncoding.BINARY_ENCODING_NAME.equals(encodingName);
+  }
 
   @Override
   default UaStructuredType decode(EncodingContext context, UaDecoder decoder)
@@ -68,6 +75,12 @@ public interface BinaryDataTypeCodec extends DataTypeCodec {
     @Override
     public Class<?> getType() {
       return codec.getType();
+    }
+
+    @Override
+    public boolean supportsEncoding(QualifiedName encodingName) {
+      return BinaryDataTypeCodec.super.supportsEncoding(encodingName)
+          && codec.supportsEncoding(encodingName);
     }
 
     @Override

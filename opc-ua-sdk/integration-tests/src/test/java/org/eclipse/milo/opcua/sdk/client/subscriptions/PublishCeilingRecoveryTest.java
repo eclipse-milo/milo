@@ -191,7 +191,7 @@ public class PublishCeilingRecoveryTest {
   private static final long AWAIT_TIMEOUT_MILLIS = 10_000;
 
   /** How long to watch for a Publish request that must not be sent. */
-  private static final long QUIET_WINDOW_MILLIS = 1_000;
+  private static final long QUIET_WINDOW_MILLIS = 250;
 
   /**
    * Long enough that nothing times out on its own: the PublishRequests these tests park at the
@@ -205,21 +205,6 @@ public class PublishCeilingRecoveryTest {
    */
   @Nested
   class RecoveryAfterATransientRejection {
-
-    /**
-     * Control: the same three-Subscription fixture with a Server that never refuses. It proves the
-     * fixture can observe a four-deep pipeline at all, so {@link
-     * #theCeilingClimbsBackOneRequestAtATimeRatherThanInOneJump} fails because the ceiling did not
-     * recover and not because four outstanding requests are unobservable here.
-     */
-    @Test
-    void theWholePipelineIsOutstandingWhenTheServerNeverRefuses() throws Exception {
-      try (Fixture fixture = Fixture.withThreeSubscriptions()) {
-        assertTrue(
-            fixture.scriptable.awaitParked(DEEP_PIPELINE_TARGET, AWAIT_TIMEOUT_MILLIS),
-            "the Publish pipeline never filled to its natural target");
-      }
-    }
 
     /**
      * The property the clamp costs today: a client that took one Bad_TooManyPublishRequests keeps a

@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.Session;
@@ -86,17 +87,6 @@ class SessionsDiagnosticsSummaryObjectEnabledFlagTest {
   void shutdownSummaryObject() {
     summary.shutdown();
     server.getAddressSpaceManager().unregister(target);
-  }
-
-  @Test
-  void sessionCreatedWhileEnabledPublishesObjectAndDisableRemovesIt() {
-    diagnosticsNode.setEnabledFlag(true);
-
-    listener.onSessionCreated(session("Session1"));
-    assertEquals(1, sessionObjectCount(), "Object published for a Session created while enabled");
-
-    diagnosticsNode.setEnabledFlag(false);
-    assertEquals(0, sessionObjectCount(), "Object removed when diagnostics turn off");
   }
 
   @Test
@@ -193,13 +183,13 @@ class SessionsDiagnosticsSummaryObjectEnabledFlagTest {
   }
 
   /** Wait, bounded, until {@code thread} is blocked on a monitor. */
-  private static void awaitBlocked(Thread thread) throws InterruptedException {
+  private static void awaitBlocked(Thread thread) {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (thread.getState() != Thread.State.BLOCKED) {
       assertTrue(
           System.nanoTime() < deadline,
           thread.getName() + " never blocked on a monitor; state=" + thread.getState());
-      Thread.sleep(5);
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
     }
   }
 

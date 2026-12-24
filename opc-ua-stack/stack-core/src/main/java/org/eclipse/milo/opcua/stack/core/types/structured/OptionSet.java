@@ -35,12 +35,12 @@ public abstract class OptionSet extends Structure implements UaStructuredType {
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=15084");
 
-  private final ByteString value;
+  private final ByteString value2;
 
   private final ByteString validBits;
 
-  public OptionSet(ByteString value, ByteString validBits) {
-    this.value = value;
+  public OptionSet(ByteString value2, ByteString validBits) {
+    this.value2 = value2;
     this.validBits = validBits;
   }
 
@@ -65,7 +65,7 @@ public abstract class OptionSet extends Structure implements UaStructuredType {
   }
 
   public ByteString getValue() {
-    return value;
+    return value2;
   }
 
   public ByteString getValidBits() {

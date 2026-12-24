@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
@@ -27,6 +28,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.util.codegen.EqualsBuilder;
 import org.eclipse.milo.opcua.stack.core.util.codegen.HashCodeBuilder;
+import org.jspecify.annotations.Nullable;
 
 /**
  * @see <a
@@ -49,7 +51,7 @@ public class AddNodesItem extends Structure implements UaStructuredType {
 
   private final QualifiedName browseName;
 
-  private final NodeClass nodeClass;
+  private final @Nullable UaEnumeratedType nodeClass;
 
   private final ExtensionObject nodeAttributes;
 
@@ -61,6 +63,24 @@ public class AddNodesItem extends Structure implements UaStructuredType {
       ExpandedNodeId requestedNewNodeId,
       QualifiedName browseName,
       NodeClass nodeClass,
+      ExtensionObject nodeAttributes,
+      ExpandedNodeId typeDefinition) {
+    this(
+        parentNodeId,
+        referenceTypeId,
+        requestedNewNodeId,
+        browseName,
+        (UaEnumeratedType) nodeClass,
+        nodeAttributes,
+        typeDefinition);
+  }
+
+  private AddNodesItem(
+      ExpandedNodeId parentNodeId,
+      NodeId referenceTypeId,
+      ExpandedNodeId requestedNewNodeId,
+      QualifiedName browseName,
+      UaEnumeratedType nodeClass,
       ExtensionObject nodeAttributes,
       ExpandedNodeId typeDefinition) {
     this.parentNodeId = parentNodeId;
@@ -108,8 +128,23 @@ public class AddNodesItem extends Structure implements UaStructuredType {
     return browseName;
   }
 
-  public NodeClass getNodeClass() {
-    return nodeClass;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getNodeClassValue()} for
+   * the number.
+   */
+  public @Nullable NodeClass getNodeClass() {
+    return this.nodeClass instanceof NodeClass ? (NodeClass) this.nodeClass : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumNodeClass() {
+    NodeClass known = getNodeClass();
+    return known != null ? known : this.nodeClass;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getNodeClassValue() {
+    return EnumValues.number(opcUaEnumNodeClass());
   }
 
   public ExtensionObject getNodeAttributes() {
@@ -133,7 +168,7 @@ public class AddNodesItem extends Structure implements UaStructuredType {
     eqb.append(getReferenceTypeId(), that.getReferenceTypeId());
     eqb.append(getRequestedNewNodeId(), that.getRequestedNewNodeId());
     eqb.append(getBrowseName(), that.getBrowseName());
-    eqb.append(getNodeClass(), that.getNodeClass());
+    eqb.append(opcUaEnumNodeClass(), that.opcUaEnumNodeClass());
     eqb.append(getNodeAttributes(), that.getNodeAttributes());
     eqb.append(getTypeDefinition(), that.getTypeDefinition());
     return eqb.build();
@@ -146,7 +181,7 @@ public class AddNodesItem extends Structure implements UaStructuredType {
     hcb.append(getReferenceTypeId());
     hcb.append(getRequestedNewNodeId());
     hcb.append(getBrowseName());
-    hcb.append(getNodeClass());
+    hcb.append(opcUaEnumNodeClass());
     hcb.append(getNodeAttributes());
     hcb.append(getTypeDefinition());
     return hcb.build();
@@ -159,7 +194,7 @@ public class AddNodesItem extends Structure implements UaStructuredType {
     joiner.add("referenceTypeId=" + getReferenceTypeId());
     joiner.add("requestedNewNodeId=" + getRequestedNewNodeId());
     joiner.add("browseName=" + getBrowseName());
-    joiner.add("nodeClass=" + getNodeClass());
+    joiner.add("nodeClass=" + opcUaEnumNodeClass());
     joiner.add("nodeAttributes=" + getNodeAttributes());
     joiner.add("typeDefinition=" + getTypeDefinition());
     return joiner.toString();
@@ -242,14 +277,16 @@ public class AddNodesItem extends Structure implements UaStructuredType {
       final NodeId referenceTypeId;
       final ExpandedNodeId requestedNewNodeId;
       final QualifiedName browseName;
-      final NodeClass nodeClass;
+      final UaEnumeratedType nodeClass;
       final ExtensionObject nodeAttributes;
       final ExpandedNodeId typeDefinition;
       parentNodeId = decoder.decodeExpandedNodeId("ParentNodeId");
       referenceTypeId = decoder.decodeNodeId("ReferenceTypeId");
       requestedNewNodeId = decoder.decodeExpandedNodeId("RequestedNewNodeId");
       browseName = decoder.decodeQualifiedName("BrowseName");
-      nodeClass = NodeClass.from(decoder.decodeEnum("NodeClass"));
+      nodeClass =
+          EnumValues.decode(
+              decoder.decodeEnum("NodeClass"), NodeClass::from, NodeClass.TypeInfo.TYPE_ID);
       nodeAttributes = decoder.decodeExtensionObject("NodeAttributes");
       typeDefinition = decoder.decodeExpandedNodeId("TypeDefinition");
       return new AddNodesItem(
@@ -268,7 +305,7 @@ public class AddNodesItem extends Structure implements UaStructuredType {
       encoder.encodeNodeId("ReferenceTypeId", value.getReferenceTypeId());
       encoder.encodeExpandedNodeId("RequestedNewNodeId", value.getRequestedNewNodeId());
       encoder.encodeQualifiedName("BrowseName", value.getBrowseName());
-      encoder.encodeEnum("NodeClass", value.getNodeClass());
+      encoder.encodeEnum("NodeClass", value.opcUaEnumNodeClass());
       encoder.encodeExtensionObject("NodeAttributes", value.getNodeAttributes());
       encoder.encodeExpandedNodeId("TypeDefinition", value.getTypeDefinition());
     }

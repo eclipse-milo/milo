@@ -17,20 +17,34 @@ import org.eclipse.milo.opcua.sdk.server.nodes.AttributeObserver;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.jspecify.annotations.Nullable;
 
 public final class AttributeFilterContext {
 
-  private volatile boolean observable = false;
+  private boolean observable = false;
 
-  private final Session session;
+  private final @Nullable Session session;
   private final UaNode node;
-  private final Iterator<AttributeFilter> filterIterator;
+  private final @Nullable Iterator<AttributeFilter> filterIterator;
+  private final AttributeFilter @Nullable [] filters;
+  private int nextIndex;
 
   public AttributeFilterContext(
-      Session session, UaNode node, Iterator<AttributeFilter> filterIterator) {
+      @Nullable Session session, UaNode node, Iterator<AttributeFilter> filterIterator) {
     this.session = session;
     this.node = node;
     this.filterIterator = filterIterator;
+    this.filters = null;
+    this.nextIndex = 0;
+  }
+
+  AttributeFilterContext(
+      @Nullable Session session, UaNode node, AttributeFilter[] filters, int nextIndex) {
+    this.session = session;
+    this.node = node;
+    this.filterIterator = null;
+    this.filters = filters;
+    this.nextIndex = nextIndex;
   }
 
   /**
@@ -130,6 +144,11 @@ public final class AttributeFilterContext {
   }
 
   private AttributeFilter nextAttributeFilter() {
-    return filterIterator.hasNext() ? filterIterator.next() : AttributeFilter.DEFAULT_INSTANCE;
+    if (filters != null) {
+      return nextIndex < filters.length ? filters[nextIndex++] : AttributeFilter.DEFAULT_INSTANCE;
+    }
+    return filterIterator != null && filterIterator.hasNext()
+        ? filterIterator.next()
+        : AttributeFilter.DEFAULT_INSTANCE;
   }
 }

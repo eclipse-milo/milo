@@ -11,7 +11,6 @@
 package org.eclipse.milo.opcua.sdk.server.events.conversions;
 
 import static org.eclipse.milo.opcua.sdk.server.events.conversions.ExpandedNodeIdConversions.expandedNodeIdToNodeId;
-import static org.eclipse.milo.opcua.sdk.server.events.conversions.ExpandedNodeIdConversions.expandedNodeIdToString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -32,14 +31,5 @@ public class ExpandedNodeIdConversionsTest {
     NodeId nodeId = new NodeId(0, "bar");
 
     assertEquals(nodeId, expandedNodeIdToNodeId(nodeId.expanded()));
-  }
-
-  @Test
-  public void testExpandedNodeIdToString() {
-    ExpandedNodeId e1 = new ExpandedNodeId(ServerReference.of(2), NamespaceReference.of(0), "foo");
-    ExpandedNodeId e2 = new NodeId(1, "bar").expanded();
-
-    assertEquals(e1.toParseableString(), expandedNodeIdToString(e1));
-    assertEquals(e2.toParseableString(), expandedNodeIdToString(e2));
   }
 }

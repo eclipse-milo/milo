@@ -53,22 +53,87 @@ import org.mockito.stubbing.Answer;
  * Shared synthetic type-graph builder for the node-instantiation test suite. The compiler tests
  * build on it; later suites in this package extend it.
  *
- * <p>Bootstraps the same mocked environment as the legacy {@code NodeFactoryCharacterizationTest}
- * fixture: a mocked {@link OpcUaServer} over a real {@link UaNodeManager} with namespace zero
- * loaded, an {@link AddressSpaceManager} stub delegating to the node manager, and a {@link
- * ReferenceTypeTree} built <em>after</em> ns0 is loaded and outside any {@code when(...)} stubbing
- * call (building it interacts with the same mock). Custom ReferenceTypes added by a test are picked
- * up because {@link #compiler()} rebuilds the tree on every call.
+ * <p>Namespace zero and its base {@link ReferenceTypeTree} are loaded once per JVM into a shared
+ * read-only {@link UaNodeManager}. Each fixture creates a fresh per-test {@link UaNodeManager} for
+ * synthetic types, backed by a mocked {@link OpcUaServer} and {@link AddressSpaceManager} stub that
+ * queries both managers. Custom ReferenceTypes added via {@link #addReferenceType} mark the tree
+ * dirty so {@link #compiler()} and {@link #instantiator()} rebuild it lazily.
  *
  * <p>Synthetic nodes live in namespace index 1 ({@value #TEST_NAMESPACE_URI}). Declaration helpers
  * wire references single-direction (the inverse is auto-added by {@link
- * UaNode#addReference(Reference)}), mirroring the characterization test helpers.
+ * UaNodeManager#addReferences(Reference, NamespaceTable)}) into the per-test node manager so the
+ * shared namespace zero manager is never mutated.
  */
 public class TypeFixtures {
 
   public static final String TEST_NAMESPACE_URI = "urn:eclipse:milo:test:instantiation";
 
   public static final int TEST_NAMESPACE_INDEX = 1;
+
+  private static final UaNodeManager NS0_NODE_MANAGER;
+  private static final ReferenceTypeTree NS0_REFERENCE_TYPE_TREE;
+
+  static {
+    try {
+      OpcUaServer ns0Server = Mockito.mock(OpcUaServer.class);
+
+      NamespaceTable ns0NamespaceTable = new NamespaceTable();
+      Mockito.when(ns0Server.getNamespaceTable()).thenReturn(ns0NamespaceTable);
+
+      UaNodeManager ns0NodeManager = new UaNodeManager();
+
+      AddressSpaceManager ns0AddressSpaceManager = Mockito.mock(AddressSpaceManager.class);
+      Mockito.when(ns0AddressSpaceManager.getManagedNode(Mockito.any(NodeId.class)))
+          .then(
+              (Answer<Optional<UaNode>>)
+                  invocation -> ns0NodeManager.getNode(invocation.<NodeId>getArgument(0)));
+      Mockito.when(ns0AddressSpaceManager.getManagedNode(Mockito.any(ExpandedNodeId.class)))
+          .then(
+              (Answer<Optional<UaNode>>)
+                  invocation ->
+                      ns0NodeManager.getNode(
+                          invocation.<ExpandedNodeId>getArgument(0), ns0NamespaceTable));
+      Mockito.when(ns0AddressSpaceManager.getManagedReferences(Mockito.any(NodeId.class)))
+          .then(
+              (Answer<List<Reference>>)
+                  invocation -> ns0NodeManager.getReferences(invocation.<NodeId>getArgument(0)));
+      Mockito.when(
+              ns0AddressSpaceManager.getManagedReferences(Mockito.any(NodeId.class), Mockito.any()))
+          .then(
+              (Answer<List<Reference>>)
+                  invocation ->
+                      ns0NodeManager.getReferences(
+                          invocation.<NodeId>getArgument(0), invocation.getArgument(1)));
+
+      Mockito.when(ns0Server.getAddressSpaceManager()).thenReturn(ns0AddressSpaceManager);
+      Mockito.when(ns0Server.getStaticEncodingContext())
+          .thenReturn(DefaultEncodingContext.INSTANCE);
+      Mockito.when(ns0Server.getEncodingManager()).thenReturn(OpcUaEncodingManager.getInstance());
+
+      UaNodeContext ns0Context =
+          new UaNodeContext() {
+            @Override
+            public OpcUaServer getServer() {
+              return ns0Server;
+            }
+
+            @Override
+            public NodeManager<UaNode> getNodeManager() {
+              return ns0NodeManager;
+            }
+          };
+
+      new NodeLoader(ns0Context, ns0NodeManager).loadNodes();
+
+      ReferenceTypeTree ns0ReferenceTypeTree = ReferenceTypeTreeBuilder.build(ns0Server);
+      Mockito.when(ns0Server.getReferenceTypeTree()).thenReturn(ns0ReferenceTypeTree);
+
+      NS0_NODE_MANAGER = ns0NodeManager;
+      NS0_REFERENCE_TYPE_TREE = ns0ReferenceTypeTree;
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
 
   private final OpcUaServer server;
   private final NamespaceTable namespaceTable;
@@ -78,8 +143,9 @@ public class TypeFixtures {
   private final ObjectTypeManager objectTypeManager;
   private final VariableTypeManager variableTypeManager;
   private final TypeModelCache typeModelCache;
+  private boolean referenceTypesDirty;
 
-  private TypeFixtures() throws Exception {
+  private TypeFixtures() {
     server = Mockito.mock(OpcUaServer.class);
 
     namespaceTable = new NamespaceTable();
@@ -87,6 +153,7 @@ public class TypeFixtures {
     Mockito.when(server.getNamespaceTable()).thenReturn(namespaceTable);
 
     nodeManager = new UaNodeManager();
+    registeredManagers.add(NS0_NODE_MANAGER);
     registeredManagers.add(nodeManager);
 
     AddressSpaceManager addressSpaceManager = Mockito.mock(AddressSpaceManager.class);
@@ -158,24 +225,18 @@ public class TypeFixtures {
     Mockito.when(server.getVariableTypeManager()).thenReturn(variableTypeManager);
 
     // The cache's supplier goes through compiler() so each compilation sees a ReferenceType tree
-    // rebuilt from current state (custom ReferenceTypes added by tests included).
+    // rebuilt whenever custom ReferenceTypes were added by the test.
     typeModelCache = new TypeModelCache(this::compiler);
     Mockito.when(server.getTypeModelCache()).thenReturn(typeModelCache);
 
-    new NodeLoader(context, nodeManager).loadNodes();
-
-    rebuildReferenceTypeTree();
+    Mockito.when(server.getReferenceTypeTree()).thenReturn(NS0_REFERENCE_TYPE_TREE);
   }
 
   /**
-   * @return a new fixture over a fresh node manager with namespace zero loaded.
+   * @return a new fixture over a fresh synthetic node manager sharing read-only namespace zero.
    */
   public static TypeFixtures create() {
-    try {
-      return new TypeFixtures();
-    } catch (Exception e) {
-      throw new RuntimeException("fixture bootstrap failed", e);
-    }
+    return new TypeFixtures();
   }
 
   /**
@@ -186,7 +247,7 @@ public class TypeFixtures {
   }
 
   /**
-   * @return the node manager holding ns0 and all synthetic nodes.
+   * @return the per-test node manager holding synthetic nodes (ns0 is shared read-only).
    */
   public UaNodeManager nodeManager() {
     return nodeManager;
@@ -229,16 +290,16 @@ public class TypeFixtures {
 
   /**
    * @return a {@link NodeInstantiator} over this fixture's mocked server. The ReferenceType tree is
-   *     rebuilt first so types added by the test are classified correctly.
+   *     rebuilt first if custom ReferenceTypes were added by the test.
    */
   public NodeInstantiator instantiator() {
-    rebuildReferenceTypeTree();
+    ensureReferenceTypeTree();
     return new NodeInstantiator(server);
   }
 
   /**
    * @return a fresh, empty destination {@link UaNodeManager}, distinct from the source manager
-   *     holding ns0 and the synthetic types.
+   *     holding the synthetic types.
    */
   public UaNodeManager newTargetManager() {
     return new UaNodeManager();
@@ -258,11 +319,17 @@ public class TypeFixtures {
 
   /**
    * @return a fresh compiler over this fixture's address space. The ReferenceType tree is rebuilt
-   *     first so custom ReferenceTypes added by the test are classified correctly.
+   *     first if custom ReferenceTypes were added by the test.
    */
   public TypeModelCompiler compiler() {
-    rebuildReferenceTypeTree();
+    ensureReferenceTypeTree();
     return new TypeModelCompiler(server);
+  }
+
+  private void ensureReferenceTypeTree() {
+    if (referenceTypesDirty) {
+      rebuildReferenceTypeTree();
+    }
   }
 
   /** Rebuild the ReferenceType tree from current state and restub the server mock with it. */
@@ -270,6 +337,7 @@ public class TypeFixtures {
     // Built outside the when() call: building interacts with the same mock.
     ReferenceTypeTree referenceTypeTree = ReferenceTypeTreeBuilder.build(server);
     Mockito.when(server.getReferenceTypeTree()).thenReturn(referenceTypeTree);
+    referenceTypesDirty = false;
   }
 
   /**
@@ -377,6 +445,7 @@ public class TypeFixtures {
             referenceTypeNode.getNodeId(), NodeIds.HasSubtype, supertypeId.expanded(), false));
 
     nodeManager.addNode(referenceTypeNode);
+    referenceTypesDirty = true;
 
     return referenceTypeNode;
   }
@@ -404,8 +473,9 @@ public class TypeFixtures {
 
     nodeManager.addNode(property);
 
-    typeNode.addReference(
-        new Reference(typeNode.getNodeId(), NodeIds.HasProperty, nodeId.expanded(), true));
+    nodeManager.addReferences(
+        new Reference(typeNode.getNodeId(), NodeIds.HasProperty, nodeId.expanded(), true),
+        namespaceTable);
 
     return property;
   }
@@ -445,8 +515,9 @@ public class TypeFixtures {
 
     nodeManager.addNode(declaration);
 
-    parent.addReference(
-        new Reference(parent.getNodeId(), referenceTypeId, nodeId.expanded(), true));
+    nodeManager.addReferences(
+        new Reference(parent.getNodeId(), referenceTypeId, nodeId.expanded(), true),
+        namespaceTable);
 
     return declaration;
   }
@@ -485,8 +556,9 @@ public class TypeFixtures {
 
     nodeManager.addNode(declaration);
 
-    parent.addReference(
-        new Reference(parent.getNodeId(), referenceTypeId, nodeId.expanded(), true));
+    nodeManager.addReferences(
+        new Reference(parent.getNodeId(), referenceTypeId, nodeId.expanded(), true),
+        namespaceTable);
 
     return declaration;
   }
@@ -513,8 +585,9 @@ public class TypeFixtures {
 
     nodeManager.addNode(node);
 
-    parent.addReference(
-        new Reference(parent.getNodeId(), NodeIds.HasComponent, nodeId.expanded(), true));
+    nodeManager.addReferences(
+        new Reference(parent.getNodeId(), NodeIds.HasComponent, nodeId.expanded(), true),
+        namespaceTable);
 
     return node;
   }
@@ -540,8 +613,9 @@ public class TypeFixtures {
 
     nodeManager.addNode(declaration);
 
-    parent.addReference(
-        new Reference(parent.getNodeId(), NodeIds.HasComponent, nodeId.expanded(), true));
+    nodeManager.addReferences(
+        new Reference(parent.getNodeId(), NodeIds.HasComponent, nodeId.expanded(), true),
+        namespaceTable);
 
     return declaration;
   }
@@ -576,8 +650,9 @@ public class TypeFixtures {
 
     nodeManager.addNode(property);
 
-    method.addReference(
-        new Reference(method.getNodeId(), NodeIds.HasProperty, nodeId.expanded(), true));
+    nodeManager.addReferences(
+        new Reference(method.getNodeId(), NodeIds.HasProperty, nodeId.expanded(), true),
+        namespaceTable);
 
     return property;
   }

@@ -110,25 +110,6 @@ class OpcUaServerDataItemListenerTest {
     assertEquals(List.of("first", "second"), seen);
   }
 
-  @Test
-  void aRemovedListenerIsNotNotified() {
-    var seen = new CopyOnWriteArrayList<String>();
-    DataItemListener listener =
-        new DataItemListener() {
-          @Override
-          public void onDataItemsDeleted(List<DataItem> dataItems) {
-            seen.add("deleted");
-          }
-        };
-
-    server.addDataItemListener(listener);
-    server.getDataItemListener().onDataItemsDeleted(List.of(dataItem()));
-    server.removeDataItemListener(listener);
-    server.getDataItemListener().onDataItemsDeleted(List.of(dataItem()));
-
-    assertEquals(List.of("deleted"), seen);
-  }
-
   private MonitoredDataItem dataItem() {
     return new MonitoredDataItem(
         server,

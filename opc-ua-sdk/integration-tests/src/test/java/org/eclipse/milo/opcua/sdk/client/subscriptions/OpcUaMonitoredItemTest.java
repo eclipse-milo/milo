@@ -27,7 +27,6 @@ import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MonitoringMode;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.junit.jupiter.api.AfterEach;
@@ -210,13 +209,16 @@ public class OpcUaMonitoredItemTest extends AbstractClientServerTest {
   }
 
   @Test
-  void modifyMonitoredItem_SamplingInterval() {
+  void modifyMonitoredItemParameters() {
     var monitoredItem = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
 
     subscription.addMonitoredItem(monitoredItem);
     subscription.createMonitoredItems();
 
     monitoredItem.setSamplingInterval(5000.0);
+    monitoredItem.setQueueSize(uint(10));
+    monitoredItem.setDiscardOldest(false);
+
     List<MonitoredItemServiceOperationResult> modified = subscription.modifyMonitoredItems();
 
     assertEquals(1, modified.size());
@@ -225,40 +227,8 @@ public class OpcUaMonitoredItemTest extends AbstractClientServerTest {
     assertTrue(modified.get(0).operationResult().orElseThrow().isGood());
     assertEquals(5000.0, monitoredItem.getSamplingInterval());
     assertEquals(5000.0, monitoredItem.getRevisedSamplingInterval().orElseThrow());
-  }
-
-  @Test
-  void modifyMonitoredItem_QueueSize() {
-    var monitoredItem = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.createMonitoredItems();
-
-    monitoredItem.setQueueSize(uint(10));
-    List<MonitoredItemServiceOperationResult> modified = subscription.modifyMonitoredItems();
-
-    assertEquals(1, modified.size());
-    assertEquals(monitoredItem, modified.get(0).monitoredItem());
-    assertTrue(modified.get(0).serviceResult().isGood());
-    assertTrue(modified.get(0).operationResult().orElseThrow().isGood());
     assertEquals(uint(10), monitoredItem.getQueueSize());
     assertEquals(uint(10), monitoredItem.getRevisedQueueSize().orElseThrow());
-  }
-
-  @Test
-  void modifyMonitoredItem_DiscardOldest() {
-    var monitoredItem = OpcUaMonitoredItem.newDataItem(NodeIds.Server_ServerStatus_CurrentTime);
-
-    subscription.addMonitoredItem(monitoredItem);
-    subscription.createMonitoredItems();
-
-    monitoredItem.setDiscardOldest(false);
-    List<MonitoredItemServiceOperationResult> modified = subscription.modifyMonitoredItems();
-
-    assertEquals(1, modified.size());
-    assertTrue(modified.get(0).serviceResult().isGood());
-    assertTrue(modified.get(0).operationResult().orElseThrow().isGood());
-    assertEquals(monitoredItem, modified.get(0).monitoredItem());
     assertFalse(monitoredItem.getDiscardOldest());
   }
 
@@ -337,13 +307,23 @@ public class OpcUaMonitoredItemTest extends AbstractClientServerTest {
     }
 
     @Override
-    public Optional<UInteger> getMonitoredItemId() {
+    Optional<PreparedDeleteRequest> tryBeginDelete() {
       if (resetOnNextMonitoredItemIdRead) {
         resetOnNextMonitoredItemIdRead = false;
         reset();
       }
 
-      return super.getMonitoredItemId();
+      return super.tryBeginDelete();
+    }
+
+    @Override
+    Optional<PreparedSetMonitoringModeRequest> tryBeginSetMonitoringMode() {
+      if (resetOnNextMonitoredItemIdRead) {
+        resetOnNextMonitoredItemIdRead = false;
+        reset();
+      }
+
+      return super.tryBeginSetMonitoringMode();
     }
   }
 }

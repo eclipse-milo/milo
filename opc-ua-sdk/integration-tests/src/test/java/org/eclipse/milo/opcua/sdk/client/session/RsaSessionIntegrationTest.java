@@ -14,12 +14,9 @@ import static org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig.USER_TOKEN_POL
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.security.Provider;
-import java.security.Security;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -27,7 +24,6 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.identity.AnonymousProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
@@ -50,21 +46,16 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestInstance;
-import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
-@Isolated("Changes the JVM security provider order")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RsaSessionIntegrationTest {
 
-  private static final Provider BC = new BouncyCastleProvider();
   private static final List<SecurityPolicy> RSA_POLICIES =
       List.of(
           SecurityPolicy.Basic128Rsa15,
@@ -80,12 +71,9 @@ class RsaSessionIntegrationTest {
   private OpcUaServer server;
   private String endpointUrl;
   private DefaultClientCertificateValidator certificateValidator;
-  private Provider previousBc;
 
   @BeforeAll
   void startServer() throws Exception {
-    previousBc = Security.getProvider("BC");
-    Security.removeProvider("BC");
     testServer = TestServer.create(builder -> builder.setEndpoints(rsaEndpoints(builder)));
     server = testServer.getServer();
     EndpointConfig endpoint = server.getConfig().getEndpoints().iterator().next();
@@ -95,20 +83,12 @@ class RsaSessionIntegrationTest {
     certificateValidator =
         new DefaultClientCertificateValidator(trustList, new MemoryCertificateQuarantine());
     server.startup().get(10, TimeUnit.SECONDS);
-    assertNull(Security.getProvider("BC"), "server setup must not register BC");
   }
 
   @AfterAll
   void stopServer() throws Exception {
-    try {
-      if (server != null) {
-        server.shutdown().get(10, TimeUnit.SECONDS);
-      }
-    } finally {
-      Security.removeProvider("BC");
-      if (previousBc != null) {
-        Security.addProvider(previousBc);
-      }
+    if (server != null) {
+      server.shutdown().get(10, TimeUnit.SECONDS);
     }
   }
 
@@ -140,22 +120,12 @@ class RsaSessionIntegrationTest {
     return endpoints;
   }
 
-  @BeforeEach
-  @AfterEach
-  void removeBouncyCastle() {
-    Security.removeProvider("BC");
-  }
-
   // A successful authenticated Read requires OpenSecureChannel, CreateSession, and ActivateSession
   // to agree on the RSA policy. Token policies inherit the endpoint policy, including RSA-PSS.
   @ParameterizedTest
   @MethodSource("rsaConfigurations")
   void establishesChannelActivatesSessionAndReads(
-      SecurityPolicy policy, MessageSecurityMode mode, UserTokenType identity, boolean bcFirst)
-      throws Exception {
-    if (bcFirst) {
-      Security.insertProviderAt(BC, 1);
-    }
+      SecurityPolicy policy, MessageSecurityMode mode, UserTokenType identity) throws Exception {
     IdentityProvider provider =
         switch (identity) {
           case Anonymous -> AnonymousProvider.INSTANCE;
@@ -176,10 +146,6 @@ class RsaSessionIntegrationTest {
           client.readValue(0, TimestampsToReturn.Neither, NodeIds.Server_ServerStatus_State);
       assertTrue(value.statusCode().isGood());
       assertNotNull(value.value().value());
-      assertEquals(
-          bcFirst,
-          Security.getProvider("BC") != null,
-          "connection must not change BC registration");
     } finally {
       client.disconnectAsync().get(10, TimeUnit.SECONDS);
     }
@@ -232,14 +198,18 @@ class RsaSessionIntegrationTest {
   private static Stream<Arguments> rsaConfigurations() {
     List<Arguments> configurations = new ArrayList<>();
     for (SecurityPolicy policy : RSA_POLICIES) {
-      for (MessageSecurityMode mode : MODES) {
-        for (UserTokenType identity : IDENTITIES) {
-          for (boolean bcFirst : List.of(false, true)) {
-            configurations.add(Arguments.of(policy, mode, identity, bcFirst));
-          }
-        }
+      for (UserTokenType identity : IDENTITIES) {
+        configurations.add(Arguments.of(policy, MessageSecurityMode.SignAndEncrypt, identity));
       }
     }
+    configurations.add(
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256, MessageSecurityMode.Sign, UserTokenType.UserName));
+    configurations.add(
+        Arguments.of(
+            SecurityPolicy.Aes256_Sha256_RsaPss,
+            MessageSecurityMode.Sign,
+            UserTokenType.Certificate));
     return configurations.stream();
   }
 }

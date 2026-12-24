@@ -35,8 +35,8 @@ public class EncodingLimits {
       (DEFAULT_MAX_MESSAGE_SIZE / DEFAULT_MAX_CHUNK_SIZE) * 2;
 
   /**
-   * Max recursion depth allowed when decoding structures that can nest indefinitely, such as {@link
-   * DiagnosticInfo} and {@link Variant}.
+   * Max recursion depth allowed when encoding or decoding values that can nest indefinitely:
+   * structures, counting each ExtensionObject body, {@link DiagnosticInfo}, and {@link Variant}.
    */
   public static final int DEFAULT_MAX_RECURSION_DEPTH = 128;
 

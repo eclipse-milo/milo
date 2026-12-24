@@ -13,10 +13,13 @@ package org.eclipse.milo.opcua.stack.core.security;
 import static org.eclipse.milo.opcua.stack.core.util.validation.CertificateValidationUtil.buildTrustedCertPath;
 import static org.eclipse.milo.opcua.stack.core.util.validation.CertificateValidationUtil.validateTrustedCertPath;
 
+import java.security.cert.CertPath;
 import java.security.cert.PKIXCertPathBuilderResult;
+import java.security.cert.TrustAnchor;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -35,6 +38,7 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
   private final TrustListManager trustListManager;
   private final Set<ValidationCheck> validationChecks;
   private final CertificateQuarantine certificateQuarantine;
+  private final Set<X509Certificate> approvedUriIssuers;
 
   /**
    * Create a {@link DefaultServerCertificateValidator} that performs no optional validation checks.
@@ -61,9 +65,34 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
       Set<ValidationCheck> validationChecks,
       CertificateQuarantine certificateQuarantine) {
 
+    this(trustListManager, validationChecks, certificateQuarantine, Set.of());
+  }
+
+  /**
+   * Creates a validator with explicit approval for self-signed CAs whose URI subject alternative
+   * name and KeyUsage would otherwise identify them as possible application certificates.
+   *
+   * <p>Use this only for known CAs. Approval applies to the exact certificate, including its
+   * encoding, and must be renewed when the CA certificate changes. The CA must still be supplied by
+   * the trust list, issuer list or peer. The path must contain a trusted certificate and pass all
+   * other checks. See {@link CertificateValidationUtil#buildTrustedCertPath(List, Collection,
+   * Collection, Set)}.
+   *
+   * @param trustListManager the configured trust list manager.
+   * @param validationChecks the optional validation checks to perform.
+   * @param certificateQuarantine the quarantine for rejected certificates.
+   * @param approvedUriIssuers the exact CA certificates to approve, copied at construction.
+   */
+  public DefaultServerCertificateValidator(
+      TrustListManager trustListManager,
+      Set<ValidationCheck> validationChecks,
+      CertificateQuarantine certificateQuarantine,
+      Set<X509Certificate> approvedUriIssuers) {
+
     this.trustListManager = trustListManager;
     this.validationChecks = Set.copyOf(validationChecks);
     this.certificateQuarantine = certificateQuarantine;
+    this.approvedUriIssuers = Set.copyOf(approvedUriIssuers);
   }
 
   @Override
@@ -84,6 +113,42 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
       @Nullable SecurityPolicyProfile securityPolicyProfile)
       throws UaException {
 
+    validateCertificateChainAndGetPath(
+        certificateChain, applicationUri, validHostnames, securityPolicyProfile);
+  }
+
+  /**
+   * Validate {@code certificateChain} exactly as {@link #validateCertificateChain(List, String,
+   * String[], SecurityPolicyProfile)} does, and return the certificate path and trust anchor that
+   * validation accepted.
+   *
+   * <p>Use the result instead of building the path again with {@link
+   * CertificateValidationUtil#buildTrustedCertPath(List, Collection, Collection)}. When more than
+   * one trusted certificate can anchor the chain, such as a CA certificate and its renewal under
+   * the same name and key, a second build may choose a different anchor than the one validated
+   * here.
+   *
+   * <p>As with {@code validateCertificateChain}, a chain for which no trusted path can be built is
+   * added to this validator's {@link CertificateQuarantine}, and failures are reported with the
+   * same status codes.
+   *
+   * @param certificateChain the certificate chain to validate, beginning with the end-entity
+   *     certificate.
+   * @param applicationUri the applicationUri of the remote endpoint. Ignored if {@code null}.
+   * @param validHostnames the valid hostnames for the remote endpoint. Ignored if {@code null}.
+   * @param securityPolicyProfile the policy profile the certificate will be used with, or {@code
+   *     null} for legacy validation rules.
+   * @return the {@link PKIXCertPathBuilderResult} whose {@link CertPath} and {@link TrustAnchor}
+   *     passed validation.
+   * @throws UaException if {@code certificateChain} is not trusted or validation fails.
+   */
+  public PKIXCertPathBuilderResult validateCertificateChainAndGetPath(
+      List<X509Certificate> certificateChain,
+      @Nullable String applicationUri,
+      String @Nullable [] validHostnames,
+      @Nullable SecurityPolicyProfile securityPolicyProfile)
+      throws UaException {
+
     TrustListSnapshot trustListSnapshot = trustListManager.getSnapshot();
     PKIXCertPathBuilderResult certPathResult;
 
@@ -92,14 +157,23 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
           buildTrustedCertPath(
               certificateChain,
               trustListSnapshot.trustedCertificates(),
-              trustListSnapshot.issuerCertificates());
+              trustListSnapshot.issuerCertificates(),
+              approvedUriIssuers);
     } catch (UaException e) {
       certificateChain.forEach(certificateQuarantine::addRejectedCertificate);
 
       LOGGER.debug("validateCertificateChain failed, underlying status: {}", e.getStatusCode(), e);
 
       // Part 4 §6.1.3 and Part 6 §6.7.7 require a generic error until trust is established.
-      // In particular, path building can fail with a validity error for an untrusted certificate.
+      // buildTrustedCertPath reports a validity error only for a chain with a trusted path, so
+      // that error is reported as it is for a trusted self-signed certificate. The Security
+      // Policy Check comes before the Validity Period check, and its failure is masked too.
+      if (e.getStatusCode().value() == StatusCodes.Bad_CertificateTimeInvalid
+          && meetsSecurityPolicy(certificateChain.get(0), securityPolicyProfile)) {
+
+        throw new UaException(StatusCodes.Bad_CertificateTimeInvalid);
+      }
+
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed);
     }
 
@@ -125,12 +199,13 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
 
       LOGGER.debug("validateCertificateChain failed, underlying status: {}", e.getStatusCode(), e);
 
-      if (statusCode == StatusCodes.Bad_CertificateRevoked
+      if (statusCode == StatusCodes.Bad_CertificatePolicyCheckFailed
+          || statusCode == StatusCodes.Bad_CertificateRevoked
           || statusCode == StatusCodes.Bad_CertificateIssuerRevoked
           || statusCode == StatusCodes.Bad_CertificateRevocationUnknown
           || statusCode == StatusCodes.Bad_CertificateIssuerRevocationUnknown) {
-        // Part 4 §6.1.3 requires masking established revocation and recommends the same
-        // public status when revocation information is unavailable.
+        // Part 4 §6.1.3 requires masking policy failures and established revocation, and
+        // recommends the same public status when revocation information is unavailable.
 
         throw new UaException(StatusCodes.Bad_SecurityChecksFailed);
       } else {
@@ -156,6 +231,30 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
               CertificateValidationUtil.getSubjectAltNameUri(certificate));
         }
       }
+    }
+
+    return certPathResult;
+  }
+
+  /**
+   * Returns whether {@code certificate}'s public key is one {@code securityPolicyProfile} can use,
+   * or {@code true} when no profile is given.
+   */
+  private static boolean meetsSecurityPolicy(
+      X509Certificate certificate, @Nullable SecurityPolicyProfile securityPolicyProfile) {
+
+    if (securityPolicyProfile == null) {
+      return true;
+    }
+
+    try {
+      CertificateCompatibility.checkPublicKey(securityPolicyProfile, certificate.getPublicKey());
+
+      return true;
+    } catch (UaException e) {
+      LOGGER.debug("certificate failed security policy check: {}", e.getMessage());
+
+      return false;
     }
   }
 }

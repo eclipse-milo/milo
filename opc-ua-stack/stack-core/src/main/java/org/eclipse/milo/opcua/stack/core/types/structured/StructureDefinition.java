@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -43,7 +44,7 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
 
   private final NodeId baseDataType;
 
-  private final StructureType structureType;
+  private final @Nullable UaEnumeratedType structureType;
 
   private final StructureField @Nullable [] fields;
 
@@ -51,6 +52,14 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
       NodeId defaultEncodingId,
       NodeId baseDataType,
       StructureType structureType,
+      StructureField @Nullable [] fields) {
+    this(defaultEncodingId, baseDataType, (UaEnumeratedType) structureType, fields);
+  }
+
+  private StructureDefinition(
+      NodeId defaultEncodingId,
+      NodeId baseDataType,
+      UaEnumeratedType structureType,
       StructureField @Nullable [] fields) {
     this.defaultEncodingId = defaultEncodingId;
     this.baseDataType = baseDataType;
@@ -86,8 +95,23 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
     return baseDataType;
   }
 
-  public StructureType getStructureType() {
-    return structureType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getStructureTypeValue()}
+   * for the number.
+   */
+  public @Nullable StructureType getStructureType() {
+    return this.structureType instanceof StructureType ? (StructureType) this.structureType : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumStructureType() {
+    StructureType known = getStructureType();
+    return known != null ? known : this.structureType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getStructureTypeValue() {
+    return EnumValues.number(opcUaEnumStructureType());
   }
 
   public StructureField @Nullable [] getFields() {
@@ -105,7 +129,7 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
     var eqb = new EqualsBuilder();
     eqb.append(getDefaultEncodingId(), that.getDefaultEncodingId());
     eqb.append(getBaseDataType(), that.getBaseDataType());
-    eqb.append(getStructureType(), that.getStructureType());
+    eqb.append(opcUaEnumStructureType(), that.opcUaEnumStructureType());
     eqb.append(getFields(), that.getFields());
     return eqb.build();
   }
@@ -115,7 +139,7 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
     var hcb = new HashCodeBuilder();
     hcb.append(getDefaultEncodingId());
     hcb.append(getBaseDataType());
-    hcb.append(getStructureType());
+    hcb.append(opcUaEnumStructureType());
     hcb.append(getFields());
     return hcb.build();
   }
@@ -125,7 +149,7 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
     var joiner = new StringJoiner(", ", StructureDefinition.class.getSimpleName() + "[", "]");
     joiner.add("defaultEncodingId=" + getDefaultEncodingId());
     joiner.add("baseDataType=" + getBaseDataType());
-    joiner.add("structureType=" + getStructureType());
+    joiner.add("structureType=" + opcUaEnumStructureType());
     joiner.add("fields=" + java.util.Arrays.toString(getFields()));
     return joiner.toString();
   }
@@ -181,11 +205,15 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
     public StructureDefinition decodeType(EncodingContext context, UaDecoder decoder) {
       final NodeId defaultEncodingId;
       final NodeId baseDataType;
-      final StructureType structureType;
+      final UaEnumeratedType structureType;
       final StructureField[] fields;
       defaultEncodingId = decoder.decodeNodeId("DefaultEncodingId");
       baseDataType = decoder.decodeNodeId("BaseDataType");
-      structureType = StructureType.from(decoder.decodeEnum("StructureType"));
+      structureType =
+          EnumValues.decode(
+              decoder.decodeEnum("StructureType"),
+              StructureType::from,
+              StructureType.TypeInfo.TYPE_ID);
       fields = (StructureField[]) decoder.decodeStructArray("Fields", StructureField.TYPE_ID);
       return new StructureDefinition(defaultEncodingId, baseDataType, structureType, fields);
     }
@@ -194,7 +222,7 @@ public class StructureDefinition extends DataTypeDefinition implements UaStructu
     public void encodeType(EncodingContext context, UaEncoder encoder, StructureDefinition value) {
       encoder.encodeNodeId("DefaultEncodingId", value.getDefaultEncodingId());
       encoder.encodeNodeId("BaseDataType", value.getBaseDataType());
-      encoder.encodeEnum("StructureType", value.getStructureType());
+      encoder.encodeEnum("StructureType", value.opcUaEnumStructureType());
       encoder.encodeStructArray("Fields", value.getFields(), StructureField.TYPE_ID);
     }
   }

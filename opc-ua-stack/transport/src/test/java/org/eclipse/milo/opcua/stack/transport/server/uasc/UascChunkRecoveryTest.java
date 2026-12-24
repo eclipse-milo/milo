@@ -15,6 +15,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.buffer.ByteBuf;
@@ -28,9 +29,11 @@ import java.nio.ByteOrder;
 import java.security.KeyPair;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -42,7 +45,9 @@ import org.eclipse.milo.opcua.stack.core.channel.ChunkEncoder;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.ServerSecureChannel;
 import org.eclipse.milo.opcua.stack.core.channel.headers.AsymmetricSecurityHeader;
+import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
+import org.eclipse.milo.opcua.stack.core.channel.messages.TcpMessageDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
@@ -54,6 +59,7 @@ import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
@@ -73,9 +79,12 @@ import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /** Chunk failures must preserve the authenticated sequence stream for the next message. */
 class UascChunkRecoveryTest {
@@ -85,6 +94,15 @@ class UascChunkRecoveryTest {
       new ChannelParameters(100_000, 8192, 8192, 20, 0, 8192, 8192, 1);
   private static final ChannelParameters ABORT_PARAMETERS =
       new ChannelParameters(100_000, 8192, 8192, 1, 0, 8192, 8192, 1);
+  // A client MaxMessageSize too small for any response, an OpenSecureChannel response included.
+  private static final ChannelParameters TINY_REMOTE_MESSAGE_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 8192, 20, 16, 8192, 8192, 0);
+  // A 100-byte send buffer leaves an unsecured OpenSecureChannel response 21 bytes of body per
+  // chunk, and the client accepts one chunk. A 79-byte one leaves no room for any body.
+  private static final ChannelParameters ONE_REMOTE_CHUNK_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 100, 20, 0, 8192, 8192, 1);
+  private static final ChannelParameters NO_BODY_ROOM_PARAMETERS =
+      new ChannelParameters(100_000, 8192, 79, 20, 0, 8192, 8192, 1);
 
   // A peer may advertise unlimited message size but limit the number of chunks. The fallback
   // ServiceFault must use the next sequence number the peer expects, including its AEAD nonce.
@@ -123,6 +141,267 @@ class UascChunkRecoveryTest {
               .getServiceResult());
     } finally {
       channel.finishAndReleaseAll();
+    }
+  }
+
+  // A ServiceFault made too large by its diagnostics must still tell the client why its request
+  // failed. Answering with the encoding failure instead would replace the original status.
+  @Test
+  void oversizedServiceFaultIsSentAgainWithItsOwnStatus() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    var encoder = new ChunkEncoder(PARAMETERS);
+    var decoder = new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT);
+    startAfterOpen(encoder, decoder, SecurityPolicy.None);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(encoder, new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    try {
+      var unavailable = new StatusCode(StatusCodes.Bad_ResourceUnavailable);
+      var fault =
+          new ServiceFault(
+              new ResponseHeader(
+                  DateTime.now(),
+                  uint(1),
+                  unavailable,
+                  new DiagnosticInfo(-1, -1, -1, 0, null, null, null),
+                  new String[] {"x".repeat(9000)},
+                  null));
+
+      channel.writeOutbound(new UascServiceResponse(fault, 1));
+      UaResponseMessageType sent = decodeResponse(decoder, fixture.client, outbound(channel));
+
+      assertInstanceOf(ServiceFault.class, sent);
+      assertEquals(unavailable, sent.getResponseHeader().getServiceResult());
+      assertNull(sent.getResponseHeader().getStringTable(), "sent again without diagnostics");
+      assertTrue(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Part 4 §5.3: a Server that can't parse a request "shall return a ServiceFault with result code
+  // of Bad_DecodingError or Bad_EncodingLimitsExceeded". The request's chunks passed their checks,
+  // so the channel stays open and the next request is decoded. The server used to send an Error and
+  // close the channel, failing every request on it. The fault carries the RequestHandle when the
+  // RequestHeader decodes on its own, and 0 when it doesn't.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("undecodableRequests")
+  void requestThatCannotBeDecodedGetsAServiceFault(
+      String name, byte[] body, long expectedStatus, long expectedRequestHandle) throws Exception {
+
+    var fixture = new Fixture(SecurityPolicy.None);
+    var requestEncoder = new ChunkEncoder(PARAMETERS);
+    var responseDecoder = new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT);
+    EmbeddedChannel channel =
+        fixture.symmetricChannel(
+            new ChunkEncoder(PARAMETERS), new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT));
+    try {
+      channel.writeInbound(encodeRequestBody(requestEncoder, fixture.client, body));
+
+      UaResponseMessageType fault =
+          decodeResponse(responseDecoder, fixture.client, outbound(channel));
+      assertInstanceOf(ServiceFault.class, fault);
+      assertEquals(new StatusCode(expectedStatus), fault.getResponseHeader().getServiceResult());
+      assertEquals(uint(expectedRequestHandle), fault.getResponseHeader().getRequestHandle());
+      assertTrue(channel.isOpen(), "a request that can't be decoded fails alone");
+
+      channel.writeInbound(encodeRequest(requestEncoder, fixture.client));
+      assertInstanceOf(
+          UascServiceRequest.class, channel.readInbound(), "the next request is decoded");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  private static Stream<Arguments> undecodableRequests() {
+    byte[] body = getEndpointsRequestBody();
+
+    // The body ends with the lengths of the null LocaleIds and ProfileUris arrays.
+    byte[] tooLong = body.clone();
+    ByteBuffer.wrap(tooLong).order(ByteOrder.LITTLE_ENDIAN).putInt(body.length - 4, 0x7FFFFFFF);
+
+    return Stream.of(
+        Arguments.of(
+            "a body cut short inside its RequestHeader",
+            Arrays.copyOf(body, 7),
+            StatusCodes.Bad_DecodingError,
+            0L),
+        Arguments.of(
+            "an array longer than the server's limits",
+            tooLong,
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            1L));
+  }
+
+  // Part 6 §7.1.2.3: an OpenSecureChannel response over the client's MaxMessageSize gets a
+  // Bad_ResponseTooLarge Error. The failure used to be passed to the handlers after this one,
+  // none of which answers the client, and the client heard nothing until its request timed out.
+  // The Error also needs the status of a UaSerializationException, which isn't a UaException;
+  // ExceptionHandler used to send Bad_UnexpectedError for one.
+  @Test
+  void openSecureChannelResponseOverMaxMessageSizeIsAnError() throws Exception {
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_ResponseTooLarge),
+        openSecureChannelError(TINY_REMOTE_MESSAGE_PARAMETERS).getError());
+  }
+
+  // Part 6 §7.1.2.3: an OpenSecureChannel response over the client's MaxChunkCount gets a
+  // Bad_ResponseTooLarge Error too. ChunkEncoder refuses it, and the server's encoder has to name
+  // the status, since the same check refuses a client's request with Bad_RequestTooLarge. A send
+  // buffer with no room for any body is the server's own limit, not the client's.
+  @Test
+  void openSecureChannelResponseOverMaxChunkCountIsAnError() throws Exception {
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_ResponseTooLarge),
+        openSecureChannelError(ONE_REMOTE_CHUNK_PARAMETERS).getError());
+
+    assertEquals(
+        new StatusCode(StatusCodes.Bad_EncodingLimitsExceeded),
+        openSecureChannelError(NO_BODY_ROOM_PARAMETERS).getError(),
+        "a send buffer too small for any body is not the client's limit");
+  }
+
+  /** Send an OpenSecureChannel Issue request and return the Error the server answers with. */
+  private ErrorMessage openSecureChannelError(ChannelParameters parameters) throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    var handler =
+        new UascServerAsymmetricHandler(
+            CONFIG, fixture.application(), TransportProfile.TCP_UASC_UABINARY, parameters);
+    EmbeddedChannel channel = new EmbeddedChannel(handler);
+    try {
+      channel.attr(UascServerHelloHandler.ENDPOINT_URL_KEY).set(ENDPOINT_URL);
+      channel.writeInbound(fixture.asymmetricChunk('F', 1, openRequestBody()));
+
+      ByteBuf errorBuffer = outbound(channel);
+      try {
+        ErrorMessage error = TcpMessageDecoder.decodeError(errorBuffer);
+        assertFalse(channel.isOpen(), "an Error closes the channel");
+        return error;
+      } finally {
+        errorBuffer.release();
+      }
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Part 6 §6.7.4: "If an error occurs after the Server has verified Message security it shall
+  // return a ServiceFault instead of a OpenSecureChannel response." The server used to close the
+  // socket without a reply, and the client could only report Bad_ConnectionClosed.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("refusedOpenSecureChannelRequests")
+  void refusedOpenSecureChannelRequestIsAnsweredWithAServiceFault(
+      String name, List<OpenRequest> requests, long expectedStatus) throws Exception {
+
+    var fixture = new Fixture(SecurityPolicy.None);
+    var handler =
+        new UascServerAsymmetricHandler(
+            CONFIG, fixture.application(), TransportProfile.TCP_UASC_UABINARY, PARAMETERS);
+    var decoder = new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT);
+    EmbeddedChannel channel = new EmbeddedChannel(handler);
+    try {
+      channel.attr(UascServerHelloHandler.ENDPOINT_URL_KEY).set(ENDPOINT_URL);
+
+      for (int i = 0; i < requests.size(); i++) {
+        OpenRequest request = requests.get(i);
+        channel.writeInbound(
+            fixture.asymmetricChunk('F', request.secureChannelId(), i + 1, request.body()));
+
+        UaResponseMessageType response =
+            decodeOpenResponse(decoder, fixture.client, outbound(channel), null);
+
+        if (i < requests.size() - 1) {
+          assertInstanceOf(OpenSecureChannelResponse.class, response);
+        } else {
+          assertInstanceOf(ServiceFault.class, response);
+          assertEquals(
+              new StatusCode(expectedStatus), response.getResponseHeader().getServiceResult());
+        }
+      }
+
+      assertFalse(channel.isOpen(), "the channel closes after the ServiceFault");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  private static Stream<Arguments> refusedOpenSecureChannelRequests() {
+    byte[] issue = openRequestBody(SecurityTokenRequestType.Issue, MessageSecurityMode.None);
+    byte[] renewSign = openRequestBody(SecurityTokenRequestType.Renew, MessageSecurityMode.Sign);
+    byte[] renewNone = openRequestBody(SecurityTokenRequestType.Renew, MessageSecurityMode.None);
+
+    return Stream.of(
+        Arguments.of(
+            "an Issue whose body is cut short",
+            List.of(new OpenRequest(0, Arrays.copyOf(issue, 10))),
+            StatusCodes.Bad_DecodingError),
+        Arguments.of(
+            "a Renew with SecureChannelId 0",
+            List.of(new OpenRequest(0, renewNone)),
+            StatusCodes.Bad_SecurityChecksFailed),
+        Arguments.of(
+            "a Renew that asks for another SecurityMode",
+            List.of(new OpenRequest(0, issue), new OpenRequest(1, renewSign)),
+            StatusCodes.Bad_SecurityChecksFailed));
+  }
+
+  private record OpenRequest(long secureChannelId, byte[] body) {}
+
+  // Part 6 §6.7.5: the signature of the first OpenSecureChannel response also covers the
+  // signature of the first request, and a ServiceFault that answers the first request is that
+  // response. Signed without it, the client can't verify the fault, and it reports
+  // Bad_SecurityChecksFailed instead of the fault's status.
+  @Test
+  void firstOpenSecureChannelFaultIsSignedOverTheRequestSignature() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.ECC_nistP256_AesGcm);
+    fixture.server.setChannelSecurity(null);
+
+    var handler =
+        new UascServerAsymmetricHandler(
+            CONFIG, fixture.application(), TransportProfile.TCP_UASC_UABINARY, PARAMETERS);
+    Field field = UascServerAsymmetricHandler.class.getDeclaredField("secureChannel");
+    field.setAccessible(true);
+    field.set(handler, fixture.server);
+
+    EmbeddedChannel channel = new EmbeddedChannel(handler);
+    try {
+      channel.attr(UascServerHelloHandler.ENDPOINT_URL_KEY).set(ENDPOINT_URL);
+
+      ByteBuf request = fixture.asymmetricChunk('F', 0, Arrays.copyOf(openRequestBody(), 10));
+      byte[] requestSignature = new byte[64];
+      request.getBytes(request.writerIndex() - requestSignature.length, requestSignature);
+
+      channel.writeInbound(request);
+
+      UaResponseMessageType response =
+          decodeOpenResponse(
+              new ChunkDecoder(PARAMETERS, EncodingLimits.DEFAULT),
+              fixture.client,
+              outbound(channel),
+              requestSignature);
+
+      assertInstanceOf(ServiceFault.class, response);
+      assertEquals(
+          new StatusCode(StatusCodes.Bad_DecodingError),
+          response.getResponseHeader().getServiceResult());
+      assertFalse(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  private static UaResponseMessageType decodeOpenResponse(
+      ChunkDecoder decoder,
+      ClientSecureChannel client,
+      ByteBuf chunk,
+      byte @Nullable [] requestSignature)
+      throws Exception {
+
+    var decoded = decoder.decodeAsymmetric(client, List.of(chunk), requestSignature);
+    try {
+      return (UaResponseMessageType)
+          new OpcUaBinaryDecoder(ENCODING).setBuffer(decoded.getMessage()).decodeMessage(null);
+    } finally {
+      decoded.getMessage().release();
     }
   }
 
@@ -237,25 +516,7 @@ class UascChunkRecoveryTest {
       assertEquals(0, abort.refCnt());
       assertTrue(channel.isOpen());
 
-      ByteBuf body = Unpooled.buffer();
-      try {
-        new OpcUaBinaryEncoder(ENCODING)
-            .setBuffer(body)
-            .encodeMessage(
-                null,
-                new OpenSecureChannelRequest(
-                    requestHeader(),
-                    uint(0),
-                    SecurityTokenRequestType.Issue,
-                    MessageSecurityMode.None,
-                    ByteString.NULL_VALUE,
-                    uint(60_000)));
-        byte[] bytes = new byte[body.readableBytes()];
-        body.readBytes(bytes);
-        channel.writeInbound(fixture.asymmetricChunk('F', 3, bytes));
-      } finally {
-        body.release();
-      }
+      channel.writeInbound(fixture.asymmetricChunk('F', 3, openRequestBody()));
       ByteBuf response = outbound(channel);
       try {
         var decoded =
@@ -347,6 +608,35 @@ class UascChunkRecoveryTest {
     }
   }
 
+  private static byte[] getEndpointsRequestBody() {
+    ByteBuf body = Unpooled.buffer();
+    try {
+      new OpcUaBinaryEncoder(ENCODING)
+          .setBuffer(body)
+          .encodeMessage(null, new GetEndpointsRequest(requestHeader(), ENDPOINT_URL, null, null));
+      byte[] bytes = new byte[body.readableBytes()];
+      body.readBytes(bytes);
+      return bytes;
+    } finally {
+      body.release();
+    }
+  }
+
+  /** Frame an encoded request body, valid or not, as the client would send it. */
+  private static ByteBuf encodeRequestBody(
+      ChunkEncoder encoder, ClientSecureChannel channel, byte[] body) throws Exception {
+
+    ByteBuf buffer = Unpooled.wrappedBuffer(body);
+    try {
+      return encoder
+          .encodeSymmetric(channel, 1, buffer, MessageType.SecureMessage)
+          .getMessageChunks()
+          .get(0);
+    } finally {
+      buffer.release();
+    }
+  }
+
   private static ByteBuf outbound(EmbeddedChannel channel) {
     ByteBuf buffer;
     while ((buffer = channel.readOutbound()) != null) {
@@ -361,6 +651,34 @@ class UascChunkRecoveryTest {
   private static RequestHeader requestHeader() {
     return new RequestHeader(
         NodeId.NULL_VALUE, DateTime.now(), uint(1), uint(0), null, uint(1000), null);
+  }
+
+  private static byte[] openRequestBody() {
+    return openRequestBody(SecurityTokenRequestType.Issue, MessageSecurityMode.None);
+  }
+
+  private static byte[] openRequestBody(
+      SecurityTokenRequestType requestType, MessageSecurityMode securityMode) {
+
+    ByteBuf body = Unpooled.buffer();
+    try {
+      new OpcUaBinaryEncoder(ENCODING)
+          .setBuffer(body)
+          .encodeMessage(
+              null,
+              new OpenSecureChannelRequest(
+                  requestHeader(),
+                  uint(0),
+                  requestType,
+                  securityMode,
+                  ByteString.NULL_VALUE,
+                  uint(60_000)));
+      byte[] bytes = new byte[body.readableBytes()];
+      body.readBytes(bytes);
+      return bytes;
+    } finally {
+      body.release();
+    }
   }
 
   private static ByteBuf encodeRequest(ChunkEncoder encoder, ClientSecureChannel channel)
@@ -459,20 +777,32 @@ class UascChunkRecoveryTest {
       };
 
   private static class Fixture {
+    private static final KeyPair SHARED_KEY_PAIR;
+    private static final X509Certificate SHARED_CERTIFICATE;
+    private static final byte[] SHARED_CERTIFICATE_BYTES;
+
+    static {
+      try {
+        SHARED_KEY_PAIR = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+        SHARED_CERTIFICATE =
+            new SelfSignedCertificateBuilder(SHARED_KEY_PAIR)
+                .setCommonName("chunk-test")
+                .setApplicationUri("urn:test:server")
+                .build();
+        SHARED_CERTIFICATE_BYTES = SHARED_CERTIFICATE.getEncoded();
+      } catch (Exception e) {
+        throw new ExceptionInInitializerError(e);
+      }
+    }
+
     final SecurityPolicy policy;
-    final KeyPair keyPair;
-    final X509Certificate certificate;
+    final KeyPair keyPair = SHARED_KEY_PAIR;
+    final X509Certificate certificate = SHARED_CERTIFICATE;
     final ServerSecureChannel server = new ServerSecureChannel();
     final ClientSecureChannel client;
 
     Fixture(SecurityPolicy policy) throws Exception {
       this.policy = policy;
-      keyPair = SelfSignedCertificateGenerator.generateNistP256KeyPair();
-      certificate =
-          new SelfSignedCertificateBuilder(keyPair)
-              .setCommonName("chunk-test")
-              .setApplicationUri("urn:test:server")
-              .build();
       MessageSecurityMode mode =
           policy == SecurityPolicy.None
               ? MessageSecurityMode.None
@@ -480,18 +810,22 @@ class UascChunkRecoveryTest {
       server.setChannelId(1);
       server.setSecurityPolicy(policy);
       server.setMessageSecurityMode(mode);
-      server.setKeyPair(keyPair);
-      server.setLocalCertificate(certificate);
-      server.setRemoteCertificate(certificate.getEncoded());
-      client =
-          new ClientSecureChannel(
-              keyPair,
-              certificate,
-              List.of(certificate),
-              certificate,
-              List.of(certificate),
-              policy,
-              mode);
+      if (policy != SecurityPolicy.None) {
+        server.setKeyPair(keyPair);
+        server.setLocalCertificate(certificate);
+        server.setRemoteCertificate(SHARED_CERTIFICATE_BYTES);
+        client =
+            new ClientSecureChannel(
+                keyPair,
+                certificate,
+                List.of(certificate),
+                certificate,
+                List.of(certificate),
+                policy,
+                mode);
+      } else {
+        client = new ClientSecureChannel(policy, mode);
+      }
       client.setChannelId(1);
       server.setChannelSecurity(security());
       client.setChannelSecurity(security());
@@ -528,17 +862,24 @@ class UascChunkRecoveryTest {
                   parameters,
                   encoder,
                   decoder,
-                  server));
+                  server,
+                  new SecurityTokenDeadlines()));
       channel.pipeline().remove(UascServiceRequestHandler.class);
       return channel;
     }
 
     ByteBuf asymmetricChunk(char type, int sequence, byte[] body) throws Exception {
+      return asymmetricChunk(type, policy == SecurityPolicy.None ? 0 : 1, sequence, body);
+    }
+
+    ByteBuf asymmetricChunk(char type, long secureChannelId, int sequence, byte[] body)
+        throws Exception {
+
       ByteBuf chunk = Unpooled.buffer();
       chunk
           .writeBytes(new byte[] {'O', 'P', 'N', (byte) type})
           .writeIntLE(0)
-          .writeIntLE(policy == SecurityPolicy.None ? 0 : 1);
+          .writeIntLE((int) secureChannelId);
       AsymmetricSecurityHeader.encode(
           new AsymmetricSecurityHeader(
               policy.getUri(),

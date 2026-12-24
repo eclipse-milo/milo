@@ -58,6 +58,8 @@ import org.slf4j.LoggerFactory;
  */
 public class CaSignedCertificateBuilder {
 
+  private static final BouncyCastleProvider BOUNCY_CASTLE_PROVIDER = new BouncyCastleProvider();
+
   /** Signature Algorithm for SHA256 with RSA. */
   public static final String SA_SHA256_RSA = "SHA256withRSA";
 
@@ -416,7 +418,7 @@ public class CaSignedCertificateBuilder {
 
     ContentSigner contentSigner =
         new JcaContentSignerBuilder(signatureAlgorithm)
-            .setProvider(new BouncyCastleProvider())
+            .setProvider(BOUNCY_CASTLE_PROVIDER)
             .build(issuerPrivateKey);
 
     X509CertificateHolder certificateHolder = certificateBuilder.build(contentSigner);

@@ -10,14 +10,25 @@
 
 package org.eclipse.milo.opcua.sdk.client.typetree;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.core.typetree.AbstractVariableTypeTreeTest;
 import org.eclipse.milo.opcua.sdk.core.typetree.VariableTypeTree;
+import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.junit.jupiter.api.Test;
 
 public class ClientVariableTypeTreeTest extends AbstractVariableTypeTreeTest {
 
   @Override
   protected VariableTypeTree getVariableTypeTree() throws UaException {
     return client.getVariableTypeTree();
+  }
+
+  @Test
+  void buildAsync() throws Exception {
+    VariableTypeTree tree = VariableTypeTreeBuilder.buildAsync(client).get(10, TimeUnit.SECONDS);
+    assertTrue(tree.isSubtypeOf(NodeIds.BaseDataVariableType, NodeIds.BaseVariableType));
   }
 }

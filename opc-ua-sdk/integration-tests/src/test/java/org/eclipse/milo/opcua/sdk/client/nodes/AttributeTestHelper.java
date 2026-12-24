@@ -46,16 +46,24 @@ class AttributeTestHelper {
 
   private AttributeTestHelper() {}
 
-  /** Static test value used for RolePermissions attributes. */
+  /**
+   * Static test value used for RolePermissions attributes. It grants the Anonymous Role
+   * ReadRolePermissions, which a Session needs to read RolePermissions once a Node has them.
+   */
   static final RolePermissionType[] ROLE_PERMISSIONS =
       new RolePermissionType[] {
-        new RolePermissionType(NodeId.NULL_VALUE, new PermissionType(uint(0)))
+        new RolePermissionType(
+            NodeIds.WellKnownRole_Anonymous,
+            PermissionType.of(PermissionType.Field.ReadRolePermissions))
       };
 
-  /** Static test value used for UserRolePermissions attributes. */
+  /** Static test value used for UserRolePermissions attributes, distinct from ROLE_PERMISSIONS. */
   static final RolePermissionType[] USER_ROLE_PERMISSIONS =
       new RolePermissionType[] {
-        new RolePermissionType(NodeId.NULL_VALUE, new PermissionType(uint(1)))
+        new RolePermissionType(
+            NodeIds.WellKnownRole_Anonymous,
+            PermissionType.of(
+                PermissionType.Field.Browse, PermissionType.Field.ReadRolePermissions))
       };
 
   /** Static test value used for AccessRestrictions attributes. */

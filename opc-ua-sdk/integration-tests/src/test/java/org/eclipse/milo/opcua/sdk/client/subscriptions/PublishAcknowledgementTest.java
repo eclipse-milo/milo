@@ -47,6 +47,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.SubscriptionAcknowledg
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.slf4j.LoggerFactory;
 
 /**
@@ -74,6 +75,7 @@ import org.slf4j.LoggerFactory;
  *       parameter").
  * </ol>
  */
+@Isolated
 public class PublishAcknowledgementTest {
 
   /** How long to wait for something that must happen. */

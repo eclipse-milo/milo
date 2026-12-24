@@ -22,6 +22,18 @@
  * Policies resolving to SecurityPolicy.None are skipped. Selection uses the public key, including
  * its curve, so it does not access a supplied private key until signing.
  *
+ * <h2>Endpoints without a policy of the provider's kind</h2>
+ *
+ * <p>When the endpoint advertises no user-token policy of a provider's kind, such as no {@code
+ * UserName} policy for the username provider, every built-in provider throws a {@link
+ * org.eclipse.milo.opcua.stack.core.UaException} with {@code Bad_IdentityTokenRejected}. The
+ * provider finds this before the client sends CreateSession, and {@code OpcUaClient.connect()}
+ * reports the same StatusCode, so a caller can tell this mismatch from an unexpected failure. A
+ * policy of the right kind that the provider cannot use can fail with another StatusCode: the
+ * username provider throws {@code Bad_SecurityPolicyRejected} for a policy whose security policy it
+ * does not support or the SecureChannel does not allow. The composite provider takes any such
+ * failure as its cue to try its next provider.
+ *
  * <h2>Session handoff</h2>
  *
  * <p>Some user-token policies need data learned during CreateSession before the provider can build
@@ -31,6 +43,20 @@
  * username secret with an enhanced ECC or RSA-DH policy also receive the server's signed session
  * ephemeral key and the local client certificate identity selected for the user-token security
  * policy.
+ *
+ * <p>The context also carries the server certificate returned in the CreateSession response, in
+ * {@link org.eclipse.milo.opcua.sdk.client.identity.ChannelSignatureInputs}. OPC UA Part 4
+ * (5.7.3.1) has a token's secret encrypted to that certificate and its signature computed over it,
+ * so the built-in username and X.509 providers use it rather than the endpoint's certificate. On a
+ * secured endpoint the two are the same, because the client checks that they match at
+ * CreateSession. On an endpoint whose SecurityPolicy is {@code None} they differ once the server
+ * renews its certificate after the client cached the endpoint.
+ *
+ * <p>The context also carries the client's server-certificate validator. A secured {@code opc.tcp}
+ * SecureChannel has already checked the server's certificate, but on an endpoint whose
+ * SecurityPolicy is {@code None} nothing has, and the username provider validates the CreateSession
+ * certificate before encrypting the password to it: with its own validator when it was given one,
+ * otherwise with the client's.
  *
  * <h2>CreateSession negotiation</h2>
  *
@@ -51,6 +77,8 @@
  * returns an enhanced username-token security policy for CreateSession, its context-based {@code
  * getIdentityToken(...)} implementation should consume the returned receiver public key and fail
  * clearly when that material is missing. Providers for token types other than username should
- * return empty from the enhanced username-token negotiation hook.
+ * return empty from the enhanced username-token negotiation hook. A provider that finds no
+ * user-token policy of its kind should throw {@code Bad_IdentityTokenRejected}, as the built-in
+ * providers do.
  */
 package org.eclipse.milo.opcua.sdk.client.identity;

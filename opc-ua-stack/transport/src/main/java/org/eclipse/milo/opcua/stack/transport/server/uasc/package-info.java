@@ -14,12 +14,27 @@
  * after a token is established. Both handlers share the connection's chunk encoder and decoder, so
  * asymmetric renewals and symmetric service messages use the same directional sequence streams.
  *
+ * <p>Each Issue or Renew grants a SecurityToken for the revised lifetime, counted from its
+ * CreatedAt. On a signed channel, the symmetric handler refuses a message or CloseSecureChannel
+ * secured with an expired token, the previous token's included, with {@code
+ * Bad_SecureChannelTokenUnknown}, and the channel closes. A channel with SecurityMode None ignores
+ * an expired TokenId. A channel that isn't renewed is closed once its newest token has expired and
+ * an overlap of a quarter of its lifetime has passed, which leaves time for a late Renew. The close
+ * runs on the channel's event loop, so a Renew being processed always cancels it.
+ *
  * <p>Handlers retain partial-message buffers until a final or Abort chunk completes the message.
  * Both terminal chunk types pass through the core decoder, which authenticates the accumulated
  * chunks and advances sequence state. A valid Abort discards the message while leaving the channel
  * open; malformed or unauthenticated chunks follow the decoding-error path. An Abort may follow the
  * maximum allowed number of intermediate chunks, adding at most one size-limited chunk before the
  * decoder releases the accumulated message.
+ *
+ * <p>A request whose chunks pass their security and sequence checks but whose body does not decode
+ * gets a ServiceFault with the decoder's status, {@code Bad_DecodingError} or {@code
+ * Bad_EncodingLimitsExceeded}, and the channel stays open. Message boundaries come from the chunk
+ * headers, so the next message starts where this one ends, and the decoder keeps no state from one
+ * message to the next. The fault carries the request's RequestHandle if its RequestHeader decodes
+ * on its own, and 0 if it doesn't. A chunk that fails its own checks still closes the channel.
  *
  * <p>Buffer ownership stays on the channel's event loop. Accumulation transfers retained buffers to
  * the decoder for message completion, and disconnect, handler removal, and exception cleanup

@@ -42,6 +42,8 @@ class X509PolicySelectionTest {
 
   private static KeyPair userKeys;
   private static X509Certificate userCertificate;
+  private static KeyPair rsaKeys;
+  private static X509Certificate rsaCertificate;
   private static ByteString serverCertificate;
 
   @BeforeAll
@@ -52,10 +54,15 @@ class X509PolicySelectionTest {
             .setCommonName("user")
             .setApplicationUri("urn:test:user")
             .build();
-    KeyPair serverKeys = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    rsaKeys = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+    rsaCertificate =
+        SelfSignedCertificateBuilder.forRsaApplicationCertificate(rsaKeys)
+            .setCommonName("rsa-user")
+            .setApplicationUri("urn:test:rsa-user")
+            .build();
     serverCertificate =
         ByteString.of(
-            SelfSignedCertificateBuilder.forRsaApplicationCertificate(serverKeys)
+            SelfSignedCertificateBuilder.forRsaApplicationCertificate(rsaKeys)
                 .setCommonName("server")
                 .setApplicationUri("urn:test:server")
                 .build()
@@ -121,7 +128,8 @@ class X509PolicySelectionTest {
             ByteString.NULL_VALUE);
     SignedIdentityToken signed =
         provider.getIdentityToken(
-            new IdentityProviderContext(endpoint, serverNonce, null, null, null, null, inputs));
+            new IdentityProviderContext(
+                endpoint, serverNonce, null, null, null, null, inputs, null));
 
     assertEquals("compatible", signed.getToken().getPolicyId());
     assertEquals(1, privateKeyReads.get());
@@ -142,12 +150,6 @@ class X509PolicySelectionTest {
 
   @Test
   void certificatePolicyCanUseADifferentKeyAlgorithmFromTheChannel() throws Exception {
-    KeyPair rsaKeys = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate rsaCertificate =
-        SelfSignedCertificateBuilder.forRsaApplicationCertificate(rsaKeys)
-            .setCommonName("rsa-user")
-            .setApplicationUri("urn:test:rsa-user")
-            .build();
     X509IdentityProvider provider = new X509IdentityProvider(rsaCertificate, rsaKeys.getPrivate());
     EndpointDescription endpoint =
         endpoint(

@@ -10,8 +10,6 @@
 
 package org.eclipse.milo.opcua.stack.core.encoding.binary;
 
-import static io.netty.buffer.Unpooled.buffer;
-
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
@@ -26,6 +24,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
+import org.eclipse.milo.opcua.stack.core.util.BufferUtil;
 
 public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
 
@@ -55,15 +54,21 @@ public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
 
-    DataTypeCodec codec = context.getDataTypeManager().getCodec(encodingId);
+    DataTypeCodec codec =
+        encodingId.isNull() ? null : context.getDataTypeManager().getCodec(encodingId);
 
     if (codec == null) {
       throw new UaSerializationException(
           StatusCodes.Bad_EncodingError,
           "no codec registered for encodingId=" + encodingId.toParseableString());
     }
+    if (!codec.supportsEncoding(ENCODING_NAME)) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "codec does not support Default Binary for encodingId=" + encodingId.toParseableString());
+    }
 
-    ByteBuf buffer = buffer();
+    ByteBuf buffer = BufferUtil.pooledBuffer();
 
     try {
       OpcUaBinaryEncoder encoder = new OpcUaBinaryEncoder(context);
@@ -72,6 +77,9 @@ public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
       encoder.encodeStruct(null, struct, codec);
 
       return ExtensionObject.of(ByteString.of(ByteBufUtil.getBytes(buffer)), encodingId);
+    } catch (ClassCastException e) {
+      // A codec was handed a value of a class other than its own.
+      throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     } finally {
       buffer.release();
     }
@@ -99,8 +107,9 @@ public class OpcUaDefaultBinaryEncoding implements DataTypeEncoding {
 
       try {
         return decoder.decodeStruct(null, codec);
-      } catch (IndexOutOfBoundsException e) {
-        // A truncated body may fail in a codec's primitive read.
+      } catch (IndexOutOfBoundsException | ClassCastException e) {
+        // A truncated body may fail in a codec's primitive read, and a codec fails its cast when
+        // a nested structure decodes to a class other than the one it expects.
         throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
       }
     } else {

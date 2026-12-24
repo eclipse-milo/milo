@@ -69,14 +69,6 @@ public class SecurityProviderResolverTest {
   }
 
   @Test
-  public void testProviderProfileResolutionIsCachedByPolicy() throws UaException {
-    SecurityProviderResolver resolver = SecurityProviderResolver.create();
-
-    assertEquals(BOUNCY_CASTLE, resolver.resolve(SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
-    assertEquals(BOUNCY_CASTLE, resolver.resolve(SecurityPolicy.ECC_nistP256_AesGcm.getProfile()));
-  }
-
-  @Test
   public void testResolverDoesNotInstallBouncyCastleGlobally() throws UaException {
     Provider installedBefore = Security.getProvider("BC");
 

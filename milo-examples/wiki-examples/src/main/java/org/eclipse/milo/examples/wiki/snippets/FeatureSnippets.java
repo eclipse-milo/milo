@@ -11,9 +11,7 @@
 package org.eclipse.milo.examples.wiki.snippets;
 
 import static java.util.Objects.requireNonNull;
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
-import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
@@ -23,15 +21,10 @@ import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
-import org.eclipse.milo.opcua.sdk.client.OpcUaClientConfig;
 import org.eclipse.milo.opcua.sdk.client.gds.GdsClient;
 import org.eclipse.milo.opcua.sdk.client.gds.TrustListApplier;
 import org.eclipse.milo.opcua.sdk.client.gds.TrustListReader;
 import org.eclipse.milo.opcua.sdk.client.methods.UaMethodException;
-import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager;
-import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectSelector;
-import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectVerificationResult;
-import org.eclipse.milo.opcua.sdk.client.reverse.ReverseHelloVerifier;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.aliases.AliasManager;
@@ -39,10 +32,6 @@ import org.eclipse.milo.opcua.sdk.server.aliases.AliasManagerConfig;
 import org.eclipse.milo.opcua.sdk.server.aliases.AliasTarget;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ServerDiagnosticsTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectAttemptEvent;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetHandle;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetListener;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -70,104 +59,11 @@ import org.eclipse.milo.opcua.stack.core.types.structured.CallResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.TrustListDataType;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-/**
- * Samples from the Wiki's Reverse Connect, alias name, GDS, troubleshooting, and diagnostics pages.
- */
+/** Samples from the Wiki's alias name, GDS, troubleshooting, and diagnostics pages. */
 public final class FeatureSnippets {
 
-  private static final Logger LOGGER = LoggerFactory.getLogger(FeatureSnippets.class);
-
   private FeatureSnippets() {}
-
-  // snippet:reverse-listener:start
-  static ReverseConnectManager startReverseListener(
-      InetSocketAddress bindAddress, String expectedServerUri) throws Exception {
-    // ServerUri is an unauthenticated hint. This check only filters, and the
-    // SecureChannel and Session handshakes still validate the server.
-    ReverseHelloVerifier verifier =
-        candidate -> {
-          if (expectedServerUri.equals(candidate.serverUri())) {
-            return ReverseConnectVerificationResult.accept();
-          }
-          return ReverseConnectVerificationResult.reject("Unexpected ServerUri");
-        };
-
-    ReverseConnectManager manager =
-        ReverseConnectManager.builder()
-            .addBindAddress(bindAddress)
-            .setReverseHelloVerifier(verifier)
-            .build();
-
-    manager.startup();
-    return manager;
-  }
-
-  // snippet:reverse-listener:end
-
-  // snippet:reverse-client:start
-  static OpcUaClient connectReverse(ReverseConnectManager manager, OpcUaClientConfig config)
-      throws Exception {
-    EndpointDescription endpoint = config.getEndpoint();
-    String serverUri = endpoint.getServer().getApplicationUri();
-    String endpointUrl = endpoint.getEndpointUrl();
-
-    ReverseConnectSelector selector =
-        ReverseConnectSelector.byServerUriAndEndpointUrl(serverUri, endpointUrl);
-    OpcUaClient client = OpcUaClient.createReverseConnect(config, manager, selector);
-
-    try {
-      client.connectAsync().get(60, TimeUnit.SECONDS);
-    } catch (Exception e) {
-      // Disconnect removes the selector, so a server that arrives later is not claimed.
-      try {
-        client.disconnectAsync().get(10, TimeUnit.SECONDS);
-      } catch (Exception disconnectFailure) {
-        e.addSuppressed(disconnectFailure);
-      }
-      throw e;
-    }
-    return client;
-  }
-
-  // snippet:reverse-client:end
-
-  // snippet:reverse-target:start
-  static ReverseConnectTargetHandle addClientTarget(
-      OpcUaServer server, String clientListenerUrl, String endpointUrl) {
-    ReverseConnectTarget target =
-        ReverseConnectTarget.builder()
-            .setClientListenerUrl(clientListenerUrl)
-            .setEndpointUrl(endpointUrl)
-            .setConnectTimeout(uint(5_000))
-            .setRegistrationPeriod(uint(30_000))
-            .build();
-
-    // Registration only. The target manager makes and retries the connection attempts.
-    return server.addReverseConnectTarget(target);
-  }
-
-  // snippet:reverse-target:end
-
-  // snippet:reverse-target-events:start
-  static void logReverseConnectAttempts(OpcUaServer server) {
-    server.addReverseConnectTargetListener(
-        new ReverseConnectTargetListener() {
-          @Override
-          public void onAttemptEvent(ReverseConnectAttemptEvent event) {
-            LOGGER.info(
-                "Reverse Connect target {} attempt {}: {} {}",
-                event.targetId(),
-                event.attemptNumber(),
-                event.state(),
-                event.statusCode());
-          }
-        });
-  }
-
-  // snippet:reverse-target-events:end
 
   // snippet:alias-start:start
   static AliasManager startAliasManager(OpcUaServer server, UShort namespaceIndex) {

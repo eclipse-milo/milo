@@ -12,7 +12,10 @@ package org.eclipse.milo.opcua.sdk.server;
 
 import static org.eclipse.milo.opcua.stack.core.util.ArrayUtil.transformArray;
 
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.core.NumericRange;
+import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.core.nodes.Node;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableNode;
 import org.eclipse.milo.opcua.sdk.core.nodes.VariableTypeNode;
@@ -20,6 +23,7 @@ import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaServerNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
+import org.eclipse.milo.opcua.stack.core.Diagnostic;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -27,12 +31,16 @@ import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaDefaultBinaryEncod
 import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.builtin.*;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
+import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.StructureDefinition;
 import org.eclipse.milo.opcua.stack.core.util.ArrayUtil;
 import org.jspecify.annotations.Nullable;
 
 public class AttributeReader {
+
+  private static final Consumer<Diagnostic> NOOP_DIAGNOSTIC = diagnostic -> {};
 
   public static DataValue readAttribute(
       AccessContext context,
@@ -42,9 +50,8 @@ public class AttributeReader {
       @Nullable String indexRange,
       @Nullable QualifiedName encodingName) {
 
-    return AttributeId.from(attributeId)
-        .map(id -> readAttribute(context, node, id, timestamps, indexRange, encodingName))
-        .orElseGet(() -> new DataValue(StatusCodes.Bad_AttributeIdInvalid));
+    return readAttribute(
+        context, node, attributeId, timestamps, indexRange, encodingName, NOOP_DIAGNOSTIC);
   }
 
   public static DataValue readAttribute(
@@ -55,7 +62,45 @@ public class AttributeReader {
       @Nullable String indexRange,
       @Nullable QualifiedName encodingName) {
 
-    if (!AttributeId.getAttributes(node.getNodeClass()).contains(attributeId)) {
+    return readAttribute(
+        context, node, attributeId, timestamps, indexRange, encodingName, NOOP_DIAGNOSTIC);
+  }
+
+  /**
+   * Read an attribute, passing the {@link Diagnostic} of any exception that fails the read to
+   * {@code diagnostics}.
+   */
+  static DataValue readAttribute(
+      AccessContext context,
+      UaServerNode node,
+      UInteger attributeId,
+      @Nullable TimestampsToReturn timestamps,
+      @Nullable String indexRange,
+      @Nullable QualifiedName encodingName,
+      Consumer<Diagnostic> diagnostics) {
+
+    AttributeId aid = AttributeId.fromOrNull(attributeId);
+    if (aid != null) {
+      return readAttribute(context, node, aid, timestamps, indexRange, encodingName, diagnostics);
+    } else {
+      return new DataValue(StatusCodes.Bad_AttributeIdInvalid);
+    }
+  }
+
+  /**
+   * Read an attribute, passing the {@link Diagnostic} of any exception that fails the read to
+   * {@code diagnostics}.
+   */
+  static DataValue readAttribute(
+      AccessContext context,
+      UaServerNode node,
+      AttributeId attributeId,
+      @Nullable TimestampsToReturn timestamps,
+      @Nullable String indexRange,
+      @Nullable QualifiedName encodingName,
+      Consumer<Diagnostic> diagnostics) {
+
+    if (!AttributeId.isValidForNodeClass(node.getNodeClass(), attributeId)) {
       return new DataValue(StatusCodes.Bad_AttributeIdInvalid);
     }
 
@@ -63,14 +108,23 @@ public class AttributeReader {
     try {
       value = node.readAttribute(context, attributeId);
     } catch (UaException e) {
+      e.getDiagnostic().ifPresent(diagnostics);
       return new DataValue(e.getStatusCode());
     }
 
     if (attributeId == AttributeId.Value) {
       DataValue dv = (DataValue) value;
+      boolean hasEncoding =
+          encodingName != null && encodingName.isNotNull() && dv.value().isNotNull();
+      boolean hasRange = indexRange != null && !indexRange.isEmpty();
+
+      if (!hasEncoding && !hasRange) {
+        return applyValueTimestamps(dv, timestamps);
+      }
+
       DataValue.Builder dvb = dv.copy();
 
-      if (encodingName != null && encodingName.isNotNull() && dv.value().isNotNull()) {
+      if (hasEncoding) {
         final Object valueObject = dvb.value.value();
 
         Class<?> valueClazz = valueObject.getClass();
@@ -92,7 +146,7 @@ public class AttributeReader {
         }
       }
 
-      if (indexRange != null && !indexRange.isEmpty()) {
+      if (hasRange) {
         try {
           NumericRange range = NumericRange.parse(indexRange);
 
@@ -112,6 +166,7 @@ public class AttributeReader {
               .applyTimestamps(attributeId, timestamps)
               .build();
         } catch (UaException e) {
+          e.getDiagnostic().ifPresent(diagnostics);
           return new DataValue(e.getStatusCode());
         }
       } else {
@@ -149,16 +204,63 @@ public class AttributeReader {
                 }
               }
             }
+            if (value == null) {
+              return new DataValue(StatusCodes.Bad_AttributeIdInvalid);
+            }
+            break;
           }
 
         case RolePermissions:
+          if (value == null) {
+            if (context.getSession().isPresent() && node instanceof UaNode) {
+              // UaNode.readAttribute already evaluated the session-scoped WriteMask (returning an
+              // empty RolePermissionType[0] array when writable or throwing on denial/failure), so
+              // null here means RolePermissions is unsupported for this Session.
+              return new DataValue(StatusCodes.Bad_AttributeIdInvalid);
+            }
+
+            try {
+              if (isRolePermissionsWritable(context, node)) {
+                // OPC 10000-3 §5.2.9: a Node that supports RolePermissions overrides exposes an
+                // empty array when no override is configured rather than Bad_AttributeIdInvalid.
+                value = new RolePermissionType[0];
+              } else {
+                return new DataValue(StatusCodes.Bad_AttributeIdInvalid);
+              }
+            } catch (UaException e) {
+              e.getDiagnostic().ifPresent(diagnostics);
+              return new DataValue(e.getStatusCode());
+            }
+          }
+          // UaNode.readAttribute already sanitizes and authorizes Session-scoped reads of
+          // RolePermissions and UserRolePermissions once; only sanitize here for sessionless or
+          // custom UaServerNode implementations so wire encoding never dereferences malformed
+          // entries.
+          if ((context.getSession().isEmpty() || !(node instanceof UaNode))
+              && value instanceof RolePermissionType[] rolePermissions) {
+            value = sanitizeRolePermissions(rolePermissions);
+          }
+          break;
+
         case UserRolePermissions:
-        case AccessRestrictions:
-        case AccessLevelEx:
-        case InverseName:
           if (value == null) {
             return new DataValue(StatusCodes.Bad_AttributeIdInvalid);
           }
+          if ((context.getSession().isEmpty() || !(node instanceof UaNode))
+              && value instanceof RolePermissionType[] rolePermissions) {
+            value = sanitizeRolePermissions(rolePermissions);
+          }
+          break;
+
+        case AccessRestrictions:
+        case AccessLevelEx:
+        case InverseName:
+        case WriteMask:
+        case UserWriteMask:
+          if (value == null) {
+            return new DataValue(StatusCodes.Bad_AttributeIdInvalid);
+          }
+          break;
       }
 
       if (indexRange != null && !indexRange.isEmpty()) {
@@ -167,16 +269,94 @@ public class AttributeReader {
 
           value = NumericRange.readFromValueAtRange(value, range);
         } catch (UaException e) {
+          e.getDiagnostic().ifPresent(diagnostics);
           return new DataValue(e.getStatusCode());
         }
       }
 
-      return DataValue.newValue()
-          .setValue(Variant.of(value))
-          .setStatus(StatusCode.GOOD)
-          .applyTimestamps(attributeId, timestamps)
-          .build();
+      boolean includeServer =
+          timestamps == TimestampsToReturn.Server || timestamps == TimestampsToReturn.Both;
+
+      return new DataValue(
+          Variant.of(value),
+          StatusCode.GOOD,
+          null,
+          null,
+          includeServer ? DateTime.now() : null,
+          null);
     }
+  }
+
+  private static DataValue applyValueTimestamps(
+      DataValue dv, @Nullable TimestampsToReturn timestamps) {
+
+    boolean includeSource =
+        timestamps == TimestampsToReturn.Source || timestamps == TimestampsToReturn.Both;
+    boolean includeServer =
+        timestamps == TimestampsToReturn.Server || timestamps == TimestampsToReturn.Both;
+
+    DateTime sourceTime = includeSource ? dv.sourceTime() : null;
+    UShort sourcePicoseconds = includeSource ? dv.sourcePicoseconds() : null;
+
+    DateTime serverTime;
+    UShort serverPicoseconds;
+    if (!includeServer) {
+      serverTime = null;
+      serverPicoseconds = null;
+    } else if (dv.serverTime() == null) {
+      serverTime = DateTime.now();
+      serverPicoseconds = null;
+    } else {
+      serverTime = dv.serverTime();
+      serverPicoseconds = dv.serverPicoseconds();
+    }
+
+    if (sourceTime == dv.sourceTime()
+        && sourcePicoseconds == dv.sourcePicoseconds()
+        && serverTime == dv.serverTime()
+        && serverPicoseconds == dv.serverPicoseconds()) {
+      return dv;
+    }
+
+    return new DataValue(
+        dv.value(), dv.statusCode(), sourceTime, sourcePicoseconds, serverTime, serverPicoseconds);
+  }
+
+  private static boolean isRolePermissionsWritable(AccessContext context, UaServerNode node)
+      throws UaException {
+
+    Object writeMask;
+    try {
+      writeMask = node.readAttribute(context, AttributeId.WriteMask);
+    } catch (UaException e) {
+      if (e.getStatusCode().getValue() == StatusCodes.Bad_AttributeIdInvalid) {
+        return false;
+      }
+      throw e;
+    }
+
+    if (writeMask == null) {
+      return false;
+    } else if (writeMask instanceof UInteger mask) {
+      return WriteMask.isSet(mask, WriteMask.RolePermissions);
+    } else {
+      throw new UaException(StatusCodes.Bad_TypeMismatch);
+    }
+  }
+
+  private static RolePermissionType[] sanitizeRolePermissions(
+      RolePermissionType[] rolePermissions) {
+
+    return Stream.of(rolePermissions)
+        .filter(AttributeReader::isValidRolePermission)
+        .toArray(RolePermissionType[]::new);
+  }
+
+  private static boolean isValidRolePermission(@Nullable RolePermissionType rolePermission) {
+    return rolePermission != null
+        && rolePermission.getRoleId() != null
+        && rolePermission.getPermissions() != null
+        && rolePermission.getPermissions().getValue() != null;
   }
 
   private static ExtensionObject transcode(
@@ -203,7 +383,7 @@ public class AttributeReader {
 
     if (newEncodingId != null) {
       return xo.transcode(
-          node.getNodeContext().getServer().getStaticEncodingContext(), newEncodingId, newEncoding);
+          node.getNodeContext().getServer().getEncodingContext(), newEncodingId, newEncoding);
     } else {
       return xo;
     }

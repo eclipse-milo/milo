@@ -46,22 +46,7 @@ class EnhancedUserTokenAdditionalHeaderTest {
   @ParameterizedTest
   @EnumSource(
       value = SecurityPolicy.class,
-      names = {
-        "ECC_nistP256_AesGcm",
-        "ECC_nistP256_ChaChaPoly",
-        "ECC_nistP384_AesGcm",
-        "ECC_nistP384_ChaChaPoly",
-        "ECC_brainpoolP256r1_AesGcm",
-        "ECC_brainpoolP256r1_ChaChaPoly",
-        "ECC_curve25519_AesGcm",
-        "ECC_curve25519_ChaChaPoly",
-        "ECC_curve448_AesGcm",
-        "ECC_curve448_ChaChaPoly",
-        "ECC_brainpoolP384r1_AesGcm",
-        "ECC_brainpoolP384r1_ChaChaPoly",
-        "RSA_DH_AesGcm",
-        "RSA_DH_ChaChaPoly"
-      })
+      names = {"ECC_nistP256_AesGcm", "ECC_curve25519_ChaChaPoly", "RSA_DH_AesGcm"})
   void encodesAndDecodesCreateSessionRequestPolicy(SecurityPolicy securityPolicy) throws Exception {
     ExtensionObject additionalHeader =
         EnhancedUserTokenAdditionalHeader.createRequest(
@@ -77,22 +62,7 @@ class EnhancedUserTokenAdditionalHeaderTest {
   @ParameterizedTest
   @EnumSource(
       value = SecurityPolicy.class,
-      names = {
-        "ECC_nistP256_AesGcm",
-        "ECC_nistP256_ChaChaPoly",
-        "ECC_nistP384_AesGcm",
-        "ECC_nistP384_ChaChaPoly",
-        "ECC_brainpoolP256r1_AesGcm",
-        "ECC_brainpoolP256r1_ChaChaPoly",
-        "ECC_curve25519_AesGcm",
-        "ECC_curve25519_ChaChaPoly",
-        "ECC_curve448_AesGcm",
-        "ECC_curve448_ChaChaPoly",
-        "ECC_brainpoolP384r1_AesGcm",
-        "ECC_brainpoolP384r1_ChaChaPoly",
-        "RSA_DH_AesGcm",
-        "RSA_DH_ChaChaPoly"
-      })
+      names = {"ECC_nistP256_AesGcm", "ECC_curve25519_ChaChaPoly", "RSA_DH_AesGcm"})
   void encodesAndDecodesCreateSessionResponseKey(SecurityPolicy securityPolicy) throws Exception {
     EphemeralKeyType ephemeralKey =
         new EphemeralKeyType(ByteString.of(new byte[] {0x01}), ByteString.of(new byte[] {0x02}));

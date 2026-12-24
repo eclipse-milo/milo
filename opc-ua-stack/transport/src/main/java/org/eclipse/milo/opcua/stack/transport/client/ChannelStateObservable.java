@@ -40,6 +40,57 @@ public interface ChannelStateObservable {
   void removeTransitionListener(TransitionListener listener);
 
   /**
+   * Get the state of this transport's channel.
+   *
+   * <p>The client's Session handling reads this when disconnecting or when an attempt to open or
+   * recover a Session fails. On disconnect, {@code CloseSession} is skipped once the Session's own
+   * channel is gone, i.e. the channel is not {@link ChannelState#CONNECTED} or is no longer the one
+   * the Session is bound to, so disconnecting after a lost channel does not wait for a reconnect to
+   * send a request the Server would reject. Over a transport that is {@link
+   * ChannelState#DISCONNECTED}, failed recovery attempts abandon the Session instead of
+   * reactivating it and are not reported to {@code SessionActivityListener}: nothing connects the
+   * transport again until the application does.
+   *
+   * <p>Implementations must return without acquiring locks that may be held while notifying
+   * transition listeners or completing channel futures, because higher-level FSM guards read this
+   * while holding their own locks.
+   *
+   * @return the state of this transport's channel.
+   */
+  ChannelState getChannelState();
+
+  /**
+   * The state of a client transport's channel, as {@link #getChannelState()} reports it.
+   *
+   * <p>Each transport documents how its own connection lifecycle maps onto these states.
+   */
+  enum ChannelState {
+
+    /**
+     * No channel is ready, and the transport makes no attempt to establish one on its own. A
+     * transport is disconnected before it is first connected and after the application disconnects
+     * it, until it is connected again. A transport that can no longer connect at all is
+     * disconnected too.
+     */
+    DISCONNECTED,
+
+    /** The transport is establishing a channel because it was asked to connect. */
+    CONNECTING,
+
+    /** A channel is ready for service. */
+    CONNECTED,
+
+    /**
+     * No channel is ready, and the transport is establishing one again on its own, after a failed
+     * attempt or a lost channel. This includes the wait before its next attempt.
+     */
+    RECONNECTING,
+
+    /** The application asked the transport to disconnect, and its channel is being closed. */
+    DISCONNECTING
+  }
+
+  /**
    * Callback notified when a client transport gains or loses a usable channel, and when an attempt
    * to establish one fails.
    */

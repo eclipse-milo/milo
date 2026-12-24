@@ -34,13 +34,17 @@ public class DataValueSerializationTest {
   @MethodSource("getValues")
   public void testDataValueRoundTrip(DataValue value) {
     ByteBuf buffer = BufferUtil.pooledBuffer();
-    encoder.setBuffer(buffer);
-    encoder.encodeDataValue(value);
+    try {
+      encoder.setBuffer(buffer);
+      encoder.encodeDataValue(value);
 
-    decoder.setBuffer(buffer);
-    DataValue decodedValue = decoder.decodeDataValue();
+      decoder.setBuffer(buffer);
+      DataValue decodedValue = decoder.decodeDataValue();
 
-    assertEquals(value, decodedValue);
+      assertEquals(value, decodedValue);
+    } finally {
+      buffer.release();
+    }
   }
 
   public static Object[][] getValues() {

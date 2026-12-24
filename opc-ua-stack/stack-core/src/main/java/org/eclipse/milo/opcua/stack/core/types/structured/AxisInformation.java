@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -46,7 +47,7 @@ public class AxisInformation extends Structure implements UaStructuredType {
 
   private final LocalizedText title;
 
-  private final AxisScaleEnumeration axisScaleType;
+  private final @Nullable UaEnumeratedType axisScaleType;
 
   private final Double @Nullable [] axisSteps;
 
@@ -55,6 +56,15 @@ public class AxisInformation extends Structure implements UaStructuredType {
       Range euRange,
       LocalizedText title,
       AxisScaleEnumeration axisScaleType,
+      Double @Nullable [] axisSteps) {
+    this(engineeringUnits, euRange, title, (UaEnumeratedType) axisScaleType, axisSteps);
+  }
+
+  private AxisInformation(
+      EUInformation engineeringUnits,
+      Range euRange,
+      LocalizedText title,
+      UaEnumeratedType axisScaleType,
       Double @Nullable [] axisSteps) {
     this.engineeringUnits = engineeringUnits;
     this.euRange = euRange;
@@ -95,8 +105,25 @@ public class AxisInformation extends Structure implements UaStructuredType {
     return title;
   }
 
-  public AxisScaleEnumeration getAxisScaleType() {
-    return axisScaleType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getAxisScaleTypeValue()}
+   * for the number.
+   */
+  public @Nullable AxisScaleEnumeration getAxisScaleType() {
+    return this.axisScaleType instanceof AxisScaleEnumeration
+        ? (AxisScaleEnumeration) this.axisScaleType
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumAxisScaleType() {
+    AxisScaleEnumeration known = getAxisScaleType();
+    return known != null ? known : this.axisScaleType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getAxisScaleTypeValue() {
+    return EnumValues.number(opcUaEnumAxisScaleType());
   }
 
   public Double @Nullable [] getAxisSteps() {
@@ -115,7 +142,7 @@ public class AxisInformation extends Structure implements UaStructuredType {
     eqb.append(getEngineeringUnits(), that.getEngineeringUnits());
     eqb.append(getEuRange(), that.getEuRange());
     eqb.append(getTitle(), that.getTitle());
-    eqb.append(getAxisScaleType(), that.getAxisScaleType());
+    eqb.append(opcUaEnumAxisScaleType(), that.opcUaEnumAxisScaleType());
     eqb.append(getAxisSteps(), that.getAxisSteps());
     return eqb.build();
   }
@@ -126,7 +153,7 @@ public class AxisInformation extends Structure implements UaStructuredType {
     hcb.append(getEngineeringUnits());
     hcb.append(getEuRange());
     hcb.append(getTitle());
-    hcb.append(getAxisScaleType());
+    hcb.append(opcUaEnumAxisScaleType());
     hcb.append(getAxisSteps());
     return hcb.build();
   }
@@ -137,7 +164,7 @@ public class AxisInformation extends Structure implements UaStructuredType {
     joiner.add("engineeringUnits=" + getEngineeringUnits());
     joiner.add("euRange=" + getEuRange());
     joiner.add("title=" + getTitle());
-    joiner.add("axisScaleType=" + getAxisScaleType());
+    joiner.add("axisScaleType=" + opcUaEnumAxisScaleType());
     joiner.add("axisSteps=" + java.util.Arrays.toString(getAxisSteps()));
     return joiner.toString();
   }
@@ -202,13 +229,17 @@ public class AxisInformation extends Structure implements UaStructuredType {
       final EUInformation engineeringUnits;
       final Range euRange;
       final LocalizedText title;
-      final AxisScaleEnumeration axisScaleType;
+      final UaEnumeratedType axisScaleType;
       final Double[] axisSteps;
       engineeringUnits =
           (EUInformation) decoder.decodeStruct("EngineeringUnits", EUInformation.TYPE_ID);
       euRange = (Range) decoder.decodeStruct("EURange", Range.TYPE_ID);
       title = decoder.decodeLocalizedText("Title");
-      axisScaleType = AxisScaleEnumeration.from(decoder.decodeEnum("AxisScaleType"));
+      axisScaleType =
+          EnumValues.decode(
+              decoder.decodeEnum("AxisScaleType"),
+              AxisScaleEnumeration::from,
+              AxisScaleEnumeration.TypeInfo.TYPE_ID);
       axisSteps = decoder.decodeDoubleArray("AxisSteps");
       return new AxisInformation(engineeringUnits, euRange, title, axisScaleType, axisSteps);
     }
@@ -218,7 +249,7 @@ public class AxisInformation extends Structure implements UaStructuredType {
       encoder.encodeStruct("EngineeringUnits", value.getEngineeringUnits(), EUInformation.TYPE_ID);
       encoder.encodeStruct("EURange", value.getEuRange(), Range.TYPE_ID);
       encoder.encodeLocalizedText("Title", value.getTitle());
-      encoder.encodeEnum("AxisScaleType", value.getAxisScaleType());
+      encoder.encodeEnum("AxisScaleType", value.opcUaEnumAxisScaleType());
       encoder.encodeDoubleArray("AxisSteps", value.getAxisSteps());
     }
   }

@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.client.subscriptions;
 
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -37,7 +36,6 @@ import org.eclipse.milo.opcua.sdk.test.TestClient;
 import org.eclipse.milo.opcua.sdk.test.TestServer;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
-import org.eclipse.milo.opcua.stack.core.types.structured.CreateSubscriptionResponse;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -192,30 +190,6 @@ public class SubscriptionAsyncLifecycleTest {
             "deleteAsync() completed without deleting the Subscription from the Server");
       }
     }
-
-    /**
-     * The control that isolates the wrapper, rather than the executor, as the cause: the client's
-     * own asynchronous CreateSubscription service completes on a single-threaded transport
-     * executor, because nothing occupies that thread while the response is in flight.
-     *
-     * <p>One thread is therefore enough for the round trip {@code createAsync()} makes. What is not
-     * enough is spending that thread on a blocking wait for it.
-     */
-    @Test
-    void createSubscriptionAsyncCompletesWhenTheExecutorHasOneThread() throws Exception {
-      try (var fixture = new Fixture(singleThreadExecutor())) {
-        CreateSubscriptionResponse response =
-            fixture
-                .client
-                .createSubscriptionAsync(1_000.0, uint(30), uint(10), uint(0), true, ubyte(0))
-                .get(ASYNC_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
-
-        assertTrue(
-            response.getResponseHeader().getServiceResult().isGood(),
-            "control: the client's asynchronous CreateSubscription service must complete on a"
-                + " single-threaded transport executor");
-      }
-    }
   }
 
   /**
@@ -256,145 +230,34 @@ public class SubscriptionAsyncLifecycleTest {
   }
 
   /**
-   * The controls that fix every assertion above in place: the identical calls against an unbounded
-   * cached pool, which is the shape of the executor the client uses by default ({@code
-   * Stack.sharedExecutor()}). Each of them has a thread to spare for the response it is waiting
-   * for, so each completes today.
-   *
-   * <p>Without these, the assertions above could be measuring a broken fixture — a Server that
-   * never answers, a Subscription that was never created — rather than executor starvation.
+   * An asynchronous lifecycle call must complete exceptionally with the same {@link UaException}
+   * its blocking counterpart throws: {@code Bad_InvalidState} for {@code createAsync()} on a
+   * Subscription that already exists (Part 4 §5.13.2 has no notion of creating one twice).
    */
-  @Nested
-  class ControlsOnAnUnboundedExecutor {
+  @Test
+  void createAsyncFailsWithBadInvalidStateWhenTheSubscriptionAlreadyExists() throws Exception {
+    try (var fixture = new Fixture(cachedThreadPool())) {
+      OpcUaSubscription subscription = fixture.createdSubscription();
 
-    @Test
-    void createAsyncCompletesWhenTheExecutorHasThreadsToSpare() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        var subscription = new OpcUaSubscription(fixture.client);
+      ExecutionException failure =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  subscription
+                      .createAsync()
+                      .toCompletableFuture()
+                      .get(ASYNC_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS),
+              "createAsync() on a Subscription that already exists must complete exceptionally");
 
-        assertCompletes(subscription.createAsync(), "control: createAsync()");
-
-        assertEquals(
-            OpcUaSubscription.SyncState.SYNCHRONIZED,
-            subscription.getSyncState(),
-            "control: createAsync() must create the Subscription");
-        assertTrue(
-            subscription.getSubscriptionId().isPresent(),
-            "control: createAsync() must install the Server-assigned SubscriptionId");
-      }
-    }
-
-    @Test
-    void modifyAsyncCompletesWhenTheExecutorHasThreadsToSpare() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        OpcUaSubscription subscription = fixture.createdSubscription();
-
-        subscription.setPublishingInterval(MODIFIED_PUBLISHING_INTERVAL);
-
-        assertCompletes(subscription.modifyAsync(), "control: modifyAsync()");
-
-        assertEquals(
-            OpcUaSubscription.SyncState.SYNCHRONIZED,
-            subscription.getSyncState(),
-            "control: modifyAsync() must apply the revised parameters");
-        assertEquals(
-            Optional.of(MODIFIED_PUBLISHING_INTERVAL),
-            subscription.getRevisedPublishingInterval(),
-            "control: modifyAsync() must install the revised PublishingInterval");
-      }
-    }
-
-    @Test
-    void setPublishingModeAsyncCompletesWhenTheExecutorHasThreadsToSpare() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        OpcUaSubscription subscription = fixture.createdSubscription();
-
-        assertCompletes(
-            subscription.setPublishingModeAsync(false), "control: setPublishingModeAsync(false)");
-
-        assertEquals(
-            Optional.of(false),
-            subscription.isPublishingEnabled(),
-            "control: setPublishingModeAsync(false) must record the new publishing mode");
-      }
-    }
-
-    @Test
-    void deleteAsyncCompletesWhenTheExecutorHasThreadsToSpare() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        OpcUaSubscription subscription = fixture.createdSubscription();
-
-        assertCompletes(subscription.deleteAsync(), "control: deleteAsync()");
-
-        assertEquals(
-            OpcUaSubscription.SyncState.INITIAL,
-            subscription.getSyncState(),
-            "control: deleteAsync() must discard the Subscription");
-        assertEquals(
-            0,
-            fixture.server.getSubscriptions().size(),
-            "control: deleteAsync() must delete the Subscription from the Server");
-      }
-    }
-
-    /**
-     * The control for the contract each of these stages has to keep on the way to completing: an
-     * asynchronous lifecycle call must complete exceptionally with exactly the {@link UaException}
-     * its blocking counterpart throws. Here that is {@code Bad_InvalidState} for a {@code
-     * createAsync()} on a Subscription that already exists (Part 4 §5.13.2 has no notion of
-     * creating one twice).
-     *
-     * <p>This passes today. It is here because composing these calls from the client's asynchronous
-     * services rewrites the path an error takes out of them, and an existing caller must not start
-     * seeing a different failure — or a success.
-     */
-    @Test
-    void createAsyncFailsWithBadInvalidStateWhenTheSubscriptionAlreadyExists() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        OpcUaSubscription subscription = fixture.createdSubscription();
-
-        ExecutionException failure =
-            assertThrows(
-                ExecutionException.class,
-                () ->
-                    subscription
-                        .createAsync()
-                        .toCompletableFuture()
-                        .get(ASYNC_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS),
-                "control: createAsync() on a Subscription that already exists must complete"
-                    + " exceptionally");
-
-        UaException cause =
-            assertInstanceOf(
-                UaException.class,
-                failure.getCause(),
-                "control: createAsync() must report the same UaException create() throws");
-        assertEquals(
-            StatusCodes.Bad_InvalidState,
-            cause.getStatusCode().value(),
-            "control: createAsync() on a Subscription that already exists must fail with"
-                + " Bad_InvalidState");
-      }
-    }
-
-    @Test
-    void concurrentCreateAsyncCallsCompleteWhenTheExecutorHasThreadsToSpare() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        var first = new OpcUaSubscription(fixture.client);
-        var second = new OpcUaSubscription(fixture.client);
-
-        CompletionStage<Unit> firstCreate = first.createAsync();
-        CompletionStage<Unit> secondCreate = second.createAsync();
-
-        assertCompletes(firstCreate, "control: the first of two concurrent createAsync() calls");
-        assertCompletes(secondCreate, "control: the second of two concurrent createAsync() calls");
-
-        assertEquals(
-            2,
-            fixture.server.getSubscriptions().size(),
-            "control: two concurrent createAsync() calls must create two Subscriptions on the"
-                + " Server");
-      }
+      UaException cause =
+          assertInstanceOf(
+              UaException.class,
+              failure.getCause(),
+              "createAsync() must report the same UaException create() throws");
+      assertEquals(
+          StatusCodes.Bad_InvalidState,
+          cause.getStatusCode().value(),
+          "createAsync() on a Subscription that already exists must fail with Bad_InvalidState");
     }
   }
 

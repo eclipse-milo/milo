@@ -36,6 +36,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ServerState;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
+import org.eclipse.milo.opcua.stack.core.types.structured.AccessLevelExType;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataSetMetaDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.EnumDefinition;
 import org.eclipse.milo.opcua.stack.core.types.structured.EnumDescription;
@@ -119,20 +120,43 @@ class DataTypeSchemaHeadersTest {
   }
 
   /**
-   * The namespace 0 node of AccessLevelExType carries no DataTypeDefinition, so it cannot be
-   * described as an OptionSet; as a subtype of UInt32 it is described as a simple type, which
-   * announces the same BuiltInType (7) Table 7 rule 5 requires.
+   * An OptionSet is described with the BuiltInType of its UInteger type (Table 7 rule 5), not the
+   * Int32 an enumeration gets, although both are described by an EnumDefinition.
    */
   @Test
-  void optionSetWithoutDefinitionIsDescribedAsSimpleUIntegerSubtype() {
+  void optionSetGetsEnumDescriptionWithItsUIntegerType() {
     PublishedDataSetConfig populated =
         DataTypeSchemaHeaders.populate(dataSet("optionset", NodeIds.AccessLevelExType), tree);
 
     assertEquals(
         List.of(
-            new SimpleTypeDescription(
+            new EnumDescription(
                 NodeIds.AccessLevelExType,
                 new QualifiedName(0, "AccessLevelExType"),
+                AccessLevelExType.definition(),
+                ubyte(7))),
+        populated.getEnumDataTypes());
+    assertTrue(populated.getSimpleDataTypes().isEmpty());
+  }
+
+  /**
+   * An OptionSet whose node carries no DataTypeDefinition cannot be described as one; as a subtype
+   * of UInt32 it is described as a simple type, which announces the same BuiltInType (7) Table 7
+   * rule 5 requires.
+   */
+  @Test
+  void optionSetWithoutDefinitionIsDescribedAsSimpleUIntegerSubtype() {
+    NodeId optionSetId = testServer.addDataType("SH_OptionSet", NodeIds.UInt32, null);
+    DataTypeTree currentTree = testServer.getServer().getDataTypeTree();
+
+    PublishedDataSetConfig populated =
+        DataTypeSchemaHeaders.populate(dataSet("undefined-optionset", optionSetId), currentTree);
+
+    assertEquals(
+        List.of(
+            new SimpleTypeDescription(
+                optionSetId,
+                new QualifiedName(testServer.getNamespaceIndex(), "SH_OptionSet"),
                 NodeIds.UInt32,
                 ubyte(7))),
         populated.getSimpleDataTypes());

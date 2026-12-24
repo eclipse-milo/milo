@@ -29,7 +29,9 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeManager;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
@@ -61,7 +63,9 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.ULong;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.util.ArrayUtil;
 import org.eclipse.milo.opcua.stack.core.util.Namespaces;
+import org.eclipse.milo.opcua.stack.core.util.UriUtil;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
 public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
@@ -120,6 +124,8 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
     jsonWriter = new JsonWriter(output);
     jsonWriter.setHtmlSafe(false);
+
+    contextStack.clear();
   }
 
   /**
@@ -350,7 +356,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
     try {
       EncoderContext context = contextPeek();
-      if (encoding == Encoding.VERBOSE || context == EncoderContext.BUILTIN || value != 0.0f) {
+      if (encoding == Encoding.VERBOSE
+          || context == EncoderContext.BUILTIN
+          || Float.compare(value, 0.0f) != 0) {
         if (field != null) {
           jsonWriter.name(field);
         }
@@ -379,7 +387,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
     try {
       EncoderContext context = contextPeek();
-      if (encoding == Encoding.VERBOSE || context == EncoderContext.BUILTIN || value != 0.0d) {
+      if (encoding == Encoding.VERBOSE
+          || context == EncoderContext.BUILTIN
+          || Double.compare(value, 0.0d) != 0) {
         if (field != null) {
           jsonWriter.name(field);
         }
@@ -555,7 +565,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         }
         jsonWriter.value(expanded.toParseableString());
       }
-    } catch (IOException e) {
+    } catch (IOException | IllegalArgumentException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
   }
@@ -584,7 +594,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           if (index.serverIndex().intValue() != 0) {
             String uri = encodingContext.getServerTable().get(index.serverIndex().intValue());
             if (uri != null) {
-              sb.append("svu=").append(uri).append(";");
+              sb.append("svu=").append(UriUtil.escape(uri)).append(";");
             } else {
               throw new UaSerializationException(
                   StatusCodes.Bad_EncodingError,
@@ -594,7 +604,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         } else if (value.server() instanceof ServerUri uri) {
           UInteger index = encodingContext.getServerTable().getIndex(uri.serverUri());
           if (index == null || index.intValue() != 0) {
-            sb.append("svu=").append(uri.serverUri()).append(";");
+            sb.append("svu=").append(UriUtil.escape(uri.serverUri())).append(";");
           }
         }
 
@@ -602,7 +612,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           if (index.namespaceIndex().intValue() != 0) {
             String uri = encodingContext.getNamespaceTable().get(index.namespaceIndex().intValue());
             if (uri != null) {
-              sb.append("nsu=").append(uri).append(";");
+              sb.append("nsu=").append(UriUtil.escape(uri)).append(";");
             } else {
               throw new UaSerializationException(
                   StatusCodes.Bad_EncodingError,
@@ -611,7 +621,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           }
         } else if (value.namespace() instanceof NamespaceUri uri) {
           if (!uri.namespaceUri().equals(Namespaces.OPC_UA)) {
-            sb.append("nsu=").append(uri.namespaceUri()).append(";");
+            sb.append("nsu=").append(UriUtil.escape(uri.namespaceUri())).append(";");
           }
         }
 
@@ -704,14 +714,14 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         } else {
           String namespaceUri = encodingContext.getNamespaceTable().get(index);
           if (namespaceUri != null) {
-            jsonWriter.value("nsu=%s;%s".formatted(namespaceUri, value.name()));
+            jsonWriter.value("nsu=" + UriUtil.escape(namespaceUri) + ";" + value.name());
           } else {
             throw new UaSerializationException(
                 StatusCodes.Bad_EncodingError, "namespace index=" + index + " not found");
           }
         }
       }
-    } catch (IOException e) {
+    } catch (IOException | IllegalArgumentException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
   }
@@ -773,10 +783,10 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         } else {
           JsonObject body =
               value instanceof ExtensionObject.Json xo ? readNativeBody(xo.getBody()) : null;
-          NodeId typeId = value.getEncodingOrTypeId();
-          if (!(value instanceof ExtensionObject.Json)) {
-            typeId = encodingContext.getDataTypeManager().getDataTypeId(typeId);
-          }
+          NodeId typeId =
+              value instanceof ExtensionObject.Json
+                  ? value.getEncodingOrTypeId()
+                  : opaqueBodyDataTypeId(value);
           if (typeId == null || typeId.isNull()) {
             throw new UaSerializationException(
                 StatusCodes.Bad_EncodingError,
@@ -813,11 +823,47 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     }
   }
 
+  /**
+   * Resolve the DataType of a Binary or XML ExtensionObject for its envelope, which names the
+   * DataType and the body's format but not the encoding id. A decoder takes the encoding id back
+   * from the DataType's forward mapping for that format, so a body is written only when that
+   * mapping returns the body's own id. A body labelled with its DataType's id fails the same way,
+   * unless the DataType is registered as its own encoding id.
+   *
+   * @return the body's DataType id, or {@code null} if the body's id resolves to none.
+   * @throws UaSerializationException with {@code Bad_EncodingError} if a decoder would give the
+   *     body another id, or none.
+   */
+  private @Nullable NodeId opaqueBodyDataTypeId(ExtensionObject value) {
+    DataTypeManager manager = encodingContext.getDataTypeManager();
+    NodeId encodingId = value.getEncodingOrTypeId();
+    NodeId dataTypeId = manager.getDataTypeId(encodingId);
+
+    if (dataTypeId == null) {
+      return null;
+    }
+
+    NodeId decodedId =
+        value instanceof ExtensionObject.Binary
+            ? manager.getBinaryEncodingId(dataTypeId)
+            : manager.getXmlEncodingId(dataTypeId);
+
+    if (!encodingId.equals(decodedId)) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "a JSON envelope would bring ExtensionObject encoding id "
+              + encodingId.toParseableString()
+              + " back as "
+              + (decodedId != null ? decodedId.toParseableString() : "no id"));
+    }
+
+    return dataTypeId;
+  }
+
   private JsonObject readNativeBody(String body) throws IOException {
     try (JsonReader reader =
         JsonValueBuffer.newReader(new StringReader(body), encodingContext.getEncodingLimits())) {
-      JsonElement value =
-          JsonValueBuffer.read(reader, encodingContext.getEncodingLimits().getMaxRecursionDepth());
+      JsonElement value = JsonValueBuffer.read(reader, encodingContext.getEncodingLimits());
       if (!value.isJsonObject() || reader.peek() != JsonToken.END_DOCUMENT) {
         throw new UaSerializationException(
             StatusCodes.Bad_EncodingError, "ExtensionObject JSON body must be one object");
@@ -866,7 +912,13 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
         // Part 6, 5.4.2.18: the Variant fields share the DataValue object.
         Variant v = value.value();
         if (v.isNotNull()) {
-          encodeVariantFields(v.value());
+          // The decoders count a DataValue's Variant only when it has one.
+          int previous = NestingLevels.ENCODED_VALUES.enter(encodingContext);
+          try {
+            encodeVariantFields(v.value());
+          } finally {
+            NestingLevels.ENCODED_VALUES.exit(previous);
+          }
         }
         StatusCode s = value.statusCode();
         if (s.value() != 0L) {
@@ -925,6 +977,9 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
 
   @Override
   public void encodeVariant(String field, Variant value) throws UaSerializationException {
+    // Counted per thread: a structure in the Variant is written by a new encoder, as an
+    // ExtensionObject, before the Variant is done.
+    int previous = NestingLevels.ENCODED_VALUES.enter(encodingContext);
     try {
       if (value == null || value.isNull()) {
         EncoderContext context = contextPeek();
@@ -945,6 +1000,8 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       encodeVariantValue(value.value());
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+    } finally {
+      NestingLevels.ENCODED_VALUES.exit(previous);
     }
   }
 
@@ -1093,87 +1150,90 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   private void encodeBuiltinTypeValue(String field, int typeId, Object value)
       throws UaSerializationException {
     contextPush(EncoderContext.BUILTIN);
-    switch (typeId) {
-      case 1:
-        encodeBoolean(field, (Boolean) value);
-        break;
-      case 2:
-        encodeSByte(field, (Byte) value);
-        break;
-      case 3:
-        encodeByte(field, (UByte) value);
-        break;
-      case 4:
-        encodeInt16(field, (Short) value);
-        break;
-      case 5:
-        encodeUInt16(field, (UShort) value);
-        break;
-      case 6:
-        encodeInt32(field, (Integer) value);
-        break;
-      case 7:
-        encodeUInt32(field, (UInteger) value);
-        break;
-      case 8:
-        encodeInt64(field, (Long) value);
-        break;
-      case 9:
-        encodeUInt64(field, (ULong) value);
-        break;
-      case 10:
-        encodeFloat(field, (Float) value);
-        break;
-      case 11:
-        encodeDouble(field, (Double) value);
-        break;
-      case 12:
-        encodeString(field, (String) value);
-        break;
-      case 13:
-        encodeDateTime(field, (DateTime) value);
-        break;
-      case 14:
-        encodeGuid(field, (UUID) value);
-        break;
-      case 15:
-        encodeByteString(field, (ByteString) value);
-        break;
-      case 16:
-        encodeXmlElement(field, (XmlElement) value);
-        break;
-      case 17:
-        encodeNodeId(field, (NodeId) value);
-        break;
-      case 18:
-        encodeExpandedNodeId(field, (ExpandedNodeId) value);
-        break;
-      case 19:
-        encodeStatusCode(field, (StatusCode) value);
-        break;
-      case 20:
-        encodeQualifiedName(field, (QualifiedName) value);
-        break;
-      case 21:
-        encodeLocalizedText(field, (LocalizedText) value);
-        break;
-      case 22:
-        encodeExtensionObject(field, (ExtensionObject) value);
-        break;
-      case 23:
-        encodeDataValue(field, (DataValue) value);
-        break;
-      case 24:
-        encodeVariant(field, (Variant) value);
-        break;
-      case 25:
-        encodeDiagnosticInfo(field, (DiagnosticInfo) value);
-        break;
-      default:
-        throw new UaSerializationException(
-            StatusCodes.Bad_EncodingError, "not a built-in type: " + value.getClass());
+    try {
+      switch (typeId) {
+        case 1:
+          encodeBoolean(field, (Boolean) value);
+          break;
+        case 2:
+          encodeSByte(field, (Byte) value);
+          break;
+        case 3:
+          encodeByte(field, (UByte) value);
+          break;
+        case 4:
+          encodeInt16(field, (Short) value);
+          break;
+        case 5:
+          encodeUInt16(field, (UShort) value);
+          break;
+        case 6:
+          encodeInt32(field, (Integer) value);
+          break;
+        case 7:
+          encodeUInt32(field, (UInteger) value);
+          break;
+        case 8:
+          encodeInt64(field, (Long) value);
+          break;
+        case 9:
+          encodeUInt64(field, (ULong) value);
+          break;
+        case 10:
+          encodeFloat(field, (Float) value);
+          break;
+        case 11:
+          encodeDouble(field, (Double) value);
+          break;
+        case 12:
+          encodeString(field, (String) value);
+          break;
+        case 13:
+          encodeDateTime(field, (DateTime) value);
+          break;
+        case 14:
+          encodeGuid(field, (UUID) value);
+          break;
+        case 15:
+          encodeByteString(field, (ByteString) value);
+          break;
+        case 16:
+          encodeXmlElement(field, (XmlElement) value);
+          break;
+        case 17:
+          encodeNodeId(field, (NodeId) value);
+          break;
+        case 18:
+          encodeExpandedNodeId(field, (ExpandedNodeId) value);
+          break;
+        case 19:
+          encodeStatusCode(field, (StatusCode) value);
+          break;
+        case 20:
+          encodeQualifiedName(field, (QualifiedName) value);
+          break;
+        case 21:
+          encodeLocalizedText(field, (LocalizedText) value);
+          break;
+        case 22:
+          encodeExtensionObject(field, (ExtensionObject) value);
+          break;
+        case 23:
+          encodeDataValue(field, (DataValue) value);
+          break;
+        case 24:
+          encodeVariant(field, (Variant) value);
+          break;
+        case 25:
+          encodeDiagnosticInfo(field, (DiagnosticInfo) value);
+          break;
+        default:
+          throw new UaSerializationException(
+              StatusCodes.Bad_EncodingError, "not a built-in type: " + value.getClass());
+      }
+    } finally {
+      contextPop();
     }
-    contextPop();
   }
 
   private static Class<?> getClass(@NonNull Object o) {
@@ -1197,6 +1257,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   @Override
   public void encodeDiagnosticInfo(String field, DiagnosticInfo value)
       throws UaSerializationException {
+    int previous = NestingLevels.ENCODED_VALUES.enter(encodingContext);
     try {
       EncoderContext context = contextPeek();
       if (encoding == Encoding.VERBOSE || context == EncoderContext.BUILTIN || value != null) {
@@ -1234,6 +1295,8 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       }
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+    } finally {
+      NestingLevels.ENCODED_VALUES.exit(previous);
     }
   }
 
@@ -1305,11 +1368,6 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
   public void encodeStruct(String field, UaStructuredType value, NodeId dataTypeId)
       throws UaSerializationException {
 
-    if (value == null) {
-      throw new UaSerializationException(
-          StatusCodes.Bad_EncodingError, "encodeStruct: value is null");
-    }
-
     DataTypeCodec codec = encodingContext.getDataTypeManager().getCodec(dataTypeId);
 
     if (codec == null) {
@@ -1317,19 +1375,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           StatusCodes.Bad_EncodingError, "no codec registered: " + dataTypeId);
     }
 
-    try {
-      if (field != null) {
-        jsonWriter.name(field);
-      }
-
-      contextPush(EncoderContext.STRUCT);
-      jsonWriter.beginObject();
-      codec.encode(encodingContext, this, value);
-      jsonWriter.endObject();
-      contextPop();
-    } catch (IOException e) {
-      throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
-    }
+    encodeStruct(field, value, codec);
   }
 
   @Override
@@ -1347,12 +1393,32 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
       }
 
       contextPush(EncoderContext.STRUCT);
-      jsonWriter.beginObject();
-      codec.encode(encodingContext, this, value);
-      jsonWriter.endObject();
-      contextPop();
+      try {
+        jsonWriter.beginObject();
+        encodeNested(codec, value);
+        jsonWriter.endObject();
+      } finally {
+        contextPop();
+      }
     } catch (IOException e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+    }
+  }
+
+  /**
+   * Encode a structure one nesting level deeper, refusing it past MaxRecursionDepth.
+   *
+   * <p>The level is counted per thread, so nesting through ExtensionObject bodies, each encoded by
+   * a new encoder, adds up.
+   */
+  private void encodeNested(DataTypeCodec codec, UaStructuredType value)
+      throws UaSerializationException {
+
+    int previous = NestingLevels.ENCODED_STRUCTURES.enter(encodingContext);
+    try {
+      codec.encode(encodingContext, this, value);
+    } finally {
+      NestingLevels.ENCODED_STRUCTURES.exit(previous);
     }
   }
 
@@ -1601,26 +1667,23 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           int[] dimensions = value.getDimensions();
 
           jsonWriter.beginObject();
-          try {
-            // "Array" member
-            jsonWriter.name("Array");
-            jsonWriter.beginArray();
-            for (int i = 0; i < Array.getLength(flatArray); i++) {
-              Object e = Array.get(flatArray, i);
-              encodeBuiltinTypeArrayElement(dataType.getTypeId(), e);
-            }
-            jsonWriter.endArray();
-
-            // "Dimensions" member
-            jsonWriter.name("Dimensions");
-            jsonWriter.beginArray();
-            for (int dimension : dimensions) {
-              jsonWriter.value(dimension);
-            }
-            jsonWriter.endArray();
-          } finally {
-            jsonWriter.endObject();
+          // "Array" member
+          jsonWriter.name("Array");
+          jsonWriter.beginArray();
+          for (int i = 0; i < Array.getLength(flatArray); i++) {
+            Object e = Array.get(flatArray, i);
+            encodeBuiltinTypeArrayElement(dataType.getTypeId(), e);
           }
+          jsonWriter.endArray();
+
+          // "Dimensions" member
+          jsonWriter.name("Dimensions");
+          jsonWriter.beginArray();
+          for (int dimension : dimensions) {
+            jsonWriter.value(dimension);
+          }
+          jsonWriter.endArray();
+          jsonWriter.endObject();
         }
       }
     } catch (IOException e) {
@@ -1652,31 +1715,28 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           int[] dimensions = value.getDimensions();
 
           jsonWriter.beginObject();
+          // "Array" member
+          jsonWriter.name("Array");
+          jsonWriter.beginArray();
+          contextPush(EncoderContext.BUILTIN);
           try {
-            // "Array" member
-            jsonWriter.name("Array");
-            jsonWriter.beginArray();
-            contextPush(EncoderContext.BUILTIN);
-            try {
-              for (int i = 0; i < Array.getLength(flatArray); i++) {
-                Object e = Array.get(flatArray, i);
-                encodeEnum(null, (UaEnumeratedType) e);
-              }
-            } finally {
-              contextPop();
+            for (int i = 0; i < Array.getLength(flatArray); i++) {
+              Object e = Array.get(flatArray, i);
+              encodeEnum(null, (UaEnumeratedType) e);
             }
-            jsonWriter.endArray();
-
-            // "Dimensions" member
-            jsonWriter.name("Dimensions");
-            jsonWriter.beginArray();
-            for (int dimension : dimensions) {
-              jsonWriter.value(dimension);
-            }
-            jsonWriter.endArray();
           } finally {
-            jsonWriter.endObject();
+            contextPop();
           }
+          jsonWriter.endArray();
+
+          // "Dimensions" member
+          jsonWriter.name("Dimensions");
+          jsonWriter.beginArray();
+          for (int dimension : dimensions) {
+            jsonWriter.value(dimension);
+          }
+          jsonWriter.endArray();
+          jsonWriter.endObject();
         }
       }
     } catch (IOException e) {
@@ -1709,26 +1769,23 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           int[] dimensions = value.getDimensions();
 
           jsonWriter.beginObject();
-          try {
-            // "Array" member
-            jsonWriter.name("Array");
-            jsonWriter.beginArray();
-            for (int i = 0; i < Array.getLength(flatArray); i++) {
-              UaStructuredType e = (UaStructuredType) Array.get(flatArray, i);
-              encodeStruct(null, e, dataTypeId);
-            }
-            jsonWriter.endArray();
-
-            // "Dimensions" member
-            jsonWriter.name("Dimensions");
-            jsonWriter.beginArray();
-            for (int dimension : dimensions) {
-              jsonWriter.value(dimension);
-            }
-            jsonWriter.endArray();
-          } finally {
-            jsonWriter.endObject();
+          // "Array" member
+          jsonWriter.name("Array");
+          jsonWriter.beginArray();
+          for (int i = 0; i < Array.getLength(flatArray); i++) {
+            UaStructuredType e = (UaStructuredType) Array.get(flatArray, i);
+            encodeStruct(null, e, dataTypeId);
           }
+          jsonWriter.endArray();
+
+          // "Dimensions" member
+          jsonWriter.name("Dimensions");
+          jsonWriter.beginArray();
+          for (int dimension : dimensions) {
+            jsonWriter.value(dimension);
+          }
+          jsonWriter.endArray();
+          jsonWriter.endObject();
         }
       }
     } catch (IOException e) {

@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -47,7 +48,7 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
 
   private final Boolean isCyclic;
 
-  private final PubSubState status;
+  private final @Nullable UaEnumeratedType status;
 
   private final DateTime nextReportTime;
 
@@ -58,6 +59,24 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
       DateTime timestamp,
       Boolean isCyclic,
       PubSubState status,
+      DateTime nextReportTime) {
+    this(
+        messageId,
+        messageType,
+        publisherId,
+        timestamp,
+        isCyclic,
+        (UaEnumeratedType) status,
+        nextReportTime);
+  }
+
+  private JsonStatusMessage(
+      @Nullable String messageId,
+      @Nullable String messageType,
+      @Nullable String publisherId,
+      DateTime timestamp,
+      Boolean isCyclic,
+      UaEnumeratedType status,
       DateTime nextReportTime) {
     this.messageId = messageId;
     this.messageType = messageType;
@@ -108,8 +127,23 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
     return isCyclic;
   }
 
-  public PubSubState getStatus() {
-    return status;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getStatusValue()} for the
+   * number.
+   */
+  public @Nullable PubSubState getStatus() {
+    return this.status instanceof PubSubState ? (PubSubState) this.status : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumStatus() {
+    PubSubState known = getStatus();
+    return known != null ? known : this.status;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getStatusValue() {
+    return EnumValues.number(opcUaEnumStatus());
   }
 
   public DateTime getNextReportTime() {
@@ -130,7 +164,7 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
     eqb.append(getPublisherId(), that.getPublisherId());
     eqb.append(getTimestamp(), that.getTimestamp());
     eqb.append(getIsCyclic(), that.getIsCyclic());
-    eqb.append(getStatus(), that.getStatus());
+    eqb.append(opcUaEnumStatus(), that.opcUaEnumStatus());
     eqb.append(getNextReportTime(), that.getNextReportTime());
     return eqb.build();
   }
@@ -143,7 +177,7 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
     hcb.append(getPublisherId());
     hcb.append(getTimestamp());
     hcb.append(getIsCyclic());
-    hcb.append(getStatus());
+    hcb.append(opcUaEnumStatus());
     hcb.append(getNextReportTime());
     return hcb.build();
   }
@@ -156,7 +190,7 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
     joiner.add("publisherId='" + getPublisherId() + "'");
     joiner.add("timestamp=" + getTimestamp());
     joiner.add("isCyclic=" + getIsCyclic());
-    joiner.add("status=" + getStatus());
+    joiner.add("status=" + opcUaEnumStatus());
     joiner.add("nextReportTime=" + getNextReportTime());
     return joiner.toString();
   }
@@ -239,14 +273,16 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
       final String publisherId;
       final DateTime timestamp;
       final Boolean isCyclic;
-      final PubSubState status;
+      final UaEnumeratedType status;
       final DateTime nextReportTime;
       messageId = decoder.decodeString("MessageId");
       messageType = decoder.decodeString("MessageType");
       publisherId = decoder.decodeString("PublisherId");
       timestamp = decoder.decodeDateTime("Timestamp");
       isCyclic = decoder.decodeBoolean("IsCyclic");
-      status = PubSubState.from(decoder.decodeEnum("Status"));
+      status =
+          EnumValues.decode(
+              decoder.decodeEnum("Status"), PubSubState::from, PubSubState.TypeInfo.TYPE_ID);
       nextReportTime = decoder.decodeDateTime("NextReportTime");
       return new JsonStatusMessage(
           messageId, messageType, publisherId, timestamp, isCyclic, status, nextReportTime);
@@ -259,7 +295,7 @@ public class JsonStatusMessage extends Structure implements UaStructuredType {
       encoder.encodeString("PublisherId", value.getPublisherId());
       encoder.encodeDateTime("Timestamp", value.getTimestamp());
       encoder.encodeBoolean("IsCyclic", value.getIsCyclic());
-      encoder.encodeEnum("Status", value.getStatus());
+      encoder.encodeEnum("Status", value.opcUaEnumStatus());
       encoder.encodeDateTime("NextReportTime", value.getNextReportTime());
     }
   }

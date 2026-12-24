@@ -173,6 +173,7 @@ public final class Stack {
           };
 
       executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+      executor.setRemoveOnCancelPolicy(true);
 
       SCHEDULED_EXECUTOR_SERVICE = executor;
     }

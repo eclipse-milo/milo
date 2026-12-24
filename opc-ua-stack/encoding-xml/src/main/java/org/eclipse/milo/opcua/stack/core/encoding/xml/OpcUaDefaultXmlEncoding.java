@@ -45,6 +45,11 @@ public class OpcUaDefaultXmlEncoding implements DataTypeEncoding {
 
   @Override
   public ExtensionObject encode(EncodingContext context, UaStructuredType struct) {
+    return encode(context, struct, false);
+  }
+
+  static ExtensionObject encode(
+      EncodingContext context, UaStructuredType struct, boolean allowBinary) {
     NodeId encodingId;
     try {
       encodingId = struct.getXmlEncodingId().toNodeIdOrThrow(context.getNamespaceTable());
@@ -52,12 +57,19 @@ public class OpcUaDefaultXmlEncoding implements DataTypeEncoding {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
 
-    DataTypeCodec codec = context.getDataTypeManager().getCodec(encodingId);
+    DataTypeCodec codec =
+        encodingId.isNull() ? null : context.getDataTypeManager().getCodec(encodingId);
 
-    if (codec == null) {
+    // Choose the body before writing it. An error from a supported codec must reach the caller.
+    if (codec == null || !codec.supportsEncoding(ENCODING_NAME)) {
+      if (allowBinary) {
+        return ExtensionObject.encode(context, struct);
+      }
+
+      String reason = codec == null ? "no codec registered" : "codec does not support Default XML";
       throw new UaSerializationException(
           StatusCodes.Bad_EncodingError,
-          "no codec registered for encodingId=" + encodingId.toParseableString());
+          reason + " for encodingId=" + encodingId.toParseableString());
     }
 
     try (var encoder = new OpcUaXmlEncoder(context)) {
@@ -66,6 +78,9 @@ public class OpcUaDefaultXmlEncoding implements DataTypeEncoding {
       encoder.encodeStruct(xmlName, struct, codec);
 
       return ExtensionObject.of(XmlElement.of(encoder.getOutputString()), encodingId);
+    } catch (UaSerializationException e) {
+      // Keep the encoder's status, such as Bad_EncodingLimitsExceeded.
+      throw e;
     } catch (Exception e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
@@ -95,7 +110,12 @@ public class OpcUaDefaultXmlEncoding implements DataTypeEncoding {
 
       // We have to use decoder.decodeStruct() instead of codec.decode() because
       // XML-encoded structs are wrapped in a container element with the struct name.
-      return decoder.decodeStruct(null, codec);
+      try {
+        return decoder.decodeStruct(null, codec);
+      } catch (ClassCastException e) {
+        // A nested structure decoded to a class other than the one the codec expects.
+        throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
+      }
     } else {
       throw new UaSerializationException(
           StatusCodes.Bad_DecodingError, "not XML encoded" + encoded);

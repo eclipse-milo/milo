@@ -62,6 +62,9 @@ public class OpcUaDefaultJsonEncoding implements DataTypeEncoding {
       encoder.encodeStruct(null, struct, codec);
 
       return ExtensionObject.of(encoder.getOutputString(), typeId);
+    } catch (UaSerializationException e) {
+      // Keep the encoder's status, such as Bad_EncodingLimitsExceeded.
+      throw e;
     } catch (Exception e) {
       throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
     }
@@ -81,7 +84,12 @@ public class OpcUaDefaultJsonEncoding implements DataTypeEncoding {
 
       var decoder = new OpcUaJsonDecoder(context, xo.getBody());
 
-      return decoder.decodeStruct(null, codec);
+      try {
+        return decoder.decodeStruct(null, codec);
+      } catch (ClassCastException e) {
+        // A nested structure decoded to a class other than the one the codec expects.
+        throw new UaSerializationException(StatusCodes.Bad_DecodingError, e);
+      }
     } else {
       throw new UaSerializationException(
           StatusCodes.Bad_DecodingError, "not JSON encoded: " + encoded);

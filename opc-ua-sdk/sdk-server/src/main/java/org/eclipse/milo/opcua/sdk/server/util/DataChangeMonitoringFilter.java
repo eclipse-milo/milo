@@ -42,6 +42,8 @@ import org.jspecify.annotations.Nullable;
 @NullMarked
 public class DataChangeMonitoringFilter {
 
+  private static final DeadbandType[] DEADBAND_TYPES = DeadbandType.values();
+
   /**
    * Evaluates a data change filter to determine if the value change should trigger a notification.
    *
@@ -148,14 +150,14 @@ public class DataChangeMonitoringFilter {
       DataChangeFilter filter,
       @Nullable Range euRange) {
 
-    if (DeadbandType.from(filter.getDeadbandType().intValue()) != DeadbandType.None) {
+    if (filter.getDeadbandType().intValue() != 0) {
       return deadbandFilter(lastValue, currentValue, filter, euRange)
           || statusChanged(lastValue, currentValue);
     }
 
     // DataChangeTrigger.StatusValueTimestamp with no deadband
     return timestampChanged(lastValue, currentValue)
-        || deadbandFilter(lastValue, currentValue, filter, euRange)
+        || valueChanged(lastValue, currentValue)
         || statusChanged(lastValue, currentValue);
   }
 
@@ -187,14 +189,13 @@ public class DataChangeMonitoringFilter {
     }
 
     int index = filter.getDeadbandType().intValue();
-    if (index < 0 || index >= DeadbandType.values().length) {
-      return true;
-    }
-    DeadbandType deadbandType = DeadbandType.values()[index];
-
-    if (deadbandType == DeadbandType.None) {
+    if (index == 0) {
       return valueChanged(lastValue, currentValue);
     }
+    if (index < 0 || index >= DEADBAND_TYPES.length) {
+      return true;
+    }
+    DeadbandType deadbandType = DEADBAND_TYPES[index];
 
     Object last = lastValue.value().value();
     Object current = currentValue.value().value();

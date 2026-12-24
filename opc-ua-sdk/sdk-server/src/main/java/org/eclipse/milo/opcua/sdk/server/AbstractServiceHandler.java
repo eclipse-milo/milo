@@ -10,10 +10,12 @@
 
 package org.eclipse.milo.opcua.sdk.server;
 
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Function;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AttributeServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.DiscoveryServiceSet;
@@ -323,23 +325,61 @@ public abstract class AbstractServiceHandler {
 
   private static class ServiceHandlerTable {
 
-    private final ConcurrentMap<String, ConcurrentMap<Service, ServiceHandler>> table =
+    private static final int SERVICE_COUNT = Service.values().length;
+
+    private record PathHandlers(String path, AtomicReferenceArray<ServiceHandler> handlers) {}
+
+    private final ConcurrentMap<String, AtomicReferenceArray<ServiceHandler>> table =
         new ConcurrentHashMap<>();
 
+    // Copy-on-write snapshot for the typical 1-4 endpoint paths (e.g. "/" and "/discovery").
+    private volatile PathHandlers @Nullable [] smallSnapshot = new PathHandlers[0];
+
     public @Nullable ServiceHandler get(String path, Service service) {
-      ConcurrentMap<Service, ServiceHandler> handlers = table.get(path);
-      if (handlers != null) {
-        return handlers.get(service);
-      } else {
+      Objects.requireNonNull(path);
+      int ordinal = service.ordinal();
+
+      PathHandlers[] snapshot = smallSnapshot;
+      if (snapshot != null) {
+        for (PathHandlers entry : snapshot) {
+          if (entry.path.equals(path)) {
+            return entry.handlers.get(ordinal);
+          }
+        }
         return null;
       }
+
+      AtomicReferenceArray<ServiceHandler> handlers = table.get(path);
+      return handlers != null ? handlers.get(ordinal) : null;
     }
 
-    public void put(String path, Service service, ServiceHandler handler) {
-      ConcurrentMap<Service, ServiceHandler> handlers =
-          table.computeIfAbsent(path, k -> new ConcurrentHashMap<>());
+    public synchronized void put(String path, Service service, ServiceHandler handler) {
+      Objects.requireNonNull(path);
+      Objects.requireNonNull(handler);
+      int ordinal = service.ordinal();
 
-      handlers.put(service, handler);
+      AtomicReferenceArray<ServiceHandler> handlers = table.get(path);
+      boolean isNew = false;
+      if (handlers == null) {
+        handlers = new AtomicReferenceArray<>(SERVICE_COUNT);
+        table.put(path, handlers);
+        isNew = true;
+      }
+
+      handlers.set(ordinal, handler);
+
+      if (isNew) {
+        if (table.size() <= 4) {
+          PathHandlers[] next = new PathHandlers[table.size()];
+          int i = 0;
+          for (var entry : table.entrySet()) {
+            next[i++] = new PathHandlers(entry.getKey(), entry.getValue());
+          }
+          smallSnapshot = next;
+        } else {
+          smallSnapshot = null;
+        }
+      }
     }
   }
 }

@@ -13,10 +13,25 @@
  *
  * <p>Identity validators are the boundary between OPC UA token parsing and application-specific
  * authentication. The SDK decodes the incoming token, selects the matching {@code UserTokenPolicy}
- * from the active endpoint, and then calls the validator for that token type. Validators return an
+ * from the request endpoint, and then calls the validator for that token type. Validators return an
  * {@link org.eclipse.milo.opcua.sdk.server.identity.Identity} when authentication succeeds and
  * throw a service-level error when the token is malformed, uses the wrong policy, or fails
  * authentication.
+ *
+ * <p>On every activation the server passes the requesting endpoint and SecureChannel configuration
+ * to the validator as an {@link org.eclipse.milo.opcua.sdk.server.identity.IdentityTokenChannel}.
+ * Use that argument for endpoint restrictions and token protection. During reactivation, Session
+ * accessors still describe the committed channel, including during access checks triggered by the
+ * validator. A failed activation leaves that channel in place.
+ *
+ * <p>The {@link org.eclipse.milo.opcua.sdk.server.identity.IdentityValidator} interface defaults to
+ * calling the four-argument method. Validators that delegate should forward all five arguments, as
+ * {@link org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator} does.
+ *
+ * <p>{@link org.eclipse.milo.opcua.sdk.server.identity.AbstractIdentityValidator} dispatches to the
+ * protected hook for the token type. Each hook receives the requesting channel. Pass it to {@code
+ * super} to run the built-in checks against that channel. Direct calls to the four-argument method
+ * use the Session's current endpoint and security configuration.
  *
  * <h2>Username-token protection</h2>
  *
@@ -24,7 +39,11 @@
  * RSA-encrypted with the endpoint certificate for legacy policies, or protected with the enhanced
  * ECC/RSA-DH session ephemeral key negotiated in CreateSession. The username validator owns the
  * common token validation, nonce check, size limits, and decryption path before handing the
- * resulting username and password to the application-specific authentication method.
+ * resulting username and password to the application-specific authentication method. On both
+ * encrypted paths, decryption, validation, password-limit, and credential failures return a uniform
+ * {@code Bad_IdentityTokenInvalid} without a client-visible cause (with underlying details logged
+ * at debug), whereas unencrypted username tokens return {@code Bad_UserAccessDenied} when
+ * application authentication rejects the credentials.
  *
  * <h2>Certificate-token signatures</h2>
  *
@@ -36,7 +55,8 @@
  * <p>Legacy RSA username-token decryption uses the shared stack {@link
  * org.eclipse.milo.opcua.stack.core.util.CipherFactory}. The selected token policy supplies
  * explicit OAEP parameters, independently of the channel's policy and the configured JCA provider's
- * defaults.
+ * defaults. Ciphertexts must be a positive multiple of the asymmetric cipher block size, and all
+ * padding bytes after the decrypted secret and ServerNonce must be zero.
  *
  * <h2>Extension guidance</h2>
  *

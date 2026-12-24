@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Predicate;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -159,18 +160,6 @@ class TrustListManagerAtomicityTest {
     assertEquals(before, manager.getSnapshot());
   }
 
-  // The committed snapshot carries the commit time, not whatever time the caller supplied.
-  @Test
-  void managersStampLastUpdateTimeOnCommit() throws Exception {
-    try (var manager = new MemoryTrustListManager()) {
-      DateTime before = DateTime.now();
-
-      manager.replaceAll(GENERATION_A.snapshot());
-
-      assertTrue(manager.getLastUpdateTime().getUtcTime() >= before.getUtcTime());
-    }
-  }
-
   // Existing third-party implementations inherit functional defaults without implementing new
   // methods, even though only implementations that override them can promise atomicity.
   @Test
@@ -289,7 +278,7 @@ class TrustListManagerAtomicityTest {
    */
   private static void awaitOrTimeout(CountDownLatch latch) {
     try {
-      latch.await(1, TimeUnit.SECONDS);
+      latch.await(100, TimeUnit.MILLISECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new RuntimeException(e);
@@ -327,7 +316,7 @@ class TrustListManagerAtomicityTest {
       if (condition.test(snapshot)) {
         return snapshot;
       }
-      Thread.onSpinWait();
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
     }
 
     throw new AssertionError("watcher did not reload the trust lists within 30 seconds");

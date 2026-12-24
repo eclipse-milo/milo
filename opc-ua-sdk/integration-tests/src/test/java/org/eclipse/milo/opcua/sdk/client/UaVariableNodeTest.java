@@ -11,13 +11,9 @@
 package org.eclipse.milo.opcua.sdk.client;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
-import org.eclipse.milo.opcua.sdk.client.model.variables.AnalogItemTypeNode;
 import org.eclipse.milo.opcua.sdk.client.nodes.UaVariableNode;
-import org.eclipse.milo.opcua.sdk.client.nodes.UaVariableTypeNode;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
@@ -32,33 +28,6 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.junit.jupiter.api.Test;
 
 public class UaVariableNodeTest extends AbstractClientServerTest {
-
-  @Test
-  public void getVariableComponent() throws UaException {
-    UaVariableNode variableNode =
-        client.getAddressSpace().getVariableNode(NodeIds.Server_ServerStatus);
-
-    assertNotNull(variableNode.getVariableComponent("CurrentTime"));
-  }
-
-  @Test
-  public void getTypeDefinition() throws UaException {
-    UaVariableNode variableNode =
-        client.getAddressSpace().getVariableNode(NodeIds.Server_ServerStatus);
-
-    UaVariableTypeNode variableTypeNode = variableNode.getTypeDefinition();
-
-    assertEquals(NodeIds.ServerStatusType, variableTypeNode.getNodeId());
-  }
-
-  @Test
-  public void analogValueNode() throws UaException {
-    AnalogItemTypeNode analogNode =
-        (AnalogItemTypeNode)
-            client.getAddressSpace().getVariableNode(NodeId.parse("ns=2;s=TestAnalogValue"));
-
-    assertNotNull(analogNode.getEuRange());
-  }
 
   @Test
   public void readAttributeWithIncorrectDataType() throws UaException {

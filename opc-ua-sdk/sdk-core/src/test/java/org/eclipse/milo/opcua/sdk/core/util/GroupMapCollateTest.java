@@ -114,4 +114,38 @@ class GroupMapCollateTest {
         NullPointerException.class,
         () -> groupMapCollate(List.of("a1"), item -> null, key -> group -> group));
   }
+
+  @Test
+  void emptyAndSingleItemFastPathsMatchGeneralContract() {
+    assertEquals(List.of(), groupMapCollate(List.of(), item -> "k", key -> group -> group));
+
+    assertEquals(
+        List.of("A1"),
+        groupMapCollate(
+            List.of("a1"),
+            item -> item.charAt(0),
+            key -> group -> group.stream().map(String::toUpperCase).toList()));
+
+    assertThrows(
+        RuntimeException.class,
+        () -> groupMapCollate(List.of("a1"), item -> item.charAt(0), key -> group -> List.of()));
+  }
+
+  @Test
+  void uniformSingleKeyFastPathValidatesNullKeysAndResultSize() {
+    assertEquals(
+        List.of("A1", "A2", "A3"),
+        groupMapCollate(
+            List.of("a1", "a2", "a3"),
+            item -> item.charAt(0),
+            key -> group -> group.stream().map(String::toUpperCase).toList()));
+
+    assertThrows(
+        NullPointerException.class,
+        () ->
+            groupMapCollate(
+                List.of("a1", "bad"),
+                item -> item.equals("bad") ? null : 'a',
+                key -> group -> group));
+  }
 }

@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.client;
 
+import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
 
 public interface ServiceFaultListener {
@@ -20,4 +21,18 @@ public interface ServiceFaultListener {
    * @param serviceFault the {@link ServiceFault}.
    */
   void onServiceFault(ServiceFault serviceFault);
+
+  /**
+   * A {@link ServiceFault} has occurred in response to {@code request}.
+   *
+   * <p>{@link OpcUaClient} calls this method. Override it to see which request failed, for example
+   * to tell which Session the request's authentication token named. The default implementation
+   * calls {@link #onServiceFault(ServiceFault)}.
+   *
+   * @param request the request the {@link ServiceFault} answered.
+   * @param serviceFault the {@link ServiceFault}.
+   */
+  default void onServiceFault(UaRequestMessageType request, ServiceFault serviceFault) {
+    onServiceFault(serviceFault);
+  }
 }

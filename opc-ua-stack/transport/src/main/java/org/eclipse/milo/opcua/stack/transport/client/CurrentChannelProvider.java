@@ -29,6 +29,10 @@ public interface CurrentChannelProvider {
    * transport's normal reconnect path, but must not mutate the pipeline or assume the channel will
    * remain active after this method returns.
    *
+   * <p>Implementations must return without acquiring locks that may be held while notifying
+   * transition listeners or completing channel futures, because higher-level FSM guards read this
+   * while holding their own locks.
+   *
    * @return the current channel, or {@code null} if no channel is currently available.
    */
   @Nullable Channel getCurrentChannel();

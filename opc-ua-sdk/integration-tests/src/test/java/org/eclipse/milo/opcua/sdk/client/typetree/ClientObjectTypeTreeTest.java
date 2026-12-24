@@ -10,14 +10,25 @@
 
 package org.eclipse.milo.opcua.sdk.client.typetree;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.core.typetree.AbstractObjectTypeTreeTest;
 import org.eclipse.milo.opcua.sdk.core.typetree.ObjectTypeTree;
+import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.junit.jupiter.api.Test;
 
 public class ClientObjectTypeTreeTest extends AbstractObjectTypeTreeTest {
 
   @Override
   protected ObjectTypeTree getObjectTypeTree() throws UaException {
     return client.getObjectTypeTree();
+  }
+
+  @Test
+  void buildAsync() throws Exception {
+    ObjectTypeTree tree = ObjectTypeTreeBuilder.buildAsync(client).get(10, TimeUnit.SECONDS);
+    assertTrue(tree.isSubtypeOf(NodeIds.FolderType, NodeIds.BaseObjectType));
   }
 }

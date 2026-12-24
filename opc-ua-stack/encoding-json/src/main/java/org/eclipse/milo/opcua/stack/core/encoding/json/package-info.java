@@ -36,8 +36,9 @@
  * <p>For structures, {@link org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonDecoder}
  * buffers the current object and lets its codec select members by name. Each nested structure has
  * its own lookup scope, and the outer reader is restored when decoding succeeds or fails. Missing
- * members retain their type's default value; unread members are errors. Reset discards the previous
- * input and lookup state.
+ * members retain their type's default value. For Float and Double fields, COMPACT omits positive
+ * zero and writes negative zero as {@code -0.0} to preserve its sign. Unread members are errors.
+ * Reset discards the previous input and lookup state.
  *
  * <p>ExtensionObjects use the OPC UA 1.05 Compact/Verbose mapping. Native structure fields share an
  * object with {@code UaTypeId}; Binary and XML bodies use {@code UaEncoding} and a base64 {@code
@@ -50,9 +51,15 @@
  *
  * <p>Buffered structures, ExtensionObject envelopes, and Variant bodies preserve numeric tokens and
  * reject duplicate names before a JSON tree could discard them. Built-in value decoders retain
- * their own unknown-field policies. Input character and buffered-container depth limits come from
- * the encoding context; size or depth violations report {@code Bad_EncodingLimitsExceeded}, while
- * malformed values report {@code Bad_DecodingError}.
+ * their own unknown-field policies. Limits come from the encoding context: input is bounded in
+ * characters, structures, Variants, and DiagnosticInfos nest at most MaxRecursionDepth levels,
+ * counted as the binary decoder counts them, and buffered values nest at most four JSON objects and
+ * arrays per level. A buffered value includes the bodies of the ExtensionObjects in its Variants,
+ * whose levels are counted only when those bodies are decoded, so a value nested very deeply
+ * through them can reach the container bound first. Size or depth violations report {@code
+ * Bad_EncodingLimitsExceeded}, while malformed values report {@code Bad_DecodingError}. The encoder
+ * counts levels the same way and refuses a value nested deeper than the decoder accepts, also with
+ * {@code Bad_EncodingLimitsExceeded}.
  *
  * <p>A DataValue writes its Variant's {@code UaType}, {@code Value}, and {@code Dimensions} fields
  * beside its status and timestamp fields in one object, and the decoder accepts them in any order.

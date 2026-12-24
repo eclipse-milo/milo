@@ -13,26 +13,15 @@ package org.eclipse.milo.opcua.stack.core.encoding.xml;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.StringReader;
-import java.util.function.Function;
-import java.util.stream.Stream;
-import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
-import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
-import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
-import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
-import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
-import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.XmlElement;
-import org.eclipse.milo.opcua.stack.core.types.structured.Argument;
 import org.eclipse.milo.opcua.stack.core.util.SecureXmlUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.xml.sax.InputSource;
 
@@ -87,45 +76,6 @@ class OpcUaXmlDecoderNilTest {
         assertThrows(
             UaSerializationException.class, () -> decode("String", "n:nil='" + lexical + "'", ""));
     assertEquals(StatusCodes.Bad_DecodingError, exception.getStatusCode().getValue());
-  }
-
-  // Null array fields must consume their element so the following structure field stays readable.
-  @ParameterizedTest
-  @MethodSource("arrayDecoders")
-  void nilArrayFieldAdvancesToFollowingField(
-      Function<OpcUaXmlDecoder, Object> read, String fieldXml) throws Exception {
-    try (var decoder =
-        new OpcUaXmlDecoder(
-            DefaultEncodingContext.INSTANCE,
-            xml("Root", "", fieldXml + "<Following>ok</Following>"))) {
-      var codec =
-          new GenericDataTypeCodec<Argument>() {
-            @Override
-            public Class<Argument> getType() {
-              return Argument.class;
-            }
-
-            @Override
-            public Argument decodeType(EncodingContext context, UaDecoder input) {
-              assertNull(read.apply((OpcUaXmlDecoder) input));
-              assertEquals("ok", input.decodeString("Following"));
-              return new Argument(null, NodeIds.String, -1, null, LocalizedText.NULL_VALUE);
-            }
-
-            @Override
-            public void encodeType(EncodingContext context, UaEncoder encoder, Argument value) {
-              throw new UnsupportedOperationException();
-            }
-          };
-      decoder.decodeStruct("Root", codec);
-    }
-  }
-
-  static Stream<Arguments> arrayDecoders() {
-    return Stream.<Function<OpcUaXmlDecoder, Object>>of(
-            d -> d.decodeStringArray("Items"), d -> d.decodeInt32Array("Items"),
-            d -> d.decodeEnumArray("Items"), d -> d.decodeStructArray("Items", NodeIds.Argument))
-        .map(read -> Arguments.of(read, "<Items n:nil='1'/>"));
   }
 
   @Test

@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
@@ -32,7 +33,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.DataItemListener;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -69,6 +72,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.TransferSubscriptionsR
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -76,6 +81,9 @@ import org.mockito.InOrder;
 class DefaultSubscriptionServiceSetTransferTest {
 
   private static final UInteger SUBSCRIPTION_ID = uint(7);
+
+  private static final ReadValueId VARIABLE =
+      new ReadValueId(new NodeId(2, "variable"), AttributeId.Value.uid(), null, null);
 
   private final Map<UInteger, BaseMonitoredItem<?>> monitoredItems = new LinkedHashMap<>();
 
@@ -94,6 +102,12 @@ class DefaultSubscriptionServiceSetTransferTest {
   void setUp() throws Exception {
     when(server.getAccessControlManager()).thenReturn(accessControlManager);
     when(server.getAccessController()).thenReturn(accessController);
+
+    // A transfer moves nothing until the AccessController has answered for every data item, so
+    // the tests that are not about read access need an answer too.
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenReturn(Map.of(VARIABLE, AccessResult.ALLOWED));
+
     SessionManager sessionManager = mock(SessionManager.class);
     when(sessionManager.getSession(eq(context), any())).thenReturn(newSession);
 
@@ -104,14 +118,15 @@ class DefaultSubscriptionServiceSetTransferTest {
 
     for (Session session : List.of(newSession, oldSession)) {
       when(session.getIdentity()).thenReturn(new DefaultUsernameIdentity("user"));
-      when(session.getSubscriptionManager()).thenReturn(mock(SubscriptionManager.class));
+      SubscriptionManager manager = mock(SubscriptionManager.class);
+      when(manager.transferSubscription(any(), anyLong(), anyLong())).thenReturn(true);
+      when(session.getSubscriptionManager()).thenReturn(manager);
       when(session.getSessionDiagnostics())
           .thenReturn(mock(SessionDiagnostics.class, RETURNS_DEEP_STUBS));
     }
 
     when(subscription.getSession()).thenReturn(oldSession);
     when(subscription.getMonitoredItems()).thenReturn(monitoredItems);
-    when(subscription.getAvailableSequenceNumbers()).thenReturn(new UInteger[0]);
     when(subscription.getSubscriptionDiagnostics())
         .thenReturn(mock(SubscriptionDiagnostics.class, RETURNS_DEEP_STUBS));
 
@@ -238,7 +253,9 @@ class DefaultSubscriptionServiceSetTransferTest {
       throws Exception {
     MonitoredDataItem dataItem = publishedDataItem(uint(1), 42);
     monitoredItems.put(dataItem.getId(), dataItem);
-    var accessEpoch = new AtomicLong();
+    // After the change, the access epoch must differ from the item's single move. Otherwise
+    // swapping the two arguments when applying the second check passes this test.
+    var accessEpoch = new AtomicLong(7);
     when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
     when(accessController.checkReadAccess(eq(newSession), anyList()))
         .thenAnswer(
@@ -282,6 +299,485 @@ class DefaultSubscriptionServiceSetTransferTest {
     assertTrue(SamplingTestItems.drain(dataItem).isEmpty());
   }
 
+  // The transfer's first answers are for the new Session as it was before the change. Until the
+  // second check answers for the Session as it is, a Publish on the new Session must not get the
+  // values the item queued for the old one.
+  @Test
+  void transferOvertakenByAChangeHoldsTheQueuedValuesUntilTheSecondCheckAnswers() throws Exception {
+    MonitoredDataItem dataItem = queuedDataItem(uint(1), 1, 2);
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+
+    var gatheredDuringTheSecondCheck = new ArrayList<DataValue>();
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            })
+        .thenAnswer(
+            invocation -> {
+              gatheredDuringTheSecondCheck.addAll(SamplingTestItems.drain(dataItem));
+              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_SECURITY_MODE);
+            });
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(false));
+
+    assertTrue(gatheredDuringTheSecondCheck.isEmpty(), "nothing is sent on the first answer");
+    assertEquals(
+        List.of(new StatusCode(StatusCodes.Bad_SecurityModeInsufficient)),
+        SamplingTestItems.drain(dataItem).stream().map(DataValue::statusCode).toList());
+  }
+
+  // The transfer's first answers release nothing once a change of the new Session has overtaken
+  // them, but a denial among them is the only answer the item has for that Session. It used to be
+  // skipped with the rest, so when the second check failed the item went on under the grant it
+  // carried from the old Session and reported new samples to a Session nothing had allowed to
+  // read them. The denial is enforced and reported instead, no value or initial value is sent,
+  // and a later answer for the Session as it is lifts it.
+  @Test
+  void transferOvertakenByAChangeEnforcesTheFirstChecksDenialWhenTheSecondCheckFails()
+      throws Exception {
+    MonitoredDataItem dataItem = queuedDataItem(uint(1), 1, 2);
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
+            })
+        .thenThrow(new IllegalStateException("controller failed"));
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(true));
+
+    assertEquals(
+        List.of(new StatusCode(StatusCodes.Bad_UserAccessDenied)),
+        SamplingTestItems.drain(dataItem).stream().map(DataValue::statusCode).toList(),
+        "the denial is reported in place of the values queued for the old Session");
+
+    dataItem.setValue(new DataValue(new Variant(3)));
+    assertTrue(
+        SamplingTestItems.drain(dataItem).isEmpty(),
+        "a new sample is not reported under the old Session's grant");
+
+    assertTrue(dataItem.setReadAccessResult(AccessResult.ALLOWED, newSession, accessEpoch.get()));
+    assertEquals(List.of(3), valuesOfTheNextSample(dataItem, 3), "a later answer lifts the denial");
+  }
+
+  // The control for the test above: only a denial among the overtaken answers is enforced. A
+  // grant is an answer for the Session as it was, so it must not lift the denial the item
+  // carries. When the second check fails the item stays denied and says so, instead of reporting
+  // samples under an answer no check made for the Session as it is.
+  @Test
+  void transferOvertakenByAChangeDoesNotApplyTheFirstChecksGrantWhenTheSecondCheckFails()
+      throws Exception {
+    MonitoredDataItem dataItem = queuedDataItem(uint(1));
+    dataItem.setReadAccessResult(AccessResult.DENIED_USER_ACCESS);
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            })
+        .thenThrow(new IllegalStateException("controller failed"));
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(true));
+    dataItem.setValue(new DataValue(new Variant(3)));
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, dataItem.getReadAccessResult());
+    assertEquals(
+        List.of(new StatusCode(StatusCodes.Bad_UserAccessDenied)),
+        SamplingTestItems.drain(dataItem).stream().map(DataValue::statusCode).toList(),
+        "the sample is withheld and the item reports the denial it still enforces");
+  }
+
+  // The denial of an overtaken first check is only what the item falls back on if the second
+  // check decides nothing. It used to be applied at once, which replaced the values queued for
+  // the same user with its report. When the second check then allowed the Session as it is, the
+  // client got a denial no check for that Session had made, and lost values it may read. A grant
+  // from the second check now finds the queue as the same user's old Session left it.
+  @Test
+  void transferOvertakenByAChangeReportsNoDenialFromTheFirstCheckWhenTheSecondCheckAllows()
+      throws Exception {
+    MonitoredDataItem dataItem = queuedDataItem(uint(1), 1, 2);
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
+            })
+        .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED));
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(false));
+
+    assertEquals(AccessResult.ALLOWED, dataItem.getReadAccessResult());
+
+    List<DataValue> queued = SamplingTestItems.drain(dataItem);
+    assertEquals(List.of(1, 2), queued.stream().map(value -> value.value().value()).toList());
+    assertTrue(queued.stream().allMatch(value -> value.statusCode().isGood()));
+  }
+
+  // The denial of an overtaken first check has to be with the item from the moment it moves. The
+  // transfer used to hand it over after the move, with its answers, and only to an item whose
+  // queue was still held back. A check that began after the move, such as the delayed second
+  // check of a create, could decide nothing in between. It released the queue with nothing to
+  // fall back on, the transfer then kept its denial to itself, and when the second check failed
+  // too the item went on under the grant it carried from the old Session, with no denial
+  // reported. The denial now moves with the item, so the first answer to release the queue falls
+  // back on it. A check that failed reports the denial, and one that found the Node unknown
+  // reports that in its place (Part 4 §5.13.1.6). Either way the item enforces the denial,
+  // reports one status, sends neither the queued values nor an initial value, withholds new
+  // samples, and recovers when a later check allows it.
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aCheckThatDecidesNothingRightAfterTheMoveFallsBackOnTheOvertakenDenial(boolean nodeUnknown)
+      throws Exception {
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+
+    MonitoredDataItem dataItem =
+        new MonitoredDataItem(
+            server,
+            oldSession,
+            uint(1),
+            SUBSCRIPTION_ID,
+            VARIABLE,
+            MonitoringMode.Reporting,
+            TimestampsToReturn.Both,
+            uint(1),
+            100.0,
+            uint(10),
+            true) {
+          @Override
+          public synchronized void setSession(Session session) {
+            super.setSession(session);
+
+            // A check that began after the move decides nothing, before the transfer's answer.
+            setReadAccessResultAfterSessionChange(
+                nodeUnknown ? AccessResult.NODE_UNKNOWN : null,
+                session,
+                getMoves(),
+                accessEpoch.get(),
+                beginReadAccessCheck());
+          }
+        };
+    dataItem.installFilter(MonitoredDataItem.DEFAULT_FILTER);
+    dataItem.setValue(new DataValue(new Variant(1)));
+    dataItem.setValue(new DataValue(new Variant(2)));
+    monitoredItems.put(dataItem.getId(), dataItem);
+
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              // The transfer's check, overtaken by a change of the new Session.
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
+            })
+        .thenThrow(new IllegalStateException("controller failed"));
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(true));
+
+    assertEquals(AccessResult.DENIED_USER_ACCESS, dataItem.getReadAccessResult());
+    assertEquals(
+        List.of(
+            new StatusCode(
+                nodeUnknown ? StatusCodes.Bad_NodeIdUnknown : StatusCodes.Bad_UserAccessDenied)),
+        SamplingTestItems.drain(dataItem).stream().map(DataValue::statusCode).toList(),
+        "one status, in place of the values queued for the old Session and of an initial value");
+
+    dataItem.setValue(new DataValue(new Variant(3)));
+    assertTrue(
+        SamplingTestItems.drain(dataItem).isEmpty(),
+        "a new sample is not reported under the old Session's grant");
+
+    assertTrue(dataItem.setReadAccessResult(AccessResult.ALLOWED, newSession, accessEpoch.get()));
+    assertEquals(List.of(3), valuesOfTheNextSample(dataItem, 3), "a later answer lifts the denial");
+  }
+
+  // A second check runs outside the Subscription's lock, so two more transfers can move the
+  // Subscription to the old Session and back before it answers. The item is then on the Session,
+  // at the access epoch, the second check was made for, and the transfer that brought it back has
+  // applied its own answer. The second check began on the earlier stay, so its answer used to
+  // replace that one. It is not applied, and neither is anything else for the earlier stay.
+  @Test
+  void aSecondCheckFromAnEarlierStayIsNotAppliedOnceTheItemIsBackOnTheSameSession()
+      throws Exception {
+    MonitoredDataItem dataItem = queuedDataItem(uint(1), 1, 2);
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+
+    // The Session the Subscription is on, and the Session that asks for it.
+    var owner = new AtomicReference<>(oldSession);
+    var requester = new AtomicReference<>(newSession);
+    when(subscription.getSession()).thenAnswer(invocation -> owner.get());
+    when(server.getSessionManager().getSession(eq(context), any()))
+        .thenAnswer(invocation -> requester.get());
+
+    when(accessController.checkReadAccess(eq(oldSession), anyList()))
+        .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED));
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              // The first transfer's check, overtaken by a change of the new Session.
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            })
+        .thenAnswer(
+            invocation -> {
+              // Its second check. Before it answers, the Subscription goes back to the old
+              // Session and returns, and the return's own check, the third answer, denies.
+              owner.set(newSession);
+              requester.set(oldSession);
+              serviceSet.onTransferSubscriptions(context, transferRequest(false));
+
+              owner.set(oldSession);
+              requester.set(newSession);
+              serviceSet.onTransferSubscriptions(context, transferRequest(false));
+
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            })
+        .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS));
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(true));
+
+    assertEquals(newSession, dataItem.getSession());
+    assertEquals(AccessResult.DENIED_USER_ACCESS, dataItem.getReadAccessResult());
+    assertEquals(
+        List.of(new StatusCode(StatusCodes.Bad_UserAccessDenied)),
+        SamplingTestItems.drain(dataItem).stream().map(DataValue::statusCode).toList(),
+        "the return's denial stands, and no initial value is sent for the earlier stay");
+  }
+
+  // The transfer's second check can overlap another check of the item for the Session as it is,
+  // at the same access epoch: the refresh of the change that overtook the transfer runs beside
+  // it. Here that check began later, allowed the item, and released the queue, which a Publish
+  // then sent. The second check's older denial used to replace the grant. It is not applied, and
+  // no initial value is sent for it either: that would repeat the last value just published.
+  @Test
+  void aSecondCheckThatALaterCheckSupersededIsNotAppliedAndSendsNoInitialValue() throws Exception {
+    MonitoredDataItem dataItem = queuedDataItem(uint(1), 1, 2);
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+
+    var publishedMeanwhile = new ArrayList<Object>();
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              // The transfer's check, overtaken by a change of the new Session.
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            })
+        .thenAnswer(
+            invocation -> {
+              // Its second check. Before it answers, a check that began after it allows the
+              // item, and a Publish sends the queue that answer released.
+              long laterCheck = dataItem.beginReadAccessCheck();
+              dataItem.setReadAccessResultAfterSessionChange(
+                  AccessResult.ALLOWED,
+                  newSession,
+                  dataItem.getMoves(),
+                  accessEpoch.get(),
+                  laterCheck);
+
+              SamplingTestItems.drain(dataItem).stream()
+                  .map(value -> value.value().value())
+                  .forEach(publishedMeanwhile::add);
+
+              return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
+            });
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(true));
+
+    assertEquals(List.of(1, 2), publishedMeanwhile);
+    assertEquals(AccessResult.ALLOWED, dataItem.getReadAccessResult());
+    assertTrue(
+        SamplingTestItems.drain(dataItem).isEmpty(),
+        "neither the older denial nor the last value again");
+    assertEquals(List.of(3), valuesOfTheNextSample(dataItem, 3));
+  }
+
+  // The other outcome of that overlap: the check that began later allows the item first, and the
+  // second check's own grant is superseded and left out. The initial value the transfer was asked
+  // for used to be sent only with the second check's answer, so an item whose last value was
+  // already published, with nothing queued, sent none, and the client was left without a value
+  // until the Node next changed. The request stays with the item from its move, and the check
+  // that releases the queue sends the value, once.
+  @Test
+  void aLaterCheckThatReleasesTheQueueBeforeTheSecondCheckSendsTheInitialValueOnce()
+      throws Exception {
+    MonitoredDataItem dataItem = publishedDataItem(uint(1), 42);
+    monitoredItems.put(dataItem.getId(), dataItem);
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+
+    var publishedMeanwhile = new ArrayList<Object>();
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              // The transfer's check, overtaken by a change of the new Session.
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            })
+        .thenAnswer(
+            invocation -> {
+              // Its second check. Before it answers, a check that began after it allows the
+              // item, and a Publish sends what that answer released.
+              long laterCheck = dataItem.beginReadAccessCheck();
+              dataItem.setReadAccessResultAfterSessionChange(
+                  AccessResult.ALLOWED,
+                  newSession,
+                  dataItem.getMoves(),
+                  accessEpoch.get(),
+                  laterCheck);
+
+              SamplingTestItems.drain(dataItem).stream()
+                  .map(value -> value.value().value())
+                  .forEach(publishedMeanwhile::add);
+
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            });
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(true));
+
+    assertEquals(List.of(42), publishedMeanwhile, "sent by the check that released the queue");
+    assertTrue(
+        SamplingTestItems.drain(dataItem).isEmpty(),
+        "and not again with the second check's answer");
+  }
+
+  // The answer that releases an item's queue and the initial value sent with it are one step.
+  // The second check used to apply its answer and then send the initial value in a separate
+  // call. It runs outside the Subscription's lock, so a Publish could run between the two: it
+  // sent the queued values, and the initial value then repeated the last of them.
+  @Test
+  void aPublishRightAfterTheSecondChecksAnswerIsNotFollowedByAnInitialValue() throws Exception {
+    var published = new ArrayList<Object>();
+
+    MonitoredDataItem dataItem =
+        new MonitoredDataItem(
+            server,
+            oldSession,
+            uint(1),
+            SUBSCRIPTION_ID,
+            VARIABLE,
+            MonitoringMode.Reporting,
+            TimestampsToReturn.Both,
+            uint(1),
+            100.0,
+            uint(10),
+            true) {
+          @Override
+          public boolean setReadAccessResultAfterSessionChange(
+              AccessResult accessResult,
+              Session session,
+              long moves,
+              long accessEpoch,
+              long check) {
+
+            boolean applied =
+                super.setReadAccessResultAfterSessionChange(
+                    accessResult, session, moves, accessEpoch, check);
+
+            // A Publish, as soon as the answer has released the queue.
+            SamplingTestItems.drain(this).stream()
+                .map(value -> value.value().value())
+                .forEach(published::add);
+
+            return applied;
+          }
+        };
+    dataItem.installFilter(MonitoredDataItem.DEFAULT_FILTER);
+    dataItem.setValue(new DataValue(new Variant(1)));
+    dataItem.setValue(new DataValue(new Variant(2)));
+    monitoredItems.put(dataItem.getId(), dataItem);
+
+    var accessEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              // The transfer's check, overtaken by a change of the new Session.
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            })
+        .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED));
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(true));
+
+    assertEquals(List.of(1, 2), published);
+    assertTrue(SamplingTestItems.drain(dataItem).isEmpty(), "the last value is not sent again");
+  }
+
+  // A transfer moves a Subscription only between Sessions of the same user. Here another user
+  // takes the new Session over after the transfer compared the two users and before it read the
+  // access epoch its check is made for. The check then answers for the new user and nothing looks
+  // overtaken, so only the user epoch read before the comparison shows that the queued values and
+  // the last value are another user's. They are discarded though the new user may read the Node,
+  // no initial value is sent from them, and the new user's first sample is reported.
+  @Test
+  void aChangeOfUserAfterTheTransferComparedTheUsersDiscardsTheQueuedValues() throws Exception {
+    MonitoredDataItem dataItem = queuedDataItem(uint(1), 1, 2);
+    var accessEpoch = new AtomicLong();
+    var userEpoch = new AtomicLong();
+    var changed = new AtomicBoolean();
+    when(newSession.getUserEpoch()).thenAnswer(invocation -> userEpoch.get());
+    when(newSession.getAccessEpoch())
+        .thenAnswer(
+            invocation -> {
+              if (changed.compareAndSet(false, true)) {
+                userEpoch.incrementAndGet();
+                accessEpoch.incrementAndGet();
+              }
+              return accessEpoch.get();
+            });
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(true));
+
+    assertTrue(SamplingTestItems.drain(dataItem).isEmpty(), "sampled for the previous user");
+    assertEquals(List.of(2), valuesOfTheNextSample(dataItem, 2), "discarded, not still held back");
+  }
+
+  // The user of the queued values has to stay the same along the item's whole way, not only at
+  // each transfer. Here the item leaves for the new Session, whose user changes and changes back
+  // before its checks have answered, and then returns. Both transfers compare equal users, and
+  // the Session the item returns to never changed, yet the item passed through another user's
+  // Session with its queue unchecked, so the values must not survive.
+  @Test
+  void aChangeOfUserOnTheSessionAnItemPassedThroughDiscardsItsQueuedValuesOnTheWayBack()
+      throws Exception {
+    MonitoredDataItem dataItem = queuedDataItem(uint(1), 1, 2);
+    var accessEpoch = new AtomicLong();
+    var userEpoch = new AtomicLong();
+    when(newSession.getAccessEpoch()).thenAnswer(invocation -> accessEpoch.get());
+    when(newSession.getUserEpoch()).thenAnswer(invocation -> userEpoch.get());
+
+    when(accessController.checkReadAccess(eq(newSession), anyList()))
+        .thenAnswer(
+            invocation -> {
+              // Another user takes the new Session over, and the first user takes it back.
+              userEpoch.addAndGet(2);
+              accessEpoch.addAndGet(2);
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            })
+        .thenAnswer(
+            invocation -> {
+              // The second check is overtaken too, so nothing is applied on the new Session.
+              accessEpoch.incrementAndGet();
+              return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
+            });
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(false));
+    transferBackToTheOldSession(dataItem);
+
+    assertTrue(SamplingTestItems.drain(dataItem).isEmpty(), "passed through another user");
+    assertEquals(List.of(2), valuesOfTheNextSample(dataItem, 2), "discarded, not still held back");
+  }
+
   // Values still queued at transfer time were sampled and checked for the old Session. An item the
   // new Session may not read, for example over a channel that does not meet the Node's
   // AccessRestrictions, drops them, and the client gets the denial in their place.
@@ -321,7 +817,10 @@ class DefaultSubscriptionServiceSetTransferTest {
         new StatusCode(StatusCodes.Bad_InternalError),
         requireNonNull(response.getResults())[0].getStatusCode());
     assertEquals(oldSession, dataItem.getSession());
-    verify(subscription, never()).setSubscriptionManager(any());
+    verify(newSession.getSubscriptionManager(), never())
+        .transferSubscription(any(), anyLong(), anyLong());
+    verify(subscription, never()).setSubscriptionManager(any(), anyLong(), anyLong());
+    verify(oldSession.getSubscriptionManager(), never()).removeSubscription(any());
     verify(newSession.getSubscriptionManager(), never()).addSubscription(any());
     verify(addressSpaceManager, never()).onDataItemsTransferred(anyList());
     assertEquals(
@@ -368,13 +867,50 @@ class DefaultSubscriptionServiceSetTransferTest {
         oldSession,
         id,
         SUBSCRIPTION_ID,
-        new ReadValueId(new NodeId(2, "variable"), AttributeId.Value.uid(), null, null),
+        VARIABLE,
         MonitoringMode.Reporting,
         TimestampsToReturn.Both,
         id,
         100.0,
         queueSize,
         true);
+  }
+
+  /** Transfer the Subscription, now on the new Session, back to the old one, which may read. */
+  private void transferBackToTheOldSession(MonitoredDataItem dataItem) throws Exception {
+    when(subscription.getSession()).thenReturn(newSession);
+    when(server.getSessionManager().getSession(eq(context), any())).thenReturn(oldSession);
+    when(accessController.checkReadAccess(eq(oldSession), anyList()))
+        .thenReturn(Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED));
+
+    serviceSet.onTransferSubscriptions(context, transferRequest(false));
+
+    assertEquals(oldSession, dataItem.getSession());
+  }
+
+  /**
+   * Give {@code dataItem} a sample of {@code value} and gather what it then reports. A sample equal
+   * to the last queued value is reported only by an item that discarded its queue and last value:
+   * one that kept them filters it, and one still holding its queue back reports nothing.
+   */
+  private static List<Object> valuesOfTheNextSample(MonitoredDataItem dataItem, int value) {
+    dataItem.setValue(new DataValue(new Variant(value)));
+
+    return SamplingTestItems.drain(dataItem).stream().map(v -> v.value().value()).toList();
+  }
+
+  /** A data item of the Subscription with {@code values} queued for the old Session. */
+  private MonitoredDataItem queuedDataItem(UInteger id, int... values) throws Exception {
+    MonitoredDataItem item = dataItem(id, uint(10));
+    item.installFilter(MonitoredDataItem.DEFAULT_FILTER);
+
+    for (int value : values) {
+      item.setValue(new DataValue(new Variant(value)));
+    }
+
+    monitoredItems.put(item.getId(), item);
+
+    return item;
   }
 
   /** A data item whose last value, {@code value}, was already published to the old Session. */

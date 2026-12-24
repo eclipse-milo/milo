@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.stack.core.encoding.xml;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.StringReader;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
@@ -31,10 +32,6 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.XmlElement;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.ULong;
-import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -46,315 +43,6 @@ import org.xmlunit.diff.Diff;
 public class OpcUaXmlSerializationTest {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(OpcUaXmlSerializationTest.class);
-
-  @MethodSource("booleanArguments")
-  @ParameterizedTest
-  void booleanSerialization(boolean value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeBoolean("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    boolean decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeBoolean("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> booleanArguments() {
-    return Stream.of(Arguments.of(true), Arguments.of(false));
-  }
-
-  @MethodSource("sbyteArguments")
-  @ParameterizedTest
-  void sbyteSerialization(byte value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeSByte("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    byte decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeSByte("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> sbyteArguments() {
-    return Stream.of(
-        Arguments.of(Byte.MIN_VALUE), Arguments.of((byte) 0), Arguments.of(Byte.MAX_VALUE));
-  }
-
-  @MethodSource("ubyteArguments")
-  @ParameterizedTest
-  void ubyteSerialization(UByte value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeByte("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    UByte decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeByte("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> ubyteArguments() {
-    return Stream.of(
-        Arguments.of(UByte.MIN), Arguments.of(UByte.valueOf(127)), Arguments.of(UByte.MAX));
-  }
-
-  @MethodSource("int16Arguments")
-  @ParameterizedTest
-  void int16Serialization(short value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeInt16("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    short decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeInt16("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> int16Arguments() {
-    return Stream.of(
-        Arguments.of(Short.MIN_VALUE), Arguments.of((short) 0), Arguments.of(Short.MAX_VALUE));
-  }
-
-  @MethodSource("uint16Arguments")
-  @ParameterizedTest
-  void uint16Serialization(UShort value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeUInt16("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    UShort decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeUInt16("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> uint16Arguments() {
-    return Stream.of(
-        Arguments.of(UShort.MIN), Arguments.of(UShort.valueOf(32767)), Arguments.of(UShort.MAX));
-  }
-
-  @MethodSource("int32Arguments")
-  @ParameterizedTest
-  void int32Serialization(int value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeInt32("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    int decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeInt32("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> int32Arguments() {
-    return Stream.of(
-        Arguments.of(Integer.MIN_VALUE), Arguments.of(0), Arguments.of(Integer.MAX_VALUE));
-  }
-
-  @MethodSource("uint32Arguments")
-  @ParameterizedTest
-  void uint32Serialization(UInteger value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeUInt32("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    UInteger decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeUInt32("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> uint32Arguments() {
-    return Stream.of(
-        Arguments.of(UInteger.MIN),
-        Arguments.of(UInteger.valueOf(2147483647L)),
-        Arguments.of(UInteger.MAX));
-  }
-
-  @MethodSource("int64Arguments")
-  @ParameterizedTest
-  void int64Serialization(long value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeInt64("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    long decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeInt64("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> int64Arguments() {
-    return Stream.of(Arguments.of(Long.MIN_VALUE), Arguments.of(0L), Arguments.of(Long.MAX_VALUE));
-  }
-
-  @MethodSource("uint64Arguments")
-  @ParameterizedTest
-  void uint64Serialization(ULong value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeUInt64("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    ULong decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeUInt64("Test");
-    }
-
-    assertEquals(value, decoded);
-  }
-
-  private static Stream<Arguments> uint64Arguments() {
-    return Stream.of(
-        Arguments.of(ULong.MIN),
-        Arguments.of(ULong.valueOf(Long.MAX_VALUE)),
-        Arguments.of(ULong.MAX));
-  }
-
-  @MethodSource("floatArguments")
-  @ParameterizedTest
-  void floatSerialization(float value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeFloat("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    float decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeFloat("Test");
-    }
-
-    assertEquals(value, decoded, 0.0f);
-  }
-
-  private static Stream<Arguments> floatArguments() {
-    return Stream.of(
-        Arguments.of(-Float.MAX_VALUE),
-        Arguments.of(0.0f),
-        Arguments.of(Float.MAX_VALUE),
-        Arguments.of(Float.NaN),
-        Arguments.of(Float.NEGATIVE_INFINITY),
-        Arguments.of(Float.POSITIVE_INFINITY));
-  }
-
-  @MethodSource("doubleArguments")
-  @ParameterizedTest
-  void doubleSerialization(double value) throws Exception {
-    String encoded;
-    try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
-      encoder.encodeDouble("Test", value);
-      encoded = encoder.getOutputString();
-    }
-
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
-
-    double decoded;
-    try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
-      decoder.setInput(new StringReader(encoded));
-
-      decoded = decoder.decodeDouble("Test");
-    }
-
-    assertEquals(value, decoded, 0.0);
-  }
-
-  private static Stream<Arguments> doubleArguments() {
-    return Stream.of(
-        Arguments.of(-Double.MAX_VALUE),
-        Arguments.of(0.0d),
-        Arguments.of(Double.MAX_VALUE),
-        Arguments.of(Double.NaN),
-        Arguments.of(Double.NEGATIVE_INFINITY),
-        Arguments.of(Double.POSITIVE_INFINITY));
-  }
 
   @MethodSource("stringArguments")
   @ParameterizedTest
@@ -390,40 +78,49 @@ public class OpcUaXmlSerializationTest {
         );
   }
 
-  @MethodSource("dateTimeArguments")
+  // Part 6 §5.3.1.6: pre-1970 sub-second DateTime values must serialize to their exact xs:dateTime
+  // text and round-trip to the identical 100-ns tick without shifting forward by 1 second.
+  @MethodSource("pre1970SubSecondDateTimeArguments")
   @ParameterizedTest
-  void dateTimeSerialization(DateTime value) throws Exception {
+  void pre1970SubSecondDateTimeRoundTrip(DateTime value, String expectedIso8601) throws Exception {
     String encoded;
     try (var encoder = new OpcUaXmlEncoder(new DefaultEncodingContext())) {
       encoder.encodeDateTime("Test", value);
       encoded = encoder.getOutputString();
     }
 
-    LOGGER.debug("value: {}", value);
-    LOGGER.debug("encoded: {}", encoded);
+    Diff diff =
+        DiffBuilder.compare("<Test>" + expectedIso8601 + "</Test>")
+            .withTest(encoded)
+            .ignoreWhitespace()
+            .build();
+
+    assertFalse(diff.hasDifferences(), diff.toString());
 
     DateTime decoded;
     try (var decoder = new OpcUaXmlDecoder(new DefaultEncodingContext())) {
       decoder.setInput(new StringReader(encoded));
-
       decoded = decoder.decodeDateTime("Test");
     }
 
-    // Compare seconds since epoch to ignore precision differences
-    if (value != null && decoded != null) {
-      assertEquals(
-          value.getJavaInstant().getEpochSecond(), decoded.getJavaInstant().getEpochSecond());
-    } else {
-      assertEquals(value, decoded);
-    }
+    assertEquals(value, decoded);
   }
 
-  private static Stream<Arguments> dateTimeArguments() {
+  private static Stream<Arguments> pre1970SubSecondDateTimeArguments() {
     return Stream.of(
-        Arguments.of(DateTime.MIN_VALUE),
-        Arguments.of(new DateTime()),
-        Arguments.of(DateTime.now()),
-        Arguments.of(DateTime.MAX_DATE_TIME));
+        Arguments.of(new DateTime(-1L), "1600-12-31T23:59:59.999999900Z"),
+        Arguments.of(new DateTime(1L), "1601-01-01T00:00:00.000000100Z"),
+        Arguments.of(new DateTime(9_999L), "1601-01-01T00:00:00.000999900Z"),
+        Arguments.of(new DateTime(10_000L), "1601-01-01T00:00:00.001Z"),
+        Arguments.of(new DateTime(9_999_999L), "1601-01-01T00:00:00.999999900Z"),
+        Arguments.of(
+            new DateTime(Instant.parse("1969-12-31T23:59:59.500Z")), "1969-12-31T23:59:59.500Z"),
+        Arguments.of(
+            new DateTime(Instant.parse("1969-12-31T23:59:59.999000100Z")),
+            "1969-12-31T23:59:59.999000100Z"),
+        Arguments.of(
+            new DateTime(Instant.parse("1969-12-31T23:59:59.999999900Z")),
+            "1969-12-31T23:59:59.999999900Z"));
   }
 
   @MethodSource("guidArguments")

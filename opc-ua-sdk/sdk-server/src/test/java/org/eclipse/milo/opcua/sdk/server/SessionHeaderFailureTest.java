@@ -60,8 +60,9 @@ import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
 import org.eclipse.milo.opcua.stack.transport.server.OpcServerTransport;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -69,50 +70,70 @@ import org.junit.jupiter.params.provider.ValueSource;
 /** Exercises failed header negotiation through real session creation and activation. */
 class SessionHeaderFailureTest {
 
-  private OpcUaServer server;
-  private SessionManager manager;
-  private ScheduledFuture<?> timeout;
+  private static OpcUaServer server;
+  private static SessionManager manager;
 
-  @BeforeEach
-  void setUp() {
+  @BeforeAll
+  static void setUpSharedServer() {
     ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
-    timeout = mock(ScheduledFuture.class);
+    ScheduledFuture<?> timeout = mock(ScheduledFuture.class);
     doReturn(timeout)
         .when(scheduler)
         .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
 
-    server =
-        new OpcUaServer(
-            OpcUaServerConfig.builder()
-                .setApplicationUri("urn:test:session-header")
-                .setProductUri("urn:test:product")
-                .setScheduledExecutor(scheduler)
-                .setEndpoints(Set.of(endpoint("/a"), endpoint("/b")))
-                .build(),
-            ignored -> mock(OpcServerTransport.class));
+    server = newServer(scheduler);
     manager = server.getSessionManager();
   }
 
+  @AfterAll
+  static void tearDownSharedServer() {
+    if (manager != null) {
+      manager.shutdown();
+    }
+  }
+
   @AfterEach
-  void tearDown() {
-    manager.shutdown();
+  void closeSessions() {
+    manager.getAllSessions().forEach(session -> session.close(true));
+  }
+
+  private static OpcUaServer newServer(ScheduledExecutorService scheduler) {
+    return new OpcUaServer(
+        OpcUaServerConfig.builder()
+            .setApplicationUri("urn:test:session-header")
+            .setProductUri("urn:test:product")
+            .setScheduledExecutor(scheduler)
+            .setEndpoints(Set.of(endpoint("/a"), endpoint("/b")))
+            .build(),
+        ignored -> mock(OpcServerTransport.class));
   }
 
   /** A failed CreateSession must release its provisional timer without publishing a session. */
   @Test
   void failedCreateCancelsProvisionalTimeout() throws Exception {
+    ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+    ScheduledFuture<?> timeout = mock(ScheduledFuture.class);
+    doReturn(timeout)
+        .when(scheduler)
+        .schedule(any(Runnable.class), anyLong(), eq(TimeUnit.NANOSECONDS));
+
+    OpcUaServer isolatedServer = newServer(scheduler);
+    SessionManager isolatedManager = isolatedServer.getSessionManager();
     SessionListener listener = mock(SessionListener.class);
-    manager.addSessionListener(listener);
+    isolatedManager.addSessionListener(listener);
 
     UaException failure =
         assertThrows(
             UaException.class,
-            () -> manager.createSession(context(1, "/a"), createRequest(rejectedHeader())));
+            () ->
+                isolatedManager.createSession(
+                    context(isolatedServer, 1, "/a"),
+                    createRequest(rejectedHeader(isolatedServer))));
 
     assertEquals(StatusCodes.Bad_SecurityPolicyRejected, failure.getStatusCode().value());
-    assertTrue(manager.getAllSessions().isEmpty());
+    assertTrue(isolatedManager.getAllSessions().isEmpty());
     verify(timeout).cancel(false);
-    manager.shutdown();
+    isolatedManager.shutdown();
     verifyNoInteractions(listener);
   }
 
@@ -190,17 +211,26 @@ class SessionHeaderFailureTest {
   }
 
   private ExtensionObject rejectedHeader() throws UaException {
+    return rejectedHeader(server);
+  }
+
+  private static ExtensionObject rejectedHeader(OpcUaServer targetServer) throws UaException {
     return EnhancedUserTokenAdditionalHeader.createRequest(
-        server.getStaticEncodingContext(), SecurityPolicy.ECC_nistP256_AesGcm);
+        targetServer.getStaticEncodingContext(), SecurityPolicy.ECC_nistP256_AesGcm);
   }
 
   private ServiceRequestContext context(long channelId, String path) throws Exception {
+    return context(server, channelId, path);
+  }
+
+  private static ServiceRequestContext context(
+      OpcUaServer targetServer, long channelId, String path) throws Exception {
     var channel = new ServerSecureChannel();
     channel.setChannelId(channelId);
     channel.setSecurityPolicy(SecurityPolicy.None);
     channel.setMessageSecurityMode(MessageSecurityMode.None);
     EndpointDescription endpoint =
-        server.getApplicationContext().getEndpointDescriptions().stream()
+        targetServer.getApplicationContext().getEndpointDescriptions().stream()
             .filter(e -> e.getEndpointUrl().endsWith(path))
             .findFirst()
             .orElseThrow();

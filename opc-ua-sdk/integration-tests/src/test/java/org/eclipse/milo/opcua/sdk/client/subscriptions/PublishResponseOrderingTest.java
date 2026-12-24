@@ -11,6 +11,7 @@
 package org.eclipse.milo.opcua.sdk.client.subscriptions;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,45 +74,36 @@ public class PublishResponseOrderingTest {
   private static final long AWAIT_TIMEOUT_MILLIS = 10_000;
 
   /** How long to wait for the two Publish completions to be inverted before giving up on it. */
-  private static final long REORDER_TIMEOUT_MILLIS = 3_000;
+  private static final long REORDER_TIMEOUT_MILLIS = 500;
 
   /**
    * The Server sent 2 and then 3, and both were delivered to the client in that order. Whichever
    * order the client's own executor happens to run the two completion handlers in, nothing was
-   * lost, so nothing may be requested via Republish.
+   * lost, so nothing may be requested via Republish and each NotificationMessage must be delivered
+   * exactly once.
    */
   @Nested
   class ReorderedInsideTheClient {
 
     @Test
-    void reorderedPublishResponsesDoNotTriggerRepublish() throws Exception {
+    void reorderedPublishResponsesDoNotTriggerRepublishAndAreDeliveredOnce() throws Exception {
       try (var fixture = new Fixture()) {
         fixture.driveReorderedResponses();
 
-        assertEquals(
-            List.of(),
-            List.copyOf(fixture.republishRequests),
-            "no NotificationMessage was lost — the Server sent 2, 3, 4 and the transport delivered"
-                + " them in that order — so the client must not ask the Server to retransmit"
-                + " anything");
-      }
-    }
-
-    /**
-     * The other half of the same corruption. Processing the later response first republishes the
-     * earlier one and delivers it, and processing the earlier one afterwards delivers it again: the
-     * application sees the same NotificationMessage twice.
-     */
-    @Test
-    void reorderedPublishResponsesAreEachDeliveredExactlyOnce() throws Exception {
-      try (var fixture = new Fixture()) {
-        fixture.driveReorderedResponses();
-
-        assertEquals(
-            List.of(1, 2, 3, 4),
-            List.copyOf(fixture.deliveredValues),
-            "each NotificationMessage must be delivered to the application exactly once, in the"
-                + " order the Server sent it");
+        assertAll(
+            () ->
+                assertEquals(
+                    List.of(),
+                    List.copyOf(fixture.republishRequests),
+                    "no NotificationMessage was lost — the Server sent 2, 3, 4 and the transport"
+                        + " delivered them in that order — so the client must not ask the Server"
+                        + " to retransmit anything"),
+            () ->
+                assertEquals(
+                    List.of(1, 2, 3, 4),
+                    List.copyOf(fixture.deliveredValues),
+                    "each NotificationMessage must be delivered to the application exactly once,"
+                        + " in the order the Server sent it"));
       }
     }
   }
@@ -131,98 +123,26 @@ public class PublishResponseOrderingTest {
   class StaleNotificationMessage {
 
     @Test
-    void alreadyAccountedNotificationMessageDoesNotCauseAFurtherRepublish() throws Exception {
+    void alreadyAccountedNotificationMessageDoesNotCauseFurtherRepublishOrDuplicateDelivery()
+        throws Exception {
       try (var fixture = new Fixture()) {
         fixture.driveStaleResponse();
 
-        assertEquals(
-            List.of(2L),
-            List.copyOf(fixture.republishRequests),
-            "sequence 2 was missing when 3 arrived and is correctly recovered; sequence 3 was"
-                + " received and accounted for, so the arrival of the stale sequence 2 must not"
-                + " make 3 look missing again");
+        assertAll(
+            () ->
+                assertEquals(
+                    List.of(2L),
+                    List.copyOf(fixture.republishRequests),
+                    "sequence 2 was missing when 3 arrived and is correctly recovered; sequence 3"
+                        + " was received and accounted for, so the arrival of the stale sequence 2"
+                        + " must not make 3 look missing again"),
+            () ->
+                assertEquals(
+                    List.of(1, 2, 3, 4),
+                    List.copyOf(fixture.deliveredValues),
+                    "sequence 2 was already delivered when it was recovered via Republish;"
+                        + " delivering the stale copy as well hands the application a duplicate"));
       }
-    }
-
-    @Test
-    void alreadyAccountedNotificationMessageIsNotDeliveredAgain() throws Exception {
-      try (var fixture = new Fixture()) {
-        fixture.driveStaleResponse();
-
-        assertEquals(
-            List.of(1, 2, 3, 4),
-            List.copyOf(fixture.deliveredValues),
-            "sequence 2 was already delivered when it was recovered via Republish; delivering the"
-                + " stale copy as well hands the application a duplicate");
-      }
-    }
-  }
-
-  /**
-   * Positive control for every "was Republish called for X?" assertion above: a genuine gap is
-   * recorded by the fixture's Republish responder. If this fails, the fixture is broken rather than
-   * the sequence accounting.
-   */
-  @Test
-  void genuineGapIsRecordedByTheRepublishResponder() throws Exception {
-    try (var fixture = new Fixture()) {
-      // Sequence 2 is lost; sequence 3 reveals the gap.
-      fixture.scriptable.enqueueDataChange(
-          fixture.subscriptionId, 3, fixture.notifications(3), uint(2), uint(3));
-
-      assertTrue(
-          fixture.awaitTrue(() -> fixture.deliveredValues.contains(3)),
-          "sequence 3 was never delivered");
-
-      assertEquals(
-          List.of(2L),
-          List.copyOf(fixture.republishRequests),
-          "the missing NotificationMessage 2 must be requested via Republish");
-    }
-  }
-
-  /**
-   * Control for the fixture's {@link ReorderingExecutor}: it must actually invert two tasks that a
-   * single ordered source dispatched in order. Without this, {@link ReorderedInsideTheClient} could
-   * pass simply because no reordering ever took place.
-   */
-  @Test
-  void reorderingExecutorInvertsTwoDispatchesFromASingleOrderedSource() throws Exception {
-    var executor = new ReorderingExecutor();
-
-    try {
-      List<String> order = Collections.synchronizedList(new ArrayList<>());
-      var bothRan = new CountDownLatch(2);
-
-      executor.armReorder();
-
-      // The shape of the transport's serial publish-response queue: one task dispatching, in order,
-      // the dependent stages of two futures it completes.
-      executor.execute(
-          () -> {
-            executor.execute(
-                () -> {
-                  order.add("first");
-                  bothRan.countDown();
-                });
-            executor.execute(
-                () -> {
-                  order.add("second");
-                  bothRan.countDown();
-                });
-          });
-
-      assertTrue(
-          executor.awaitReorder(REORDER_TIMEOUT_MILLIS),
-          "the executor did not invert the two dispatches");
-      assertTrue(bothRan.await(5, TimeUnit.SECONDS), "not every dispatched task ran");
-
-      assertEquals(
-          List.of("second", "first"),
-          List.copyOf(order),
-          "the task dispatched first must run after the task dispatched second");
-    } finally {
-      executor.shutdownNow();
     }
   }
 

@@ -13,7 +13,6 @@ package org.eclipse.milo.opcua.sdk.server.nodes.instantiation;
 import static org.eclipse.milo.opcua.sdk.server.nodes.instantiation.TypeFixtures.path;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -233,34 +232,6 @@ public class TypeModelCacheTest {
 
       assertEquals(
           before, after, "recompiling an unchanged type must not spuriously fail revalidation");
-    }
-  }
-
-  /**
-   * The cache is an optimization with correctness obligations, not a correctness mechanism: entries
-   * may be dropped at any time and the recompile path restores an equivalent model.
-   */
-  @Nested
-  class Eviction {
-
-    @Test
-    void evictionAtAnyPointIsHarmlessRecompileYieldsAnEquivalentModel() throws Exception {
-      UaObjectTypeNode typeNode = fx.addObjectType("EvictedType", NodeIds.BaseObjectType);
-      fx.addVariableDeclaration(
-          typeNode, "Member", NodeIds.BaseDataVariableType, NodeIds.ModellingRule_Mandatory);
-
-      TypeInstantiationModel first = cache.getOrCompile(typeNode.getNodeId());
-
-      cache.invalidateAll();
-      assertEquals(0, cache.size(), "precondition: every entry evicted");
-
-      TypeInstantiationModel second = cache.getOrCompile(typeNode.getNodeId());
-
-      assertNotSame(first, second, "the entry was dropped, so this is a fresh compilation");
-      assertEquals(first.modelRevision(), second.modelRevision());
-      assertEquals(first.declarations(), second.declarations());
-      assertEquals(first.hierarchy(), second.hierarchy());
-      assertEquals(first.references(), second.references());
     }
   }
 

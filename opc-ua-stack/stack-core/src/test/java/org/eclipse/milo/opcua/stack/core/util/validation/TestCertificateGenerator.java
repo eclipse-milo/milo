@@ -13,6 +13,9 @@ package org.eclipse.milo.opcua.stack.core.util.validation;
 import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,10 +36,18 @@ import org.eclipse.milo.opcua.stack.core.util.SelfSignedCertificateGenerator;
  */
 public class TestCertificateGenerator {
 
-  /** Self-signed root CA certificate with KeyUsage and BasicConstraints CA=true. */
+  /**
+   * Self-signed root CA certificate with KeyUsage and BasicConstraints CA=true.
+   *
+   * <p>Like ca-intermediate, it became valid 30 days before generation, so a certificate it issued
+   * that has already expired still lies within its validity period, as one from a real CA would.
+   */
   public static final String ALIAS_CA_ROOT = "ca-root";
 
-  /** Intermediate CA certificate signed by ca-root with BasicConstraints CA=true, pathlen=0. */
+  /**
+   * Intermediate CA certificate signed by ca-root with BasicConstraints CA=true, pathlen=0. Valid
+   * from 30 days before generation, like ca-root.
+   */
   public static final String ALIAS_CA_INTERMEDIATE = "ca-intermediate";
 
   /** Self-signed end-entity certificate with OPC UA-compliant extensions. */
@@ -82,18 +93,60 @@ public class TestCertificateGenerator {
     }
   }
 
+  private static volatile TestCertificates cached;
+
   /**
    * Generate all test certificates needed for {@link CertificateValidationUtilTest}.
+   *
+   * <p>The generated certificates are immutable and cached statically so multiple test classes
+   * share the same RSA key generation work.
    *
    * @return {@link TestCertificates} containing all generated certificates and keys
    * @throws Exception if certificate generation fails
    */
   public static TestCertificates generateAll() throws Exception {
+    TestCertificates instance = cached;
+    if (instance != null) {
+      return instance;
+    }
+
+    synchronized (TestCertificateGenerator.class) {
+      instance = cached;
+      if (instance != null) {
+        return instance;
+      }
+
+      instance = generateFresh();
+      cached = instance;
+      return instance;
+    }
+  }
+
+  private static TestCertificates generateFresh() throws Exception {
     TestCertificates testCerts = new TestCertificates();
+
+    Instant now = Instant.now();
+    Date caNotBefore = Date.from(now.minus(Duration.ofDays(30)));
+    Date caNotAfter = Date.from(now.plus(Duration.ofDays(3 * 365)));
 
     // Generate ca-root (self-signed root CA)
     KeyPair caRootKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    X509Certificate caRoot = createSelfSignedCertificate(caRootKeyPair, "Test Root CA", true, true);
+    X509Certificate caRoot =
+        new CustomSelfSignedCertificateGenerator(true, true)
+            .generateSelfSigned(
+                caRootKeyPair,
+                caNotBefore,
+                caNotAfter,
+                "Test Root CA",
+                "Eclipse Milo",
+                null,
+                null,
+                null,
+                null,
+                "urn:eclipse:milo:test:test-root-ca",
+                List.of(),
+                List.of(),
+                CaSignedCertificateBuilder.SA_SHA256_RSA);
 
     testCerts.put(ALIAS_CA_ROOT, caRoot, caRootKeyPair.getPrivate());
 
@@ -110,6 +163,7 @@ public class TestCertificateGenerator {
             .setIsCa(true)
             .setPathLengthConstraint(0)
             .setKeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign)
+            .setValidity(caNotBefore, caNotAfter)
             .build();
 
     testCerts.put(ALIAS_CA_INTERMEDIATE, caIntermediate, caIntermediateKeyPair.getPrivate());
@@ -154,46 +208,43 @@ public class TestCertificateGenerator {
         leafIntermediateSigned,
         leafIntermediateSignedKeyPair.getPrivate());
 
+    // Share one RSA key pair across the standalone KeyUsage/CA-flag and URI fixtures where
+    // distinct keys are not required.
+    KeyPair miscKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+
     // Generate uri-with-spaces
-    KeyPair uriWithSpacesKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate uriWithSpaces =
-        new SelfSignedCertificateBuilder(uriWithSpacesKeyPair)
+        new SelfSignedCertificateBuilder(miscKeyPair)
             .setCommonName("Test URI with Spaces")
             .setOrganization("Eclipse Milo")
             .setApplicationUri("this URI has spaces")
             .build();
 
-    testCerts.put(ALIAS_URI_WITH_SPACES, uriWithSpaces, uriWithSpacesKeyPair.getPrivate());
+    testCerts.put(ALIAS_URI_WITH_SPACES, uriWithSpaces, miscKeyPair.getPrivate());
 
     // Generate yes-key-usage-yes-ca
-    KeyPair yesKeyUsageYesCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate yesKeyUsageYesCa =
-        createSelfSignedCertificate(
-            yesKeyUsageYesCaKeyPair, "Test Yes-KeyUsage Yes-CA", true, true);
+        createSelfSignedCertificate(miscKeyPair, "Test Yes-KeyUsage Yes-CA", true, true);
 
-    testCerts.put(
-        ALIAS_YES_KEY_USAGE_YES_CA, yesKeyUsageYesCa, yesKeyUsageYesCaKeyPair.getPrivate());
+    testCerts.put(ALIAS_YES_KEY_USAGE_YES_CA, yesKeyUsageYesCa, miscKeyPair.getPrivate());
 
     // Generate no-key-usage-yes-ca
-    KeyPair noKeyUsageYesCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate noKeyUsageYesCa =
-        createSelfSignedCertificate(noKeyUsageYesCaKeyPair, "Test No-KeyUsage Yes-CA", false, true);
+        createSelfSignedCertificate(miscKeyPair, "Test No-KeyUsage Yes-CA", false, true);
 
-    testCerts.put(ALIAS_NO_KEY_USAGE_YES_CA, noKeyUsageYesCa, noKeyUsageYesCaKeyPair.getPrivate());
+    testCerts.put(ALIAS_NO_KEY_USAGE_YES_CA, noKeyUsageYesCa, miscKeyPair.getPrivate());
 
     // Generate yes-key-usage-no-ca
-    KeyPair yesKeyUsageNoCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate yesKeyUsageNoCa =
-        createSelfSignedCertificate(yesKeyUsageNoCaKeyPair, "Test Yes-KeyUsage No-CA", true, false);
+        createSelfSignedCertificate(miscKeyPair, "Test Yes-KeyUsage No-CA", true, false);
 
-    testCerts.put(ALIAS_YES_KEY_USAGE_NO_CA, yesKeyUsageNoCa, yesKeyUsageNoCaKeyPair.getPrivate());
+    testCerts.put(ALIAS_YES_KEY_USAGE_NO_CA, yesKeyUsageNoCa, miscKeyPair.getPrivate());
 
     // Generate no-key-usage-no-ca
-    KeyPair noKeyUsageNoCaKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
     X509Certificate noKeyUsageNoCa =
-        createSelfSignedCertificate(noKeyUsageNoCaKeyPair, "Test No-KeyUsage No-CA", false, false);
+        createSelfSignedCertificate(miscKeyPair, "Test No-KeyUsage No-CA", false, false);
 
-    testCerts.put(ALIAS_NO_KEY_USAGE_NO_CA, noKeyUsageNoCa, noKeyUsageNoCaKeyPair.getPrivate());
+    testCerts.put(ALIAS_NO_KEY_USAGE_NO_CA, noKeyUsageNoCa, miscKeyPair.getPrivate());
 
     return testCerts;
   }

@@ -212,6 +212,33 @@ public class AbstractNodeManager<T extends Node> implements NodeManager<T> {
   /**
    * {@inheritDoc}
    *
+   * <p>This implementation holds this NodeManager's lock only while it copies one source Node's
+   * References at a time, and tests {@code filter} after releasing it.
+   */
+  @Override
+  public List<Reference> findReferences(Predicate<Reference> filter) {
+    var matches = new ArrayList<Reference>();
+
+    for (NodeId sourceNodeId : referenceMap.keySet()) {
+      List<Reference> references;
+      synchronized (this) {
+        LinkedHashMultiset<Reference> stored = referenceMap.get(sourceNodeId);
+        references = stored != null ? new ArrayList<>(stored) : List.of();
+      }
+
+      for (Reference reference : references) {
+        if (filter.test(reference)) {
+          matches.add(reference);
+        }
+      }
+    }
+
+    return matches;
+  }
+
+  /**
+   * {@inheritDoc}
+   *
    * <p>This implementation is atomic: the batch is validated in full before anything is applied,
    * and a failed commit leaves the maps exactly as they were before the call. Synchronizing on the
    * instance makes the commit exclusive with the other mutation methods, which share the same

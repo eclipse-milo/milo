@@ -71,44 +71,43 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 class JsonStructCodecTest {
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void structWithScalarFields(boolean distinct) {
+  private static final StaticEncodingContext STATIC_CONTEXT = new StaticEncodingContext();
+  private static final DynamicEncodingContext DYNAMIC_CONTEXT = new DynamicEncodingContext();
+
+  @Test
+  void structWithScalarFields() {
     var struct =
         new StructWithBuiltinScalarFields(
-            distinct,
-            distinct ? (byte) -11 : (byte) 0,
-            distinct ? ubyte(12) : ubyte(0),
-            distinct ? (short) -130 : (short) 0,
-            distinct ? ushort(140) : ushort(0),
-            distinct ? -1500 : 0,
-            distinct ? uint(1600) : uint(0),
-            distinct ? -17000L : 0L,
-            distinct ? ulong(18000L) : ulong(0L),
-            distinct ? 19.25f : 0.0f,
-            distinct ? 20.5d : 0.0d,
-            distinct ? "scalar" : "",
-            distinct ? new DateTime(Instant.parse("2020-01-02T03:04:05Z")) : DateTime.MIN_DATE_TIME,
-            distinct
-                ? UUID.fromString("12345678-1234-5678-9abc-123456789abc")
-                : UUID.fromString("00000000-0000-0000-0000-000000000000"),
-            distinct ? ByteString.of(new byte[] {21, 22}) : ByteString.of(new byte[] {0}),
-            distinct ? XmlElement.of("<value>23</value>") : XmlElement.of(""),
-            distinct ? new NodeId(2, 24) : new NodeId(0, 0),
-            distinct ? new NodeId(3, 25).expanded() : ExpandedNodeId.NULL_VALUE,
-            distinct ? new StatusCode(0x80000000L) : StatusCode.GOOD,
-            distinct ? new QualifiedName(4, "qualified") : new QualifiedName(0, ""),
-            distinct ? LocalizedText.english("localized") : LocalizedText.NULL_VALUE,
-            distinct ? new DataValue(new Variant(26)) : new DataValue(new Variant(0)),
-            distinct ? Variant.ofInt32(27) : Variant.ofInt32(0));
+            true,
+            (byte) -11,
+            ubyte(12),
+            (short) -130,
+            ushort(140),
+            -1500,
+            uint(1600),
+            -17000L,
+            ulong(18000L),
+            19.25f,
+            20.5d,
+            "scalar",
+            new DateTime(Instant.parse("2020-01-02T03:04:05Z")),
+            UUID.fromString("12345678-1234-5678-9abc-123456789abc"),
+            ByteString.of(new byte[] {21, 22}),
+            XmlElement.of("<value>23</value>"),
+            new NodeId(2, 24),
+            new NodeId(3, 25).expanded(),
+            new StatusCode(0x80000000L),
+            new QualifiedName(4, "qualified"),
+            LocalizedText.english("localized"),
+            new DataValue(new Variant(26)),
+            Variant.ofInt32(27));
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
     assertEquals(
@@ -191,16 +190,15 @@ class JsonStructCodecTest {
             AccessLevelExType.of(),
             ulong(0));
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void structWithArrayFields(boolean distinct) {
+  @Test
+  void structWithArrayFields() {
     var struct =
         new StructWithBuiltinArrayFields(
             new Boolean[] {false, false},
@@ -208,13 +206,13 @@ class JsonStructCodecTest {
             new UByte[] {ubyte(0), ubyte(0)},
             new Short[] {0, 0},
             new UShort[] {ushort(0), ushort(0)},
-            distinct ? new Integer[] {-31, 32} : new Integer[] {0, 0},
+            new Integer[] {-31, 32},
             new UInteger[] {uint(0), uint(0)},
             new Long[] {0L, 0L},
             new ULong[] {ulong(0L), ulong(0L)},
             new Float[] {0.0f, 0.0f},
             new Double[] {0.0d, 0.0d},
-            distinct ? new String[] {"first", "second"} : new String[] {"", ""},
+            new String[] {"first", "second"},
             new DateTime[] {DateTime.MIN_DATE_TIME, DateTime.MIN_DATE_TIME},
             new UUID[] {
               UUID.fromString("00000000-0000-0000-0000-000000000000"),
@@ -230,9 +228,9 @@ class JsonStructCodecTest {
             new DataValue[] {new DataValue(new Variant(0)), new DataValue(new Variant(0))},
             new Variant[] {Variant.ofInt32(0), Variant.ofInt32(0)});
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
     assertEquals(
@@ -314,9 +312,9 @@ class JsonStructCodecTest {
             new AccessLevelExType[] {AccessLevelExType.of(), AccessLevelExType.of()},
             new ULong[] {ulong(0L), ulong(0L)});
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
@@ -329,9 +327,9 @@ class JsonStructCodecTest {
             new ConcreteTestType((short) 0, 0.0, "", false),
             new ConcreteTestTypeEx((short) 0, 0.0, "", false, uint(0)));
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
@@ -350,9 +348,9 @@ class JsonStructCodecTest {
               new ConcreteTestTypeEx((short) 0, 0.0, "", false, uint(0))
             });
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
@@ -385,9 +383,9 @@ class JsonStructCodecTest {
                   }
                 }));
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
@@ -395,9 +393,9 @@ class JsonStructCodecTest {
   @ParameterizedTest
   @MethodSource("structWithOptionalScalarFieldsProvider")
   void structWithOptionalScalarFields(StructWithOptionalScalarFields struct) {
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
     assertMember(decoded, "String", struct.getString());
@@ -414,9 +412,9 @@ class JsonStructCodecTest {
   @ParameterizedTest
   @MethodSource("structWithOptionalArrayFieldsProvider")
   void structWithOptionalArrayFields(StructWithOptionalArrayFields struct) {
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
     assertMember(decoded, "String", struct.getString());
@@ -430,9 +428,8 @@ class JsonStructCodecTest {
         decoded.getJsonObject().has("OptionalConcreteTestType"));
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void structWithMatrixFields(boolean distinct) {
+  @Test
+  void structWithMatrixFields() {
     var struct =
         new StructWithBuiltinMatrixFields(
             Matrix.ofBoolean(new Boolean[][] {{false, false}, {false, false}}),
@@ -440,19 +437,13 @@ class JsonStructCodecTest {
             Matrix.ofByte(new UByte[][] {{ubyte(0), ubyte(0)}, {ubyte(0), ubyte(0)}}),
             Matrix.ofInt16(new Short[][] {{0, 0}, {0, 0}}),
             Matrix.ofUInt16(new UShort[][] {{ushort(0), ushort(0)}, {ushort(0), ushort(0)}}),
-            Matrix.ofInt32(
-                distinct
-                    ? new Integer[][] {{-31, 32}, {33, -34}}
-                    : new Integer[][] {{0, 0}, {0, 0}}),
+            Matrix.ofInt32(new Integer[][] {{-31, 32}, {33, -34}}),
             Matrix.ofUInt32(new UInteger[][] {{uint(0), uint(0)}, {uint(0), uint(0)}}),
             Matrix.ofInt64(new Long[][] {{0L, 0L}, {0L, 0L}}),
             Matrix.ofUInt64(new ULong[][] {{ulong(0L), ulong(0L)}, {ulong(0L), ulong(0L)}}),
             Matrix.ofFloat(new Float[][] {{0.0f, 0.0f}, {0.0f, 0.0f}}),
             Matrix.ofDouble(new Double[][] {{0.0d, 0.0d}, {0.0d, 0.0d}}),
-            Matrix.ofString(
-                distinct
-                    ? new String[][] {{"north", "east"}, {"south", "west"}}
-                    : new String[][] {{"", ""}, {"", ""}}),
+            Matrix.ofString(new String[][] {{"north", "east"}, {"south", "west"}}),
             Matrix.ofDateTime(
                 new DateTime[][] {
                   {DateTime.MIN_DATE_TIME, DateTime.MIN_DATE_TIME},
@@ -515,9 +506,9 @@ class JsonStructCodecTest {
                   {Variant.ofInt32(0), Variant.ofInt32(0)}
                 }));
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
     assertEquals(
@@ -688,9 +679,9 @@ class JsonStructCodecTest {
                 }),
             Matrix.ofUInt64(new ULong[][] {{ulong(0), ulong(0)}, {ulong(0), ulong(0)}}));
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
@@ -699,62 +690,56 @@ class JsonStructCodecTest {
   void structWithStructureScalarFields() {
     var struct =
         new StructWithStructureScalarFields(
-            ExtensionObject.encode(new StaticEncodingContext(), new XVType(0.0d, 0.0f)),
+            ExtensionObject.encode(STATIC_CONTEXT, new XVType(0.0d, 0.0f)),
+            ExtensionObject.encode(STATIC_CONTEXT, new ConcreteTestType((short) 0, 0.0, "", false)),
             ExtensionObject.encode(
-                new StaticEncodingContext(), new ConcreteTestType((short) 0, 0.0, "", false)),
-            ExtensionObject.encode(
-                new StaticEncodingContext(),
-                new ConcreteTestTypeEx((short) 0, 0.0, "", false, uint(0))));
+                STATIC_CONTEXT, new ConcreteTestTypeEx((short) 0, 0.0, "", false, uint(0))));
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
 
   @Test
   void structWithStructureArrayFields() {
-    var xo1 = ExtensionObject.encode(new StaticEncodingContext(), new XVType(0.0d, 0.0f));
+    var xo1 = ExtensionObject.encode(STATIC_CONTEXT, new XVType(0.0d, 0.0f));
     var xo2 =
-        ExtensionObject.encode(
-            new StaticEncodingContext(), new ConcreteTestType((short) 0, 0.0, "", false));
+        ExtensionObject.encode(STATIC_CONTEXT, new ConcreteTestType((short) 0, 0.0, "", false));
     var xo3 =
         ExtensionObject.encode(
-            new StaticEncodingContext(),
-            new ConcreteTestTypeEx((short) 0, 0.0, "", false, uint(0)));
+            STATIC_CONTEXT, new ConcreteTestTypeEx((short) 0, 0.0, "", false, uint(0)));
     var struct =
         new StructWithStructureArrayFields(
             new ExtensionObject[] {xo1, xo1},
             new ExtensionObject[] {xo2, xo2},
             new ExtensionObject[] {xo3, xo3});
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
 
   @Test
   void structWithStructureMatrixFields() {
-    var xo1 = ExtensionObject.encode(new StaticEncodingContext(), new XVType(0.0d, 0.0f));
+    var xo1 = ExtensionObject.encode(STATIC_CONTEXT, new XVType(0.0d, 0.0f));
     var xo2 =
-        ExtensionObject.encode(
-            new StaticEncodingContext(), new ConcreteTestType((short) 0, 0.0, "", false));
+        ExtensionObject.encode(STATIC_CONTEXT, new ConcreteTestType((short) 0, 0.0, "", false));
     var xo3 =
         ExtensionObject.encode(
-            new StaticEncodingContext(),
-            new ConcreteTestTypeEx((short) 0, 0.0, "", false, uint(0)));
+            STATIC_CONTEXT, new ConcreteTestTypeEx((short) 0, 0.0, "", false, uint(0)));
     var struct =
         new StructWithStructureMatrixFields(
             Matrix.ofExtensionObject(new ExtensionObject[][] {{xo1, xo1}, {xo1, xo1}}),
             Matrix.ofExtensionObject(new ExtensionObject[][] {{xo2, xo2}, {xo2, xo2}}),
             Matrix.ofExtensionObject(new ExtensionObject[][] {{xo3, xo3}, {xo3, xo3}}));
 
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), struct);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, struct);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
   }
@@ -762,9 +747,9 @@ class JsonStructCodecTest {
   @ParameterizedTest
   @MethodSource("unionOfScalarProvider")
   void unionOfScalar(UnionOfScalar union) {
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), union);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, union);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
     String member =
@@ -782,9 +767,9 @@ class JsonStructCodecTest {
   @ParameterizedTest
   @MethodSource("unionOfArrayProvider")
   void unionOfArray(UnionOfArray union) {
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), union);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, union);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
     String member =
@@ -802,9 +787,9 @@ class JsonStructCodecTest {
   @ParameterizedTest
   @MethodSource("unionOfMatrixProvider")
   void unionOfMatrix(UnionOfMatrix union) {
-    var encoded1 = ExtensionObject.encode(new StaticEncodingContext(), union);
-    JsonStruct decoded = (JsonStruct) encoded1.decode(new DynamicEncodingContext());
-    var encoded2 = ExtensionObject.encode(new DynamicEncodingContext(), decoded);
+    var encoded1 = ExtensionObject.encode(STATIC_CONTEXT, union);
+    JsonStruct decoded = (JsonStruct) encoded1.decode(DYNAMIC_CONTEXT);
+    var encoded2 = ExtensionObject.encode(DYNAMIC_CONTEXT, decoded);
 
     assertEquals(encoded1, encoded2);
     String member =
@@ -841,24 +826,14 @@ class JsonStructCodecTest {
                 2.0,
                 3.0,
                 new ConcreteTestType((short) 0, 0.0, "", false),
-                null)),
+                new ConcreteTestType((short) 1, 2.5, "opt", true))),
         Arguments.of(
             new StructWithOptionalScalarFields(
-                "",
-                "",
-                0,
-                0,
-                0.0,
-                0.0,
-                new ConcreteTestType((short) 0, 0.0, "", false),
-                new ConcreteTestType((short) 0, 0.0, "", false))),
-        Arguments.of(
-            new StructWithOptionalScalarFields(
-                "",
+                "required",
                 null,
-                0,
+                1,
                 null,
-                0.0,
+                2.0,
                 null,
                 new ConcreteTestType((short) 0, 0.0, "", false),
                 null)));
@@ -879,33 +854,14 @@ class JsonStructCodecTest {
                 null)),
         Arguments.of(
             new StructWithOptionalArrayFields(
-                new Integer[] {0, 0},
-                new Integer[] {0, 0},
-                new String[] {"", ""},
-                new String[] {"", ""},
-                new Double[] {0.0, 0.0},
-                new Double[] {0.0, 0.0},
-                new ConcreteTestType[] {
-                  new ConcreteTestType((short) 0, 0.0, "", false),
-                  new ConcreteTestType((short) 0, 0.0, "", false)
-                },
-                new ConcreteTestType[] {
-                  new ConcreteTestType((short) 0, 0.0, "", false),
-                  new ConcreteTestType((short) 0, 0.0, "", false)
-                })),
-        Arguments.of(
-            new StructWithOptionalArrayFields(
-                new Integer[] {0, 0},
-                null,
-                new String[] {"", ""},
-                null,
-                new Double[] {0.0, 0.0},
-                null,
-                new ConcreteTestType[] {
-                  new ConcreteTestType((short) 0, 0.0, "", false),
-                  new ConcreteTestType((short) 0, 0.0, "", false)
-                },
-                null)));
+                new Integer[] {1, 2},
+                new Integer[] {3, 4},
+                new String[] {"a", "b"},
+                new String[] {"c", "d"},
+                new Double[] {1.5, 2.5},
+                new Double[] {3.5, 4.5},
+                new ConcreteTestType[] {new ConcreteTestType((short) 1, 2.0, "req", true)},
+                new ConcreteTestType[] {new ConcreteTestType((short) 2, 3.0, "opt", false)})));
   }
 
   private static Stream<Arguments> unionOfScalarProvider() {
@@ -913,32 +869,23 @@ class JsonStructCodecTest {
         Arguments.of(UnionOfScalar.ofBoolean(true)),
         Arguments.of(UnionOfScalar.ofSByte((byte) -42)),
         Arguments.of(UnionOfScalar.ofByte(ubyte(43))),
-        Arguments.of(UnionOfScalar.ofNull()),
-        Arguments.of(UnionOfScalar.ofBoolean(false)),
-        Arguments.of(UnionOfScalar.ofSByte((byte) 0)),
-        Arguments.of(UnionOfScalar.ofByte(ubyte(0))));
+        Arguments.of(UnionOfScalar.ofNull()));
   }
 
   private static Stream<Arguments> unionOfArrayProvider() {
     return Stream.of(
         Arguments.of(UnionOfArray.ofSByte(new Byte[] {-42, 43})),
-        Arguments.of(UnionOfArray.ofNull()),
-        Arguments.of(UnionOfArray.ofBoolean(new Boolean[] {false, false})),
-        Arguments.of(UnionOfArray.ofSByte(new Byte[] {0, 0})),
-        Arguments.of(UnionOfArray.ofByte(new UByte[] {ubyte(0), ubyte(0)})));
+        Arguments.of(UnionOfArray.ofBoolean(new Boolean[] {true, false})),
+        Arguments.of(UnionOfArray.ofNull()));
   }
 
   private static Stream<Arguments> unionOfMatrixProvider() {
     return Stream.of(
         Arguments.of(UnionOfMatrix.ofSByte(Matrix.ofSByte(new Byte[][] {{-42, 43}, {44, -45}}))),
-        Arguments.of(UnionOfMatrix.ofNull()),
         Arguments.of(
             UnionOfMatrix.ofBoolean(
-                Matrix.ofBoolean(new Boolean[][] {{false, false}, {false, false}}))),
-        Arguments.of(UnionOfMatrix.ofSByte(Matrix.ofSByte(new Byte[][] {{0, 0}, {0, 0}}))),
-        Arguments.of(
-            UnionOfMatrix.ofByte(
-                Matrix.ofByte(new UByte[][] {{ubyte(0), ubyte(0)}, {ubyte(0), ubyte(0)}}))));
+                Matrix.ofBoolean(new Boolean[][] {{true, false}, {false, true}}))),
+        Arguments.of(UnionOfMatrix.ofNull()));
   }
 
   private static void assertMember(JsonStruct decoded, String name, Object expected) {

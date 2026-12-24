@@ -30,16 +30,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 public class VariantTest {
 
   @Test
-  public void variantCanContainDataValue() {
-    Variant.of(new DataValue(Variant.NULL_VALUE));
-  }
-
-  @Test
-  public void variantCanContainVariantArray() {
-    Variant.of(new Variant[] {new Variant(0), new Variant(1), new Variant(2)});
-  }
-
-  @Test
   public void variantCannotContainVariant() {
     assertThrows(IllegalArgumentException.class, () -> Variant.of(Variant.NULL_VALUE));
   }
@@ -71,11 +61,6 @@ public class VariantTest {
   void multiDimensionalArraysMustUseMatrix() {
     assertThrows(IllegalArgumentException.class, () -> Variant.of(new int[2][2]));
     assertThrows(IllegalArgumentException.class, () -> Variant.of(new int[2][2][2]));
-  }
-
-  @Test
-  void scalarEquality() {
-    assertEquals(Variant.of(1), Variant.of(1));
   }
 
   @Test

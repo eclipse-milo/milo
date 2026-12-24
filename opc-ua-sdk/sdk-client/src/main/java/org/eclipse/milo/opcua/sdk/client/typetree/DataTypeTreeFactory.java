@@ -43,6 +43,11 @@ public interface DataTypeTreeFactory {
    * Returns the default factory that eagerly builds a {@link DataTypeTree} using {@link
    * DataTypeTreeBuilder#build(OpcUaClient)}.
    *
+   * <p>The tree holds only DataTypes reachable through forward {@code HasSubtype} References; see
+   * {@link DataTypeTreeBuilder}. For a server that links some DataTypes only by the subtype's
+   * inverse {@code HasSubtype} Reference, use {@link #lazy()} with {@link
+   * DataTypeManagerFactory#lazy()}.
+   *
    * @return the default {@link DataTypeTreeFactory}.
    */
   static DataTypeTreeFactory eager() {

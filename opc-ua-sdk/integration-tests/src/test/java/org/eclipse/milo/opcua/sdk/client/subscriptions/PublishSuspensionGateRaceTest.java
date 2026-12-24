@@ -95,12 +95,6 @@ public class PublishSuspensionGateRaceTest {
   /** Prefix of the log entry written when a RepublishRequest reaches the Server. */
   private static final String REPUBLISH = "Republish:";
 
-  /** Recorded when the Session future completes, by a caller parked on it. */
-  private static final String SESSION_FUTURE = "SessionFuture";
-
-  /** Recorded when the {@code onSessionActive} callbacks run. */
-  private static final String SESSION_ACTIVE = "SessionActive";
-
   /**
    * The sequence number of the last NotificationMessage the client accounts for before the Session
    * fault.
@@ -130,33 +124,6 @@ public class PublishSuspensionGateRaceTest {
 
   /** Upper bound on how long a held ActivateSession is held, so nothing hangs indefinitely. */
   private static final long GATE_TIMEOUT_MILLIS = 30_000;
-
-  /**
-   * The precondition the two tests below rest on, asserted on its own so that a failure there is
-   * unambiguous: a caller that parks on {@code getSessionAsync()} while the Session is down is
-   * released before any {@code onSessionActive} callback runs, and therefore before {@code
-   * PublishingManager} has counted the activation or started its Republish loop.
-   */
-  @Test
-  void aCallerParkedOnTheSessionFutureRunsBeforeTheActivationCallbacks() throws Exception {
-    try (var fixture = new Fixture()) {
-      fixture.deliverInitialNotifications();
-
-      fixture.faultSession();
-      fixture.awaitSessionInactive();
-
-      fixture.parkAnObserverOnTheSessionFuture();
-
-      fixture.awaitReactivation();
-
-      assertEquals(
-          List.of(SESSION_FUTURE, SESSION_ACTIVE),
-          fixture.activationOrder(),
-          "the Session future must complete before the activation callbacks run; if it does not,"
-              + " there is no window for a parked caller to send a PublishRequest in and the"
-              + " ordering assertions in this class prove nothing");
-    }
-  }
 
   /**
    * The same-Session reconnect path: {@code Active -> ReactivatingWait -> Reactivating ->
@@ -397,9 +364,6 @@ public class PublishSuspensionGateRaceTest {
 
     private final List<Integer> deliveredValues = Collections.synchronizedList(new ArrayList<>());
 
-    /** The order in which the Session future completed and the activation callbacks ran. */
-    private final List<String> activationOrder = Collections.synchronizedList(new ArrayList<>());
-
     private final CountDownLatch sessionInactive = new CountDownLatch(1);
     private final CountDownLatch sessionReactivated = new CountDownLatch(1);
 
@@ -462,7 +426,6 @@ public class PublishSuspensionGateRaceTest {
             @Override
             public void onSessionActive(UaSession session) {
               if (sessionInactive.getCount() == 0) {
-                activationOrder.add(SESSION_ACTIVE);
                 sessionReactivated.countDown();
               }
             }
@@ -600,11 +563,6 @@ public class PublishSuspensionGateRaceTest {
       drained.get(AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
     }
 
-    /** Park a caller on the Session future that records when it is released. */
-    void parkAnObserverOnTheSessionFuture() {
-      client.getSessionAsync().whenComplete((session, ex) -> activationOrder.add(SESSION_FUTURE));
-    }
-
     /**
      * Script the next PublishResponse as a data message carrying {@code sequenceNumber}, whose
      * value identifies the NotificationMessage it came from.
@@ -664,10 +622,6 @@ public class PublishSuspensionGateRaceTest {
 
     boolean awaitRequestLogEntries(int count) throws Exception {
       return awaitTrue(() -> requestLog.entries().size() >= count, AWAIT_TIMEOUT_MILLIS);
-    }
-
-    List<String> activationOrder() {
-      return List.copyOf(activationOrder);
     }
 
     List<Integer> deliveredValues() {

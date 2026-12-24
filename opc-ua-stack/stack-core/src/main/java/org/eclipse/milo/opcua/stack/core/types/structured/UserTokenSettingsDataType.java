@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -41,7 +42,7 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
 
   public static final ExpandedNodeId JSON_ENCODING_ID = ExpandedNodeId.parse("i=16645");
 
-  private final UserTokenType tokenType;
+  private final @Nullable UaEnumeratedType tokenType;
 
   private final @Nullable String issuedTokenType;
 
@@ -57,6 +58,26 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
       @Nullable String name,
       KeyValuePair @Nullable [] recordProperties,
       UserTokenType tokenType,
+      @Nullable String issuedTokenType,
+      @Nullable String issuerEndpointUrl,
+      @Nullable String securityPolicyUri,
+      @Nullable String certificateGroupName,
+      @Nullable String authorizationServiceName) {
+    this(
+        name,
+        recordProperties,
+        (UaEnumeratedType) tokenType,
+        issuedTokenType,
+        issuerEndpointUrl,
+        securityPolicyUri,
+        certificateGroupName,
+        authorizationServiceName);
+  }
+
+  private UserTokenSettingsDataType(
+      @Nullable String name,
+      KeyValuePair @Nullable [] recordProperties,
+      UaEnumeratedType tokenType,
       @Nullable String issuedTokenType,
       @Nullable String issuerEndpointUrl,
       @Nullable String securityPolicyUri,
@@ -91,8 +112,23 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
     return JSON_ENCODING_ID;
   }
 
-  public UserTokenType getTokenType() {
-    return tokenType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getTokenTypeValue()} for
+   * the number.
+   */
+  public @Nullable UserTokenType getTokenType() {
+    return this.tokenType instanceof UserTokenType ? (UserTokenType) this.tokenType : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTokenType() {
+    UserTokenType known = getTokenType();
+    return known != null ? known : this.tokenType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getTokenTypeValue() {
+    return EnumValues.number(opcUaEnumTokenType());
   }
 
   public @Nullable String getIssuedTokenType() {
@@ -125,7 +161,7 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
     UserTokenSettingsDataType that = (UserTokenSettingsDataType) object;
     var eqb = new EqualsBuilder();
     eqb.appendSuper(super.equals(object));
-    eqb.append(getTokenType(), that.getTokenType());
+    eqb.append(opcUaEnumTokenType(), that.opcUaEnumTokenType());
     eqb.append(getIssuedTokenType(), that.getIssuedTokenType());
     eqb.append(getIssuerEndpointUrl(), that.getIssuerEndpointUrl());
     eqb.append(getSecurityPolicyUri(), that.getSecurityPolicyUri());
@@ -137,7 +173,7 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
   @Override
   public int hashCode() {
     var hcb = new HashCodeBuilder();
-    hcb.append(getTokenType());
+    hcb.append(opcUaEnumTokenType());
     hcb.append(getIssuedTokenType());
     hcb.append(getIssuerEndpointUrl());
     hcb.append(getSecurityPolicyUri());
@@ -150,7 +186,7 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
   @Override
   public String toString() {
     var joiner = new StringJoiner(", ", UserTokenSettingsDataType.class.getSimpleName() + "[", "]");
-    joiner.add("tokenType=" + getTokenType());
+    joiner.add("tokenType=" + opcUaEnumTokenType());
     joiner.add("issuedTokenType='" + getIssuedTokenType() + "'");
     joiner.add("issuerEndpointUrl='" + getIssuerEndpointUrl() + "'");
     joiner.add("securityPolicyUri='" + getSecurityPolicyUri() + "'");
@@ -242,7 +278,7 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
     public UserTokenSettingsDataType decodeType(EncodingContext context, UaDecoder decoder) {
       final String name;
       final KeyValuePair[] recordProperties;
-      final UserTokenType tokenType;
+      final UaEnumeratedType tokenType;
       final String issuedTokenType;
       final String issuerEndpointUrl;
       final String securityPolicyUri;
@@ -251,7 +287,9 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
       name = decoder.decodeString("Name");
       recordProperties =
           (KeyValuePair[]) decoder.decodeStructArray("RecordProperties", KeyValuePair.TYPE_ID);
-      tokenType = UserTokenType.from(decoder.decodeEnum("TokenType"));
+      tokenType =
+          EnumValues.decode(
+              decoder.decodeEnum("TokenType"), UserTokenType::from, UserTokenType.TypeInfo.TYPE_ID);
       issuedTokenType = decoder.decodeString("IssuedTokenType");
       issuerEndpointUrl = decoder.decodeString("IssuerEndpointUrl");
       securityPolicyUri = decoder.decodeString("SecurityPolicyUri");
@@ -274,7 +312,7 @@ public class UserTokenSettingsDataType extends BaseConfigurationRecordDataType
       encoder.encodeString("Name", value.getName());
       encoder.encodeStructArray(
           "RecordProperties", value.getRecordProperties(), KeyValuePair.TYPE_ID);
-      encoder.encodeEnum("TokenType", value.getTokenType());
+      encoder.encodeEnum("TokenType", value.opcUaEnumTokenType());
       encoder.encodeString("IssuedTokenType", value.getIssuedTokenType());
       encoder.encodeString("IssuerEndpointUrl", value.getIssuerEndpointUrl());
       encoder.encodeString("SecurityPolicyUri", value.getSecurityPolicyUri());

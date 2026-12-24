@@ -1,4 +1,4 @@
-name: Run `mvn verify` on JDK 17
+name: Run `mvn verify` on JDK 17 on Linux and Windows
 permissions:
   contents: read
 
@@ -8,18 +8,33 @@ on:
       - "main"
       - "integration/1.2"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            maven_args: ""
+          - os: windows-latest
+            # Formatting is OS-independent and verified by ubuntu-latest and google-java-format.
+            maven_args: "-Dspotless.check.skip=true"
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
           cache: maven
 
       - name: Build and Verify with Maven
-        run: mvn -B verify
+        # Use bash on all runners so PowerShell on Windows does not split dotted -D properties.
+        shell: bash
+        run: mvn -B -ntp -T 1C -Dmaven.source.skip=true ${{ matrix.maven_args }} verify

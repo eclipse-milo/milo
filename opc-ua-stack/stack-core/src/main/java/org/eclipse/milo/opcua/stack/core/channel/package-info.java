@@ -64,5 +64,21 @@
  * material, which keeps both endpoints synchronized across token rollover. New policy families
  * should extend those strategy boundaries rather than adding policy-specific branches to transport
  * handlers or generic codecs.
+ *
+ * <h2>Key export</h2>
+ *
+ * <p>A configured {@link org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener} receives a
+ * {@link org.eclipse.milo.opcua.stack.core.channel.SecurityKeyset} each time the client or server
+ * transport installs symmetric keys for a security token, on the initial open and on each renewal.
+ * None-policy channels derive no keys and notify no listener. The call is synchronous on the
+ * channel's Netty event-loop thread, which other channels may share, so a listener must return
+ * promptly and keep slow work on its own threads.
+ *
+ * <p>{@link org.eclipse.milo.opcua.stack.core.channel.WiresharkKeyLogWriter} is the built-in
+ * listener. Its callback only queues the keyset. A writer thread that the writer owns writes and
+ * flushes the entries in order, and new keysets are dropped rather than waited on when its bounded
+ * queue is full. The application creates the writer, passes it to the client or server
+ * configuration, and closes it after the channels using it have closed. Closing waits for queued
+ * keysets and then closes the file.
  */
 package org.eclipse.milo.opcua.stack.core.channel;

@@ -107,7 +107,9 @@
  * list lands only in that group's quarantine, so trusting it from another group's management
  * surface is not possible by accident. {@code CertificateManager.getRejectedCertificates()} is the
  * server-wide rejected list that {@code GetRejectedList} returns: the de-duplicated union over
- * {@code getCertificateGroups()}.
+ * {@code getCertificateGroups()}. If any group's quarantine fails to read its rejected
+ * certificates, the {@link java.io.UncheckedIOException} propagates rather than returning a partial
+ * union.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.CertificateIdentity} represents one usable
  * identity of a group: its group, certificate type, key pair, and chain. {@link
@@ -127,22 +129,45 @@
  * managers capture snapshots and apply updates atomically; custom managers should override those
  * two methods when they need the same guarantee.
  *
+ * <p>The trusted certificate list holds both applications and CAs. The default validators
+ * distinguish self-signed issuers from legacy applications using the URI subject alternative name
+ * and KeyUsage. Explicit approvals for ambiguous CA certificates belong to the validator and remain
+ * separate from trust-list updates. Approval allows only that exact certificate to act as an
+ * issuer. A path must still include a trusted certificate from the current snapshot.
+ *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.KeyStoreCertificateStore} persists local
  * identities with a read-modify-replace boundary. Each mutation incorporates KeyStore entries
  * committed before its disk read, including application-owned aliases, then atomically replaces the
- * file. Separate store instances and processes do not share a write lock, so applications must
- * coordinate writes that overlap. When file watching is enabled, the store observes both the
- * configured path and its resolved target. Replacing the configured symbolic link updates the
- * target registration while retaining observation of the link itself.
+ * file. Symbolic links are followed to their final target path even when that target does not yet
+ * exist, creating the KeyStore at the target when its parent directory exists and failing without
+ * replacing the link when the target directory is missing. Separate store instances and processes
+ * do not share a write lock, so applications must coordinate writes that overlap. When file
+ * watching is enabled, the store observes both the configured path and its resolved target.
+ * Replacing the configured symbolic link updates the target registration while retaining
+ * observation of the link itself. Loading and reloading fail on a damaged file or wrong KeyStore
+ * password, while individual unreadable key entries are logged and skipped so healthy entries
+ * remain usable and presence checks still prevent provisioning from overwriting them.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.FileBasedTrustListManager} accepts imported
  * certificate and CRL files independently of their names. Removal finds those files by their
- * decoded contents; removing CRLs from a bundle preserves its unrelated entries. Persistence
- * remains best-effort on I/O failure, and a subsequent directory reload reconciles the published
- * snapshot with the files that remain. It and {@link
- * org.eclipse.milo.opcua.stack.core.security.FileBasedCertificateQuarantine} skip hidden files,
- * whose names start with {@code .}, and subdirectories, so operating system metadata such as macOS
- * {@code .DS_Store} files is never read as a certificate or CRL.
+ * decoded contents; removing CRLs from a bundle preserves its unrelated entries. Updates write
+ * certificate and CRL files by syncing a hidden temporary file and renaming it into place with
+ * {@code ATOMIC_MOVE} when supported by the filesystem, falling back to {@code REPLACE_EXISTING}
+ * otherwise. If any write or delete fails, affected directories are re-read under the manager's
+ * lock to reconcile memory with disk before throwing {@link java.io.UncheckedIOException}; if an
+ * affected directory cannot be listed, it retains its previous in-memory entries and the listing
+ * error is attached as a suppressed exception. Loads, reloads, and removals log and skip each file
+ * they cannot read, so the trust list holds what the readable files hold. Both it and {@link
+ * org.eclipse.milo.opcua.stack.core.security.FileBasedCertificateQuarantine} name written
+ * certificate files by their SHA-1 thumbprint, remove all files matching a certificate's decoded
+ * content regardless of filename, and skip hidden files, whose names start with {@code .}, and
+ * subdirectories, so operating system metadata such as macOS {@code .DS_Store} files is never read
+ * as a certificate or CRL. {@code FileBasedCertificateQuarantine} reports directory-listing,
+ * per-file read, encoding, and deletion failures from {@code getRejectedCertificates()} and {@code
+ * removeRejectedCertificate(X509Certificate)} as {@link java.io.UncheckedIOException}, still
+ * attempting every matching deletion on removal and attaching additional failures as suppressed
+ * exceptions; {@code addRejectedCertificate(X509Certificate)} logs storage and pruning failures
+ * without throwing so certificate validation results are never replaced.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager} provides a
  * thread-safe mutable group registry. Applications own the groups and their backing stores,
@@ -151,11 +176,19 @@
  * already in progress.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator} owns the
- * server's public certificate-error mapping. Failure to establish a trusted path is reported as
- * {@code Bad_SecurityChecksFailed}, even when the underlying path builder reports a validity error.
- * Revoked certificates and unavailable revocation information use the same public status. Detailed
- * causes remain in the validator's debug log. Validity errors found after trust is established
- * remain specific; client validation retains detailed certificate errors.
+ * server's public certificate-error mapping. When {@link CertificateCompatibility} rejects a public
+ * key family or curve for the security policy, the client validator reports {@code
+ * Bad_CertificatePolicyCheckFailed}. The server validator logs that status and reports {@code
+ * Bad_SecurityChecksFailed} to the peer, even for a trusted chain.
+ *
+ * <p>Both validators check the certificate path before checking policy compatibility. A KeyUsage or
+ * ExtendedKeyUsage failure on a directly trusted self-signed application certificate yields {@code
+ * Bad_CertificateUseNotAllowed}. For a CA-issued certificate, the same failure during PKIX path
+ * validation yields {@code Bad_SecurityChecksFailed}.
+ *
+ * <p>The server also reports {@code Bad_SecurityChecksFailed} when it cannot establish trust, a
+ * certificate is revoked, or revocation information is unavailable. Validity errors found after
+ * trust is established remain specific.
  *
  * <h2>Runtime boundaries</h2>
  *

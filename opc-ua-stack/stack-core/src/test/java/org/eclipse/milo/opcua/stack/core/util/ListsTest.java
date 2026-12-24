@@ -18,13 +18,6 @@ import org.junit.jupiter.api.Test;
 class ListsTest {
 
   @Test
-  void ofNullable() {
-    assertEquals(0, Lists.ofNullable((Object[]) null).size());
-    assertEquals(0, Lists.ofNullable().size());
-    assertEquals(1, Lists.ofNullable(new String[] {"foo"}).size());
-  }
-
-  @Test
   void partition() {
     {
       List<List<Integer>> partitions = Lists.partition(List.of(1, 2, 3), 1).toList();

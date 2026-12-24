@@ -17,7 +17,7 @@ SDK for building OPC UA applications.
 - Server API: `opc-ua-sdk/sdk-server/src/main/java/org/eclipse/milo/opcua/sdk/server/OpcUaServer.java`
 - Examples: `milo-examples/client-examples/` and `milo-examples/server-examples/`
 
-## Building and Testing
+## Building
 
 | Command                              | Purpose                                    |
 |--------------------------------------|--------------------------------------------|
@@ -27,9 +27,53 @@ SDK for building OPC UA applications.
 | `mise exec -- mvn -q clean verify`   | Full build with tests and formatting check |
 | `mise exec -- mvn -q spotless:apply` | Fix code formatting issues                 |
 
+## Testing
+
+This project keeps a deliberately small test suite. Agents write tests cheaply, and each
+permanent test costs time to read, run, and maintain. The suite holds tests that record
+hard-won experience and protect behavior readers could miss in the code.
+
 Before running any tests, read `.claude/docs/running-tests.md` for module targeting flags and
 invocation patterns, and `.claude/docs/test-documentation-and-quality-guidelines.md` for test
-quality expectations.
+quality expectations. Run the full suite with `mise exec -- mvn -q clean verify`.
+
+### During development
+
+Write as many tests as you need. Tests are a good way to verify your work, and you can use
+them freely while working.
+
+### Before merge
+
+Prune new tests as a separate step once the change works. Expect to delete 80% or more of
+the tests you wrote for the change. Treat that figure as calibration. Skip filler tests
+and delete all the new tests if none meet the criteria below.
+
+Keep a test when it does one of the following.
+
+- Reproduces a bug or regression that actually occurred. Write it to fail first, then
+  fix the code.
+- Enforces a tricky or non-obvious constraint that a reasonable rewrite could silently
+  break, such as an invariant, an ordering or concurrency requirement, a boundary
+  condition, or a rule from an external specification.
+
+Prune tests that restate the implementation, cover guarantees visible to the compiler or
+obvious in the code, assert on internal structure or mock interactions, or exist to raise
+coverage. When unsure, ask what a failure a year from now would teach a reader who can
+already see the code. Delete the test if the answer is unclear.
+
+### Tests that stay
+
+- Give each kept test a comment explaining the bug it reproduces or the constraint it
+  protects. See it fail in a normal run of the suite before you keep it, either before
+  the fix or by briefly breaking the constraint.
+- Keep existing tests and preserve what they check. If a change makes a test obsolete,
+  remove it and explain why.
+  If a change deliberately changes the behavior a test checks, update it and explain why.
+  If an existing failure appears to be a problem with the test, leave it in place and report
+  it. During an audit assigned by the maintainer, apply the same retention criteria to
+  existing tests.
+- Run the full suite before and after pruning. In the pull request, state how you verified
+  the change and which tests you kept or removed.
 
 ## Documentation
 
@@ -59,6 +103,8 @@ Use these steps to verify any completed work. Implementation plans should includ
 1. **Format and compile** using the `maven-command-runner` agent:
     - `mise exec -- mvn -q spotless:apply` - Format code
     - `mise exec -- mvn -q clean compile` - Compile (skip tests)
+2. **Test** using the `maven-command-runner` agent when the change adds, removes, or modifies
+   tests: run the full suite before and after pruning, as described in [Testing](#testing).
 
 No separate review-agent gate is required. Reviews are handled manually or by workflow-specific
 gates when requested.

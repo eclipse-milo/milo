@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -44,7 +45,7 @@ public class ModifyMonitoredItemsRequest extends Structure implements UaRequestM
 
   private final UInteger subscriptionId;
 
-  private final TimestampsToReturn timestampsToReturn;
+  private final @Nullable UaEnumeratedType timestampsToReturn;
 
   private final MonitoredItemModifyRequest @Nullable [] itemsToModify;
 
@@ -52,6 +53,14 @@ public class ModifyMonitoredItemsRequest extends Structure implements UaRequestM
       RequestHeader requestHeader,
       UInteger subscriptionId,
       TimestampsToReturn timestampsToReturn,
+      MonitoredItemModifyRequest @Nullable [] itemsToModify) {
+    this(requestHeader, subscriptionId, (UaEnumeratedType) timestampsToReturn, itemsToModify);
+  }
+
+  private ModifyMonitoredItemsRequest(
+      RequestHeader requestHeader,
+      UInteger subscriptionId,
+      UaEnumeratedType timestampsToReturn,
       MonitoredItemModifyRequest @Nullable [] itemsToModify) {
     this.requestHeader = requestHeader;
     this.subscriptionId = subscriptionId;
@@ -87,8 +96,25 @@ public class ModifyMonitoredItemsRequest extends Structure implements UaRequestM
     return subscriptionId;
   }
 
-  public TimestampsToReturn getTimestampsToReturn() {
-    return timestampsToReturn;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getTimestampsToReturnValue()} for the number.
+   */
+  public @Nullable TimestampsToReturn getTimestampsToReturn() {
+    return this.timestampsToReturn instanceof TimestampsToReturn
+        ? (TimestampsToReturn) this.timestampsToReturn
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTimestampsToReturn() {
+    TimestampsToReturn known = getTimestampsToReturn();
+    return known != null ? known : this.timestampsToReturn;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getTimestampsToReturnValue() {
+    return EnumValues.number(opcUaEnumTimestampsToReturn());
   }
 
   public MonitoredItemModifyRequest @Nullable [] getItemsToModify() {
@@ -106,7 +132,7 @@ public class ModifyMonitoredItemsRequest extends Structure implements UaRequestM
     var eqb = new EqualsBuilder();
     eqb.append(getRequestHeader(), that.getRequestHeader());
     eqb.append(getSubscriptionId(), that.getSubscriptionId());
-    eqb.append(getTimestampsToReturn(), that.getTimestampsToReturn());
+    eqb.append(opcUaEnumTimestampsToReturn(), that.opcUaEnumTimestampsToReturn());
     eqb.append(getItemsToModify(), that.getItemsToModify());
     return eqb.build();
   }
@@ -116,7 +142,7 @@ public class ModifyMonitoredItemsRequest extends Structure implements UaRequestM
     var hcb = new HashCodeBuilder();
     hcb.append(getRequestHeader());
     hcb.append(getSubscriptionId());
-    hcb.append(getTimestampsToReturn());
+    hcb.append(opcUaEnumTimestampsToReturn());
     hcb.append(getItemsToModify());
     return hcb.build();
   }
@@ -127,7 +153,7 @@ public class ModifyMonitoredItemsRequest extends Structure implements UaRequestM
         new StringJoiner(", ", ModifyMonitoredItemsRequest.class.getSimpleName() + "[", "]");
     joiner.add("requestHeader=" + getRequestHeader());
     joiner.add("subscriptionId=" + getSubscriptionId());
-    joiner.add("timestampsToReturn=" + getTimestampsToReturn());
+    joiner.add("timestampsToReturn=" + opcUaEnumTimestampsToReturn());
     joiner.add("itemsToModify=" + java.util.Arrays.toString(getItemsToModify()));
     return joiner.toString();
   }
@@ -183,11 +209,15 @@ public class ModifyMonitoredItemsRequest extends Structure implements UaRequestM
     public ModifyMonitoredItemsRequest decodeType(EncodingContext context, UaDecoder decoder) {
       final RequestHeader requestHeader;
       final UInteger subscriptionId;
-      final TimestampsToReturn timestampsToReturn;
+      final UaEnumeratedType timestampsToReturn;
       final MonitoredItemModifyRequest[] itemsToModify;
       requestHeader = (RequestHeader) decoder.decodeStruct("RequestHeader", RequestHeader.TYPE_ID);
       subscriptionId = decoder.decodeUInt32("SubscriptionId");
-      timestampsToReturn = TimestampsToReturn.from(decoder.decodeEnum("TimestampsToReturn"));
+      timestampsToReturn =
+          EnumValues.decode(
+              decoder.decodeEnum("TimestampsToReturn"),
+              TimestampsToReturn::from,
+              TimestampsToReturn.TypeInfo.TYPE_ID);
       itemsToModify =
           (MonitoredItemModifyRequest[])
               decoder.decodeStructArray("ItemsToModify", MonitoredItemModifyRequest.TYPE_ID);
@@ -200,7 +230,7 @@ public class ModifyMonitoredItemsRequest extends Structure implements UaRequestM
         EncodingContext context, UaEncoder encoder, ModifyMonitoredItemsRequest value) {
       encoder.encodeStruct("RequestHeader", value.getRequestHeader(), RequestHeader.TYPE_ID);
       encoder.encodeUInt32("SubscriptionId", value.getSubscriptionId());
-      encoder.encodeEnum("TimestampsToReturn", value.getTimestampsToReturn());
+      encoder.encodeEnum("TimestampsToReturn", value.opcUaEnumTimestampsToReturn());
       encoder.encodeStructArray(
           "ItemsToModify", value.getItemsToModify(), MonitoredItemModifyRequest.TYPE_ID);
     }

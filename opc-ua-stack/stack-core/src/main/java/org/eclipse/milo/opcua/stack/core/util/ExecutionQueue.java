@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.core.util;
 
 import java.util.ArrayDeque;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,9 +26,11 @@ import org.slf4j.LoggerFactory;
  * <p>When {@code concurrency > 1} there are no guarantees beyond the fact that tasks are still
  * pulled from a queue to be executed.
  *
- * <p>If the executor throws a runtime exception during dispatch, the submitting thread runs queued
- * tasks synchronously. Callbacks should return promptly because this fallback may run on an I/O or
- * timer thread.
+ * <p>Tasks run in small batches. Each batch is dispatched to the executor and runs on the thread
+ * the executor starts it on. If the executor throws a runtime exception during dispatch, that batch
+ * runs on one of Milo's fallback threads, described by {@link RejectedExecutionFallback}, and the
+ * next batch goes to the executor again. A rejected task never runs on the submitting thread, and
+ * tasks still run serially and in order when {@code concurrency = 1}.
  */
 public class ExecutionQueue {
 
@@ -99,59 +102,62 @@ public class ExecutionQueue {
       pending++;
     }
 
-    Task task = new Task();
-    try {
-      executor.execute(task);
-    } catch (RuntimeException e) {
-      task.run();
-    }
+    new Worker().dispatch();
   }
 
-  private class Task implements Runnable {
+  /**
+   * One reserved worker. It runs queued tasks in small batches, each one a {@link Turn} handed to
+   * the executor, or to a fallback thread when the executor fails to accept it. A batch runs on the
+   * thread that starts its turn, and a worker has one turn at a time.
+   */
+  private final class Worker {
 
-    // A continuation can run before execute() returns, either inline or on another worker.
-    // In that case the current invocation keeps ownership and drains the next batch itself.
-    private boolean running;
-    private boolean runAgain;
-    private boolean completed;
+    // Guarded by queueLock. A turn can start and finish its batch before the dispatch that handed
+    // it over returns: inline, when the executor runs it on the dispatching thread, or early, on
+    // another thread. Such a turn leaves the next dispatch to that call instead of dispatching from
+    // inside it, so a direct executor doesn't recurse once per batch. The dispatching thread runs
+    // a batch only when the executor runs that turn inline; otherwise it only hands turns over.
+    private boolean dispatching;
+    private boolean dispatchAgain;
 
-    @Override
-    public void run() {
-      synchronized (this) {
-        if (completed) {
-          return;
-        }
-        if (running) {
-          runAgain = true;
-          return;
-        }
-        running = true;
-      }
-
+    /** Hand the next turn to the executor, and again for each turn that finishes meanwhile. */
+    void dispatch() {
       while (true) {
-        boolean moreTasks = runBatch();
-        if (moreTasks) {
-          try {
-            executor.execute(this);
-          } catch (RuntimeException e) {
-            synchronized (this) {
-              runAgain = true;
-            }
-          }
+        synchronized (queueLock) {
+          dispatching = true;
+          dispatchAgain = false;
         }
 
-        synchronized (this) {
-          if (moreTasks && runAgain) {
-            runAgain = false;
-          } else {
-            running = false;
-            // A decorating executor can run this worker before reporting a dispatch failure.
-            // Its fallback invocation must not release a finished worker's reservation twice.
-            completed = !moreTasks;
+        var turn = new Turn();
+        try {
+          executor.execute(turn);
+        } catch (RuntimeException e) {
+          RejectedExecutionFallback.handOff(turn, e);
+        }
+
+        synchronized (queueLock) {
+          dispatching = false;
+          if (!dispatchAgain) {
             return;
           }
         }
       }
+    }
+
+    /** Run one batch, then hand the next one over if tasks remain. */
+    private void runTurn() {
+      if (!runBatch()) {
+        return;
+      }
+
+      synchronized (queueLock) {
+        if (dispatching) {
+          dispatchAgain = true;
+          return;
+        }
+      }
+
+      dispatch();
     }
 
     private boolean runBatch() {
@@ -179,6 +185,21 @@ public class ExecutionQueue {
         }
       }
       return true;
+    }
+
+    /** One batch of this worker. It runs once, however many times it is invoked. */
+    private final class Turn implements Runnable {
+
+      // An executor can run a task and then report that it failed to accept it, and the task goes
+      // to a fallback thread too.
+      private final AtomicBoolean started = new AtomicBoolean();
+
+      @Override
+      public void run() {
+        if (started.compareAndSet(false, true)) {
+          runTurn();
+        }
+      }
     }
   }
 }

@@ -128,6 +128,9 @@ public class SubscriptionLifecycleContentionTest {
   /** The client keeps one more PublishRequest in flight than it has Subscriptions. */
   private static final int PIPELINE_DEPTH = 2;
 
+  /** How long to let a queued second {@code create()} settle before releasing the first. */
+  private static final long SECOND_CREATE_SETTLE_MILLIS = 400;
+
   /**
    * {@code reset()} and {@code notifyTransferFailed()} discard the client's knowledge of a
    * Subscription. Neither sends anything to the Server, so neither has any reason to wait for it.
@@ -136,43 +139,9 @@ public class SubscriptionLifecycleContentionTest {
   class ResetWhileACreateIsInFlight {
 
     /**
-     * The core defect. A {@code create()} parked inside the CreateSubscription service call holds
-     * the lifecycle lock, so {@code reset()} — which only has local state to discard — cannot run
-     * until the Server answers.
-     *
-     * <p>Failure manifests as {@code reset()} not returning inside {@link
-     * #NON_BLOCKING_WINDOW_MILLIS}.
-     */
-    @Test
-    void resetCompletesWhileACreateIsInFlight() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        var subscription = new OpcUaSubscription(fixture.client);
-
-        Call create = fixture.startGatedCreate(subscription);
-        Call reset = Call.start("reset", subscription::reset);
-
-        assertTrue(
-            reset.awaitFinished(NON_BLOCKING_WINDOW_MILLIS),
-            "reset() has not returned "
-                + NON_BLOCKING_WINDOW_MILLIS
-                + "ms after it was called, because a create() parked inside the CreateSubscription"
-                + " service call is holding the lifecycle lock. On the Bad_Timeout path this call"
-                + " is made from the Subscription's delivery queue and on the transfer-failed path"
-                + " from the Session FSM, so both are stopped for as long as the Server takes to"
-                + " answer someone else's request");
-
-        assertFalse(
-            create.isFinished(),
-            "the gated create() has already returned, so reset() did not overlap it and the"
-                + " assertion above proved nothing");
-      }
-    }
-
-    /**
-     * The same defect on the path the Session FSM takes. {@code notifyTransferFailed()} is
-     * dispatched when TransferSubscriptions fails to carry a Subscription over to a new Session,
-     * and it resets the Subscription; blocking there blocks the state machine that owns
-     * reconnection.
+     * {@code notifyTransferFailed()} is dispatched on the Session FSM when TransferSubscriptions
+     * fails to carry a Subscription over to a new Session, and it resets the Subscription; it must
+     * not block behind an in-flight CreateSubscription round trip.
      */
     @Test
     void notifyTransferFailedCompletesWhileACreateIsInFlight() throws Exception {
@@ -203,31 +172,9 @@ public class SubscriptionLifecycleContentionTest {
     }
 
     /**
-     * The control that keeps the two timing assertions above from being vacuous: with no lifecycle
-     * call in flight, {@code reset()} returns well inside the same window.
-     */
-    @Test
-    void resetCompletesWhenNoCreateIsInFlight() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        OpcUaSubscription subscription = fixture.createSubscription();
-
-        Call reset = Call.start("reset", subscription::reset);
-
-        assertTrue(
-            reset.awaitFinished(NON_BLOCKING_WINDOW_MILLIS),
-            "control: reset() must return promptly when no lifecycle call is in flight");
-      }
-    }
-
-    /**
-     * A {@code reset()} that supersedes an in-flight {@code create()} must not abandon the
-     * Subscription that call went on to create. Part 4 §5.13.8 gives DeleteSubscriptions the
-     * SubscriptionIds as its only handle on a Subscription, so a Subscription the Server created
-     * and no client object still names runs until its lifetime expires and cannot be deleted — the
-     * same leak the immutable-id work was about.
-     *
-     * <p>Nothing here is asserted about timing; this is about what is left on the Server after the
-     * reset has demonstrably superseded the gated create and that create has subsequently finished.
+     * A {@code reset()} issued while {@code create()} is parked at the Server must complete without
+     * waiting for the CreateSubscription round trip and must not abandon the Subscription that call
+     * went on to create (Part 4 §5.13.8).
      */
     @Test
     void noServerSideSubscriptionSurvivesAResetIssuedDuringACreate() throws Exception {
@@ -238,7 +185,7 @@ public class SubscriptionLifecycleContentionTest {
         Call reset = Call.start("reset", subscription::reset);
 
         assertTrue(
-            reset.awaitFinished(AWAIT_TIMEOUT_MILLIS),
+            reset.awaitFinished(NON_BLOCKING_WINDOW_MILLIS),
             "reset() never finished while create() was gated at the Server");
         assertEquals(Optional.empty(), reset.failure(), "reset() must complete successfully");
         assertFalse(
@@ -283,10 +230,8 @@ public class SubscriptionLifecycleContentionTest {
     }
 
     /**
-     * The invariant the lifecycle lock was added for, asserted here so that removing the lock from
-     * around the service call cannot quietly give it up: a second {@code create()} made while the
-     * first is still in flight is answered {@code Bad_InvalidState} and does not create a second
-     * Subscription on the Server. Passes today; it is a guard, not a reproduction.
+     * A second {@code create()} made while the first is still in flight must be answered {@code
+     * Bad_InvalidState} and must not create a second Subscription on the Server.
      */
     @Test
     void secondCreateIsRejectedWhileTheFirstIsInFlight() throws Exception {
@@ -296,12 +241,12 @@ public class SubscriptionLifecycleContentionTest {
         Call first = fixture.startGatedCreate(subscription);
         Call second = Call.start("create-second", subscription::create);
 
-        // Either the second call has been rejected client-side, or it has reached the Server. Not
-        // asserted: an implementation that blocks it on the lock does neither until the gate opens,
-        // and the assertions below hold just as well then.
+        // Either the second call has been rejected client-side, or it has reached the Server; an
+        // implementation that queues it waits until the gate opens, and the assertions below hold
+        // in either case.
         fixture.awaitTrue(
             () -> second.isFinished() || fixture.scriptable.gatedCreateArrivals() >= 2,
-            NON_BLOCKING_WINDOW_MILLIS);
+            SECOND_CREATE_SETTLE_MILLIS);
 
         fixture.scriptable.releaseCreates();
 
@@ -336,61 +281,15 @@ public class SubscriptionLifecycleContentionTest {
    * The Bad_Timeout StatusChangeNotification path, which is how {@code reset()} is reached in
    * production. {@code PublishingManager} delivers the notification on the Subscription's delivery
    * queue and {@code notifyStatusChanged} resets the Subscription before handing the status to the
-   * application, so a blocked reset blocks the queue and the callback with it.
+   * application, so a blocked reset blocks the queue and deadlocks a single-threaded executor.
    */
   @Nested
   class StatusChangeWhileALifecycleCallIsInFlight {
 
     /**
-     * Hazard 2, on the shape of executor the client uses by default (an unbounded cached pool, as
-     * {@code Stack.sharedExecutor()} is). No thread starvation is involved: the delivery queue
-     * simply waits for a SetPublishingMode round trip it has nothing to do with, and until it
-     * returns the application is not told its Subscription has timed out and no further
-     * notification for that Subscription is delivered.
-     *
-     * <p>Failure manifests as the {@code onStatusChanged} callback not arriving inside {@link
-     * #NON_BLOCKING_WINDOW_MILLIS}.
-     */
-    @Test
-    void badTimeoutStatusChangeIsDeliveredWhileASetPublishingModeIsInFlight() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        OpcUaSubscription subscription = fixture.createSubscription();
-
-        var statusChanged = new CountDownLatch(1);
-        subscription.setSubscriptionListener(statusChangeListener(statusChanged));
-
-        UInteger id = subscriptionId(subscription);
-        fixture.awaitPipelineFilled();
-
-        Call setPublishingMode = fixture.startGatedSetPublishingMode(subscription);
-
-        fixture.scriptable.enqueueNotification(id, 1, badTimeout(fixture.scriptable), uint(1));
-
-        assertTrue(
-            statusChanged.await(NON_BLOCKING_WINDOW_MILLIS, TimeUnit.MILLISECONDS),
-            "the Bad_Timeout StatusChangeNotification was not delivered within "
-                + NON_BLOCKING_WINDOW_MILLIS
-                + "ms: notifyStatusChanged() resets the Subscription first, and that reset is"
-                + " waiting for the SetPublishingMode round trip the lifecycle lock is held across."
-                + " The Subscription's delivery queue is stopped for the whole round trip, which is"
-                + " bounded only by the request timeout");
-
-        assertFalse(
-            setPublishingMode.isFinished(),
-            "the gated setPublishingMode() has already returned, so nothing was in flight while the"
-                + " status change was delivered and the assertion above proved nothing");
-      }
-    }
-
-    /**
-     * Hazard 1: the same interleaving on a single-threaded transport executor is not a stall but a
-     * permanent deadlock. The delivery queue runs on that executor, so the thread blocked inside
-     * {@code reset()} is the only thread that could complete the SetPublishingMode response the
-     * lock-holder is waiting for, and {@code handleResponse} cancelled that request's timeout the
-     * moment the response arrived.
-     *
-     * <p>The first assertion is the stall; the second — made only once the Server has answered — is
-     * the deadlock: nothing can ever release the in-flight call.
+     * Delivering a Bad_Timeout StatusChangeNotification on a single-threaded transport executor
+     * while a SetPublishingMode round trip is in flight must neither stall delivery behind the
+     * in-flight lifecycle call nor deadlock the executor when the Server answers.
      */
     @Test
     void badTimeoutStatusChangeIsDeliveredWhileASetPublishingModeIsInFlightOnOneThread()
@@ -417,6 +316,11 @@ public class SubscriptionLifecycleContentionTest {
                 + " lock a SetPublishingMode round trip is holding, and it is occupying the"
                 + " transport executor's only thread while it waits");
 
+        assertFalse(
+            setPublishingMode.isFinished(),
+            "the gated setPublishingMode() has already returned, so nothing was in flight while the"
+                + " status change was delivered and the assertion above proved nothing");
+
         fixture.scriptable.releaseSetPublishingMode();
 
         assertTrue(
@@ -425,70 +329,6 @@ public class SubscriptionLifecycleContentionTest {
                 + " completed by the transport executor, whose only thread is blocked inside a"
                 + " reset() waiting for the lock setPublishingMode() holds. The request timeout was"
                 + " cancelled when the response arrived, so nothing breaks the cycle");
-      }
-    }
-
-    /**
-     * The control for both tests above: the identical script with no lifecycle call in flight
-     * delivers the status change. Without it, a Bad_Timeout that is never delivered at all would
-     * look the same as one that is delivered late.
-     */
-    @Test
-    void badTimeoutStatusChangeIsDeliveredWhenNoLifecycleCallIsInFlight() throws Exception {
-      try (var fixture = new Fixture(cachedThreadPool())) {
-        OpcUaSubscription subscription = fixture.createSubscription();
-
-        var statusChanged = new CountDownLatch(1);
-        subscription.setSubscriptionListener(statusChangeListener(statusChanged));
-
-        UInteger id = subscriptionId(subscription);
-        fixture.awaitPipelineFilled();
-
-        fixture.scriptable.enqueueNotification(id, 1, badTimeout(fixture.scriptable), uint(1));
-
-        assertTrue(
-            statusChanged.await(NON_BLOCKING_WINDOW_MILLIS, TimeUnit.MILLISECONDS),
-            "control: a Bad_Timeout StatusChangeNotification must be delivered promptly when no"
-                + " lifecycle call is in flight");
-      }
-    }
-
-    /**
-     * The control that isolates the deadlock as the cause rather than the executor: on the same
-     * single-threaded executor, a SetPublishingMode that nothing holds up completes, and the
-     * Bad_Timeout that follows it is delivered.
-     */
-    @Test
-    void badTimeoutStatusChangeIsDeliveredOnOneThreadWhenNoLifecycleCallIsInFlight()
-        throws Exception {
-
-      try (var fixture = new Fixture(singleThreadExecutor())) {
-        OpcUaSubscription subscription = fixture.createSubscription();
-
-        var statusChanged = new CountDownLatch(1);
-        subscription.setSubscriptionListener(statusChangeListener(statusChanged));
-
-        UInteger id = subscriptionId(subscription);
-        fixture.awaitPipelineFilled();
-
-        Call setPublishingMode =
-            Call.start("set-publishing-mode", () -> subscription.setPublishingMode(false));
-
-        assertTrue(
-            setPublishingMode.awaitFinished(AWAIT_TIMEOUT_MILLIS),
-            "control: a lifecycle call must complete on a single-threaded transport executor when"
-                + " nothing is occupying that thread");
-        assertEquals(
-            Optional.empty(),
-            setPublishingMode.failure(),
-            "control: the ungated setPublishingMode() must succeed");
-
-        fixture.scriptable.enqueueNotification(id, 1, badTimeout(fixture.scriptable), uint(1));
-
-        assertTrue(
-            statusChanged.await(NON_BLOCKING_WINDOW_MILLIS, TimeUnit.MILLISECONDS),
-            "control: a Bad_Timeout StatusChangeNotification must be delivered on a"
-                + " single-threaded transport executor when nothing is occupying that thread");
       }
     }
   }

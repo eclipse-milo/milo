@@ -41,13 +41,60 @@ public class GroupMapCollate {
       List<T> items, Function<T, K> grouper, Function<K, Function<List<T>, List<R>>> mappers) {
 
     int size = items.size();
-    var groups = new LinkedHashMap<K, Group<T>>();
+    if (size == 0) {
+      return new ArrayList<>(0);
+    }
 
-    for (int i = 0; i < size; i++) {
+    K firstKey =
+        Objects.requireNonNull(
+            grouper.apply(items.get(0)), "element cannot be mapped to a null key");
+
+    if (size == 1) {
+      var singleGroup = new ArrayList<T>(1);
+      singleGroup.add(items.get(0));
+
+      List<R> groupResults = mappers.apply(firstKey).apply(singleGroup);
+      if (groupResults.size() != 1) {
+        throw new RuntimeException(
+            String.format(
+                "result size (%s) does not match pending size (%s)", groupResults.size(), 1));
+      }
+      return groupResults;
+    }
+
+    // Common case: every item maps to the same group key, so no map, index arrays, or collation
+    // pass are needed.
+    LinkedHashMap<K, Group<T>> groups = null;
+
+    for (int i = 1; i < size; i++) {
       T item = items.get(i);
       K key = Objects.requireNonNull(grouper.apply(item), "element cannot be mapped to a null key");
 
-      groups.computeIfAbsent(key, k -> new Group<>()).add(item, i);
+      if (groups == null) {
+        if (firstKey.equals(key)) {
+          continue;
+        }
+
+        groups = new LinkedHashMap<>();
+        Group<T> firstGroup = new Group<>(i);
+        for (int j = 0; j < i; j++) {
+          firstGroup.add(items.get(j), j);
+        }
+        groups.put(firstKey, firstGroup);
+      }
+
+      groups.computeIfAbsent(key, k -> new Group<>(4)).add(item, i);
+    }
+
+    if (groups == null) {
+      var allItems = new ArrayList<T>(items);
+      List<R> groupResults = mappers.apply(firstKey).apply(allItems);
+      if (groupResults.size() != size) {
+        throw new RuntimeException(
+            String.format(
+                "result size (%s) does not match pending size (%s)", groupResults.size(), size));
+      }
+      return groupResults;
     }
 
     var results = new Object[size];
@@ -84,8 +131,14 @@ public class GroupMapCollate {
 
   /** The items that share a key, and each item's index in the original list. */
   private static final class Group<T> {
-    final List<T> items = new ArrayList<>();
-    int[] indices = new int[4];
+    final List<T> items;
+    int[] indices;
+
+    Group(int initialCapacity) {
+      int cap = Math.max(4, initialCapacity);
+      this.items = new ArrayList<>(cap);
+      this.indices = new int[cap];
+    }
 
     void add(T item, int index) {
       if (items.size() == indices.length) {

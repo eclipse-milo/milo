@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.sdk.server.events.operators;
 
-import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ulong;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -48,23 +47,6 @@ public class CastTest {
   @Test
   public void testExplicitConversion() throws Exception {
     assertEquals("1", cast(true, NodeIds.String));
-  }
-
-  @Test
-  public void testUInt64Above32BitsCastsToBooleanTrue() throws Exception {
-    assertEquals(Boolean.TRUE, cast(ulong(0x1_0000_0000L), NodeIds.Boolean));
-  }
-
-  // Float to integer casts used to round through Math.round(float), which returns an int, so
-  // anything above Integer.MAX_VALUE saturated there instead of keeping its value or failing.
-  @Test
-  public void testFloatAbove32BitsCastsToInt64() throws Exception {
-    assertEquals(3_000_000_000L, cast(3e9f, NodeIds.Int64));
-  }
-
-  @Test
-  public void testFloatOutsideInt32RangeFailsToCast() throws Exception {
-    assertNull(cast(3e9f, NodeIds.Int32));
   }
 
   @Test

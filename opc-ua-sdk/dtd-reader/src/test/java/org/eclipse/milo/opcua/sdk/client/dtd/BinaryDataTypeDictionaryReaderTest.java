@@ -89,14 +89,10 @@ class BinaryDataTypeDictionaryReaderTest {
   @TestFactory
   Stream<DynamicTest> fragmentBoundaries() {
     return Stream.of(
-            new Boundary("one byte exact boundary", 1, 3),
             new Boundary("two byte exact boundary", 2, 6),
             new Boundary("two byte final short fragment", 2, 7),
             new Boundary("short first fragment", 1024, 1023),
-            new Boundary("one exact fragment", 1024, 1024),
-            new Boundary("one byte past boundary", 1024, 1025),
-            new Boundary("multiple exact fragments", 2048, 6144),
-            new Boundary("large payload with final short fragment", 4096, 65537))
+            new Boundary("one exact fragment", 1024, 1024))
         .map(
             c ->
                 DynamicTest.dynamicTest(

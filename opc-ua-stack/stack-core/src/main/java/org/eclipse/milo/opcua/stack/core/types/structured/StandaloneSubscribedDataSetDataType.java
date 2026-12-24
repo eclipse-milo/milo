@@ -196,7 +196,8 @@ public class StandaloneSubscribedDataSetDataType extends SubscribedDataSetDataTy
               decoder.decodeStruct("DataSetMetaData", DataSetMetaDataType.TYPE_ID);
       {
         ExtensionObject xo = decoder.decodeExtensionObject("SubscribedDataSet");
-        subscribedDataSet = (SubscribedDataSetDataType) xo.decode(context);
+        subscribedDataSet =
+            xo == null || xo.isNull() ? null : (SubscribedDataSetDataType) xo.decode(context);
       }
       return new StandaloneSubscribedDataSetDataType(
           name, dataSetFolder, dataSetMetaData, subscribedDataSet);
@@ -210,7 +211,9 @@ public class StandaloneSubscribedDataSetDataType extends SubscribedDataSetDataTy
       encoder.encodeStruct(
           "DataSetMetaData", value.getDataSetMetaData(), DataSetMetaDataType.TYPE_ID);
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getSubscribedDataSet());
+        SubscribedDataSetDataType fieldValue = value.getSubscribedDataSet();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("SubscribedDataSet", xo);
       }
     }

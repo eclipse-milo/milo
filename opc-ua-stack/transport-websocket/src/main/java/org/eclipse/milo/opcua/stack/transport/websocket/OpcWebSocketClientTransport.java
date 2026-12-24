@@ -24,9 +24,6 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelFutureListener;
-import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ConnectTimeoutException;
@@ -45,12 +42,15 @@ import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.util.Timeout;
-import io.netty.util.TimerTask;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.eclipse.milo.opcua.stack.core.Stack;
@@ -65,13 +65,18 @@ import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.util.EndpointUtil;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.eclipse.milo.opcua.stack.transport.client.AbstractUascClientTransport;
+import org.eclipse.milo.opcua.stack.transport.client.ChannelStateObservable;
 import org.eclipse.milo.opcua.stack.transport.client.ClientApplicationContext;
+import org.eclipse.milo.opcua.stack.transport.client.CurrentChannelProvider;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
+import org.eclipse.milo.opcua.stack.transport.client.uasc.InboundUascResponseHandler.DelegatingUascResponseHandler;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.UascClientConfig;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class OpcWebSocketClientTransport extends AbstractUascClientTransport {
+public class OpcWebSocketClientTransport extends AbstractUascClientTransport
+    implements ChannelStateObservable, CurrentChannelProvider {
 
   private static final FsmContext.Key<ClientApplicationContext> KEY_CLIENT_APPLICATION =
       new FsmContext.Key<>("clientApplication", ClientApplicationContext.class);
@@ -80,14 +85,24 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport {
       "org.eclipse.milo.opcua.stack.client.WebSocketChannelFsm";
   private static final AtomicLong INSTANCE_ID = new AtomicLong();
 
+  private record ChannelSnapshot(ChannelState state, @Nullable Channel channel) {}
+
   private final ChannelFsm channelFsm;
 
   private final OpcWebSocketClientTransportConfig config;
+
+  private volatile ChannelSnapshot snapshot = new ChannelSnapshot(ChannelState.DISCONNECTED, null);
+  private final ThreadLocal<@Nullable List<Runnable>> deferredCompletions = new ThreadLocal<>();
+
+  private final List<ChannelStateObservable.TransitionListener> transitionListeners =
+      new CopyOnWriteArrayList<>();
 
   public OpcWebSocketClientTransport(OpcWebSocketClientTransportConfig config) {
     super(config);
 
     this.config = config;
+
+    Executor fsmDelegate = Stack.sharedExecutor();
 
     // TODO use configurable executors
     ChannelFsmConfig fsmConfig =
@@ -97,7 +112,7 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport {
             .setMaxReconnectDelaySeconds(16)
             .setPersistent(true)
             .setChannelActions(new ClientChannelActions(config))
-            .setExecutor(Stack.sharedExecutor())
+            .setExecutor(newChannelFsmExecutor(fsmDelegate))
             .setScheduler(Stack.sharedScheduledExecutor())
             .setLoggerName(CHANNEL_FSM_LOGGER_NAME)
             .setLoggingContext(Map.of("instance-id", String.valueOf(INSTANCE_ID.incrementAndGet())))
@@ -106,6 +121,27 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport {
     var factory = new ChannelFsmFactory(fsmConfig);
 
     channelFsm = factory.newChannelFsm();
+
+    channelFsm.addTransitionListener(
+        (from, to, via) -> {
+          if (to == State.Connected && via instanceof Event.ConnectSuccess connectSuccess) {
+            snapshot = new ChannelSnapshot(ChannelState.CONNECTED, connectSuccess.channel);
+          } else if (to == State.Connected) {
+            snapshot = new ChannelSnapshot(ChannelState.CONNECTED, snapshot.channel());
+          } else {
+            snapshot = new ChannelSnapshot(toChannelState(to), null);
+          }
+          flushDeferredCompletions(fsmDelegate);
+
+          if (via instanceof Event.ConnectFailure connectFailure) {
+            notifyConnectFailure(connectFailure.failure);
+          }
+          if (from != State.Connected && to == State.Connected) {
+            notifyTransitionListeners(true);
+          } else if (from == State.Connected && to != State.Connected) {
+            notifyTransitionListeners(false);
+          }
+        });
   }
 
   @Override
@@ -128,6 +164,109 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport {
   @Override
   protected CompletableFuture<Channel> getChannel() {
     return channelFsm.getChannel();
+  }
+
+  @Override
+  public void addTransitionListener(ChannelStateObservable.TransitionListener listener) {
+    transitionListeners.add(listener);
+  }
+
+  @Override
+  public void removeTransitionListener(ChannelStateObservable.TransitionListener listener) {
+    transitionListeners.remove(listener);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The state follows this transport's {@link ChannelFsm} via a lock-free snapshot updated on
+   * each transition:
+   *
+   * <ul>
+   *   <li>{@code NotConnected} is {@link ChannelState#DISCONNECTED}: before the first connect, and
+   *       after {@link #disconnect()}.
+   *   <li>{@code Connecting} is {@link ChannelState#CONNECTING}.
+   *   <li>{@code Connected} is {@link ChannelState#CONNECTED}.
+   *   <li>{@code ReconnectWait} and {@code Reconnecting} are {@link ChannelState#RECONNECTING}: the
+   *       transport reconnects on its own after a failed connect or a lost channel.
+   *   <li>{@code Disconnecting} is {@link ChannelState#DISCONNECTING}.
+   * </ul>
+   */
+  @Override
+  public ChannelState getChannelState() {
+    return snapshot.state();
+  }
+
+  @Override
+  public @Nullable Channel getCurrentChannel() {
+    return snapshot.channel();
+  }
+
+  private static ChannelState toChannelState(State state) {
+    return switch (state) {
+      case NotConnected -> ChannelState.DISCONNECTED;
+      case Connecting -> ChannelState.CONNECTING;
+      case Connected -> ChannelState.CONNECTED;
+      // Idle is reached only by a lazy ChannelFsm, which reconnects on the next request.
+      case Idle, ReconnectWait, Reconnecting -> ChannelState.RECONNECTING;
+      case Disconnecting -> ChannelState.DISCONNECTING;
+    };
+  }
+
+  private Executor newChannelFsmExecutor(Executor delegate) {
+    return command -> {
+      List<Runnable> deferred = deferredCompletions.get();
+      if (deferred != null) {
+        deferred.add(command);
+        return;
+      }
+
+      delegate.execute(
+          () -> {
+            List<Runnable> batch = new ArrayList<>(2);
+            deferredCompletions.set(batch);
+            try {
+              command.run();
+            } finally {
+              if (deferredCompletions.get() == batch) {
+                deferredCompletions.remove();
+                for (Runnable task : batch) {
+                  delegate.execute(task);
+                }
+              }
+            }
+          });
+    };
+  }
+
+  private void flushDeferredCompletions(Executor delegate) {
+    List<Runnable> batch = deferredCompletions.get();
+    if (batch != null) {
+      deferredCompletions.remove();
+      for (Runnable task : batch) {
+        delegate.execute(task);
+      }
+    }
+  }
+
+  private void notifyConnectFailure(Throwable failure) {
+    for (ChannelStateObservable.TransitionListener listener : transitionListeners) {
+      try {
+        listener.onConnectFailure(failure);
+      } catch (Throwable t) {
+        logger.warn("Channel connect failure listener failed.", t);
+      }
+    }
+  }
+
+  private void notifyTransitionListeners(boolean connected) {
+    for (ChannelStateObservable.TransitionListener listener : transitionListeners) {
+      try {
+        listener.onStateTransition(connected);
+      } catch (Throwable t) {
+        logger.warn("Channel state transition listener failed.", t);
+      }
+    }
   }
 
   private class ClientChannelActions implements ChannelActions {
@@ -213,13 +352,19 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport {
                       .pipeline()
                       .addLast(new WebSocketFrameAggregator(encodingLimits.getMaxMessageSize()));
 
-                  // TODO when/where does the InboundUascResponseHandler get added?
-                  // OpcClientWebSocketFrameCodec adds UascClientAcknowledgeHandler when the WS
-                  // upgrade is done.
                   var codec =
                       new OpcClientWebSocketBinaryFrameCodec(
-                          config, application, requestId::getAndIncrement, handshakeFuture);
+                          config,
+                          application,
+                          OpcWebSocketClientTransport.this::nextRequestId,
+                          handshakeFuture);
                   channel.pipeline().addLast(codec);
+
+                  // Acknowledge inserts the UASC message handler just before the response handler,
+                  // so both OpenSecureChannel and service messages pass through the frame codec.
+                  channel
+                      .pipeline()
+                      .addLast(new DelegatingUascResponseHandler(OpcWebSocketClientTransport.this));
                 }
               });
 
@@ -256,27 +401,21 @@ public class OpcWebSocketClientTransport extends AbstractUascClientTransport {
     public CompletableFuture<Void> disconnect(FsmContext<State, Event> ctx, Channel channel) {
       var disconnectFuture = new CompletableFuture<Void>();
 
-      TimerTask onTimeout =
-          t ->
-              channel
-                  .close()
-                  .addListener(
-                      (ChannelFutureListener) channelFuture -> disconnectFuture.complete(null));
+      // Close the channel ourselves if the server doesn't close it after CloseSecureChannel.
+      Timeout timeout =
+          config.getWheelTimer().newTimeout(t -> channel.close(), 5, TimeUnit.SECONDS);
 
-      Timeout timeout = config.getWheelTimer().newTimeout(onTimeout, 5, TimeUnit.SECONDS);
-
+      // Netty notifies a close future listener even when it's added after the channel closed, so
+      // the disconnect completes without waiting for the timeout when this action runs against a
+      // channel that is already closed or closing.
       channel
-          .pipeline()
-          .addFirst(
-              new ChannelInboundHandlerAdapter() {
-                @Override
-                public void channelInactive(ChannelHandlerContext channelContext) throws Exception {
-                  // TODO MDC?
-                  logger.debug("channelInactive() disconnect complete");
-                  timeout.cancel();
-                  disconnectFuture.complete(null);
-                  super.channelInactive(channelContext);
-                }
+          .closeFuture()
+          .addListener(
+              f -> {
+                // TODO MDC?
+                logger.debug("Channel closed, disconnect complete");
+                timeout.cancel();
+                disconnectFuture.complete(null);
               });
 
       var requestHeader =

@@ -29,18 +29,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
 import org.eclipse.milo.opcua.sdk.client.model.ObjectTypeInitializer;
 import org.eclipse.milo.opcua.sdk.client.model.VariableTypeInitializer;
-import org.eclipse.milo.opcua.sdk.client.reverse.DiscoveryFirstReverseConnectClient;
-import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectConnection;
-import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectManager;
-import org.eclipse.milo.opcua.sdk.client.reverse.ReverseConnectSelector;
-import org.eclipse.milo.opcua.sdk.client.reverse.ReverseTcpClientTransport;
 import org.eclipse.milo.opcua.sdk.client.session.SessionFsm;
 import org.eclipse.milo.opcua.sdk.client.session.SessionFsmFactory;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
@@ -237,145 +234,6 @@ public class OpcUaClient {
   }
 
   /**
-   * Create an {@link OpcUaClient} configured to connect through a shared reverse-connect manager.
-   *
-   * <p>The returned client does not claim a reverse channel until {@link #connectAsync()} is
-   * invoked. The manager should already be running and listening for server-opened reverse
-   * connections. Once connected, Session creation and service requests use the normal client SDK
-   * path.
-   *
-   * <pre>{@code
-   * ReverseConnectManager manager =
-   *     ReverseConnectManager.builder()
-   *         .addBindAddress(new InetSocketAddress("0.0.0.0", 48060))
-   *         .build();
-   *
-   * manager.startup();
-   * OpcUaClient client =
-   *     OpcUaClient.createReverseConnect(
-   *         config,
-   *         manager,
-   *         ReverseConnectSelector.byServerUriAndEndpointUrl(serverUri, endpointUrl));
-   *
-   * try {
-   *   client.connectAsync().get();
-   * } finally {
-   *   client.disconnectAsync().get();
-   *   manager.shutdown();
-   * }
-   * }</pre>
-   *
-   * @param config the {@link OpcUaClientConfig}.
-   * @param manager the running {@link ReverseConnectManager} that owns client listener sockets.
-   * @param selector the one-shot selector used to claim a matching reverse connection.
-   * @return a new {@link OpcUaClient} configured with reverse TCP transport.
-   */
-  public static OpcUaClient createReverseConnect(
-      OpcUaClientConfig config, ReverseConnectManager manager, ReverseConnectSelector selector) {
-
-    return createReverseConnect(config, manager, selector, b -> {});
-  }
-
-  /**
-   * Create an {@link OpcUaClient} configured to connect through a shared reverse-connect manager.
-   *
-   * <p>The returned client does not claim a reverse channel until {@link #connectAsync()} is
-   * invoked. The manager should already be running and listening for server-opened reverse
-   * connections. The transport configuration controls the UASC handshake, timers, executors, and
-   * pipeline customization used after the manager claims a channel.
-   *
-   * @param config the {@link OpcUaClientConfig}.
-   * @param manager the running {@link ReverseConnectManager} that owns client listener sockets.
-   * @param selector the one-shot selector used to claim a matching reverse connection.
-   * @param configureTransport a Consumer that receives an {@link
-   *     OpcTcpClientTransportConfigBuilder} that can be used to configure the reverse transport.
-   * @return a new {@link OpcUaClient} configured with reverse TCP transport.
-   */
-  public static OpcUaClient createReverseConnect(
-      OpcUaClientConfig config,
-      ReverseConnectManager manager,
-      ReverseConnectSelector selector,
-      Consumer<OpcTcpClientTransportConfigBuilder> configureTransport) {
-
-    var transportConfigBuilder = OpcTcpClientTransportConfig.newBuilder();
-    configureTransport.accept(transportConfigBuilder);
-
-    OpcTcpClientTransportConfig transportConfig = transportConfigBuilder.build();
-
-    return new OpcUaClient(
-        config, new ReverseTcpClientTransport(transportConfig, manager, selector));
-  }
-
-  /**
-   * Create an {@link OpcUaClient} from one pre-claimed reverse-connect connection.
-   *
-   * <p>The returned client consumes {@code connection} when {@link #connectAsync()} is invoked.
-   * This mode is intended for dynamic inbound factories that observe a pending candidate, claim it
-   * with {@link ReverseConnectManager#claim(java.util.UUID)}, resolve a client config, and then
-   * attach the normal client SDK pipeline to the claimed channel. The connection is one-shot;
-   * reconnect requires a new reverse-connect candidate and client instance.
-   *
-   * <p>The supplied {@code config} must already contain the selected {@link EndpointDescription}.
-   * This factory consumes a reverse TCP channel; it does not perform endpoint discovery or endpoint
-   * selection. If a dynamic application needs to discover endpoints from an initial inbound reverse
-   * socket, use {@link DiscoveryFirstReverseConnectClient} for the discovery-first flow or call
-   * {@link DiscoveryClient#getEndpoints(ReverseConnectConnection)} directly before creating the
-   * production reverse client from a later matching connection.
-   *
-   * <pre>{@code
-   * ReverseConnectCandidateSnapshot candidate = manager.snapshot().pendingCandidates().get(0);
-   * ReverseConnectConnection connection =
-   *     manager.claim(candidate.id()).orElseThrow();
-   *
-   * OpcUaClient client = OpcUaClient.createReverseConnect(config, connection);
-   * try {
-   *   client.connectAsync().get();
-   * } finally {
-   *   client.disconnectAsync().get();
-   * }
-   * }</pre>
-   *
-   * @param config the {@link OpcUaClientConfig}.
-   * @param connection the pre-claimed reverse-connect connection.
-   * @return a new {@link OpcUaClient} configured with reverse TCP transport.
-   */
-  public static OpcUaClient createReverseConnect(
-      OpcUaClientConfig config, ReverseConnectConnection connection) {
-
-    return createReverseConnect(config, connection, b -> {});
-  }
-
-  /**
-   * Create an {@link OpcUaClient} from one pre-claimed reverse-connect connection.
-   *
-   * <p>The returned client consumes {@code connection} when {@link #connectAsync()} is invoked.
-   * This mode does not register selectors with a {@link ReverseConnectManager} and does not rearm
-   * after a failed handshake.
-   *
-   * <p>The caller remains responsible for endpoint discovery and client configuration before
-   * invoking this factory. The direct reverse transport only supplies the already-claimed channel
-   * used for the UASC handshake.
-   *
-   * @param config the {@link OpcUaClientConfig}.
-   * @param connection the pre-claimed reverse-connect connection.
-   * @param configureTransport a Consumer that receives an {@link
-   *     OpcTcpClientTransportConfigBuilder} that can be used to configure the reverse transport.
-   * @return a new {@link OpcUaClient} configured with reverse TCP transport.
-   */
-  public static OpcUaClient createReverseConnect(
-      OpcUaClientConfig config,
-      ReverseConnectConnection connection,
-      Consumer<OpcTcpClientTransportConfigBuilder> configureTransport) {
-
-    var transportConfigBuilder = OpcTcpClientTransportConfig.newBuilder();
-    configureTransport.accept(transportConfigBuilder);
-
-    OpcTcpClientTransportConfig transportConfig = transportConfigBuilder.build();
-
-    return new OpcUaClient(config, new ReverseTcpClientTransport(transportConfig, connection));
-  }
-
-  /**
    * Select the first endpoint with no security that allows anonymous connections and create an
    * {@link OpcUaClient} with the default configuration.
    *
@@ -408,6 +266,14 @@ public class OpcUaClient {
    * list of endpoints retrieved via the GetEndpoints service from the server at {@code endpointUrl}
    * and building an {@link OpcUaClientConfig} using that endpoint.
    *
+   * <p>If discovery at {@code endpointUrl} fails with an error that a separate {@code /discovery}
+   * endpoint can resolve (invalid endpoint URL, security rejection, or a non-timeout/non-capacity
+   * SecureChannel handshake failure) and the URL path does not already end with {@code /discovery},
+   * discovery is retried once against {@code /discovery}. If that fallback also fails, the original
+   * failure is thrown with the fallback failure attached as a suppressed exception. Endpoint
+   * selection failures, transport/DNS/timeout errors, and non-security GetEndpoints service faults
+   * are never retried against {@code /discovery}.
+   *
    * @param endpointUrl the endpoint URL of the server to connect to and retrieve endpoints from.
    * @param selectEndpoint a function that selects the {@link EndpointDescription} to connect to
    *     from the list of endpoints from the server.
@@ -416,7 +282,8 @@ public class OpcUaClient {
    * @param configureClient a Consumer that receives an {@link OpcUaClientConfigBuilder} that can be
    *     used to configure the client.
    * @return a configured {@link OpcUaClient}.
-   * @throws UaException if the endpoints could not be retrieved or the client could not be created.
+   * @throws UaException if the endpoints could not be retrieved, no endpoint was selected, or the
+   *     client could not be created.
    */
   public static OpcUaClient create(
       String endpointUrl,
@@ -425,57 +292,55 @@ public class OpcUaClient {
       Consumer<OpcUaClientConfigBuilder> configureClient)
       throws UaException {
 
-    try {
-      OpcTcpClientTransportConfigBuilder transportConfigBuilder =
-          OpcTcpClientTransportConfig.newBuilder();
-      configureTransport.accept(transportConfigBuilder);
-      OpcTcpClientTransportConfig transportConfig = transportConfigBuilder.build();
+    return create(endpointUrl, selectEndpoint, configureTransport, configureClient, null);
+  }
 
-      // Discovery was previously bounded only by the transport's connect and acknowledge timeouts
-      // plus the 60 s GetEndpoints request timeout; keep that budget rather than a fixed deadline.
-      Duration discoveryTimeout =
-          Duration.ofMillis(
-              transportConfig.getConnectTimeout().longValue()
-                  + transportConfig.getAcknowledgeTimeout().longValue()
-                  + 60_000L);
-      EndpointResolver resolver =
-          EndpointResolver.create(
-              endpointUrl, selectEndpoint, configureTransport, discoveryTimeout);
-      EndpointConfiguration resolved = resolver.resolve().get();
-      List<EndpointDescription> endpoints = resolved.discoveryEndpoints();
-      EndpointDescription endpoint = resolved.endpoint();
+  static OpcUaClient create(
+      String endpointUrl,
+      Function<List<EndpointDescription>, Optional<EndpointDescription>> selectEndpoint,
+      Consumer<OpcTcpClientTransportConfigBuilder> configureTransport,
+      Consumer<OpcUaClientConfigBuilder> configureClient,
+      @Nullable Duration discoveryTimeoutOverride)
+      throws UaException {
 
-      OpcUaClientConfigBuilder clientConfigBuilder = OpcUaClientConfig.builder();
-      clientConfigBuilder.setEndpoint(endpoint);
-      clientConfigBuilder.setDiscoveryEndpoints(endpoints);
-      clientConfigBuilder.setEndpointResolver(resolver);
-      // Set up the discovery endpoints in case the user enables this, but default to false for
-      // backwards compatibility.
-      clientConfigBuilder.setSessionEndpointValidationEnabled(false);
+    OpcTcpClientTransportConfigBuilder transportConfigBuilder =
+        OpcTcpClientTransportConfig.newBuilder();
+    configureTransport.accept(transportConfigBuilder);
+    OpcTcpClientTransportConfig transportConfig = transportConfigBuilder.build();
 
-      configureClient.accept(clientConfigBuilder);
+    // Discovery was previously bounded only by the transport's connect and acknowledge timeouts
+    // plus the 60 s GetEndpoints request timeout; keep that budget rather than a fixed deadline.
+    Duration discoveryTimeout =
+        discoveryTimeoutOverride != null
+            ? discoveryTimeoutOverride
+            : Duration.ofMillis(
+                transportConfig.getConnectTimeout().longValue()
+                    + transportConfig.getAcknowledgeTimeout().longValue()
+                    + 60_000L);
 
-      OpcUaClientConfig clientConfig = clientConfigBuilder.build();
+    DiscoveryFallback.Result resolved =
+        DiscoveryFallback.resolve(
+            endpointUrl, selectEndpoint, configureTransport, discoveryTimeout);
 
-      var transport = new OpcTcpClientTransport(transportConfig);
+    EndpointResolver resolver =
+        EndpointResolver.create(
+            resolved.discoveryUrl(), selectEndpoint, configureTransport, discoveryTimeout);
 
-      return new OpcUaClient(clientConfig, transport);
-    } catch (ExecutionException e) {
-      if (!endpointUrl.endsWith("/discovery")) {
-        StringBuilder discoveryUrl = new StringBuilder(endpointUrl);
-        if (!endpointUrl.endsWith("/")) {
-          discoveryUrl.append("/");
-        }
-        discoveryUrl.append("discovery");
+    OpcUaClientConfigBuilder clientConfigBuilder = OpcUaClientConfig.builder();
+    clientConfigBuilder.setEndpoint(resolved.configuration().endpoint());
+    clientConfigBuilder.setDiscoveryEndpoints(resolved.configuration().discoveryEndpoints());
+    clientConfigBuilder.setEndpointResolver(resolver);
+    // Set up the discovery endpoints in case the user enables this, but default to false for
+    // backwards compatibility.
+    clientConfigBuilder.setSessionEndpointValidationEnabled(false);
 
-        return create(discoveryUrl.toString(), selectEndpoint, configureTransport, configureClient);
-      } else {
-        throw new UaException(e.getCause());
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new UaException(StatusCodes.Bad_UnexpectedError, e);
-    }
+    configureClient.accept(clientConfigBuilder);
+
+    OpcUaClientConfig clientConfig = clientConfigBuilder.build();
+
+    var transport = new OpcTcpClientTransport(transportConfig);
+
+    return new OpcUaClient(clientConfig, transport);
   }
 
   private final Logger logger = LoggerFactory.getLogger(getClass());
@@ -527,6 +392,16 @@ public class OpcUaClient {
 
   private final OpcClientTransport transport;
   private final EndpointRefresh endpointRefresh;
+  // Strict leaf lock: only guards the lifecycle counters and barrier references below; never
+  // held across transport, SessionFsm, EndpointRefresh, or identity calls.
+  private final Object lifecycleLock = new Object();
+  private long disconnectCount = 0;
+  private long connectCount = 0;
+  private CompletableFuture<Void> pendingTransportConnect = CompletableFuture.completedFuture(null);
+  private CompletableFuture<Void> pendingTransportDisconnect =
+      CompletableFuture.completedFuture(null);
+  private CompletableFuture<Void> pendingSessionOpen = CompletableFuture.completedFuture(null);
+  private CompletableFuture<Void> pendingSessionClose = CompletableFuture.completedFuture(null);
   private final Object certificateIdentityLock = new Object();
   private final Map<SecurityPolicyProfile, Optional<CertificateIdentity>>
       selectedCertificateIdentities = new HashMap<>();
@@ -537,7 +412,8 @@ public class OpcUaClient {
     endpointRefresh =
         new EndpointRefresh(
             new EndpointConfiguration(config.getEndpoint(), config.getDiscoveryEndpoints()),
-            config.getEndpointResolver().orElse(null));
+            config.getEndpointResolver().orElse(null),
+            transport.getConfig().getExecutor());
 
     staticEncodingContext =
         new EncodingContext() {
@@ -773,7 +649,9 @@ public class OpcUaClient {
    *
    * <p>Regardless of the success or failure of the initial connect operation, the client is now in
    * a state where it will strive to remain connected and keep a session open, automatically
-   * reconnecting as necessary, and creating or transferring sessions as necessary.
+   * reconnecting as necessary, and creating or transferring sessions as necessary. It stops only
+   * when the application disconnects it, or when the configured {@link SessionRetryPolicy} declines
+   * to retry a failed attempt to open a session, in which case the client disconnects itself.
    *
    * @return this {@link OpcUaClient}
    * @throws UaException if an error occurs.
@@ -789,26 +667,134 @@ public class OpcUaClient {
     }
   }
 
+  private void stopEndpointRefresh() {
+    try {
+      endpointRefresh.stop();
+    } catch (RuntimeException e) {
+      logger.debug("Ignoring failure while stopping endpoint refresh", e);
+    }
+  }
+
+  private void finishTransportDisconnect(long observedConnect, CompletableFuture<Void> barrier) {
+    // Cancel any in-flight endpoint refresh and advance its generation before releasing any
+    // waiting reconnect so a stale resolver result from the old connection cannot apply.
+    stopEndpointRefresh();
+
+    // Drop cached identities so a CertificateManager rotation applies on the next connect.
+    final boolean shouldClear;
+    synchronized (lifecycleLock) {
+      shouldClear = (connectCount == observedConnect);
+    }
+    if (shouldClear) {
+      clearCertificateIdentities();
+    }
+    barrier.complete(null);
+  }
+
   /**
    * Connect the underlying transport and open a session.
    *
    * <p>Regardless of the success or failure of the initial connect operation, the client is now in
    * a state where it will strive to remain connected and keep a session open, automatically
-   * reconnecting as necessary, and creating or transferring sessions as necessary.
+   * reconnecting as necessary, and creating or transferring sessions as necessary. It stops only
+   * when the application disconnects it, or when the configured {@link SessionRetryPolicy} declines
+   * to retry a failed attempt to open a session, in which case the client disconnects itself. If
+   * {@link #disconnectAsync()} takes effect while the transport connection is still pending (or
+   * before this call starts opening a session), the returned future fails with {@code
+   * Bad_ConnectionClosed} and no session is opened.
    *
    * @return a {@link CompletableFuture} that completes successfully with this {@link OpcUaClient},
    *     or completes exceptionally if an error occurs.
    */
   public CompletableFuture<OpcUaClient> connectAsync() {
-    endpointRefresh.start();
-    // Discard any identities cached during a prior connection so a rotated CertificateManager
-    // entry is presented on this attempt.
-    clearCertificateIdentities();
+    final long observedDisconnect;
+    final CompletableFuture<Void> priorSessionClose;
+    final CompletableFuture<Void> priorDisconnect;
 
-    return transport
-        .connect(applicationContext)
-        .handle((u, ex) -> sessionFsm.openSession())
-        .thenCompose(Function.identity())
+    synchronized (lifecycleLock) {
+      observedDisconnect = disconnectCount;
+      connectCount++;
+      priorSessionClose = pendingSessionClose;
+      priorDisconnect = pendingTransportDisconnect;
+    }
+
+    CompletableFuture<Void> priorReady;
+    if (priorSessionClose.isDone()) {
+      priorReady = priorDisconnect;
+    } else if (priorDisconnect.isDone()) {
+      priorReady = priorSessionClose;
+    } else {
+      priorReady = CompletableFuture.allOf(priorSessionClose, priorDisconnect);
+    }
+
+    return priorReady
+        .thenCompose(
+            ignored -> {
+              final CompletableFuture<Void> connectBarrier;
+
+              synchronized (lifecycleLock) {
+                if (disconnectCount != observedDisconnect) {
+                  return CompletableFuture.<OpcUaSession>failedFuture(
+                      new UaException(StatusCodes.Bad_ConnectionClosed));
+                }
+                connectBarrier = new CompletableFuture<>();
+                pendingTransportConnect =
+                    pendingTransportConnect.isDone()
+                        ? connectBarrier
+                        : CompletableFuture.allOf(pendingTransportConnect, connectBarrier);
+              }
+
+              CompletableFuture<Unit> connectFuture;
+              try {
+                boolean shouldConnect;
+                synchronized (endpointRefresh) {
+                  synchronized (lifecycleLock) {
+                    shouldConnect = (disconnectCount == observedDisconnect);
+                  }
+                  if (shouldConnect) {
+                    endpointRefresh.start();
+                  }
+                }
+
+                if (!shouldConnect) {
+                  return CompletableFuture.failedFuture(
+                      new UaException(StatusCodes.Bad_ConnectionClosed));
+                }
+
+                // Discard any identities cached during a prior connection so a rotated
+                // CertificateManager entry is presented on this attempt.
+                clearCertificateIdentities();
+
+                connectFuture = transport.connect(applicationContext);
+              } finally {
+                connectBarrier.complete(null);
+              }
+
+              return connectFuture
+                  .handle(
+                      (u, ex) -> {
+                        final CompletableFuture<Void> openBarrier;
+
+                        synchronized (lifecycleLock) {
+                          if (disconnectCount != observedDisconnect) {
+                            return CompletableFuture.<OpcUaSession>failedFuture(
+                                new UaException(StatusCodes.Bad_ConnectionClosed));
+                          }
+                          openBarrier = new CompletableFuture<>();
+                          pendingSessionOpen =
+                              pendingSessionOpen.isDone()
+                                  ? openBarrier
+                                  : CompletableFuture.allOf(pendingSessionOpen, openBarrier);
+                        }
+
+                        try {
+                          return sessionFsm.openSession();
+                        } finally {
+                          openBarrier.complete(null);
+                        }
+                      })
+                  .thenCompose(Function.identity());
+            })
         .thenApply(s -> OpcUaClient.this);
   }
 
@@ -842,39 +828,103 @@ public class OpcUaClient {
    *     disconnecting the transport are swallowed.
    */
   public CompletableFuture<OpcUaClient> disconnectAsync() {
-    endpointRefresh.stop();
-    CompletableFuture<Unit> closeSession =
-        sessionFsm.closeSession().exceptionally(ex -> Unit.VALUE);
+    final long observedConnect;
+    final CompletableFuture<Void> priorConnectStart;
+    final CompletableFuture<Void> priorOpen;
+    final CompletableFuture<Void> sessionCloseBarrier = new CompletableFuture<>();
+    final CompletableFuture<Void> transportDisconnectBarrier = new CompletableFuture<>();
+
+    synchronized (lifecycleLock) {
+      disconnectCount++;
+      observedConnect = connectCount;
+      priorConnectStart = pendingTransportConnect;
+      priorOpen = pendingSessionOpen;
+      pendingSessionClose =
+          pendingSessionClose.isDone()
+              ? sessionCloseBarrier
+              : CompletableFuture.allOf(pendingSessionClose, sessionCloseBarrier);
+      pendingTransportDisconnect =
+          pendingTransportDisconnect.isDone()
+              ? transportDisconnectBarrier
+              : CompletableFuture.allOf(pendingTransportDisconnect, transportDisconnectBarrier);
+    }
+
+    stopEndpointRefresh();
+
+    CompletableFuture<Unit> closeSession;
+    try {
+      closeSession =
+          priorOpen
+              .thenCompose(ignored -> sessionFsm.closeSession())
+              .whenComplete((u, ex) -> sessionCloseBarrier.complete(null))
+              .exceptionally(ex -> Unit.VALUE);
+    } catch (Throwable t) {
+      sessionCloseBarrier.complete(null);
+      closeSession = CompletableFuture.completedFuture(Unit.VALUE);
+    }
 
     // If the SessionFsm is in a non-terminal state with a pending CreateSession or
-    // ActivateSession request (e.g. reverse-connect transport whose server has vanished
-    // without notifying the client), the CloseSession event is shelved and closeSession()
+    // ActivateSession request (e.g. a server that has vanished without notifying the
+    // client), the CloseSession event is shelved and closeSession()
     // never resolves on its own. Bound the wait so transport.disconnect() can run and
     // fail the pending channelFuture, which unblocks the FSM.
-    var disconnectTrigger = new CompletableFuture<Unit>();
-    ScheduledFuture<?> timeoutTask =
-        transport
-            .getConfig()
-            .getScheduledExecutor()
-            .schedule(
-                () -> disconnectTrigger.complete(Unit.VALUE),
-                disconnectCloseSessionTimeoutMillis,
-                TimeUnit.MILLISECONDS);
-    closeSession.whenComplete(
-        (u, ex) -> {
-          timeoutTask.cancel(false);
-          disconnectTrigger.complete(Unit.VALUE);
-        });
-
-    return disconnectTrigger
-        .thenCompose(u -> transport.disconnect().thenApply(c -> OpcUaClient.this))
-        .exceptionally(ex -> OpcUaClient.this)
-        .whenComplete(
-            (c, ex) -> {
-              // Drop cached identities so a CertificateManager rotation applies on the next
-              // connect.
-              clearCertificateIdentities();
+    CompletableFuture<Unit> disconnectTrigger;
+    if (closeSession.isDone()) {
+      disconnectTrigger = CompletableFuture.completedFuture(Unit.VALUE);
+    } else {
+      CompletableFuture<Unit> trigger = new CompletableFuture<>();
+      try {
+        ScheduledFuture<?> timeoutTask =
+            transport
+                .getConfig()
+                .getScheduledExecutor()
+                .schedule(
+                    () -> trigger.complete(Unit.VALUE),
+                    disconnectCloseSessionTimeoutMillis,
+                    TimeUnit.MILLISECONDS);
+        closeSession.whenComplete(
+            (u, ex) -> {
+              trigger.complete(Unit.VALUE);
+              timeoutTask.cancel(false);
             });
+      } catch (RuntimeException e) {
+        logger.debug(
+            "Failed to schedule disconnect closeSession timeout; disconnecting transport"
+                + " immediately",
+            e);
+        trigger.complete(Unit.VALUE);
+      }
+      disconnectTrigger = trigger;
+    }
+
+    CompletableFuture<Void> readyToDisconnect =
+        priorConnectStart.isDone()
+            ? disconnectTrigger.thenApply(u -> null)
+            : CompletableFuture.allOf(disconnectTrigger, priorConnectStart);
+
+    var teardownFinished = new AtomicBoolean(false);
+    Runnable finishTeardown =
+        () -> {
+          if (teardownFinished.compareAndSet(false, true)) {
+            finishTransportDisconnect(observedConnect, transportDisconnectBarrier);
+          }
+        };
+
+    return readyToDisconnect
+        .thenCompose(
+            ignored -> {
+              try {
+                return transport
+                    .disconnect()
+                    .whenComplete((u, ex) -> finishTeardown.run())
+                    .thenApply(u -> OpcUaClient.this);
+              } catch (Throwable t) {
+                finishTeardown.run();
+                throw t;
+              }
+            })
+        .whenComplete((client, ex) -> finishTeardown.run())
+        .exceptionally(ex -> OpcUaClient.this);
   }
 
   /**
@@ -905,6 +955,83 @@ public class OpcUaClient {
   }
 
   /**
+   * Change the user identity associated with the active Session using {@code identityProvider}.
+   *
+   * <p>Re-activates the current Session on its existing SecureChannel so active Subscriptions and
+   * MonitoredItems remain in place while the Server re-evaluates permissions under the new user. On
+   * success, {@code identityProvider} replaces the active identity provider for subsequent
+   * reactivations and new Sessions opened by this client; {@link
+   * OpcUaClientConfig#getIdentityProvider()} remains unchanged. The returned {@link OpcUaSession}
+   * exposes the Server's service result via {@link
+   * OpcUaSession#getLastActivateSessionServiceResult()} (for example, {@code
+   * Good_PasswordChangeRequired}).
+   *
+   * <p>On failure, the previous identity provider remains in effect. When the Server definitively
+   * refuses the identity change and the Session remains usable under the previous provider, the
+   * Session stays active without reconnecting; when the outcome is ambiguous (for example, a
+   * transport timeout or post-commit response fault) or the retained enhanced provider's single-use
+   * ephemeral key was consumed, the client abandons the Session and establishes a replacement
+   * Session under the retained provider. When the Session's SecureChannel has already been lost,
+   * the identity change is not sent: it fails with {@code Bad_ServerNotConnected} and is handled
+   * like a definitive refusal. Calls made while the Session is not active fail immediately with
+   * {@code Bad_SessionClosed} (disconnected or closing), {@code Bad_SessionNotActivated}
+   * (connecting or reconnecting), or {@code Bad_InvalidState} (another identity change is already
+   * in progress).
+   *
+   * @param identityProvider the new {@link IdentityProvider} to authenticate with.
+   * @return the active {@link OpcUaSession} after the identity change succeeds.
+   * @throws UaException if the identity change fails or cannot be started in the current state.
+   */
+  public OpcUaSession changeIdentity(IdentityProvider identityProvider) throws UaException {
+    Objects.requireNonNull(identityProvider, "identityProvider");
+
+    try {
+      return changeIdentityAsync(identityProvider).get();
+    } catch (ExecutionException e) {
+      throw new UaException(e.getCause());
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new UaException(StatusCodes.Bad_UnexpectedError, e);
+    }
+  }
+
+  /**
+   * Asynchronously change the user identity associated with the active Session using {@code
+   * identityProvider}.
+   *
+   * <p>Re-activates the current Session on its existing SecureChannel so active Subscriptions and
+   * MonitoredItems remain in place while the Server re-evaluates permissions under the new user. On
+   * success, {@code identityProvider} replaces the active identity provider for subsequent
+   * reactivations and new Sessions opened by this client; {@link
+   * OpcUaClientConfig#getIdentityProvider()} remains unchanged. The completed {@link OpcUaSession}
+   * exposes the Server's service result via {@link
+   * OpcUaSession#getLastActivateSessionServiceResult()} (for example, {@code
+   * Good_PasswordChangeRequired}).
+   *
+   * <p>On failure, the previous identity provider remains in effect. When the Server definitively
+   * refuses the identity change and the Session remains usable under the previous provider, the
+   * Session stays active without reconnecting; when the outcome is ambiguous (for example, a
+   * transport timeout or post-commit response fault) or the retained enhanced provider's single-use
+   * ephemeral key was consumed, the client abandons the Session and establishes a replacement
+   * Session under the retained provider. When the Session's SecureChannel has already been lost,
+   * the identity change is not sent: it fails with {@code Bad_ServerNotConnected} and is handled
+   * like a definitive refusal. Calls made while the Session is not active fail immediately with
+   * {@code Bad_SessionClosed} (disconnected or closing), {@code Bad_SessionNotActivated}
+   * (connecting or reconnecting), or {@code Bad_InvalidState} (another identity change is already
+   * in progress).
+   *
+   * @param identityProvider the new {@link IdentityProvider} to authenticate with.
+   * @return a {@link CompletableFuture} that completes with the active {@link OpcUaSession} on
+   *     success, or completes exceptionally if the identity change fails or cannot be started in
+   *     the current state.
+   */
+  public CompletableFuture<OpcUaSession> changeIdentityAsync(IdentityProvider identityProvider) {
+    Objects.requireNonNull(identityProvider, "identityProvider");
+
+    return sessionFsm.changeIdentity(identityProvider);
+  }
+
+  /**
    * Get the {@link SessionFsm} managing this client's session lifecycle.
    *
    * @return the {@link SessionFsm} for this client.
@@ -915,6 +1042,27 @@ public class OpcUaClient {
 
   public OpcUaClientConfig getConfig() {
     return config;
+  }
+
+  /**
+   * Get the {@link EndpointDescription} this client currently connects with.
+   *
+   * <p>Before any endpoint refresh (or when no {@link EndpointResolver} is configured), this
+   * returns {@link OpcUaClientConfig#getEndpoint()}. After a refresh adopts a replacement endpoint
+   * (for example after the server's application certificate is rotated), this method returns the
+   * adopted endpoint while {@link OpcUaClientConfig#getEndpoint()} retains the immutable configured
+   * endpoint.
+   *
+   * <p>An active retained {@link UaSession} keeps the endpoint it was created with even after the
+   * underlying channel reconnects using a refreshed endpoint, so {@link OpcUaSession#getEndpoint()}
+   * may still reflect the earlier endpoint until a new Session is created.
+   *
+   * @return the {@link EndpointDescription} this client currently connects with.
+   * @see OpcUaClientConfig#getEndpoint()
+   * @see #addEndpointRefreshListener(EndpointRefreshListener)
+   */
+  public EndpointDescription getEndpoint() {
+    return endpointRefresh.current().endpoint();
   }
 
   /**
@@ -1543,7 +1691,8 @@ public class OpcUaClient {
   /**
    * Create a new {@link RequestHeader} with {@code authToken} and {@code requestTimeout}.
    *
-   * <p>A unique request handle will be automatically assigned to the header.
+   * <p>A unique request handle will be automatically assigned to the header. Its {@code
+   * returnDiagnostics} is the configured {@link OpcUaClientConfig#getReturnDiagnostics()}.
    *
    * @param authToken the authentication token to create the header with.
    * @param requestTimeout the timeout hint to create the header with.
@@ -1554,7 +1703,7 @@ public class OpcUaClient {
         authToken,
         DateTime.now(),
         uint(requestHandles.getAndIncrement()),
-        uint(0),
+        config.getReturnDiagnostics().encode(),
         null,
         requestTimeout,
         null);
@@ -3449,20 +3598,22 @@ public class OpcUaClient {
    *     completes exceptionally if there is an error invoking the service.
    */
   public CompletableFuture<UaResponseMessageType> sendRequestAsync(UaRequestMessageType request) {
-    return transport.sendRequestMessage(request).whenComplete(this::notifyFaultListeners);
+    return transport
+        .sendRequestMessage(request)
+        .whenComplete((response, ex) -> notifyFaultListeners(request, ex));
   }
 
-  private void notifyFaultListeners(UaResponseMessageType response, Throwable ex) {
+  private void notifyFaultListeners(UaRequestMessageType request, @Nullable Throwable ex) {
     if (ex == null || faultListeners.isEmpty()) {
       return;
     }
 
     UaServiceFaultException faultException = null;
 
-    if (ex instanceof UaServiceFaultException) {
-      faultException = (UaServiceFaultException) ex;
-    } else if (ex.getCause() instanceof UaServiceFaultException) {
-      faultException = (UaServiceFaultException) ex.getCause();
+    if (ex instanceof UaServiceFaultException fault) {
+      faultException = fault;
+    } else if (ex.getCause() instanceof UaServiceFaultException cause) {
+      faultException = cause;
     }
 
     if (faultException != null) {
@@ -3471,7 +3622,7 @@ public class OpcUaClient {
       logger.debug("Notifying {} ServiceFaultListeners", faultListeners.size());
 
       faultNotificationQueue.submit(
-          () -> faultListeners.forEach(h -> h.onServiceFault(serviceFault)));
+          () -> faultListeners.forEach(h -> h.onServiceFault(request, serviceFault)));
     }
   }
 
@@ -3493,6 +3644,27 @@ public class OpcUaClient {
   public void removeSessionActivityListener(SessionActivityListener listener) {
     sessionFsm.removeActivityListener(listener);
     logger.debug("Removed SessionActivityListener: {}", listener);
+  }
+
+  /**
+   * Add an {@link EndpointRefreshListener} to be notified when endpoint refresh adopts a new
+   * endpoint or fails.
+   *
+   * @param listener the {@link EndpointRefreshListener} to add.
+   */
+  public void addEndpointRefreshListener(EndpointRefreshListener listener) {
+    endpointRefresh.addListener(listener);
+    logger.debug("Added EndpointRefreshListener: {}", listener);
+  }
+
+  /**
+   * Remove a previously added {@link EndpointRefreshListener}.
+   *
+   * @param listener the {@link EndpointRefreshListener} to remove.
+   */
+  public void removeEndpointRefreshListener(EndpointRefreshListener listener) {
+    endpointRefresh.removeListener(listener);
+    logger.debug("Removed EndpointRefreshListener: {}", listener);
   }
 
   public void addSessionInitializer(SessionInitializer initializer) {

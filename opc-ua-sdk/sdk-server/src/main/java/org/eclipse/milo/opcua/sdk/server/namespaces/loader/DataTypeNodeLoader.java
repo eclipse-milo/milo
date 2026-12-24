@@ -60,6 +60,8 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.TsnListenerStatus;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TsnStreamState;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TsnTalkerStatus;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
+import org.eclipse.milo.opcua.stack.core.types.structured.AccessLevelExType;
+import org.eclipse.milo.opcua.stack.core.types.structured.AccessLevelType;
 import org.eclipse.milo.opcua.stack.core.types.structured.AccessRestrictionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActionMethodDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActionTargetDataType;
@@ -67,6 +69,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.AddNodesItem;
 import org.eclipse.milo.opcua.stack.core.types.structured.AddReferencesItem;
 import org.eclipse.milo.opcua.stack.core.types.structured.AdditionalParametersType;
 import org.eclipse.milo.opcua.stack.core.types.structured.AggregateConfiguration;
+import org.eclipse.milo.opcua.stack.core.types.structured.AlarmMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.AliasCategoryUpdateDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.AliasNameDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.AliasNameVerboseDataType;
@@ -79,6 +82,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationIdentityDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.Argument;
 import org.eclipse.milo.opcua.stack.core.types.structured.AttributeOperand;
+import org.eclipse.milo.opcua.stack.core.types.structured.AttributeWriteMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.AuthorizationServiceConfigurationDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.AxisInformation;
 import org.eclipse.milo.opcua.stack.core.types.structured.BaseConfigurationDataType;
@@ -98,6 +102,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ConnectionTransportDat
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElement;
 import org.eclipse.milo.opcua.stack.core.types.structured.CurrencyUnitType;
+import org.eclipse.milo.opcua.stack.core.types.structured.DataSetFieldContentMask;
+import org.eclipse.milo.opcua.stack.core.types.structured.DataSetFieldFlags;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataSetMetaDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataSetReaderDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.DataSetReaderMessageDataType;
@@ -131,6 +137,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.EnumField;
 import org.eclipse.milo.opcua.stack.core.types.structured.EnumValueType;
 import org.eclipse.milo.opcua.stack.core.types.structured.EphemeralKeyType;
 import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
+import org.eclipse.milo.opcua.stack.core.types.structured.EventNotifierType;
 import org.eclipse.milo.opcua.stack.core.types.structured.FieldMetaData;
 import org.eclipse.milo.opcua.stack.core.types.structured.FieldTargetDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.FilterOperand;
@@ -140,16 +147,20 @@ import org.eclipse.milo.opcua.stack.core.types.structured.HistoryEventFieldList;
 import org.eclipse.milo.opcua.stack.core.types.structured.HistoryModifiedEvent;
 import org.eclipse.milo.opcua.stack.core.types.structured.IdentityMappingRuleType;
 import org.eclipse.milo.opcua.stack.core.types.structured.IssuedIdentityToken;
+import org.eclipse.milo.opcua.stack.core.types.structured.JsonDataSetMessageContentMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.JsonDataSetReaderMessageDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.JsonDataSetWriterMessageDataType;
+import org.eclipse.milo.opcua.stack.core.types.structured.JsonNetworkMessageContentMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.JsonWriterGroupMessageDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.KeyValuePair;
 import org.eclipse.milo.opcua.stack.core.types.structured.LinearConversionDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.LiteralOperand;
 import org.eclipse.milo.opcua.stack.core.types.structured.LldpManagementAddressTxPortType;
 import org.eclipse.milo.opcua.stack.core.types.structured.LldpManagementAddressType;
+import org.eclipse.milo.opcua.stack.core.types.structured.LldpSystemCapabilitiesMap;
 import org.eclipse.milo.opcua.stack.core.types.structured.LldpTlvType;
 import org.eclipse.milo.opcua.stack.core.types.structured.LogRecord;
+import org.eclipse.milo.opcua.stack.core.types.structured.LogRecordMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.LogRecordsDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.MdnsDiscoveryConfiguration;
 import org.eclipse.milo.opcua.stack.core.types.structured.ModelChangeStructureDataType;
@@ -162,6 +173,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.NetworkGroupDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.NumberRange;
 import org.eclipse.milo.opcua.stack.core.types.structured.OptionSet;
 import org.eclipse.milo.opcua.stack.core.types.structured.Orientation;
+import org.eclipse.milo.opcua.stack.core.types.structured.PasswordOptionsMask;
+import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.PortableNodeId;
 import org.eclipse.milo.opcua.stack.core.types.structured.PortableQualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.structured.PriorityMappingEntryType;
@@ -170,6 +183,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.ProgramDiagnosticDataT
 import org.eclipse.milo.opcua.stack.core.types.structured.PubSubConfiguration2DataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.PubSubConfigurationDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.PubSubConfigurationRefDataType;
+import org.eclipse.milo.opcua.stack.core.types.structured.PubSubConfigurationRefMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.PubSubConfigurationValueDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.PubSubConnectionDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.PubSubGroupDataType;
@@ -235,12 +249,16 @@ import org.eclipse.milo.opcua.stack.core.types.structured.TransactionErrorType;
 import org.eclipse.milo.opcua.stack.core.types.structured.TransmitQosDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.TransmitQosPriorityDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.TrustListDataType;
+import org.eclipse.milo.opcua.stack.core.types.structured.TrustListValidationOptions;
 import org.eclipse.milo.opcua.stack.core.types.structured.UABinaryFileDataType;
+import org.eclipse.milo.opcua.stack.core.types.structured.UadpDataSetMessageContentMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.UadpDataSetReaderMessageDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.UadpDataSetWriterMessageDataType;
+import org.eclipse.milo.opcua.stack.core.types.structured.UadpNetworkMessageContentMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.UadpWriterGroupMessageDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.Union;
 import org.eclipse.milo.opcua.stack.core.types.structured.UnsignedRationalNumber;
+import org.eclipse.milo.opcua.stack.core.types.structured.UserConfigurationMask;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserManagementDataType;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserNameIdentityToken;
@@ -1659,7 +1677,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            AlarmMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 32251), new NodeId(0, 46), new NodeId(0, 32252).expanded(), true));
@@ -1682,7 +1700,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            TrustListValidationOptions.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 23564), new NodeId(0, 46), new NodeId(0, 23565).expanded(), true));
@@ -2302,7 +2320,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            DataSetFieldFlags.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15904), new NodeId(0, 46), new NodeId(0, 15577).expanded(), true));
@@ -2580,7 +2598,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            DataSetFieldContentMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15583), new NodeId(0, 46), new NodeId(0, 15584).expanded(), true));
@@ -3218,7 +3236,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            UadpNetworkMessageContentMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15642), new NodeId(0, 46), new NodeId(0, 15643).expanded(), true));
@@ -3262,7 +3280,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            UadpDataSetMessageContentMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15646), new NodeId(0, 46), new NodeId(0, 15647).expanded(), true));
@@ -3327,7 +3345,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            JsonNetworkMessageContentMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15654), new NodeId(0, 46), new NodeId(0, 15655).expanded(), true));
@@ -3371,7 +3389,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            JsonDataSetMessageContentMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15658), new NodeId(0, 46), new NodeId(0, 15659).expanded(), true));
@@ -3775,7 +3793,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            PubSubConfigurationRefMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 25517), new NodeId(0, 46), new NodeId(0, 25518).expanded(), true));
@@ -3978,7 +3996,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            PasswordOptionsMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 24277), new NodeId(0, 46), new NodeId(0, 24278).expanded(), true));
@@ -4001,7 +4019,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            UserConfigurationMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 24279), new NodeId(0, 46), new NodeId(0, 24280).expanded(), true));
@@ -4414,7 +4432,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            LldpSystemCapabilitiesMap.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 18956), new NodeId(0, 46), new NodeId(0, 18957).expanded(), true));
@@ -4584,7 +4602,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            LogRecordMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 19749), new NodeId(0, 46), new NodeId(0, 19750).expanded(), true));
@@ -4652,7 +4670,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            PermissionType.definition());
     node.addReference(
         new Reference(new NodeId(0, 94), new NodeId(0, 46), new NodeId(0, 15030).expanded(), true));
     node.addReference(
@@ -4674,7 +4692,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            AccessLevelType.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15031), new NodeId(0, 46), new NodeId(0, 15032).expanded(), true));
@@ -4697,7 +4715,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            AccessLevelExType.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15406), new NodeId(0, 46), new NodeId(0, 15407).expanded(), true));
@@ -4720,7 +4738,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            EventNotifierType.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 15033), new NodeId(0, 46), new NodeId(0, 15034).expanded(), true));
@@ -4743,7 +4761,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            AccessRestrictionType.definition());
     node.addReference(
         new Reference(new NodeId(0, 95), new NodeId(0, 46), new NodeId(0, 15035).expanded(), true));
     node.addReference(
@@ -5728,7 +5746,7 @@ class DataTypeNodeLoader {
             null,
             new AccessRestrictionType(UShort.valueOf(0)),
             false,
-            null);
+            AttributeWriteMask.definition());
     node.addReference(
         new Reference(
             new NodeId(0, 347), new NodeId(0, 46), new NodeId(0, 15036).expanded(), true));

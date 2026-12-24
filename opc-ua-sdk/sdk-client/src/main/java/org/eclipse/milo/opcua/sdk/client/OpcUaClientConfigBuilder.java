@@ -16,11 +16,14 @@ import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.eclipse.milo.opcua.sdk.client.identity.AnonymousProvider;
 import org.eclipse.milo.opcua.sdk.client.identity.IdentityProvider;
+import org.eclipse.milo.opcua.sdk.client.identity.UsernameProvider;
+import org.eclipse.milo.opcua.stack.core.ReturnDiagnostics;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
 import org.eclipse.milo.opcua.stack.core.security.CertificateGroup;
@@ -74,6 +77,10 @@ public class OpcUaClientConfigBuilder {
   private @Nullable SecurityKeysListener securityKeysListener;
 
   private @Nullable Function<OperationLimit, Optional<UInteger>> operationLimitOverrides;
+
+  private ReturnDiagnostics returnDiagnostics = ReturnDiagnostics.NONE;
+
+  private SessionRetryPolicy sessionRetryPolicy = SessionRetryPolicy.ALWAYS;
 
   public OpcUaClientConfigBuilder setApplicationName(LocalizedText applicationName) {
     this.applicationName = applicationName;
@@ -154,10 +161,25 @@ public class OpcUaClientConfigBuilder {
     return this;
   }
 
+  /**
+   * Enable or disable validation of the endpoints returned in {@code CreateSessionResponse} against
+   * the discovery endpoints for the current connection attempt.
+   *
+   * <p>Validation runs only when enabled and the discovery endpoints for the current connection
+   * attempt (from {@link #setDiscoveryEndpoints(List)} or a refreshed {@link EndpointResolver}
+   * result) contain at least one endpoint matching the current transport profile; neither list is
+   * filtered by host. Mismatches fail session creation with {@link
+   * SessionEndpointMismatchException} carrying {@code Bad_SecurityChecksFailed}.
+   *
+   * @param sessionEndpointValidationEnabled {@code true} to validate session endpoints against
+   *     discovery endpoints.
+   * @return this builder.
+   * @see OpcUaClientConfig#isSessionEndpointValidationEnabled()
+   */
   public OpcUaClientConfigBuilder setSessionEndpointValidationEnabled(
-      boolean validateSessionEndpointsEnabled) {
+      boolean sessionEndpointValidationEnabled) {
 
-    this.sessionEndpointValidationEnabled = validateSessionEndpointsEnabled;
+    this.sessionEndpointValidationEnabled = sessionEndpointValidationEnabled;
     return this;
   }
 
@@ -295,6 +317,14 @@ public class OpcUaClientConfigBuilder {
    * <p>Overrides the validator of the configured {@link CertificateGroup}. When neither this nor a
    * group is set, server certificates are not validated.
    *
+   * <p>A {@link UsernameProvider} encrypts the password to the endpoint's server certificate. On an
+   * endpoint whose SecurityPolicy is not {@code None}, this validator checks that certificate at
+   * CreateSession and, on a transport that runs a UASC SecureChannel ({@code opc.tcp} or
+   * WebSocket), also when the SecureChannel opens. On an endpoint whose SecurityPolicy is {@code
+   * None}, nothing else checks it, so the provider checks the certificate before encrypting to it,
+   * as it also does on every transport other than {@code opc.tcp}: with this validator, unless the
+   * provider was constructed with a validator of its own.
+   *
    * @param certificateValidator the validator for server certificates.
    * @return this builder.
    */
@@ -354,6 +384,49 @@ public class OpcUaClientConfigBuilder {
     return this;
   }
 
+  /**
+   * Set the diagnostics the client asks servers to return with each request it creates.
+   *
+   * <p>The default, {@link ReturnDiagnostics#NONE}, asks for none. A server returns only what was
+   * asked for, and only what its policy allows. Service-level diagnostics explain faults, and reach
+   * application code through {@code UaException#getDiagnostic()}; operation-level diagnostics are
+   * resolved from raw responses with {@code ResponseDiagnostics}.
+   *
+   * <pre>{@code
+   * OpcUaClientConfig config =
+   *     OpcUaClientConfig.builder()
+   *         .setEndpoint(endpoint)
+   *         .setReturnDiagnostics(
+   *             ReturnDiagnostics.of(Field.SYMBOLIC_ID, Field.LOCALIZED_TEXT))
+   *         .build();
+   * }</pre>
+   *
+   * @param returnDiagnostics the diagnostics to request.
+   * @return this builder.
+   */
+  public OpcUaClientConfigBuilder setReturnDiagnostics(ReturnDiagnostics returnDiagnostics) {
+    this.returnDiagnostics = Objects.requireNonNull(returnDiagnostics, "returnDiagnostics");
+    return this;
+  }
+
+  /**
+   * Set the policy that decides whether the client tries again after an attempt to establish or
+   * recover its Session failed.
+   *
+   * <p>The default, {@link SessionRetryPolicy#ALWAYS}, retries every failed attempt for as long as
+   * the client stays connected. {@link SessionRetryPolicy#UNLESS_IDENTITY_REJECTED} disconnects the
+   * client instead when the Server refuses its identity, so the client does not send a refused
+   * login again.
+   *
+   * @param sessionRetryPolicy the policy to consult before each retry.
+   * @return this builder.
+   * @see SessionRetryPolicy
+   */
+  public OpcUaClientConfigBuilder setSessionRetryPolicy(SessionRetryPolicy sessionRetryPolicy) {
+    this.sessionRetryPolicy = Objects.requireNonNull(sessionRetryPolicy, "sessionRetryPolicy");
+    return this;
+  }
+
   public OpcUaClientConfig build() {
     if (sessionName == null) {
       sessionName =
@@ -406,7 +479,9 @@ public class OpcUaClientConfigBuilder {
         keepAliveTimeout,
         sessionEndpointValidationEnabled,
         securityKeysListener,
-        operationLimitOverrides);
+        operationLimitOverrides,
+        returnDiagnostics,
+        sessionRetryPolicy);
   }
 
   static class OpcUaClientConfigImpl implements OpcUaClientConfig {
@@ -436,6 +511,8 @@ public class OpcUaClientConfigBuilder {
     private final boolean sessionEndpointValidationEnabled;
     private final @Nullable SecurityKeysListener securityKeysListener;
     private final @Nullable Function<OperationLimit, Optional<UInteger>> operationLimitOverrides;
+    private final ReturnDiagnostics returnDiagnostics;
+    private final SessionRetryPolicy sessionRetryPolicy;
 
     OpcUaClientConfigImpl(
         EndpointDescription endpoint,
@@ -461,7 +538,9 @@ public class OpcUaClientConfigBuilder {
         UInteger keepAliveTimeout,
         boolean sessionEndpointValidationEnabled,
         @Nullable SecurityKeysListener securityKeysListener,
-        @Nullable Function<OperationLimit, Optional<UInteger>> operationLimitOverrides) {
+        @Nullable Function<OperationLimit, Optional<UInteger>> operationLimitOverrides,
+        ReturnDiagnostics returnDiagnostics,
+        SessionRetryPolicy sessionRetryPolicy) {
 
       this.endpoint = endpoint;
       this.discoveryEndpoints = discoveryEndpoints;
@@ -487,6 +566,8 @@ public class OpcUaClientConfigBuilder {
       this.sessionEndpointValidationEnabled = sessionEndpointValidationEnabled;
       this.securityKeysListener = securityKeysListener;
       this.operationLimitOverrides = operationLimitOverrides;
+      this.returnDiagnostics = returnDiagnostics;
+      this.sessionRetryPolicy = sessionRetryPolicy;
     }
 
     @Override
@@ -607,6 +688,16 @@ public class OpcUaClientConfigBuilder {
     @Override
     public Optional<Function<OperationLimit, Optional<UInteger>>> getOperationLimitOverrides() {
       return Optional.ofNullable(operationLimitOverrides);
+    }
+
+    @Override
+    public ReturnDiagnostics getReturnDiagnostics() {
+      return returnDiagnostics;
+    }
+
+    @Override
+    public SessionRetryPolicy getSessionRetryPolicy() {
+      return sessionRetryPolicy;
     }
   }
 }

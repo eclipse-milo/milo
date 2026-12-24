@@ -38,6 +38,7 @@ public final class NodeId {
 
   private final UShort namespaceIndex;
   private final Object identifier;
+  private int hashCode;
 
   /**
    * @param namespaceIndex the index for a namespace URI. An index of 0 is used for OPC UA defined
@@ -373,18 +374,31 @@ public final class NodeId {
   @Override
   public boolean equals(Object o) {
     if (this == o) return true;
-    if (o == null || getClass() != o.getClass()) return false;
+    if (!(o instanceof NodeId that)) return false;
 
-    NodeId nodeId = (NodeId) o;
+    if (namespaceIndex.intValue() != that.namespaceIndex.intValue()) {
+      return false;
+    }
 
-    return identifier.equals(nodeId.identifier) && namespaceIndex.equals(nodeId.namespaceIndex);
+    Object id = this.identifier;
+    Object otherId = that.identifier;
+    if (id == otherId) {
+      return true;
+    }
+    if (id instanceof UInteger u1 && otherId instanceof UInteger u2) {
+      return u1.longValue() == u2.longValue();
+    }
+    return id.equals(otherId);
   }
 
   @Override
   public int hashCode() {
-    int result = namespaceIndex.hashCode();
-    result = 31 * result + identifier.hashCode();
-    return result;
+    int h = hashCode;
+    if (h == 0) {
+      h = 31 * namespaceIndex.hashCode() + identifier.hashCode();
+      hashCode = h;
+    }
+    return h;
   }
 
   @Override

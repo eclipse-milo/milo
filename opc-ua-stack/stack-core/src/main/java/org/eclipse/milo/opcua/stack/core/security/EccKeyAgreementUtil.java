@@ -397,7 +397,8 @@ public final class EccKeyAgreementUtil {
       keyAgreement.doPhase(peerPublicKey, true);
 
       return keyAgreement.generateSecret();
-    } catch (GeneralSecurityException e) {
+    } catch (GeneralSecurityException | IllegalStateException e) {
+      // BouncyCastle refuses a low-order X25519 peer key with an IllegalStateException.
       throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e);
     }
   }

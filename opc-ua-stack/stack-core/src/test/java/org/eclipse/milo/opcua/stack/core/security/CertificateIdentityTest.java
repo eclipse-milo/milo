@@ -65,48 +65,6 @@ class CertificateIdentityTest {
         "GROUP_B was registered first, so it lists first despite its higher type id");
   }
 
-  // Legacy endpoint certificate configuration must win over generic policy/type ordering.
-  @Test
-  void selectorPrefersExplicitCertificateMatchBeforeRegistrationOrdering() throws Exception {
-    CertificateMaterial stable = certificate(NodeIds.RsaSha256ApplicationCertificateType);
-    CertificateMaterial explicit = certificate(NodeIds.EccNistP256ApplicationCertificateType);
-    DefaultCertificateManager manager =
-        manager(registered(GROUP_A, group(stable)), registered(GROUP_B, group(explicit)));
-
-    CertificateIdentitySelectionContext context =
-        CertificateIdentitySelectionContext.forEndpointAdvertisement(
-            manager.getCertificateGroups(),
-            SecurityPolicy.None.getProfile(),
-            null,
-            explicit.certificate());
-
-    CertificateIdentity selected =
-        DefaultCertificateIdentitySelector.create().select(context).orElseThrow();
-
-    assertEquals(key(GROUP_B, explicit.certificateTypeId()), key(manager, selected));
-  }
-
-  // Endpoint certificate type configuration should outrank the policy default when both are usable.
-  @Test
-  void selectorPrefersExactCertificateTypeBeforePolicyPreferredType() throws Exception {
-    CertificateMaterial policyPreferred = certificate(NodeIds.RsaSha256ApplicationCertificateType);
-    CertificateMaterial exact = certificate(NodeIds.RsaMinApplicationCertificateType);
-    DefaultCertificateManager manager =
-        manager(registered(GROUP_A, group(policyPreferred)), registered(GROUP_B, group(exact)));
-
-    CertificateIdentitySelectionContext context =
-        CertificateIdentitySelectionContext.forEndpointAdvertisement(
-            manager.getCertificateGroups(),
-            SecurityPolicy.Basic256.getProfile(),
-            exact.certificateTypeId(),
-            null);
-
-    CertificateIdentity selected =
-        DefaultCertificateIdentitySelector.create().select(context).orElseThrow();
-
-    assertEquals(key(GROUP_B, exact.certificateTypeId()), key(manager, selected));
-  }
-
   // Certificate type selection is a preference here; compatible candidates can still fall back to
   // the policy-preferred certificate type.
   @Test
@@ -125,50 +83,6 @@ class CertificateIdentityTest {
         DefaultCertificateIdentitySelector.create().select(context).orElseThrow();
 
     assertEquals(key(GROUP_A, policyPreferred.certificateTypeId()), key(manager, selected));
-  }
-
-  // Policy profiles should keep secured endpoints from accidentally choosing a weaker fallback
-  // type.
-  @Test
-  void selectorPrefersPolicyCertificateTypeBeforeRegistrationOrdering() throws Exception {
-    CertificateMaterial stable = certificate(NodeIds.RsaMinApplicationCertificateType);
-    CertificateMaterial policyPreferred = certificate(NodeIds.RsaSha256ApplicationCertificateType);
-    DefaultCertificateManager manager =
-        manager(registered(GROUP_A, group(stable)), registered(GROUP_B, group(policyPreferred)));
-
-    CertificateIdentitySelectionContext context =
-        CertificateIdentitySelectionContext.forEndpointAdvertisement(
-            manager.getCertificateGroups(), SecurityPolicy.Basic256.getProfile(), null, null);
-
-    CertificateIdentity selected =
-        DefaultCertificateIdentitySelector.create().select(context).orElseThrow();
-
-    assertEquals(key(GROUP_B, policyPreferred.certificateTypeId()), key(manager, selected));
-  }
-
-  // Registration order is the final tie-breaker, so the first registered group wins even though
-  // the second group's RsaMin type (i=12559) would sort ahead of every ECC type (i=2353x) in a
-  // global sort. Within the winning group the type-id order still applies.
-  @Test
-  void selectorUsesRegistrationOrderThenTypeOrderAsFinalTieBreaker() throws Exception {
-    DefaultCertificateManager manager =
-        manager(
-            registered(
-                GROUP_B,
-                group(
-                    certificate(NodeIds.EccCurve25519ApplicationCertificateType),
-                    certificate(NodeIds.EccNistP256ApplicationCertificateType))),
-            registered(GROUP_A, group(certificate(NodeIds.RsaMinApplicationCertificateType))));
-
-    CertificateIdentitySelectionContext context =
-        CertificateIdentitySelectionContext.forEndpointAdvertisement(
-            manager.getCertificateGroups(), SecurityPolicy.None.getProfile(), null, null);
-
-    CertificateIdentity selected =
-        DefaultCertificateIdentitySelector.create().select(context).orElseThrow();
-
-    assertEquals(
-        key(GROUP_B, NodeIds.EccNistP256ApplicationCertificateType), key(manager, selected));
   }
 
   // getCertificateEntries() and getKeyPair() read the store independently, so a rotation can

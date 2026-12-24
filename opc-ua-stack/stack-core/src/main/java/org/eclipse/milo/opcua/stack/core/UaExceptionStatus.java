@@ -26,6 +26,15 @@ public interface UaExceptionStatus {
   StatusCode getStatusCode();
 
   /**
+   * Get the {@link Diagnostic} that explains the status, if the exception carries one.
+   *
+   * @return the {@link Diagnostic} associated with the exception, or empty if there is none.
+   */
+  default Optional<Diagnostic> getDiagnostic() {
+    return Optional.empty();
+  }
+
+  /**
    * If {@code ex} is a {@link UaExceptionStatus}, or if a {@link UaExceptionStatus} can be found by
    * walking up the exception cause chain, return it.
    *
@@ -33,11 +42,6 @@ public interface UaExceptionStatus {
    * @return a {@link UaExceptionStatus} if one was present in the exception chain.
    */
   static Optional<UaExceptionStatus> extract(Throwable ex) {
-    if (ex instanceof UaExceptionStatus uaExceptionStatus) {
-      return Optional.of(uaExceptionStatus);
-    } else {
-      Throwable cause = ex.getCause();
-      return cause != null ? extract(cause) : Optional.empty();
-    }
+    return UaException.findInCauseChain(ex, UaExceptionStatus.class);
   }
 }

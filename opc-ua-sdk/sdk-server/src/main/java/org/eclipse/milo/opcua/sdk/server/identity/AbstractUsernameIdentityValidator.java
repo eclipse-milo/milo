@@ -15,6 +15,7 @@ import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
 import java.util.Set;
+import org.eclipse.milo.opcua.sdk.server.SecurityConfiguration;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -29,6 +30,8 @@ import org.eclipse.milo.opcua.stack.core.types.structured.SignatureData;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserNameIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Base validator for username/password user identity tokens.
@@ -40,6 +43,9 @@ import org.jspecify.annotations.Nullable;
  */
 public abstract class AbstractUsernameIdentityValidator extends AbstractIdentityValidator {
 
+  private static final Logger LOGGER =
+      LoggerFactory.getLogger(AbstractUsernameIdentityValidator.class);
+
   @Override
   public Set<UserTokenType> getSupportedTokenTypes() {
     return Set.of(UserTokenType.UserName);
@@ -47,7 +53,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
 
   @Override
   protected UsernameIdentity validateUsernameToken(
-      Session session, UserNameIdentityToken token, UserTokenPolicy policy, SignatureData signature)
+      Session session,
+      UserNameIdentityToken token,
+      UserTokenPolicy policy,
+      SignatureData signature,
+      IdentityTokenChannel channel)
       throws UaException {
 
     String username = token.getUserName();
@@ -58,10 +68,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }
 
-    SecurityPolicy securityPolicy = getTokenSecurityPolicy(session, policy);
+    SecurityConfiguration configuration = channel.securityConfiguration();
+    SecurityPolicy securityPolicy = getTokenSecurityPolicy(configuration, policy);
 
     if (securityPolicy.getProfile().usesEnhancedUserTokenSecret()) {
-      return validateEnhancedUsernameToken(session, token, securityPolicy, username);
+      return validateEnhancedUsernameToken(session, token, securityPolicy, username, configuration);
     }
 
     SecurityAlgorithm algorithm;
@@ -91,7 +102,8 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
 
       try {
         plainTextBytes = decryptTokenData(session, algorithm, tokenBytes);
-      } catch (UaException ignored) {
+      } catch (UaException e) {
+        logTokenFailure("Failed to decrypt legacy username token", session, e);
         throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
       }
 
@@ -129,16 +141,33 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
       System.arraycopy(plainTextBytes, 4, passwordBytes, 0, passwordBytes.length);
       System.arraycopy(plainTextBytes, 4 + passwordBytes.length, nonceBytes, 0, lastNonceLength);
 
-      if (MessageDigest.isEqual(lastNonce.bytes(), nonceBytes)) {
+      boolean nonceValid = MessageDigest.isEqual(lastNonce.bytes(), nonceBytes);
+
+      int paddingDiff = 0;
+      for (int i = Integer.BYTES + (int) length; i < plainTextBytes.length; i++) {
+        paddingDiff |= plainTextBytes[i] & 0xFF;
+      }
+      boolean paddingValid = paddingDiff == 0;
+
+      if (nonceValid && paddingValid) {
         String password = new String(passwordBytes, StandardCharsets.UTF_8);
         UsernameIdentity identity = authenticateUsernamePassword(session, username, password);
 
         if (identity != null) {
           return identity;
         } else {
+          LOGGER.debug(
+              "Legacy encrypted username token authentication failed for session {}",
+              session.getSessionId());
           throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
         }
       } else {
+        LOGGER.debug(
+            "Legacy encrypted username token validation failed for session {} (nonceValid={},"
+                + " paddingValid={})",
+            session.getSessionId(),
+            nonceValid,
+            paddingValid);
         throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
       }
     } else {
@@ -149,7 +178,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
   }
 
   private UsernameIdentity validateEnhancedUsernameToken(
-      Session session, UserNameIdentityToken token, SecurityPolicy securityPolicy, String username)
+      Session session,
+      UserNameIdentityToken token,
+      SecurityPolicy securityPolicy,
+      String username,
+      SecurityConfiguration channel)
       throws UaException {
 
     // UA Part 4, Table 188: for SecureChannelEnhancement policies the client sets
@@ -182,7 +215,7 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
                         StatusCodes.Bad_IdentityTokenInvalid,
                         "missing enhanced user-token public key"));
 
-    X509Certificate clientCertificate = session.getSecurityConfiguration().getClientCertificate();
+    X509Certificate clientCertificate = channel.getClientCertificate();
 
     ByteString passwordBytes;
     try {
@@ -200,28 +233,37 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
                   .getLimits()
                   .getMaxEccEncryptedSecretSigningTimeSkew());
     } catch (UaException e) {
-      if (e.getStatusCode().getValue() == StatusCodes.Bad_NonceInvalid) {
-        throw new UaException(StatusCodes.Bad_UserAccessDenied, e);
-      } else {
-        throw e;
-      }
+      logTokenFailure("Failed to validate enhanced username token", session, e);
+      throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     } finally {
       session.clearUserTokenEphemeralKeyPair();
     }
 
-    if (passwordBytes.length()
-        > session.getServer().getConfig().getLimits().getMaxPasswordLength().longValue()) {
-      throw new UaException(
-          StatusCodes.Bad_EncodingLimitsExceeded, "password length exceeds limits");
+    long maxPasswordLength =
+        session.getServer().getConfig().getLimits().getMaxPasswordLength().longValue();
+    if (passwordBytes.length() > maxPasswordLength) {
+      LOGGER.debug(
+          "Enhanced username token password length {} exceeds limit {} for session {}",
+          passwordBytes.length(),
+          maxPasswordLength,
+          session.getSessionId());
+      throw new UaException(StatusCodes.Bad_IdentityTokenInvalid, "password length exceeds limits");
     }
 
     String password = new String(passwordBytes.bytesOrEmpty(), StandardCharsets.UTF_8);
+    UsernameIdentity identity = authenticateUsernamePassword(session, username, password);
 
-    return authenticateUsernameOrThrow(session, username, password);
+    if (identity != null) {
+      return identity;
+    } else {
+      LOGGER.debug(
+          "Enhanced username token authentication failed for session {}", session.getSessionId());
+      throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
+    }
   }
 
-  private SecurityPolicy getTokenSecurityPolicy(Session session, UserTokenPolicy policy)
-      throws UaException {
+  private SecurityPolicy getTokenSecurityPolicy(
+      SecurityConfiguration channel, UserTokenPolicy policy) throws UaException {
 
     String securityPolicyUri = policy.getSecurityPolicyUri();
     boolean explicitlySpecified = securityPolicyUri != null && !securityPolicyUri.isEmpty();
@@ -229,16 +271,16 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     SecurityPolicy securityPolicy;
 
     if (securityPolicyUri == null || securityPolicyUri.isEmpty()) {
-      securityPolicy = session.getSecurityConfiguration().getSecurityPolicy();
+      securityPolicy = channel.getSecurityPolicy();
     } else {
       securityPolicy = SecurityPolicy.fromUri(securityPolicyUri);
     }
 
     UserTokenSecurityPolicyRules.requireSecuredChannelForEnhancedSecret(
-        session.getSecurityConfiguration().getSecurityMode(), securityPolicy);
+        channel.getSecurityMode(), securityPolicy);
     UserTokenSecurityPolicyRules.requireSamePublicKeyAlgorithmAsChannel(
-        session.getSecurityConfiguration().getSecurityMode(),
-        session.getSecurityConfiguration().getSecurityPolicy(),
+        channel.getSecurityMode(),
+        channel.getSecurityPolicy(),
         securityPolicy,
         explicitlySpecified);
 
@@ -254,6 +296,47 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     } else {
       throw new UaException(StatusCodes.Bad_UserAccessDenied);
     }
+  }
+
+  private static void logTokenFailure(String context, Session session, UaException e) {
+    if (!LOGGER.isDebugEnabled()) {
+      return;
+    }
+
+    Throwable cause = e.getCause();
+    String detail =
+        e.getStatusCode().getValue() == StatusCodes.Bad_SecurityPolicyRejected
+            ? "unexpected security policy URI"
+            : sanitizeForLog(e.getMessage());
+    String causeSummary =
+        cause == null
+            ? "none"
+            : cause.getClass().getSimpleName() + ": " + sanitizeForLog(cause.getMessage());
+
+    LOGGER.debug(
+        "{} for session {}: statusCode={}, detail={}, cause={}",
+        context,
+        session.getSessionId(),
+        e.getStatusCode(),
+        detail,
+        causeSummary);
+  }
+
+  private static String sanitizeForLog(@Nullable String value) {
+    if (value == null) {
+      return "";
+    }
+
+    var sanitized = new StringBuilder(value.length());
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c == '\r' || c == '\n' || Character.isISOControl(c)) {
+        sanitized.append(' ');
+      } else {
+        sanitized.append(c);
+      }
+    }
+    return sanitized.toString();
   }
 
   /**

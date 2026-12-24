@@ -30,6 +30,7 @@ import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.types.DataTypeDictionary;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -54,6 +55,13 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
   private Document document;
   private Node currentNode;
   private int structureDepth;
+
+  /**
+   * The Variants and DiagnosticInfos being decoded, each nested in the one before it. Structures
+   * are counted per thread by {@link NestingLevels#DECODED_STRUCTURES}, because each
+   * ExtensionObject body is decoded by a new decoder.
+   */
+  private int depth = 0;
 
   private final EncodingContext context;
 
@@ -116,6 +124,24 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
     }
 
     return field == null || field.equals(currentNode.getLocalName());
+  }
+
+  /**
+   * Count one more level of nesting, refusing it past the context's MaxRecursionDepth, the same
+   * limit {@code OpcUaBinaryDecoder} applies to Variants and DiagnosticInfos.
+   *
+   * <p>The caller must decrement {@link #depth} when the nested value is decoded, in a {@code
+   * finally} block.
+   */
+  private void enterNestedValue() throws UaSerializationException {
+    int maxDepth = context.getEncodingLimits().getMaxRecursionDepth();
+
+    if (depth >= maxDepth) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded, "max recursion depth exceeded: " + maxDepth);
+    }
+
+    depth++;
   }
 
   private static boolean isNil(Node node) {
@@ -258,6 +284,17 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
     } else {
       return UInteger.MIN;
     }
+  }
+
+  /**
+   * Decodes {@code EncodingMask} as written, including bits past the last optional field.
+   *
+   * <p>OPC 10000-6 §5.3.6 says XML "decoders shall ignore unused bits", so a mask that sets them
+   * decodes; Binary refuses such a mask.
+   */
+  @Override
+  public UInteger decodeEncodingMask(String... optionalFieldNames) throws UaSerializationException {
+    return decodeUInt32("EncodingMask");
   }
 
   @Override
@@ -633,6 +670,7 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
     if (currentNode(field)) {
       Node node = currentNode;
 
+      enterNestedValue();
       try {
         Node valueNode = firstElementChild(node);
         currentNode = valueNode != null ? firstElementChild(valueNode) : null;
@@ -643,9 +681,14 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
           Object value = decodeVariantValue();
           return new Variant(value);
         }
+      } catch (UaSerializationException e) {
+        // Already a decoding failure; wrapping it again at each enclosing Variant would bury the
+        // status of the innermost one, such as Bad_EncodingLimitsExceeded, under Bad_DecodingError.
+        throw e;
       } catch (Throwable t) {
         throw new UaSerializationException(StatusCodes.Bad_DecodingError, t);
       } finally {
+        depth--;
         currentNode = nextElementSibling(node);
       }
     } else {
@@ -801,59 +844,60 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
     if (currentNode(field)) {
       Node node = currentNode;
 
-      Map<String, Node> children = nodeMap(node.getChildNodes());
-
-      int symbolicId = -1;
-      int namespaceUri = -1;
-      int locale = -1;
-      int localizedText = -1;
-      String additionalInfo = null;
-      StatusCode innerStatusCode = null;
-      DiagnosticInfo innerDiagnosticInfo = null;
-
-      Node child = children.get("SymbolicId");
-      if (child != null) {
-        currentNode = child;
-        symbolicId = decodeInt32("SymbolicId");
-      }
-
-      child = children.get("NamespaceUri");
-      if (child != null) {
-        currentNode = child;
-        namespaceUri = decodeInt32("NamespaceUri");
-      }
-
-      child = children.get("Locale");
-      if (child != null) {
-        currentNode = child;
-        locale = decodeInt32("Locale");
-      }
-
-      child = children.get("LocalizedText");
-      if (child != null) {
-        currentNode = child;
-        localizedText = decodeInt32("LocalizedText");
-      }
-
-      child = children.get("AdditionalInfo");
-      if (child != null) {
-        currentNode = child;
-        additionalInfo = decodeString("AdditionalInfo");
-      }
-
-      child = children.get("InnerStatusCode");
-      if (child != null) {
-        currentNode = child;
-        innerStatusCode = decodeStatusCode("InnerStatusCode");
-      }
-
-      child = children.get("InnerDiagnosticInfo");
-      if (child != null) {
-        currentNode = child;
-        innerDiagnosticInfo = decodeDiagnosticInfo("InnerDiagnosticInfo");
-      }
-
+      enterNestedValue();
       try {
+        Map<String, Node> children = nodeMap(node.getChildNodes());
+
+        int symbolicId = -1;
+        int namespaceUri = -1;
+        int locale = -1;
+        int localizedText = -1;
+        String additionalInfo = null;
+        StatusCode innerStatusCode = null;
+        DiagnosticInfo innerDiagnosticInfo = null;
+
+        Node child = children.get("SymbolicId");
+        if (child != null) {
+          currentNode = child;
+          symbolicId = decodeInt32("SymbolicId");
+        }
+
+        child = children.get("NamespaceUri");
+        if (child != null) {
+          currentNode = child;
+          namespaceUri = decodeInt32("NamespaceUri");
+        }
+
+        child = children.get("Locale");
+        if (child != null) {
+          currentNode = child;
+          locale = decodeInt32("Locale");
+        }
+
+        child = children.get("LocalizedText");
+        if (child != null) {
+          currentNode = child;
+          localizedText = decodeInt32("LocalizedText");
+        }
+
+        child = children.get("AdditionalInfo");
+        if (child != null) {
+          currentNode = child;
+          additionalInfo = decodeString("AdditionalInfo");
+        }
+
+        child = children.get("InnerStatusCode");
+        if (child != null) {
+          currentNode = child;
+          innerStatusCode = decodeStatusCode("InnerStatusCode");
+        }
+
+        child = children.get("InnerDiagnosticInfo");
+        if (child != null) {
+          currentNode = child;
+          innerDiagnosticInfo = decodeDiagnosticInfo("InnerDiagnosticInfo");
+        }
+
         return new DiagnosticInfo(
             namespaceUri,
             symbolicId,
@@ -863,6 +907,7 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
             innerStatusCode,
             innerDiagnosticInfo);
       } finally {
+        depth--;
         currentNode = nextElementSibling(node);
       }
     } else {
@@ -973,11 +1018,13 @@ public class OpcUaXmlDecoder implements UaDecoder, AutoCloseable {
   }
 
   private UaStructuredType decodeStructure(Node node, DataTypeCodec codec) {
+    int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
     structureDepth++;
     try {
       currentNode = firstElementChild(node);
       return codec.decode(context, this);
     } finally {
+      NestingLevels.DECODED_STRUCTURES.exit(previous);
       structureDepth--;
       currentNode = nextElementSibling(node);
     }

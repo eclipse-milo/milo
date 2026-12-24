@@ -11,6 +11,7 @@
 package org.eclipse.milo.opcua.sdk.server;
 
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
 
 public interface AccessContext {
 
@@ -25,4 +26,13 @@ public interface AccessContext {
    * @return the {@link Session} associated with this operation, if present.
    */
   Optional<Session> getSession();
+
+  /**
+   * Get the {@link Session} associated with this operation, or {@code null} if absent.
+   *
+   * @return the {@link Session} associated with this operation, or {@code null}.
+   */
+  default @Nullable Session getSessionOrNull() {
+    return getSession().orElse(null);
+  }
 }

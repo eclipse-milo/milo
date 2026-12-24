@@ -37,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -57,7 +58,11 @@ import org.junit.jupiter.api.Test;
 /** The cycle {@link SamplingGroup} runs on behalf of a subclass. */
 class SamplingGroupTest {
 
-  private static final long INTERVAL = 1000;
+  // SamplingGroup times every cycle after the first from System.nanoTime(), so the delay this test
+  // sees is an interval less however long the test took since the last cycle started. An hour
+  // keeps that delay far inside the bounds isCycle checks, whatever a slow runner adds, and far
+  // from the initial sample delays, the handoffs, and the watchdog.
+  private static final long INTERVAL = TimeUnit.HOURS.toMillis(1);
 
   private final ManualScheduler scheduler = new ManualScheduler();
   private final OpcUaServer server = mock(OpcUaServer.class);
@@ -124,6 +129,12 @@ class SamplingGroupTest {
   // New items arriving within the debounce window are sampled together, once.
   @Test
   void aBurstOfNewItemsGetsOneInitialSample() {
+    // The default window caps the debounce at 500 ms from the first add. A window longer than the
+    // test keeps the second add inside it however slowly the runner gets there.
+    group.configure(
+        SamplingManagerConfig.defaults()
+            .withReadAccessPolicy(policy)
+            .withInitialSampleMaxWindowMillis(TimeUnit.HOURS.toMillis(1)));
     group.startup();
     group.addItems(List.of(a));
     group.addItems(List.of(b));
@@ -266,9 +277,28 @@ class SamplingGroupTest {
   void aCycleAndAnInitialSampleTakeTurnsAtRefreshAndSample() throws Exception {
     ExecutorService pool = Executors.newCachedThreadPool();
     try {
-      when(server.getExecutorService()).thenReturn(pool);
+      var initialSampleDeferred = new CountDownLatch(1);
+      var dispatches = new AtomicInteger();
+      Executor trackingExecutor =
+          command -> {
+            int dispatch = dispatches.incrementAndGet();
+            pool.execute(
+                () -> {
+                  try {
+                    command.run();
+                  } finally {
+                    if (dispatch == 2) {
+                      initialSampleDeferred.countDown();
+                    }
+                  }
+                });
+          };
+
       group = new RecordingGroup(server, INTERVAL, events);
-      group.configure(SamplingManagerConfig.defaults().withReadAccessPolicy(policy));
+      group.configure(
+          SamplingManagerConfig.defaults()
+              .withReadAccessPolicy(policy)
+              .withExecutor(trackingExecutor));
 
       var refreshStarted = new CountDownLatch(1);
       var releaseRefresh = new CountDownLatch(1);
@@ -294,7 +324,8 @@ class SamplingGroupTest {
       group.addItems(List.of(b));
       runInitialSample(); // due now, but the cycle holds the turn
 
-      assertFalse(sampled.await(300, TimeUnit.MILLISECONDS));
+      assertTrue(initialSampleDeferred.await(5, TimeUnit.SECONDS));
+      assertEquals(2, sampled.getCount(), "neither turn has sampled yet");
       assertEquals(0, policy.refreshes.size(), "the initial sample has not refreshed yet");
 
       releaseRefresh.countDown();
@@ -459,25 +490,6 @@ class SamplingGroupTest {
     assertEquals(2, group.samples.size(), "the turn was released");
   }
 
-  // The initial sample's turn is watched like a cycle's: a first debounced sample that blocks
-  // would otherwise hold the turn forever with no warning.
-  @Test
-  void theOverrunWatchdogIsArmedForAnInitialSample() {
-    var watchdogsAtSample = new CopyOnWriteArrayList<Integer>();
-    group.sampler =
-        items -> {
-          watchdogsAtSample.add(pendingWatchdogs());
-          return CompletableFuture.completedFuture(null);
-        };
-    group.startup();
-    group.addItems(List.of(a));
-
-    runInitialSample();
-
-    assertEquals(List.of(1), watchdogsAtSample);
-    assertEquals(0, pendingWatchdogs());
-  }
-
   // An initial sample that was deferred and then finds nothing to do, because its items were
   // removed meanwhile, must leave the change flag for the next cycle, or a subclass's cached
   // requests would keep a membership that no longer exists.
@@ -527,6 +539,31 @@ class SamplingGroupTest {
         a.getReadAccessResult(),
         "the answer for the new Session stands");
     assertEquals(List.of(List.of(b)), group.samples, "the moved item is not read this turn");
+  }
+
+  // Two transfers can move an item away and back while its check is in flight. The item is then
+  // on the Session, at the access epoch, the check was made for, so only its count of moves shows
+  // that the transfer that brought it back has applied an answer for that stay. The group's older
+  // answer must not land over it, and the item is not read this turn.
+  @Test
+  void aCheckOvertakenByTransfersAwayAndBackIsNotAppliedAndTheItemIsNotSampled() {
+    policy.results.put(a, AccessResult.ALLOWED);
+    policy.beforeRefresh =
+        () -> {
+          a.setSession(mock(Session.class));
+          a.setSession(session);
+          a.setReadAccessResult(AccessResult.DENIED_SECURITY_MODE);
+        };
+    group.addItems(List.of(a, b));
+    group.startup();
+
+    runCycle();
+
+    assertEquals(
+        AccessResult.DENIED_SECURITY_MODE,
+        a.getReadAccessResult(),
+        "the answer for the later stay stands");
+    assertEquals(List.of(List.of(b)), group.samples, "the item is not read on the older answer");
   }
 
   // An identity or endpoint change of an item's Session while its check is in flight makes the
@@ -709,7 +746,7 @@ class SamplingGroupTest {
   }
 
   // A synchronous read that blocks is the overrun the watchdog exists for, so it must be armed
-  // before the read starts, not after it returns.
+  // before the read starts — for both an initial sample and a regular cycle — not after it returns.
   @Test
   void theOverrunWatchdogIsArmedBeforeSampleRuns() {
     var watchdogsAtSample = new CopyOnWriteArrayList<Integer>();
@@ -718,20 +755,91 @@ class SamplingGroupTest {
           watchdogsAtSample.add(pendingWatchdogs());
           return CompletableFuture.completedFuture(null);
         };
-    group.addItems(List.of(a));
     group.startup();
+    group.addItems(List.of(a));
 
+    runInitialSample();
     runCycle();
 
-    assertEquals(List.of(1), watchdogsAtSample);
+    assertEquals(List.of(1, 1), watchdogsAtSample);
     assertEquals(0, pendingWatchdogs(), "and disarmed once the stage completes");
   }
 
   @Test
-  void theNextDelayKeepsAFixedRateUntilACycleIsOverdue() {
-    assertEquals(75, SamplingGroup.nextDelayMillis(100, 25));
-    assertEquals(1, SamplingGroup.nextDelayMillis(100, 100));
-    assertEquals(1, SamplingGroup.nextDelayMillis(100, 125));
+  void monotonicCycleTargetReAnchorsWhenUnsetOrFiredEarly() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+    long start = 1_000_000_000L;
+    long now = start + TimeUnit.MILLISECONDS.toNanos(2);
+
+    // No prior target anchors at start + interval.
+    long initial = SamplingGroup.nextCycleTargetNanos(false, 0L, interval, start, now, minDelay);
+    assertEquals(start + interval, initial);
+
+    // Firing more than half an interval early (e.g. deterministic test scheduler) re-anchors.
+    long farFutureTarget = start + TimeUnit.MILLISECONDS.toNanos(8);
+    long early =
+        SamplingGroup.nextCycleTargetNanos(true, farFutureTarget, interval, start, now, minDelay);
+    assertEquals(start + interval, early);
+  }
+
+  @Test
+  void monotonicCycleTargetAbsorbsWakeupJitterWithoutDrift() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+    long target = 1_000_000_000L;
+
+    // Repeated 0.4 ms late wakeups and 2 ms turns stay locked to the original 10 ms grid.
+    for (int i = 0; i < 100; i++) {
+      long start = target + 400_000L;
+      long now = start + TimeUnit.MILLISECONDS.toNanos(2);
+      long nextTarget =
+          SamplingGroup.nextCycleTargetNanos(true, target, interval, start, now, minDelay);
+      assertEquals(target + interval, nextTarget);
+      assertEquals(TimeUnit.MILLISECONDS.toNanos(7) + 600_000L, nextTarget - now);
+      target = nextTarget;
+    }
+  }
+
+  @Test
+  void monotonicCycleTargetRecoversFromStallWithoutBackToBackSample() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+    long prevTarget = 1_000_000_000L;
+
+    // A 50 ms stall before the cycle starts re-anchors to start + interval instead of scheduling a
+    // 1 ms back-to-back catch-up sample.
+    long start = prevTarget + TimeUnit.MILLISECONDS.toNanos(50);
+    long now = start + TimeUnit.MILLISECONDS.toNanos(1);
+    long nextTarget =
+        SamplingGroup.nextCycleTargetNanos(true, prevTarget, interval, start, now, minDelay);
+
+    assertEquals(start + interval, nextTarget);
+    assertEquals(TimeUnit.MILLISECONDS.toNanos(9), nextTarget - now);
+  }
+
+  @Test
+  void monotonicCycleTargetClampsSlowTurnAndHandlesNanoTimeWraparound() {
+    long interval = TimeUnit.MILLISECONDS.toNanos(10);
+    long minDelay = TimeUnit.MILLISECONDS.toNanos(1);
+
+    // A turn whose body exceeds the interval waits minDelay rather than negative delay.
+    long start = 1_000_200_000L;
+    long now = start + TimeUnit.MILLISECONDS.toNanos(12);
+    long clamped =
+        SamplingGroup.nextCycleTargetNanos(true, 1_000_000_000L, interval, start, now, minDelay);
+    assertEquals(now + minDelay, clamped);
+
+    // Wraparound across Long.MAX_VALUE -> Long.MIN_VALUE preserves exact monotonic spacing.
+    long wrapPrevTarget = Long.MAX_VALUE - TimeUnit.MILLISECONDS.toNanos(4);
+    long wrapStart = wrapPrevTarget + 300_000L;
+    long wrapNow = wrapStart + TimeUnit.MILLISECONDS.toNanos(2);
+    long wrapNext =
+        SamplingGroup.nextCycleTargetNanos(
+            true, wrapPrevTarget, interval, wrapStart, wrapNow, minDelay);
+
+    assertEquals(wrapPrevTarget + interval, wrapNext);
+    assertEquals(TimeUnit.MILLISECONDS.toNanos(7) + 700_000L, wrapNext - wrapNow);
   }
 
   /**
@@ -741,6 +849,7 @@ class SamplingGroupTest {
    */
   @Test
   void deliverKeepsOnlyTheTimestampsTheItemAskedFor() throws Exception {
+    MonitoredDataItem both = SamplingTestItems.item(server, session, "both");
     MonitoredDataItem sourceOnly = SamplingTestItems.item(server, session, "s");
     sourceOnly.modify(
         TimestampsToReturn.Source,
@@ -752,22 +861,49 @@ class SamplingGroupTest {
     MonitoredDataItem nonValue =
         SamplingTestItems.item(server, session, "d", AttributeId.DisplayName, 100.0);
 
-    var read = new DataValue(new Variant(1), StatusCode.GOOD, new DateTime(), new DateTime());
+    DateTime sourceTime = new DateTime(1_000L);
+    DateTime batchTime = new DateTime(2_000L);
+    var read = new DataValue(new Variant(1), StatusCode.GOOD, sourceTime, new DateTime(1_500L));
 
     SamplingGroup.deliver(sourceOnly, read);
     SamplingGroup.deliver(nonValue, read);
 
     DataValue sourceOnlyDelivered = SamplingTestItems.drain(sourceOnly).get(0);
-    assertEquals(read.sourceTime(), sourceOnlyDelivered.sourceTime());
+    assertEquals(sourceTime, sourceOnlyDelivered.sourceTime());
     assertNull(sourceOnlyDelivered.serverTime(), "Server timestamps were not asked for");
 
     DataValue nonValueDelivered = SamplingTestItems.drain(nonValue).get(0);
     assertNull(nonValueDelivered.sourceTime(), "a non-Value attribute has no source timestamp");
     assertNotNull(nonValueDelivered.serverTime(), "Both were asked for");
+
+    var batchRead =
+        new DataValue(new Variant(7), StatusCode.GOOD, sourceTime, new DateTime(1_500L));
+    SamplingGroup.deliver(both, batchRead, batchTime);
+    SamplingGroup.deliver(sourceOnly, batchRead, batchTime);
+
+    DataValue bothDelivered = SamplingTestItems.drain(both).get(0);
+    assertEquals(sourceTime, bothDelivered.sourceTime());
+    assertEquals(batchTime, bothDelivered.serverTime());
+
+    DataValue batchSrcDelivered = SamplingTestItems.drain(sourceOnly).get(0);
+    assertEquals(sourceTime, batchSrcDelivered.sourceTime());
+    assertNull(batchSrcDelivered.serverTime());
+  }
+
+  @Test
+  void addItemsDeduplicatesDuplicatesInInputAndReusesSteadyStateSnapshot() {
+    group.addItems(List.of(a, b, a));
+    group.startup();
+
+    runCycle();
+    runCycle();
+
+    assertEquals(List.of(List.of(a, b)), group.added);
+    assertEquals(List.of(List.of(a, b), List.of(a, b)), group.samples);
   }
 
   private void runCycle() {
-    scheduler.run(delay -> delay > 500 && delay <= INTERVAL);
+    scheduler.run(SamplingGroupTest::isCycle);
   }
 
   private void runInitialSample() {
@@ -781,13 +917,18 @@ class SamplingGroupTest {
 
   /** Wait for a handoff to be scheduled by another thread, then run it. */
   private void runHandoffsWhenScheduled() throws InterruptedException {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-    while (!scheduler.pendingDelays().contains(0L)) {
-      assertTrue(System.nanoTime() < deadline, "no handoff was scheduled");
-      //noinspection BusyWait
-      Thread.sleep(10);
-    }
+    assertTrue(
+        scheduler.awaitPending(delay -> delay == 0L, 5, TimeUnit.SECONDS),
+        "no handoff was scheduled");
     runHandoffs();
+  }
+
+  /**
+   * The first cycle is due one interval after startup, and each later one after what is left of the
+   * interval since the last one started.
+   */
+  private static boolean isCycle(long delay) {
+    return delay > INTERVAL / 2 && delay <= INTERVAL;
   }
 
   private static boolean isInitialSample(long delay) {
@@ -795,7 +936,7 @@ class SamplingGroupTest {
   }
 
   private int pendingCycles() {
-    return (int) scheduler.pendingDelays().stream().filter(d -> d > 500 && d <= INTERVAL).count();
+    return (int) scheduler.pendingDelays().stream().filter(SamplingGroupTest::isCycle).count();
   }
 
   private int pendingInitialSamples() {

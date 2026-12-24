@@ -21,6 +21,7 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -56,11 +57,6 @@ import org.eclipse.milo.opcua.sdk.server.nodes.factories.EventFactory;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.EventInstantiator;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.NodeInstantiator;
 import org.eclipse.milo.opcua.sdk.server.nodes.instantiation.TypeModelCache;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTarget;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetHandle;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetListener;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetManager;
-import org.eclipse.milo.opcua.sdk.server.reverse.ReverseConnectTargetSnapshot;
 import org.eclipse.milo.opcua.sdk.server.servicesets.AttributeServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.DiscoveryServiceSet;
 import org.eclipse.milo.opcua.sdk.server.servicesets.MethodServiceSet;
@@ -76,12 +72,17 @@ import org.eclipse.milo.opcua.sdk.server.typetree.DataTypeTreeBuilder;
 import org.eclipse.milo.opcua.sdk.server.typetree.ObjectTypeTreeBuilder;
 import org.eclipse.milo.opcua.sdk.server.typetree.ReferenceTypeTreeBuilder;
 import org.eclipse.milo.opcua.sdk.server.typetree.VariableTypeTreeBuilder;
+import org.eclipse.milo.opcua.stack.core.Diagnostic;
+import org.eclipse.milo.opcua.stack.core.DiagnosticEncoder;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.ReturnDiagnostics;
+import org.eclipse.milo.opcua.stack.core.ReturnDiagnostics.Level;
 import org.eclipse.milo.opcua.stack.core.ServerTable;
 import org.eclipse.milo.opcua.stack.core.Stack;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.UaExceptionStatus;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
@@ -106,17 +107,21 @@ import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.UaResponseMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.ApplicationType;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.MessageSecurityMode;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.ResponseHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.ServiceFault;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.EndpointUtil;
-import org.eclipse.milo.opcua.stack.core.util.FutureUtils;
 import org.eclipse.milo.opcua.stack.core.util.Lazy;
 import org.eclipse.milo.opcua.stack.core.util.LongSequence;
 import org.eclipse.milo.opcua.stack.core.util.ManifestUtil;
@@ -188,6 +193,9 @@ public class OpcUaServer extends AbstractServiceHandler {
 
   private final Lazy<List<ResolvedEndpoint>> resolvedEndpoints = new Lazy<>();
   private final Lazy<EndpointSelectionIndex> endpointSelectionIndex = new Lazy<>();
+  private final Lazy<NoneEndpointKey[]> noneEndpointKeys = new Lazy<>();
+
+  private record NoneEndpointKey(String transportProfileUri, String path) {}
 
   private final List<EndpointConfig> boundEndpoints = new CopyOnWriteArrayList<>();
   private final CertificateIdentitySelector endpointCertificateIdentitySelector =
@@ -228,6 +236,7 @@ public class OpcUaServer extends AbstractServiceHandler {
 
   private final EncodingContext staticEncodingContext;
   private final EncodingContext dynamicEncodingContext;
+  private final EncodingContext encodingContext;
 
   private final OpcUaNamespace opcUaNamespace;
   private final ServerNamespace serverNamespace;
@@ -237,7 +246,6 @@ public class OpcUaServer extends AbstractServiceHandler {
   private final OpcUaServerConfig config;
   private final OpcServerTransportFactory transportFactory;
   private final ServerApplicationContext applicationContext;
-  private final ReverseConnectTargetManager reverseConnectTargetManager;
 
   public OpcUaServer(OpcUaServerConfig config, OpcServerTransportFactory transportFactory) {
     this(config, transportFactory, new ServiceSets() {});
@@ -260,74 +268,12 @@ public class OpcUaServer extends AbstractServiceHandler {
     this.transportFactory = transportFactory;
 
     applicationContext = new ServerApplicationContextImpl();
-    reverseConnectTargetManager =
-        new ReverseConnectTargetManager(
-            applicationContext,
-            applicationContext::getEndpointDescriptions,
-            // Use a non-mutating lookup so target validation does not eagerly install transports
-            // into the server's cache. Transports are populated by getOrCreateTransport during
-            // endpoint binding, before the reverse-connect manager starts scheduling attempts.
-            transports::get,
-            config.getApplicationUri(),
-            config.getExecutor(),
-            config.getScheduledExecutorService(),
-            config.getReverseConnectTargets());
 
-    staticEncodingContext =
-        new EncodingContext() {
-          @Override
-          public DataTypeManager getDataTypeManager() {
-            return staticDataTypeManager;
-          }
-
-          @Override
-          public EncodingManager getEncodingManager() {
-            return encodingManager;
-          }
-
-          @Override
-          public EncodingLimits getEncodingLimits() {
-            return config.getEncodingLimits();
-          }
-
-          @Override
-          public NamespaceTable getNamespaceTable() {
-            return namespaceTable;
-          }
-
-          @Override
-          public ServerTable getServerTable() {
-            return serverTable;
-          }
-        };
-
-    dynamicEncodingContext =
-        new EncodingContext() {
-          @Override
-          public DataTypeManager getDataTypeManager() {
-            return dynamicDataTypeManager;
-          }
-
-          @Override
-          public EncodingManager getEncodingManager() {
-            return encodingManager;
-          }
-
-          @Override
-          public EncodingLimits getEncodingLimits() {
-            return config.getEncodingLimits();
-          }
-
-          @Override
-          public NamespaceTable getNamespaceTable() {
-            return namespaceTable;
-          }
-
-          @Override
-          public ServerTable getServerTable() {
-            return serverTable;
-          }
-        };
+    staticEncodingContext = newEncodingContext(staticDataTypeManager);
+    dynamicEncodingContext = newEncodingContext(dynamicDataTypeManager);
+    encodingContext =
+        newEncodingContext(
+            new CompositeDataTypeManager(staticDataTypeManager, dynamicDataTypeManager));
 
     Stream<String> paths =
         config.getEndpoints().stream()
@@ -383,10 +329,9 @@ public class OpcUaServer extends AbstractServiceHandler {
    * Start this server and make its configured endpoints externally visible.
    *
    * <p>Registered lifecycle participants are started synchronously in registration order after the
-   * standard address space and event facilities are available, but before the first passive
-   * transport bind or reverse-connect attempt. If startup fails, each participant whose {@link
-   * Lifecycle#startup()} call completed normally is shut down in reverse order before this future
-   * fails.
+   * standard address space and event facilities are available, but before the first transport bind.
+   * If startup fails, each participant whose {@link Lifecycle#startup()} call completed normally is
+   * shut down in reverse order before this future fails.
    *
    * <p>Startup is single-flight. Concurrent or subsequent calls return the same future. Once
    * startup begins, the server is terminal: a failed or shut-down server cannot be started again.
@@ -469,11 +414,7 @@ public class OpcUaServer extends AbstractServiceHandler {
 
     bindEndpoints();
 
-    // Startup validates targets internally; it runs after binding so the reverse-connect transport
-    // lookup finds the bound transport without having to create one as a side effect.
-    reverseConnectTargetManager.startup();
-
-    if (boundEndpoints.isEmpty() && !reverseConnectTargetManager.hasSchedulableTargets()) {
+    if (boundEndpoints.isEmpty()) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, "No endpoints bound");
     }
   }
@@ -496,7 +437,8 @@ public class OpcUaServer extends AbstractServiceHandler {
           endpoint.getSecurityMode());
 
       TransportProfile transportProfile = endpoint.getTransportProfile();
-      OpcServerTransport transport = getOrCreateTransport(transportProfile);
+      OpcServerTransport transport =
+          transports.computeIfAbsent(transportProfile, transportFactory::create);
 
       if (transport != null) {
         try {
@@ -592,11 +534,10 @@ public class OpcUaServer extends AbstractServiceHandler {
    * Stop accepting new sessions and tear down the server runtime.
    *
    * <p>This method is the synchronization point for server shutdown. The first caller performs the
-   * shutdown sequence: reject new sessions, stop reverse-connect activity, unbind passive
-   * transports, drain session listener work, close sessions, stop successfully started lifecycle
-   * participants in reverse registration order, then tear down the remaining namespaces,
-   * diagnostics, events, and subscriptions. Concurrent callers receive the same {@link
-   * CompletableFuture} so terminal lifecycle code is only run once.
+   * shutdown sequence: reject new sessions, unbind transports, drain session listener work, close
+   * sessions, stop successfully started lifecycle participants in reverse registration order, then
+   * tear down the remaining namespaces, diagnostics, events, and subscriptions. Concurrent callers
+   * receive the same {@link CompletableFuture} so terminal lifecycle code is only run once.
    *
    * <p>Every started participant is given one shutdown attempt even if another participant fails.
    * The first shutdown failure completes the returned future exceptionally; later cleanup failures
@@ -665,7 +606,6 @@ public class OpcUaServer extends AbstractServiceHandler {
   private @Nullable Throwable shutdownInternal() {
     var failures = new FailureAccumulator();
 
-    failures.run(reverseConnectTargetManager::shutdown);
     unbindTransports(failures);
     failures.run(sessionManager::shutdown);
 
@@ -694,7 +634,6 @@ public class OpcUaServer extends AbstractServiceHandler {
     sessionManager.beginShutdown();
 
     var failures = new FailureAccumulator(startupFailure);
-    failures.run(reverseConnectTargetManager::shutdown);
     unbindTransports(failures);
     failures.run(sessionManager::shutdown);
     stopStartedParticipants(failures);
@@ -870,20 +809,97 @@ public class OpcUaServer extends AbstractServiceHandler {
     return encodingManager;
   }
 
+  /**
+   * Get the {@link DataTypeManager} for codecs the application ships with, such as generated
+   * codecs. The server looks up a codec here first, then in {@link #getDynamicDataTypeManager()};
+   * see {@link #getEncodingContext()}.
+   *
+   * @return the static {@link DataTypeManager}.
+   */
   public DataTypeManager getStaticDataTypeManager() {
     return staticDataTypeManager;
   }
 
+  /**
+   * Get the {@link DataTypeManager} for codecs created at runtime, such as a {@code
+   * DynamicStructCodec} built from a DataType's definition. The server looks up a codec here when
+   * {@link #getStaticDataTypeManager()} has none, so a type registered with both is encoded and
+   * decoded with its static codec; see {@link #getEncodingContext()}.
+   *
+   * @return the dynamic {@link DataTypeManager}.
+   */
   public DataTypeManager getDynamicDataTypeManager() {
     return dynamicDataTypeManager;
   }
 
+  /**
+   * Get an {@link EncodingContext} that finds codecs in {@link #getStaticDataTypeManager()} only.
+   * To encode or decode an application's values as the server does, use {@link
+   * #getEncodingContext()}.
+   *
+   * @return the {@link EncodingContext} of the static {@link DataTypeManager}.
+   */
   public EncodingContext getStaticEncodingContext() {
     return staticEncodingContext;
   }
 
+  /**
+   * Get an {@link EncodingContext} that finds codecs in {@link #getDynamicDataTypeManager()} only,
+   * so it decodes a type registered with both managers with its dynamic codec. To encode or decode
+   * an application's values as the server does, use {@link #getEncodingContext()}.
+   *
+   * @return the {@link EncodingContext} of the dynamic {@link DataTypeManager}.
+   */
   public EncodingContext getDynamicEncodingContext() {
     return dynamicEncodingContext;
+  }
+
+  /**
+   * Get the {@link EncodingContext} the server encodes and decodes an application's values with.
+   *
+   * <p>It finds a codec in {@link #getStaticDataTypeManager()} first, then in {@link
+   * #getDynamicDataTypeManager()}, for a value and for each structure nested in it. The server
+   * encodes every response and NotificationMessage with it, and decodes with it the structures in
+   * Call inputs, Write values and Properties. So a Variable or Property can hold a structure
+   * decoded, and a Method can return one, whichever manager its codec is registered with.
+   *
+   * <p>Register codecs with either manager. This context's {@link DataTypeManager} is a read-only
+   * view of both, and registering through it throws {@link UnsupportedOperationException}. It is
+   * also the context {@link #getApplicationContext()} gives the transport.
+   *
+   * @return the {@link EncodingContext} that finds codecs in both DataTypeManagers.
+   */
+  public EncodingContext getEncodingContext() {
+    return encodingContext;
+  }
+
+  private EncodingContext newEncodingContext(DataTypeManager dataTypeManager) {
+    return new EncodingContext() {
+      @Override
+      public DataTypeManager getDataTypeManager() {
+        return dataTypeManager;
+      }
+
+      @Override
+      public EncodingManager getEncodingManager() {
+        return encodingManager;
+      }
+
+      @Override
+      public EncodingLimits getEncodingLimits() {
+        return config.getEncodingLimits();
+      }
+
+      @Override
+      public NamespaceTable getNamespaceTable() {
+        return namespaceTable;
+      }
+
+      @Override
+      public ServerTable getServerTable() {
+        return serverTable;
+      }
+    };
   }
 
   public NamespaceTable getNamespaceTable() {
@@ -1121,112 +1137,6 @@ public class OpcUaServer extends AbstractServiceHandler {
   }
 
   /**
-   * Add a server-managed Reverse Connect target at runtime.
-   *
-   * <p>If this server is already running and the target is enabled and not paused, the target is
-   * validated against the configured {@code opc.tcp} endpoints and scheduled immediately. The
-   * returned handle can pause, resume, trigger, remove, or inspect the target after it has been
-   * registered.
-   *
-   * <pre>{@code
-   * ReverseConnectTarget target =
-   *     ReverseConnectTarget.builder()
-   *         .setClientListenerUrl("opc.tcp://client.example.com:48060")
-   *         .setEndpointUrl("opc.tcp://server.example.com:12686/milo")
-   *         .setRegistrationPeriod(uint(1_000))
-   *         .setConnectTimeout(uint(5_000))
-   *         .build();
-   *
-   * ReverseConnectTargetHandle handle = server.addReverseConnectTarget(target);
-   * try {
-   *   handle.trigger().get();
-   * } finally {
-   *   handle.remove().get();
-   * }
-   * }</pre>
-   *
-   * @param target the immutable target configuration to register.
-   * @return a runtime handle for the registered target.
-   * @throws IllegalArgumentException if another target with the same id is already registered or
-   *     the running server cannot use the target endpoint.
-   * @throws IllegalStateException if the server's reverse target manager has already shut down.
-   */
-  public ReverseConnectTargetHandle addReverseConnectTarget(ReverseConnectTarget target) {
-    return reverseConnectTargetManager.addTarget(target);
-  }
-
-  /**
-   * Replace an existing server-managed Reverse Connect target.
-   *
-   * <p>The replacement keeps the same target id, cancels scheduled work and any in-flight attempt
-   * owned by the previous target configuration, and applies the new enabled/paused state for future
-   * scheduling. Active reverse-opened channels already handed to the server path remain open.
-   *
-   * @param target the replacement target configuration.
-   * @return a completed future containing the updated target snapshot, or a failed future if the
-   *     target id is not registered, the running server cannot use the replacement endpoint, or the
-   *     server's reverse target manager has already shut down.
-   */
-  public CompletableFuture<ReverseConnectTargetSnapshot> updateReverseConnectTarget(
-      ReverseConnectTarget target) {
-
-    return reverseConnectTargetManager.update(target);
-  }
-
-  /**
-   * Remove a server-managed Reverse Connect target and close resources it owns.
-   *
-   * <p>Removal cancels any scheduled attempt, closes any in-flight attempt, and closes any active
-   * reverse-opened channels associated with the target.
-   *
-   * @param targetId the target id to remove.
-   * @return a completed future containing the final snapshot for the removed target, or a failed
-   *     future if the target id is not registered.
-   */
-  public CompletableFuture<ReverseConnectTargetSnapshot> removeReverseConnectTarget(UUID targetId) {
-    return reverseConnectTargetManager.remove(targetId);
-  }
-
-  /**
-   * Get immutable runtime snapshots for all server-managed Reverse Connect targets.
-   *
-   * @return a snapshot list ordered by target registration order.
-   */
-  public List<ReverseConnectTargetSnapshot> getReverseConnectTargetSnapshots() {
-    return reverseConnectTargetManager.snapshots();
-  }
-
-  /**
-   * Get the immutable runtime snapshot for a server-managed Reverse Connect target.
-   *
-   * @param targetId the target id to inspect.
-   * @return the target snapshot, or {@link Optional#empty()} if the target is not registered.
-   */
-  public Optional<ReverseConnectTargetSnapshot> getReverseConnectTargetSnapshot(UUID targetId) {
-    return reverseConnectTargetManager.snapshot(targetId);
-  }
-
-  /**
-   * Register a listener for server-managed Reverse Connect target lifecycle events.
-   *
-   * <p>Listener callbacks are dispatched on this server's configured executor.
-   *
-   * @param listener the listener to register.
-   */
-  public void addReverseConnectTargetListener(ReverseConnectTargetListener listener) {
-    reverseConnectTargetManager.addListener(listener);
-  }
-
-  /**
-   * Remove a previously registered Reverse Connect target listener.
-   *
-   * @param listener the listener to remove.
-   */
-  public void removeReverseConnectTargetListener(ReverseConnectTargetListener listener) {
-    reverseConnectTargetManager.removeListener(listener);
-  }
-
-  /**
    * Get the {@link EndpointConfig}s that were successfully bound during {@link #startup()}.
    *
    * <p>The returned list is populated during {@link #startup()} and cleared by {@link #shutdown()}
@@ -1238,10 +1148,6 @@ public class OpcUaServer extends AbstractServiceHandler {
    */
   public List<EndpointConfig> getBoundEndpoints() {
     return List.copyOf(boundEndpoints);
-  }
-
-  private OpcServerTransport getOrCreateTransport(TransportProfile transportProfile) {
-    return transports.computeIfAbsent(transportProfile, transportFactory::create);
   }
 
   /**
@@ -1267,6 +1173,34 @@ public class OpcUaServer extends AbstractServiceHandler {
   public void resetEndpointDescriptionCache() {
     resolvedEndpoints.reset();
     endpointSelectionIndex.reset();
+    noneEndpointKeys.reset();
+  }
+
+  private boolean hasNoneEndpoint(String transportProfileUri, String path) {
+    NoneEndpointKey[] keys =
+        noneEndpointKeys.get(
+            () -> {
+              var set = new HashSet<NoneEndpointKey>();
+              for (ResolvedEndpoint resolved : getResolvedEndpoints()) {
+                EndpointDescription e = resolved.endpointDescription();
+                if (Objects.equals(e.getSecurityPolicyUri(), SecurityPolicy.None.getUri())
+                    && e.getTransportProfileUri() != null) {
+                  set.add(
+                      new NoneEndpointKey(
+                          e.getTransportProfileUri(), EndpointUtil.getPath(e.getEndpointUrl())));
+                }
+              }
+              return set.toArray(NoneEndpointKey[]::new);
+            });
+    if (keys == null) {
+      return false;
+    }
+    for (NoneEndpointKey key : keys) {
+      if (key.transportProfileUri().equals(transportProfileUri) && key.path().equals(path)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private EndpointSelectionIndex getEndpointSelectionIndex() {
@@ -1625,7 +1559,7 @@ public class OpcUaServer extends AbstractServiceHandler {
 
     @Override
     public EncodingContext getEncodingContext() {
-      return staticEncodingContext;
+      return encodingContext;
     }
 
     @Override
@@ -1659,6 +1593,22 @@ public class OpcUaServer extends AbstractServiceHandler {
       return future;
     }
 
+    /**
+     * The MaxResponseMessageSize of the activated Session the request belongs to, or 0 for a
+     * request outside an activated Session.
+     */
+    @Override
+    public long getMaxResponseBodySize(
+        ServiceRequestContext context, UaRequestMessageType requestMessage) {
+
+      Session session =
+          sessionManager.findActivatedSession(context, requestMessage.getRequestHeader());
+
+      UInteger limit = session != null ? session.getMaxResponseMessageSize() : null;
+
+      return limit != null ? limit.longValue() : 0L;
+    }
+
     private void handleServiceRequest(
         ServiceRequestContext context,
         UaRequestMessageType requestMessage,
@@ -1668,18 +1618,10 @@ public class OpcUaServer extends AbstractServiceHandler {
 
       if (context.getSecureChannel().getSecurityPolicy() == SecurityPolicy.None) {
         // An unsecured channel is discovery-only unless an explicit SecurityPolicy.None endpoint
-        // currently exists for this transport and path. The current endpoint descriptions are
-        // re-checked on every request, rather than trusting a selection captured at
-        // OpenSecureChannel time, so that removing the None endpoint and resetting the endpoint
-        // description cache locks down already-open unsecured channels.
-        if (getEndpointDescriptions().stream()
-            .filter(e -> EndpointUtil.getPath(e.getEndpointUrl()).equals(path))
-            .filter(
-                e ->
-                    Objects.equals(
-                        e.getTransportProfileUri(), context.getTransportProfile().getUri()))
-            .noneMatch(
-                e -> Objects.equals(e.getSecurityPolicyUri(), SecurityPolicy.None.getUri()))) {
+        // currently exists for this transport and path. The cached set is reset whenever
+        // resetEndpointDescriptionCache() is called, so removing the None endpoint and resetting
+        // the cache still locks down already-open unsecured channels.
+        if (!hasNoneEndpoint(context.getTransportProfile().getUri(), path)) {
 
           if (!isDiscoveryService(requestMessage)) {
             var errorMessage =
@@ -1710,50 +1652,192 @@ public class OpcUaServer extends AbstractServiceHandler {
               context.getChannel().remoteAddress());
         }
 
-        if (serviceHandler instanceof AsyncServiceHandler asyncServiceHandler) {
-          CompletableFuture<UaResponseMessageType> response =
-              asyncServiceHandler
-                  .handleAsync(context, requestMessage)
-                  .whenComplete(
-                      (r, ex) -> {
-                        if (ex != null) {
-                          logger.debug(
-                              "Service request completed exceptionally: path={} handle={}"
-                                  + " service={} remote={}",
-                              path,
-                              requestMessage.getRequestHeader().getRequestHandle(),
-                              service,
-                              context.getChannel().remoteAddress(),
-                              ex);
-                        } else {
-                          logServiceRequestCompleted(path, requestMessage, service, context);
-                        }
-                      });
+        // Every failure must still answer the request; one that escapes this task leaves the
+        // client waiting until its request times out.
+        try {
+          if (serviceHandler instanceof AsyncServiceHandler asyncServiceHandler) {
+            asyncServiceHandler
+                .handleAsync(context, requestMessage)
+                .whenComplete(
+                    (r, ex) -> {
+                      if (ex != null) {
+                        handlerFailed(future, path, context, requestMessage, service, ex);
+                      } else {
+                        logServiceRequestCompleted(path, requestMessage, service, context);
 
-          FutureUtils.complete(future).with(response);
-        } else {
-          try {
+                        future.complete(r);
+                      }
+                    });
+          } else {
             UaResponseMessageType response = serviceHandler.handle(context, requestMessage);
 
             logServiceRequestCompleted(path, requestMessage, service, context);
 
             future.complete(response);
-          } catch (UaException e) {
-            logger.debug(
-                "Service request completed exceptionally: path={} handle={} service={} remote={}",
-                path,
-                requestMessage.getRequestHeader().getRequestHandle(),
-                service,
-                context.getChannel().remoteAddress(),
-                e);
-
-            future.completeExceptionally(e);
           }
+        } catch (Throwable t) {
+          handlerFailed(future, path, context, requestMessage, service, t);
         }
       } else {
         logger.warn("No ServiceHandler registered for path={} service={}", path, service);
 
         future.completeExceptionally(new UaException(StatusCodes.Bad_NotImplemented));
+      }
+    }
+
+    /**
+     * Answer a request whose ServiceHandler failed, thrown or through its future. A failure that
+     * carries a Bad StatusCode fails the request with that status. Any other failure, including one
+     * whose StatusCode is Good or Uncertain, is a bug in the handler or the code beneath it: the
+     * request fails with {@code Bad_InternalError} and the failure is logged with its cause.
+     */
+    private void handlerFailed(
+        CompletableFuture<UaResponseMessageType> future,
+        String path,
+        ServiceRequestContext context,
+        UaRequestMessageType requestMessage,
+        Service service,
+        Throwable failure) {
+
+      try {
+        StatusCode status = UaException.extractStatusCode(failure).orElse(null);
+
+        if (status != null && status.isBad()) {
+          fail(future, context, requestMessage, service, failure);
+
+          logger.debug(
+              "Service request completed exceptionally: path={} handle={} service={} remote={}",
+              path,
+              requestMessage.getRequestHeader().getRequestHandle(),
+              service,
+              context.getChannel().remoteAddress(),
+              failure);
+        } else {
+          fail(
+              future,
+              context,
+              requestMessage,
+              service,
+              new UaException(StatusCodes.Bad_InternalError));
+
+          logger.error(
+              "Service request failed unexpectedly: path={} handle={} service={} remote={}",
+              path,
+              requestMessage.getRequestHeader().getRequestHandle(),
+              service,
+              context.getChannel().remoteAddress(),
+              failure);
+        }
+      } catch (Throwable t) {
+        // Inspecting or logging a broken failure can throw, for example from its getMessage().
+        // The request must still be answered; this does nothing if it already was.
+        future.completeExceptionally(new UaException(StatusCodes.Bad_InternalError));
+
+        logger.error(
+            "Service request failure could not be inspected or logged: path={} service={}",
+            path,
+            service,
+            t);
+      }
+    }
+
+    /**
+     * Complete {@code future} for a failed request: with a ServiceFault carrying the failure's
+     * service-level diagnostic when the request asked for one and the {@link DiagnosticsPolicy}
+     * allows it, otherwise exceptionally, leaving the transport to build a bare ServiceFault.
+     */
+    private void fail(
+        CompletableFuture<UaResponseMessageType> future,
+        ServiceRequestContext context,
+        UaRequestMessageType requestMessage,
+        Service service,
+        Throwable failure) {
+
+      ServiceFault serviceFault = null;
+      try {
+        serviceFault = serviceFaultWithDiagnostics(context, requestMessage, service, failure);
+      } catch (Throwable t) {
+        // Diagnostics are best effort; the request must still be answered.
+        logger.warn("Failed to build a ServiceFault with diagnostics; sending none", t);
+      }
+
+      if (serviceFault != null) {
+        future.complete(serviceFault);
+      } else {
+        future.completeExceptionally(failure);
+      }
+    }
+
+    private @Nullable ServiceFault serviceFaultWithDiagnostics(
+        ServiceRequestContext context,
+        UaRequestMessageType requestMessage,
+        Service service,
+        Throwable failure) {
+
+      RequestHeader requestHeader = requestMessage.getRequestHeader();
+      ReturnDiagnostics returnDiagnostics =
+          ReturnDiagnostics.decode(requestHeader.getReturnDiagnostics());
+
+      if (!returnDiagnostics.isRequested(Level.SERVICE)) {
+        return null;
+      }
+
+      UaExceptionStatus status = UaExceptionStatus.extract(failure).orElse(null);
+      Diagnostic diagnostic = status != null ? status.getDiagnostic().orElse(null) : null;
+
+      if (status == null || diagnostic == null) {
+        return null;
+      }
+
+      Session session =
+          isDiscoveryService(requestMessage)
+                  || service == Service.SESSION_CREATE_SESSION
+                  || service == Service.SESSION_ACTIVATE_SESSION
+              ? null
+              : sessionManager.findActivatedSession(context, requestHeader);
+
+      Diagnostic allowed =
+          config
+              .getDiagnosticsPolicy()
+              .filter(
+                  new DiagnosticsRequest(session, service, Level.SERVICE),
+                  status.getStatusCode(),
+                  diagnostic);
+
+      var encoder = new DiagnosticEncoder(returnDiagnostics, diagnosticsByteBudget(session));
+      DiagnosticInfo serviceDiagnostics = encoder.encode(Level.SERVICE, allowed);
+
+      if (serviceDiagnostics == null) {
+        return null;
+      }
+
+      return new ServiceFault(
+          new ResponseHeader(
+              DateTime.now(),
+              requestHeader.getRequestHandle(),
+              status.getStatusCode(),
+              serviceDiagnostics,
+              encoder.stringTable(),
+              null));
+    }
+
+    /**
+     * The diagnostics budget for a ServiceFault, sized like that of every other response: an eighth
+     * of the smaller of the server's maximum message size and the Session's MaxResponseMessageSize,
+     * and at most the encoder's default.
+     */
+    private int diagnosticsByteBudget(@Nullable Session session) {
+      long limit = config.getEncodingLimits().getMaxMessageSize();
+
+      UInteger sessionLimit = session != null ? session.getMaxResponseMessageSize() : null;
+      if (sessionLimit != null && sessionLimit.longValue() > 0) {
+        limit = limit > 0 ? Math.min(limit, sessionLimit.longValue()) : sessionLimit.longValue();
+      }
+
+      if (limit > 0) {
+        return (int) Math.min(DiagnosticEncoder.DEFAULT_BYTE_BUDGET, limit / 8);
+      } else {
+        return DiagnosticEncoder.DEFAULT_BYTE_BUDGET;
       }
     }
 

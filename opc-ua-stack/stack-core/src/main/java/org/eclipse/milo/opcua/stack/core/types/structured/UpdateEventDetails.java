@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -42,7 +43,7 @@ public class UpdateEventDetails extends HistoryUpdateDetails implements UaStruct
 
   private final NodeId nodeId;
 
-  private final PerformUpdateType performInsertReplace;
+  private final @Nullable UaEnumeratedType performInsertReplace;
 
   private final EventFilter filter;
 
@@ -51,6 +52,14 @@ public class UpdateEventDetails extends HistoryUpdateDetails implements UaStruct
   public UpdateEventDetails(
       NodeId nodeId,
       PerformUpdateType performInsertReplace,
+      EventFilter filter,
+      HistoryEventFieldList @Nullable [] eventData) {
+    this(nodeId, (UaEnumeratedType) performInsertReplace, filter, eventData);
+  }
+
+  private UpdateEventDetails(
+      NodeId nodeId,
+      UaEnumeratedType performInsertReplace,
       EventFilter filter,
       HistoryEventFieldList @Nullable [] eventData) {
     this.nodeId = nodeId;
@@ -83,8 +92,25 @@ public class UpdateEventDetails extends HistoryUpdateDetails implements UaStruct
     return nodeId;
   }
 
-  public PerformUpdateType getPerformInsertReplace() {
-    return performInsertReplace;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link
+   * #getPerformInsertReplaceValue()} for the number.
+   */
+  public @Nullable PerformUpdateType getPerformInsertReplace() {
+    return this.performInsertReplace instanceof PerformUpdateType
+        ? (PerformUpdateType) this.performInsertReplace
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumPerformInsertReplace() {
+    PerformUpdateType known = getPerformInsertReplace();
+    return known != null ? known : this.performInsertReplace;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getPerformInsertReplaceValue() {
+    return EnumValues.number(opcUaEnumPerformInsertReplace());
   }
 
   public EventFilter getFilter() {
@@ -105,7 +131,7 @@ public class UpdateEventDetails extends HistoryUpdateDetails implements UaStruct
     UpdateEventDetails that = (UpdateEventDetails) object;
     var eqb = new EqualsBuilder();
     eqb.append(getNodeId(), that.getNodeId());
-    eqb.append(getPerformInsertReplace(), that.getPerformInsertReplace());
+    eqb.append(opcUaEnumPerformInsertReplace(), that.opcUaEnumPerformInsertReplace());
     eqb.append(getFilter(), that.getFilter());
     eqb.append(getEventData(), that.getEventData());
     return eqb.build();
@@ -115,7 +141,7 @@ public class UpdateEventDetails extends HistoryUpdateDetails implements UaStruct
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getNodeId());
-    hcb.append(getPerformInsertReplace());
+    hcb.append(opcUaEnumPerformInsertReplace());
     hcb.append(getFilter());
     hcb.append(getEventData());
     return hcb.build();
@@ -125,7 +151,7 @@ public class UpdateEventDetails extends HistoryUpdateDetails implements UaStruct
   public String toString() {
     var joiner = new StringJoiner(", ", UpdateEventDetails.class.getSimpleName() + "[", "]");
     joiner.add("nodeId=" + getNodeId());
-    joiner.add("performInsertReplace=" + getPerformInsertReplace());
+    joiner.add("performInsertReplace=" + opcUaEnumPerformInsertReplace());
     joiner.add("filter=" + getFilter());
     joiner.add("eventData=" + java.util.Arrays.toString(getEventData()));
     return joiner.toString();
@@ -181,11 +207,15 @@ public class UpdateEventDetails extends HistoryUpdateDetails implements UaStruct
     @Override
     public UpdateEventDetails decodeType(EncodingContext context, UaDecoder decoder) {
       final NodeId nodeId;
-      final PerformUpdateType performInsertReplace;
+      final UaEnumeratedType performInsertReplace;
       final EventFilter filter;
       final HistoryEventFieldList[] eventData;
       nodeId = decoder.decodeNodeId("NodeId");
-      performInsertReplace = PerformUpdateType.from(decoder.decodeEnum("PerformInsertReplace"));
+      performInsertReplace =
+          EnumValues.decode(
+              decoder.decodeEnum("PerformInsertReplace"),
+              PerformUpdateType::from,
+              PerformUpdateType.TypeInfo.TYPE_ID);
       filter = (EventFilter) decoder.decodeStruct("Filter", EventFilter.TYPE_ID);
       eventData =
           (HistoryEventFieldList[])
@@ -196,7 +226,7 @@ public class UpdateEventDetails extends HistoryUpdateDetails implements UaStruct
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, UpdateEventDetails value) {
       encoder.encodeNodeId("NodeId", value.getNodeId());
-      encoder.encodeEnum("PerformInsertReplace", value.getPerformInsertReplace());
+      encoder.encodeEnum("PerformInsertReplace", value.opcUaEnumPerformInsertReplace());
       encoder.encodeStruct("Filter", value.getFilter(), EventFilter.TYPE_ID);
       encoder.encodeStructArray("EventData", value.getEventData(), HistoryEventFieldList.TYPE_ID);
     }

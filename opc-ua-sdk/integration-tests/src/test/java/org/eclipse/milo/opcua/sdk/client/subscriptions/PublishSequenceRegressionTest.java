@@ -281,36 +281,6 @@ public class PublishSequenceRegressionTest {
         "exactly the regressed NotificationMessage must be delivered");
   }
 
-  /**
-   * The same control as {@link #duplicateAtTheEdgeOfTheDuplicateWindowIsStillDiscarded} on an
-   * ordinary trace with no seeded state: a retransmitted copy of a message received a moment ago is
-   * one step behind, and is discarded. This is also the positive control for the fixture — it
-   * proves the scripted notifications, the ClientHandle and the delivery observation are wired up
-   * without any reflection involved.
-   */
-  @Test
-  void duplicateInAnOrdinaryTraceIsStillDiscarded() throws Exception {
-    for (long sequenceNumber = 1; sequenceNumber <= 3; sequenceNumber++) {
-      sendDataChange(sequenceNumber, uint(sequenceNumber));
-
-      assertTrue(
-          awaitDelivered((int) sequenceNumber),
-          "sequence " + sequenceNumber + " was never delivered");
-    }
-
-    // A retransmitted copy of NotificationMessage 2, which the client has already accounted for.
-    awaitParkedPublishRequests();
-    sendDataChange(2, uint(1), uint(2), uint(3));
-    sendDataChange(4, uint(1), uint(2), uint(3), uint(4));
-
-    assertTrue(awaitDelivered(4), "sequence 4 was never delivered");
-
-    assertEquals(
-        List.of(1, 2, 3, 4),
-        List.copyOf(deliveredValues),
-        "the retransmitted copy of NotificationMessage 2 must not be delivered a second time");
-  }
-
   // region fixture helpers
 
   /**

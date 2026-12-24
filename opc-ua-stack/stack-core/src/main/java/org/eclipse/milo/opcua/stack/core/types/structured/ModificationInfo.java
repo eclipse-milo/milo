@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -43,12 +44,17 @@ public class ModificationInfo extends Structure implements UaStructuredType {
 
   private final DateTime modificationTime;
 
-  private final HistoryUpdateType updateType;
+  private final @Nullable UaEnumeratedType updateType;
 
   private final @Nullable String userName;
 
   public ModificationInfo(
       DateTime modificationTime, HistoryUpdateType updateType, @Nullable String userName) {
+    this(modificationTime, (UaEnumeratedType) updateType, userName);
+  }
+
+  private ModificationInfo(
+      DateTime modificationTime, UaEnumeratedType updateType, @Nullable String userName) {
     this.modificationTime = modificationTime;
     this.updateType = updateType;
     this.userName = userName;
@@ -78,8 +84,25 @@ public class ModificationInfo extends Structure implements UaStructuredType {
     return modificationTime;
   }
 
-  public HistoryUpdateType getUpdateType() {
-    return updateType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getUpdateTypeValue()} for
+   * the number.
+   */
+  public @Nullable HistoryUpdateType getUpdateType() {
+    return this.updateType instanceof HistoryUpdateType
+        ? (HistoryUpdateType) this.updateType
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumUpdateType() {
+    HistoryUpdateType known = getUpdateType();
+    return known != null ? known : this.updateType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getUpdateTypeValue() {
+    return EnumValues.number(opcUaEnumUpdateType());
   }
 
   public @Nullable String getUserName() {
@@ -96,7 +119,7 @@ public class ModificationInfo extends Structure implements UaStructuredType {
     ModificationInfo that = (ModificationInfo) object;
     var eqb = new EqualsBuilder();
     eqb.append(getModificationTime(), that.getModificationTime());
-    eqb.append(getUpdateType(), that.getUpdateType());
+    eqb.append(opcUaEnumUpdateType(), that.opcUaEnumUpdateType());
     eqb.append(getUserName(), that.getUserName());
     return eqb.build();
   }
@@ -105,7 +128,7 @@ public class ModificationInfo extends Structure implements UaStructuredType {
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getModificationTime());
-    hcb.append(getUpdateType());
+    hcb.append(opcUaEnumUpdateType());
     hcb.append(getUserName());
     return hcb.build();
   }
@@ -114,7 +137,7 @@ public class ModificationInfo extends Structure implements UaStructuredType {
   public String toString() {
     var joiner = new StringJoiner(", ", ModificationInfo.class.getSimpleName() + "[", "]");
     joiner.add("modificationTime=" + getModificationTime());
-    joiner.add("updateType=" + getUpdateType());
+    joiner.add("updateType=" + opcUaEnumUpdateType());
     joiner.add("userName='" + getUserName() + "'");
     return joiner.toString();
   }
@@ -161,10 +184,14 @@ public class ModificationInfo extends Structure implements UaStructuredType {
     @Override
     public ModificationInfo decodeType(EncodingContext context, UaDecoder decoder) {
       final DateTime modificationTime;
-      final HistoryUpdateType updateType;
+      final UaEnumeratedType updateType;
       final String userName;
       modificationTime = decoder.decodeDateTime("ModificationTime");
-      updateType = HistoryUpdateType.from(decoder.decodeEnum("UpdateType"));
+      updateType =
+          EnumValues.decode(
+              decoder.decodeEnum("UpdateType"),
+              HistoryUpdateType::from,
+              HistoryUpdateType.TypeInfo.TYPE_ID);
       userName = decoder.decodeString("UserName");
       return new ModificationInfo(modificationTime, updateType, userName);
     }
@@ -172,7 +199,7 @@ public class ModificationInfo extends Structure implements UaStructuredType {
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, ModificationInfo value) {
       encoder.encodeDateTime("ModificationTime", value.getModificationTime());
-      encoder.encodeEnum("UpdateType", value.getUpdateType());
+      encoder.encodeEnum("UpdateType", value.opcUaEnumUpdateType());
       encoder.encodeString("UserName", value.getUserName());
     }
   }

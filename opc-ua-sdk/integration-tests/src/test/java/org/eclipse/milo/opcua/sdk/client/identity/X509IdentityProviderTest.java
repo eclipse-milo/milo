@@ -27,6 +27,22 @@ import org.junit.jupiter.api.Test;
 
 public class X509IdentityProviderTest extends AbstractClientServerTest {
 
+  private static final KeyPair UNTRUSTED_KEY_PAIR;
+  private static final X509Certificate UNTRUSTED_CERTIFICATE;
+
+  static {
+    try {
+      UNTRUSTED_KEY_PAIR = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
+      UNTRUSTED_CERTIFICATE =
+          new SelfSignedCertificateBuilder(UNTRUSTED_KEY_PAIR)
+              .setCommonName("UntrustedIdentity")
+              .setApplicationUri("urn:eclipse:milo:test:untrusted")
+              .build();
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
+
   @Test
   public void testX509IdentityProviderConnection() throws Exception {
     var session = client.getSession();
@@ -35,18 +51,13 @@ public class X509IdentityProviderTest extends AbstractClientServerTest {
 
   @Test
   public void testX509IdentityProviderWithUntrustedCertificate() throws Exception {
-    KeyPair untrustedKeyPair = SelfSignedCertificateGenerator.generateRsaKeyPair(2048);
-    SelfSignedCertificateBuilder certBuilder = new SelfSignedCertificateBuilder(untrustedKeyPair);
-    certBuilder.setCommonName("UntrustedIdentity");
-    certBuilder.setApplicationUri("urn:eclipse:milo:test:untrusted");
-    X509Certificate untrustedCertificate = certBuilder.build();
-
     OpcUaClient untrustedClient =
         TestClient.create(
             server,
             configBuilder ->
                 configBuilder.setIdentityProvider(
-                    new X509IdentityProvider(untrustedCertificate, untrustedKeyPair.getPrivate())));
+                    new X509IdentityProvider(
+                        UNTRUSTED_CERTIFICATE, UNTRUSTED_KEY_PAIR.getPrivate())));
 
     assertThrows(UaException.class, untrustedClient::connect);
 

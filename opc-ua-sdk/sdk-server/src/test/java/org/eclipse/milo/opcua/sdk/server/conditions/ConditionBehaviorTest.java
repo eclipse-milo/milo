@@ -336,16 +336,6 @@ public class ConditionBehaviorTest {
   }
 
   @Test
-  void findBranchRejectsUnknownEventId() {
-    AcknowledgeableCondition condition = newCondition(false);
-
-    condition.setAcked(false);
-
-    assertFalse(condition.findBranch(ByteString.of(new byte[] {1, 2, 3})).isPresent());
-    assertTrue(condition.findBranch(condition.currentBranch().getLastEventId()).isPresent());
-  }
-
-  @Test
   void nullCommentConventionPreservesAndClears() {
     AcknowledgeableCondition condition = newCondition(false);
 

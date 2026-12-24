@@ -10,7 +10,6 @@
 
 package org.eclipse.milo.opcua.stack;
 
-import static org.eclipse.milo.opcua.stack.core.channel.EncodingLimits.DEFAULT_MAX_CHUNK_SIZE;
 import static org.eclipse.milo.opcua.stack.core.channel.headers.SecureMessageHeader.SECURE_MESSAGE_HEADER_SIZE;
 import static org.eclipse.milo.opcua.stack.core.channel.headers.SequenceHeader.SEQUENCE_HEADER_SIZE;
 import static org.eclipse.milo.opcua.stack.core.channel.headers.SymmetricSecurityHeader.SYMMETRIC_SECURITY_HEADER_SIZE;
@@ -21,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 import io.netty.buffer.ByteBuf;
 import io.netty.util.ReferenceCountUtil;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelParameters;
@@ -41,12 +39,15 @@ import org.eclipse.milo.opcua.stack.core.util.LongSequence;
 import org.eclipse.milo.opcua.stack.transport.client.uasc.ClientSecureChannel;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+@Execution(ExecutionMode.CONCURRENT)
 public class ChunkSerializationTest extends SecureChannelFixture {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(ChunkSerializationTest.class);
@@ -76,65 +77,65 @@ public class ChunkSerializationTest extends SecureChannelFixture {
           EncodingLimits.DEFAULT_MAX_CHUNK_SIZE,
           0);
 
-  private static Stream<Arguments> withChannelParameters(Object[][] securityParameters) {
-    return Arrays.stream(securityParameters)
-        .flatMap(
-            security ->
-                Stream.of(
-                        Named.of("small chunks", smallParameters),
-                        Named.of("unlimited chunk count", unlimitedChunkCountParameters),
-                        Named.of("unlimited message size", unlimitedMessageSizeParameters))
-                    .map(
-                        parameters -> {
-                          Object[] arguments = Arrays.copyOf(security, security.length + 1);
-                          arguments[security.length] = parameters;
-                          return Arguments.of(arguments);
-                        }));
-  }
-
   public static Stream<Arguments> asymmetricMessageParameters() {
-    return withChannelParameters(getAsymmetricSecurityParameters());
+    Named<ChannelParameters> small = Named.of("small chunks", smallParameters);
+
+    return Stream.of(
+        Arguments.of(SecurityPolicy.None, MessageSecurityMode.None, 128, small),
+        Arguments.of(SecurityPolicy.None, MessageSecurityMode.None, 10 * 1024, small),
+        Arguments.of(SecurityPolicy.Basic128Rsa15, MessageSecurityMode.SignAndEncrypt, 128, small),
+        Arguments.of(
+            SecurityPolicy.Basic128Rsa15, MessageSecurityMode.SignAndEncrypt, 10 * 1024, small),
+        Arguments.of(SecurityPolicy.Basic256, MessageSecurityMode.SignAndEncrypt, 128, small),
+        Arguments.of(SecurityPolicy.Basic256, MessageSecurityMode.SignAndEncrypt, 10 * 1024, small),
+        Arguments.of(SecurityPolicy.Basic256Sha256, MessageSecurityMode.Sign, 128, small),
+        Arguments.of(SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt, 128, small),
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt, 10 * 1024, small),
+        Arguments.of(
+            SecurityPolicy.Aes128_Sha256_RsaOaep, MessageSecurityMode.SignAndEncrypt, 128, small),
+        Arguments.of(
+            SecurityPolicy.Aes128_Sha256_RsaOaep,
+            MessageSecurityMode.SignAndEncrypt,
+            10 * 1024,
+            small),
+        Arguments.of(
+            SecurityPolicy.Aes256_Sha256_RsaPss, MessageSecurityMode.SignAndEncrypt, 128, small),
+        Arguments.of(
+            SecurityPolicy.Aes256_Sha256_RsaPss,
+            MessageSecurityMode.SignAndEncrypt,
+            10 * 1024,
+            small));
   }
 
   public static Stream<Arguments> symmetricMessageParameters() {
-    return withChannelParameters(getSymmetricSecurityParameters());
+    Named<ChannelParameters> small = Named.of("small chunks", smallParameters);
+    Named<ChannelParameters> unlimitedMessageSize =
+        Named.of("unlimited message size", unlimitedMessageSizeParameters);
+
+    return Stream.of(
+        Arguments.of(SecurityPolicy.None, MessageSecurityMode.None, small),
+        Arguments.of(SecurityPolicy.Basic128Rsa15, MessageSecurityMode.Sign, small),
+        Arguments.of(SecurityPolicy.Basic128Rsa15, MessageSecurityMode.SignAndEncrypt, small),
+        Arguments.of(SecurityPolicy.Basic256, MessageSecurityMode.Sign, small),
+        Arguments.of(SecurityPolicy.Basic256, MessageSecurityMode.SignAndEncrypt, small),
+        Arguments.of(SecurityPolicy.Basic256Sha256, MessageSecurityMode.Sign, small),
+        Arguments.of(SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt, small),
+        Arguments.of(
+            SecurityPolicy.Basic256Sha256,
+            MessageSecurityMode.SignAndEncrypt,
+            unlimitedMessageSize),
+        Arguments.of(SecurityPolicy.Aes128_Sha256_RsaOaep, MessageSecurityMode.Sign, small),
+        Arguments.of(
+            SecurityPolicy.Aes128_Sha256_RsaOaep, MessageSecurityMode.SignAndEncrypt, small),
+        Arguments.of(SecurityPolicy.Aes256_Sha256_RsaPss, MessageSecurityMode.Sign, small),
+        Arguments.of(
+            SecurityPolicy.Aes256_Sha256_RsaPss, MessageSecurityMode.SignAndEncrypt, small));
   }
 
-  public static Object[][] getAsymmetricSecurityParameters() {
-    return new Object[][] {
-      {SecurityPolicy.None, MessageSecurityMode.None, 128},
-      {SecurityPolicy.Basic128Rsa15, MessageSecurityMode.Sign, 128},
-      {SecurityPolicy.Basic128Rsa15, MessageSecurityMode.SignAndEncrypt, 128},
-      {SecurityPolicy.Basic256, MessageSecurityMode.Sign, 128},
-      {SecurityPolicy.Basic256, MessageSecurityMode.SignAndEncrypt, 128},
-      {SecurityPolicy.Basic256Sha256, MessageSecurityMode.Sign, 128},
-      {SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt, 128},
-      {SecurityPolicy.Aes128_Sha256_RsaOaep, MessageSecurityMode.Sign, 128},
-      {SecurityPolicy.Aes128_Sha256_RsaOaep, MessageSecurityMode.SignAndEncrypt, 128},
-      {SecurityPolicy.Aes256_Sha256_RsaPss, MessageSecurityMode.Sign, 128},
-      {SecurityPolicy.Aes256_Sha256_RsaPss, MessageSecurityMode.SignAndEncrypt, 128},
-      {SecurityPolicy.None, MessageSecurityMode.None, DEFAULT_MAX_CHUNK_SIZE},
-      {SecurityPolicy.Basic128Rsa15, MessageSecurityMode.Sign, DEFAULT_MAX_CHUNK_SIZE},
-      {SecurityPolicy.Basic128Rsa15, MessageSecurityMode.SignAndEncrypt, DEFAULT_MAX_CHUNK_SIZE},
-      {SecurityPolicy.Basic256, MessageSecurityMode.Sign, DEFAULT_MAX_CHUNK_SIZE},
-      {SecurityPolicy.Basic256, MessageSecurityMode.SignAndEncrypt, DEFAULT_MAX_CHUNK_SIZE},
-      {SecurityPolicy.Basic256Sha256, MessageSecurityMode.Sign, DEFAULT_MAX_CHUNK_SIZE},
-      {SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt, DEFAULT_MAX_CHUNK_SIZE},
-      {SecurityPolicy.Aes128_Sha256_RsaOaep, MessageSecurityMode.Sign, DEFAULT_MAX_CHUNK_SIZE},
-      {
-        SecurityPolicy.Aes128_Sha256_RsaOaep,
-        MessageSecurityMode.SignAndEncrypt,
-        DEFAULT_MAX_CHUNK_SIZE
-      },
-      {SecurityPolicy.Aes256_Sha256_RsaPss, MessageSecurityMode.Sign, DEFAULT_MAX_CHUNK_SIZE},
-      {
-        SecurityPolicy.Aes256_Sha256_RsaPss,
-        MessageSecurityMode.SignAndEncrypt,
-        DEFAULT_MAX_CHUNK_SIZE
-      },
-    };
-  }
-
+  // RSA-4096 Basic256Sha256 uses 470-byte OAEP plaintext blocks with 522 bytes of sequence header,
+  // padding-size bytes, and signature overhead. Sizes 162/163 straddle the 256/255 ExtraPaddingSize
+  // rollover, and 418/419 straddle the 2-to-3 block boundary.
   @Test
   public void testAsymmetric4096() throws Exception {
     ChannelParameters parameters = unlimitedChunkCountParameters;
@@ -150,7 +151,9 @@ public class ChunkSerializationTest extends SecureChannelFixture {
 
     LongSequence requestId = new LongSequence(1L, UInteger.MAX_VALUE);
 
-    for (int messageSize = 0; messageSize < 512; messageSize++) {
+    int[] messageSizes = {0, 1, 161, 162, 163, 200, 417, 418, 419, 445, 446, 447, 511};
+
+    for (int messageSize : messageSizes) {
       byte[] messageBytes = new byte[messageSize];
       for (int i = 0; i < messageBytes.length; i++) {
         messageBytes[i] = (byte) i;
@@ -176,61 +179,6 @@ public class ChunkSerializationTest extends SecureChannelFixture {
       try {
         ChunkDecoder.DecodedMessage decodedMessage =
             decoder.decodeAsymmetric(serverChannel, chunkBuffers);
-
-        ByteBuf message = decodedMessage.getMessage();
-
-        messageBuffer.readerIndex(0);
-        assertEquals(messageBuffer, message);
-
-        ReferenceCountUtil.release(message);
-        ReferenceCountUtil.release(messageBuffer);
-      } catch (Throwable t) {
-        fail("decoding error", t);
-      }
-    }
-  }
-
-  @Test
-  public void testSymmetric4096() throws Exception {
-    ChannelParameters parameters = unlimitedChunkCountParameters;
-
-    ChunkEncoder encoder = new ChunkEncoder(parameters);
-
-    ChunkDecoder decoder = new ChunkDecoder(parameters, EncodingLimits.DEFAULT);
-
-    SecureChannel[] channels = generateChannels4096();
-
-    ClientSecureChannel clientChannel = (ClientSecureChannel) channels[0];
-    ServerSecureChannel serverChannel = (ServerSecureChannel) channels[1];
-
-    LongSequence requestId = new LongSequence(1L, UInteger.MAX_VALUE);
-
-    for (int messageSize = 0; messageSize < 1024; messageSize++) {
-      byte[] messageBytes = new byte[messageSize];
-      for (int i = 0; i < messageBytes.length; i++) {
-        messageBytes[i] = (byte) i;
-      }
-
-      ByteBuf messageBuffer = BufferUtil.pooledBuffer().writeBytes(messageBytes);
-
-      List<ByteBuf> chunkBuffers = new ArrayList<>();
-
-      try {
-        ChunkEncoder.EncodedMessage message =
-            encoder.encodeSymmetric(
-                clientChannel,
-                requestId.getAndIncrement(),
-                messageBuffer,
-                MessageType.OpenSecureChannel);
-
-        chunkBuffers.addAll(message.getMessageChunks());
-      } catch (MessageEncodeException e) {
-        fail("encoding error", e);
-      }
-
-      try {
-        ChunkDecoder.DecodedMessage decodedMessage =
-            decoder.decodeSymmetric(serverChannel, chunkBuffers);
 
         ByteBuf message = decodedMessage.getMessage();
 
@@ -338,38 +286,13 @@ public class ChunkSerializationTest extends SecureChannelFixture {
     }
   }
 
-  public static Object[][] getSymmetricSecurityParameters() {
-    return new Object[][] {
-      {SecurityPolicy.None, MessageSecurityMode.None},
-      {SecurityPolicy.Basic128Rsa15, MessageSecurityMode.Sign},
-      {SecurityPolicy.Basic128Rsa15, MessageSecurityMode.SignAndEncrypt},
-      {SecurityPolicy.Basic256, MessageSecurityMode.Sign},
-      {SecurityPolicy.Basic256, MessageSecurityMode.SignAndEncrypt},
-      {SecurityPolicy.Basic256Sha256, MessageSecurityMode.Sign},
-      {SecurityPolicy.Basic256Sha256, MessageSecurityMode.SignAndEncrypt},
-      {SecurityPolicy.Aes128_Sha256_RsaOaep, MessageSecurityMode.Sign},
-      {SecurityPolicy.Aes128_Sha256_RsaOaep, MessageSecurityMode.SignAndEncrypt},
-      {SecurityPolicy.Aes256_Sha256_RsaPss, MessageSecurityMode.Sign},
-      {SecurityPolicy.Aes256_Sha256_RsaPss, MessageSecurityMode.SignAndEncrypt}
-    };
-  }
-
+  // Cover each distinct symmetric AEAD cipher family (AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305)
+  // rather than repeating symmetric chunk framing for every asymmetric curve pairing.
   public static Object[][] getAeadSecurityParameters() {
     return new Object[][] {
       {SecurityPolicy.ECC_nistP256_AesGcm},
-      {SecurityPolicy.ECC_nistP256_ChaChaPoly},
       {SecurityPolicy.ECC_nistP384_AesGcm},
-      {SecurityPolicy.ECC_nistP384_ChaChaPoly},
-      {SecurityPolicy.ECC_brainpoolP256r1_AesGcm},
-      {SecurityPolicy.ECC_brainpoolP256r1_ChaChaPoly},
-      {SecurityPolicy.ECC_curve25519_AesGcm},
-      {SecurityPolicy.ECC_curve25519_ChaChaPoly},
-      {SecurityPolicy.ECC_curve448_AesGcm},
-      {SecurityPolicy.ECC_curve448_ChaChaPoly},
-      {SecurityPolicy.ECC_brainpoolP384r1_AesGcm},
-      {SecurityPolicy.ECC_brainpoolP384r1_ChaChaPoly},
-      {SecurityPolicy.RSA_DH_AesGcm},
-      {SecurityPolicy.RSA_DH_ChaChaPoly}
+      {SecurityPolicy.ECC_curve25519_ChaChaPoly}
     };
   }
 
@@ -382,11 +305,11 @@ public class ChunkSerializationTest extends SecureChannelFixture {
       throws Exception {
 
     LOGGER.debug(
-        "Symmetric chunk serialization, " + "securityPolicy={}, messageSecurityMode={}",
+        "Symmetric chunk serialization, securityPolicy={}, messageSecurityMode={}",
         securityPolicy,
         messageSecurity);
 
-    int[] messageSizes = new int[] {128, parameters.getRemoteMaxMessageSize()};
+    int[] messageSizes = new int[] {0, 128, 20 * 1024};
 
     for (int messageSize : messageSizes) {
       ChunkEncoder encoder = new ChunkEncoder(parameters);

@@ -18,13 +18,13 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 import javax.xml.stream.*;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.NestingLevels;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.types.UaDataType;
 import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
@@ -44,7 +44,6 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
   private Writer output;
   private XMLStreamWriter xmlStreamWriter;
 
-  private final AtomicInteger depth = new AtomicInteger(0);
   private final Deque<String> namespaceStack = new ArrayDeque<>();
 
   private final EncodingContext context;
@@ -135,7 +134,6 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
       this.output = output;
 
-      depth.set(0);
       namespaceStack.clear();
       fieldNamespaces = null;
     } catch (XMLStreamException e) {
@@ -248,14 +246,24 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
   static String getXmlName(EncodingContext context, UaDataType dataType) {
     UShort namespaceIndex = dataType.getTypeId().getNamespaceIndex(context.getNamespaceTable());
-    if (UShort.MIN.equals(namespaceIndex)) {
-      // Only use `UaDataType::getTypeName` and apply the XML name encoding rules to types
-      // from namespaces. Types defined by OPC UA have their SymbolicName hardcoded in the
-      // XML schema file, and the SymbolicName was used to generate the Class name.
-      return dataType.getClass().getSimpleName();
-    } else {
+    if (!UShort.MIN.equals(namespaceIndex)) {
       return XmlSerializationUtil.encodeXmlName(dataType.getTypeName());
     }
+
+    if (dataType instanceof UaStructuredType) {
+      // Dynamic structures share a Java class. These BrowseNames have distinct SymbolicNames
+      // in Opc.Ua.Types.xsd that the usual XML name escaping cannot derive.
+      String name = dataType.getTypeName();
+      return switch (name) {
+        case "3DVector" -> "ThreeDVector";
+        case "3DCartesianCoordinates" -> "ThreeDCartesianCoordinates";
+        case "3DOrientation" -> "ThreeDOrientation";
+        case "3DFrame" -> "ThreeDFrame";
+        default -> XmlSerializationUtil.encodeXmlName(name);
+      };
+    }
+
+    return dataType.getClass().getSimpleName();
   }
 
   @Override
@@ -508,12 +516,21 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
   public void encodeExpandedNodeId(String field, ExpandedNodeId value)
       throws UaSerializationException {
 
+    String identifier = null;
+    if (value != null) {
+      try {
+        identifier = value.toParseableString();
+      } catch (IllegalArgumentException e) {
+        throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+      }
+    }
+
     //noinspection DuplicatedCode
     if (beginField(field, value == null, true)) {
       namespaceStack.push(Namespaces.OPC_UA_XSD);
       try {
-        if (value != null) {
-          encodeString("Identifier", value.toParseableString());
+        if (identifier != null) {
+          encodeString("Identifier", identifier);
         }
       } finally {
         namespaceStack.pop();
@@ -675,25 +692,23 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     if (beginField(field)) {
       namespaceStack.push(Namespaces.OPC_UA_XSD);
 
-      if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-        throw new UaSerializationException(
-            StatusCodes.Bad_EncodingError,
-            "max recursion depth exceeded: " + context.getEncodingLimits().getMaxRecursionDepth());
-      }
-
       try {
-        if (value.isNull()) {
-          xmlStreamWriter.writeEmptyElement(Namespaces.OPC_UA_XSD, "Value");
-          xmlStreamWriter.writeAttribute("xsi:nil", "true");
-        } else {
-          xmlStreamWriter.writeStartElement(Namespaces.OPC_UA_XSD, "Value");
-          encodeVariantValue(value.value());
-          xmlStreamWriter.writeEndElement();
+        int previous = NestingLevels.ENCODED_VALUES.enter(context);
+        try {
+          if (value.isNull()) {
+            xmlStreamWriter.writeEmptyElement(Namespaces.OPC_UA_XSD, "Value");
+            xmlStreamWriter.writeAttribute("xsi:nil", "true");
+          } else {
+            xmlStreamWriter.writeStartElement(Namespaces.OPC_UA_XSD, "Value");
+            encodeVariantValue(value.value());
+            xmlStreamWriter.writeEndElement();
+          }
+        } finally {
+          NestingLevels.ENCODED_VALUES.exit(previous);
         }
       } catch (XMLStreamException e) {
         throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
       } finally {
-        depth.decrementAndGet();
         namespaceStack.pop();
         endField(field);
       }
@@ -767,12 +782,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
             if (value instanceof UaStructuredType[] array) {
               ExtensionObject[] xos = new ExtensionObject[array.length];
               for (int i = 0; i < array.length; i++) {
-                UaStructuredType structValue = array[i];
-                xos[i] =
-                    structValue != null
-                        ? ExtensionObject.encode(
-                            context, structValue, OpcUaDefaultXmlEncoding.getInstance())
-                        : null;
+                xos[i] = wrapStructure(array[i]);
               }
               encodeBuiltinTypeArrayValue(xos, OpcUaDataType.ExtensionObject);
             }
@@ -839,12 +849,9 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
             UaEnumeratedType enumValue = (UaEnumeratedType) value;
             encodeBuiltinTypeValue(enumValue.getValue(), OpcUaDataType.Int32);
           }
-          case STRUCT -> {
-            UaStructuredType structValue = (UaStructuredType) value;
-            var xo =
-                ExtensionObject.encode(context, structValue, OpcUaDefaultXmlEncoding.getInstance());
-            encodeBuiltinTypeValue(xo, OpcUaDataType.ExtensionObject);
-          }
+          case STRUCT ->
+              encodeBuiltinTypeValue(
+                  wrapStructure((UaStructuredType) value), OpcUaDataType.ExtensionObject);
           case OPTION_SET -> {
             OptionSetUInteger<?> optionSet = (OptionSetUInteger<?>) value;
             encodeBuiltinTypeValue(optionSet.getValue(), dataType);
@@ -854,6 +861,11 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
     } finally {
       namespaceStack.pop();
     }
+  }
+
+  // Part 6 §5.3.1.16 permits a Binary body when an ExtensionObject carries the structure.
+  private @Nullable ExtensionObject wrapStructure(@Nullable UaStructuredType value) {
+    return value == null ? null : OpcUaDefaultXmlEncoding.encode(context, value, true);
   }
 
   /**
@@ -1030,30 +1042,27 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
       try {
         namespaceStack.push(Namespaces.OPC_UA_XSD);
 
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
-
-        if (value != null) {
-          encodeInt32("SymbolicId", value.symbolicId());
-          encodeInt32("NamespaceUri", value.namespaceUri());
-          encodeInt32("Locale", value.locale());
-          encodeInt32("LocalizedText", value.localizedText());
-          if (value.additionalInfo() != null && !value.additionalInfo().isEmpty()) {
-            encodeString("AdditionalInfo", value.additionalInfo());
+        int previous = NestingLevels.ENCODED_VALUES.enter(context);
+        try {
+          if (value != null) {
+            encodeInt32("SymbolicId", value.symbolicId());
+            encodeInt32("NamespaceUri", value.namespaceUri());
+            encodeInt32("Locale", value.locale());
+            encodeInt32("LocalizedText", value.localizedText());
+            if (value.additionalInfo() != null && !value.additionalInfo().isEmpty()) {
+              encodeString("AdditionalInfo", value.additionalInfo());
+            }
+            if (value.innerStatusCode() != null) {
+              encodeStatusCode("InnerStatusCode", value.innerStatusCode());
+            }
+            if (value.innerDiagnosticInfo() != null) {
+              encodeDiagnosticInfo("InnerDiagnosticInfo", value.innerDiagnosticInfo());
+            }
           }
-          if (value.innerStatusCode() != null) {
-            encodeStatusCode("InnerStatusCode", value.innerStatusCode());
-          }
-          if (value.innerDiagnosticInfo() != null) {
-            encodeDiagnosticInfo("InnerDiagnosticInfo", value.innerDiagnosticInfo());
-          }
+        } finally {
+          NestingLevels.ENCODED_VALUES.exit(previous);
         }
       } finally {
-        depth.decrementAndGet();
         namespaceStack.pop();
         endField(field);
       }
@@ -1064,13 +1073,6 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
   public void encodeMessage(String field, UaMessageType message) throws UaSerializationException {
     if (beginField(field)) {
       try {
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
-
         if (message != null) {
           NodeId encodingId =
               message
@@ -1086,14 +1088,13 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
           DataTypeCodec codec = context.getDataTypeManager().getCodec(encodingId);
 
           if (codec != null) {
-            codec.encode(context, this, message);
+            encodeNested(codec, message);
           } else {
             throw new UaSerializationException(
                 StatusCodes.Bad_EncodingError, "no codec registered: " + encodingId);
           }
         }
       } finally {
-        depth.decrementAndGet();
         endField(field);
       }
     }
@@ -1101,16 +1102,24 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
   @Override
   public void encodeEnum(String field, UaEnumeratedType value) {
-    if (beginField(field, value == null, true)) {
-      if (value != null) {
-        try {
-          xmlStreamWriter.writeCharacters(
-              String.format("%s_%s", value.getName(), value.getValue()));
-        } catch (XMLStreamException e) {
-          throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
-        } finally {
-          endField(field);
-        }
+    if (value == null) {
+      return;
+    }
+
+    String name = value.getName();
+    if (name == null || name.isEmpty()) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          "no XML enumeration literal for " + value.getTypeId() + " value " + value.getValue());
+    }
+
+    if (beginField(field)) {
+      try {
+        xmlStreamWriter.writeCharacters(name + "_" + value.getValue());
+      } catch (XMLStreamException e) {
+        throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
+      } finally {
+        endField(field);
       }
     }
   }
@@ -1137,12 +1146,6 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
     if (beginField(field)) {
       try {
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
         String namespaceUri = getNamespaceUri(context, dataTypeId.expanded());
 
         DataTypeCodec codec = context.getDataTypeManager().getCodec(dataTypeId);
@@ -1154,12 +1157,11 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
         namespaceStack.push(namespaceUri);
         try {
-          codec.encode(context, this, value);
+          encodeNested(codec, value);
         } finally {
           namespaceStack.pop();
         }
       } finally {
-        depth.decrementAndGet();
         endField(field);
       }
     }
@@ -1181,20 +1183,30 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
           false,
           declaredNamespaceUri != null ? declaredNamespaceUri : namespaceUri)) {
         try {
-          if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-            throw new UaSerializationException(
-                StatusCodes.Bad_EncodingError,
-                "max recursion depth exceeded: "
-                    + context.getEncodingLimits().getMaxRecursionDepth());
-          }
-          codec.encode(context, this, value);
+          encodeNested(codec, value);
         } finally {
-          depth.decrementAndGet();
           endField(field);
         }
       }
     } finally {
       namespaceStack.pop();
+    }
+  }
+
+  /**
+   * Encode a structure one nesting level deeper, refusing it past MaxRecursionDepth.
+   *
+   * <p>The level is counted per thread, so nesting through ExtensionObject bodies, each encoded by
+   * a new encoder, adds up.
+   */
+  private void encodeNested(DataTypeCodec codec, UaStructuredType value)
+      throws UaSerializationException {
+
+    int previous = NestingLevels.ENCODED_STRUCTURES.enter(context);
+    try {
+      codec.encode(context, this, value);
+    } finally {
+      NestingLevels.ENCODED_STRUCTURES.exit(previous);
     }
   }
 
@@ -1745,38 +1757,35 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
       try {
         namespaceStack.push(Namespaces.OPC_UA_XSD);
 
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
+        int previous = NestingLevels.ENCODED_VALUES.enter(context);
+        try {
+          if (!isNull) {
+            Integer[] dimensions = new Integer[value.getDimensions().length];
+            for (int i = 0; i < dimensions.length; i++) {
+              dimensions[i] = value.getDimensions()[i];
+            }
+            encodeInt32Array("Dimensions", dimensions);
 
-        if (!isNull) {
-          Integer[] dimensions = new Integer[value.getDimensions().length];
-          for (int i = 0; i < dimensions.length; i++) {
-            dimensions[i] = value.getDimensions()[i];
+            xmlStreamWriter.writeStartElement(Namespaces.OPC_UA_XSD, "Elements");
+
+            OpcUaDataType dataType = value.getDataType().orElseThrow();
+            Object elements = value.getElements();
+
+            // The flat array may be primitive, typed, or Object[]; write each element by the
+            // Matrix's built-in type either way.
+            int length = Array.getLength(elements);
+            for (int i = 0; i < length; i++) {
+              encodeMatrixElement(dataType, Array.get(elements, i));
+            }
+
+            xmlStreamWriter.writeEndElement();
           }
-          encodeInt32Array("Dimensions", dimensions);
-
-          xmlStreamWriter.writeStartElement(Namespaces.OPC_UA_XSD, "Elements");
-
-          OpcUaDataType dataType = value.getDataType().orElseThrow();
-          Object elements = value.getElements();
-
-          // The flat array may be primitive, typed, or Object[]; write each element by the
-          // Matrix's built-in type either way.
-          int length = Array.getLength(elements);
-          for (int i = 0; i < length; i++) {
-            encodeMatrixElement(dataType, Array.get(elements, i));
-          }
-
-          xmlStreamWriter.writeEndElement();
+        } finally {
+          NestingLevels.ENCODED_VALUES.exit(previous);
         }
       } catch (XMLStreamException e) {
         throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
       } finally {
-        depth.decrementAndGet();
         namespaceStack.pop();
         endField(field);
       }
@@ -1836,47 +1845,45 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
       try {
         namespaceStack.push(Namespaces.OPC_UA_XSD);
 
-        if (depth.getAndIncrement() > context.getEncodingLimits().getMaxRecursionDepth()) {
-          throw new UaSerializationException(
-              StatusCodes.Bad_EncodingError,
-              "max recursion depth exceeded: "
-                  + context.getEncodingLimits().getMaxRecursionDepth());
-        }
+        int previous = NestingLevels.ENCODED_VALUES.enter(context);
+        try {
+          Integer[] dimensions = new Integer[value.getDimensions().length];
+          for (int i = 0; i < dimensions.length; i++) {
+            dimensions[i] = value.getDimensions()[i];
+          }
+          encodeInt32Array("Dimensions", dimensions);
 
-        Integer[] dimensions = new Integer[value.getDimensions().length];
-        for (int i = 0; i < dimensions.length; i++) {
-          dimensions[i] = value.getDimensions()[i];
-        }
-        encodeInt32Array("Dimensions", dimensions);
+          xmlStreamWriter.writeStartElement(Namespaces.OPC_UA_XSD, "Elements");
 
-        xmlStreamWriter.writeStartElement(Namespaces.OPC_UA_XSD, "Elements");
+          // Generic codecs build the flat array as Object[] rather than UaEnumeratedType[].
+          Object elements = value.getElements();
+          int length = Array.getLength(elements);
+          for (int i = 0; i < length; i++) {
+            Object element = Array.get(elements, i);
+            if (!(element instanceof UaEnumeratedType enumValue)) {
+              throw new UaSerializationException(
+                  StatusCodes.Bad_EncodingError,
+                  "enum Matrix element is not a UaEnumeratedType: "
+                      + (element != null ? element.getClass().getName() : "null"));
+            }
 
-        // Generic codecs build the flat array as Object[] rather than UaEnumeratedType[].
-        Object elements = value.getElements();
-        int length = Array.getLength(elements);
-        for (int i = 0; i < length; i++) {
-          Object element = Array.get(elements, i);
-          if (!(element instanceof UaEnumeratedType enumValue)) {
-            throw new UaSerializationException(
-                StatusCodes.Bad_EncodingError,
-                "enum Matrix element is not a UaEnumeratedType: "
-                    + (element != null ? element.getClass().getName() : "null"));
+            String namespaceUri = getNamespaceUri(context, enumValue.getTypeId());
+
+            namespaceStack.push(namespaceUri);
+            try {
+              encodeEnum(getXmlName(context, enumValue), enumValue);
+            } finally {
+              namespaceStack.pop();
+            }
           }
 
-          String namespaceUri = getNamespaceUri(context, enumValue.getTypeId());
-
-          namespaceStack.push(namespaceUri);
-
-          encodeEnum(getXmlName(context, enumValue), enumValue);
-
-          namespaceStack.pop();
+          xmlStreamWriter.writeEndElement();
+        } finally {
+          NestingLevels.ENCODED_VALUES.exit(previous);
         }
-
-        xmlStreamWriter.writeEndElement();
       } catch (XMLStreamException e) {
         throw new UaSerializationException(StatusCodes.Bad_EncodingError, e);
       } finally {
-        depth.decrementAndGet();
         namespaceStack.pop();
         endField(field);
       }
@@ -1910,12 +1917,7 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
 
     Matrix transformed =
         value.transform(
-            e -> {
-              UaStructuredType struct = (UaStructuredType) e;
-              return struct != null
-                  ? ExtensionObject.encode(context, struct, OpcUaDefaultXmlEncoding.getInstance())
-                  : null;
-            },
+            e -> wrapStructure((UaStructuredType) e),
             ExtensionObject.class,
             OpcUaDataType.ExtensionObject);
 

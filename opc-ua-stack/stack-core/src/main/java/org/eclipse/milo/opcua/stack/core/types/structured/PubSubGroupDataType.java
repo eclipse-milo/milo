@@ -12,6 +12,7 @@ package org.eclipse.milo.opcua.stack.core.types.structured;
 
 import java.util.StringJoiner;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -40,7 +41,7 @@ public abstract class PubSubGroupDataType extends Structure implements UaStructu
 
   private final Boolean enabled;
 
-  private final MessageSecurityMode securityMode;
+  private final @Nullable UaEnumeratedType securityMode;
 
   private final @Nullable String securityGroupId;
 
@@ -54,6 +55,24 @@ public abstract class PubSubGroupDataType extends Structure implements UaStructu
       @Nullable String name,
       Boolean enabled,
       MessageSecurityMode securityMode,
+      @Nullable String securityGroupId,
+      EndpointDescription @Nullable [] securityKeyServices,
+      UInteger maxNetworkMessageSize,
+      KeyValuePair @Nullable [] groupProperties) {
+    this(
+        name,
+        enabled,
+        (UaEnumeratedType) securityMode,
+        securityGroupId,
+        securityKeyServices,
+        maxNetworkMessageSize,
+        groupProperties);
+  }
+
+  PubSubGroupDataType(
+      @Nullable String name,
+      Boolean enabled,
+      UaEnumeratedType securityMode,
       @Nullable String securityGroupId,
       EndpointDescription @Nullable [] securityKeyServices,
       UInteger maxNetworkMessageSize,
@@ -95,8 +114,25 @@ public abstract class PubSubGroupDataType extends Structure implements UaStructu
     return enabled;
   }
 
-  public MessageSecurityMode getSecurityMode() {
-    return securityMode;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getSecurityModeValue()}
+   * for the number.
+   */
+  public @Nullable MessageSecurityMode getSecurityMode() {
+    return this.securityMode instanceof MessageSecurityMode
+        ? (MessageSecurityMode) this.securityMode
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumSecurityMode() {
+    MessageSecurityMode known = getSecurityMode();
+    return known != null ? known : this.securityMode;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getSecurityModeValue() {
+    return EnumValues.number(opcUaEnumSecurityMode());
   }
 
   public @Nullable String getSecurityGroupId() {
@@ -126,7 +162,7 @@ public abstract class PubSubGroupDataType extends Structure implements UaStructu
     var eqb = new EqualsBuilder();
     eqb.append(getName(), that.getName());
     eqb.append(getEnabled(), that.getEnabled());
-    eqb.append(getSecurityMode(), that.getSecurityMode());
+    eqb.append(opcUaEnumSecurityMode(), that.opcUaEnumSecurityMode());
     eqb.append(getSecurityGroupId(), that.getSecurityGroupId());
     eqb.append(getSecurityKeyServices(), that.getSecurityKeyServices());
     eqb.append(getMaxNetworkMessageSize(), that.getMaxNetworkMessageSize());
@@ -139,7 +175,7 @@ public abstract class PubSubGroupDataType extends Structure implements UaStructu
     var hcb = new HashCodeBuilder();
     hcb.append(getName());
     hcb.append(getEnabled());
-    hcb.append(getSecurityMode());
+    hcb.append(opcUaEnumSecurityMode());
     hcb.append(getSecurityGroupId());
     hcb.append(getSecurityKeyServices());
     hcb.append(getMaxNetworkMessageSize());
@@ -152,7 +188,7 @@ public abstract class PubSubGroupDataType extends Structure implements UaStructu
     var joiner = new StringJoiner(", ", PubSubGroupDataType.class.getSimpleName() + "[", "]");
     joiner.add("name='" + getName() + "'");
     joiner.add("enabled=" + getEnabled());
-    joiner.add("securityMode=" + getSecurityMode());
+    joiner.add("securityMode=" + opcUaEnumSecurityMode());
     joiner.add("securityGroupId='" + getSecurityGroupId() + "'");
     joiner.add("securityKeyServices=" + java.util.Arrays.toString(getSecurityKeyServices()));
     joiner.add("maxNetworkMessageSize=" + getMaxNetworkMessageSize());

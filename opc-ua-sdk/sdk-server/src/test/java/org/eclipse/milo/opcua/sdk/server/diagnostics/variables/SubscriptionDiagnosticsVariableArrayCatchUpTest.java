@@ -23,6 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import org.eclipse.milo.opcua.sdk.server.NodeManagerBatch;
 import org.eclipse.milo.opcua.sdk.server.NodeManagerBatchException;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
@@ -168,12 +169,12 @@ class SubscriptionDiagnosticsVariableArrayCatchUpTest {
   }
 
   /** Wait, bounded, until {@code thread} is blocked on a monitor or has finished. */
-  private static void awaitBlockedOrFinished(Thread thread) throws InterruptedException {
+  private static void awaitBlockedOrFinished(Thread thread) {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (thread.getState() != Thread.State.BLOCKED
         && thread.getState() != Thread.State.TERMINATED) {
       assertTrue(System.nanoTime() < deadline, "event thread neither blocked nor finished");
-      Thread.sleep(5);
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
     }
   }
 

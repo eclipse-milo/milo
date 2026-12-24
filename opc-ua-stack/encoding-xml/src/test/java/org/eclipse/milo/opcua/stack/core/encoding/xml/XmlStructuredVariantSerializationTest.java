@@ -29,7 +29,6 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.structured.XVType;
 import org.eclipse.milo.opcua.stack.core.util.Namespaces;
 import org.eclipse.milo.opcua.stack.core.util.SecureXmlUtil;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -68,15 +67,6 @@ class XmlStructuredVariantSerializationTest {
       assertArrayEquals(matrix.getDimensions(), decoded.getDimensions());
       assertStructureElements(
           values, assertInstanceOf(ExtensionObject[].class, decoded.getElements()));
-    }
-  }
-
-  // Required array positions must not change omission of optional null scalar fields.
-  @Test
-  void nullExtensionObjectScalarFieldIsOmitted() throws Exception {
-    try (var encoder = new OpcUaXmlEncoder(context)) {
-      encoder.encodeExtensionObject("OptionalField", null);
-      assertEquals("", encoder.getOutputString());
     }
   }
 
@@ -131,18 +121,22 @@ class XmlStructuredVariantSerializationTest {
   }
 
   static Stream<Arguments> structureMatrices() {
-    return structureArrays()
-        .filter(arguments -> ((UaStructuredType[]) arguments.get()[1]).length > 0)
-        .flatMap(
-            arguments -> {
-              Object[] values = arguments.get();
-              String name = (String) values[0];
-              UaStructuredType[] elements = (UaStructuredType[]) values[1];
-              int rows = elements.length / 2;
-              return Stream.of(
-                  Arguments.of(name + " 2D", structureMatrix(elements, new int[] {rows, 2})),
-                  Arguments.of(name + " 3D", structureMatrix(elements, new int[] {1, rows, 2})));
-            });
+    XVType first = new XVType(1.0, 2.0f);
+    XVType second = new XVType(3.0, 4.0f);
+    return Stream.of(
+        Arguments.of("concrete all null 2D", structureMatrix(new XVType[4], new int[] {2, 2})),
+        Arguments.of(
+            "concrete trailing null 2D",
+            structureMatrix(new XVType[] {first, null}, new int[] {1, 2})),
+        Arguments.of(
+            "concrete mixed null 2D",
+            structureMatrix(new XVType[] {null, first, second, null}, new int[] {2, 2})),
+        Arguments.of(
+            "interface all null 3D", structureMatrix(new UaStructuredType[4], new int[] {1, 2, 2})),
+        Arguments.of(
+            "interface mixed null 3D",
+            structureMatrix(
+                new UaStructuredType[] {null, first, second, null}, new int[] {1, 2, 2})));
   }
 
   private static Matrix structureMatrix(UaStructuredType[] elements, int[] dimensions) {

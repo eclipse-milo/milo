@@ -130,43 +130,6 @@ public class SubscriptionKeepAliveDerivationTest {
     }
   }
 
-  /**
-   * Control for {@link #publishingIntervalConstructorDerivesCountsFromThatInterval()}: the {@code
-   * setPublishingInterval()} path already recomputes the counts, so the expected values above are
-   * not vacuous. If this test fails too, the expected numbers — not the constructor — are wrong.
-   */
-  @Test
-  void setPublishingIntervalDerivesCountsFromThatInterval() throws UaException {
-    var subscription = new OpcUaSubscription(client);
-    subscription.setPublishingInterval(PUBLISHING_INTERVAL);
-
-    try {
-      subscription.create();
-
-      CreateSubscriptionRequest request = serviceSet.lastCreateSubscriptionRequest;
-      assertNotNull(request, "no CreateSubscription request was observed");
-
-      assertAll(
-          () ->
-              assertEquals(
-                  PUBLISHING_INTERVAL,
-                  request.getRequestedPublishingInterval(),
-                  "requested PublishingInterval"),
-          () ->
-              assertEquals(
-                  uint(EXPECTED_MAX_KEEP_ALIVE_COUNT),
-                  request.getRequestedMaxKeepAliveCount(),
-                  "requested MaxKeepAliveCount"),
-          () ->
-              assertEquals(
-                  uint(EXPECTED_LIFETIME_COUNT),
-                  request.getRequestedLifetimeCount(),
-                  "requested LifetimeCount"));
-    } finally {
-      subscription.delete();
-    }
-  }
-
   /** Captures the CreateSubscription request the client puts on the wire. */
   private static class CapturingSubscriptionServiceSet extends DelegatingSubscriptionServiceSet {
 

@@ -22,13 +22,15 @@ import io.netty.buffer.Unpooled;
 import java.lang.reflect.Array;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.AccessContext;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
+import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaMethodNode;
-import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.sdk.test.TestNamespace;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
@@ -41,6 +43,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
+import org.eclipse.milo.opcua.stack.core.security.DefaultCertificateManager;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
@@ -49,6 +52,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
@@ -59,13 +63,20 @@ import org.eclipse.milo.opcua.stack.core.types.structured.CallMethodResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.ThreeDVector;
 import org.eclipse.milo.opcua.stack.core.types.structured.Union;
 import org.eclipse.milo.opcua.stack.core.types.structured.XVType;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.TestInstance;
 
-class MethodArgumentValidationTest extends AbstractClientServerTest {
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class MethodArgumentValidationTest {
 
   private static final NodeId VARIANT_BACKED_TYPE_ID = new NodeId(2, "VariantBackedValue");
+
+  private OpcUaServer server;
+  private TestNamespace testNamespace;
 
   record Case(NodeId type, int rank, UInteger[] dimensions, Object value, boolean valid) {
     @Override
@@ -80,9 +91,15 @@ class MethodArgumentValidationTest extends AbstractClientServerTest {
     }
   }
 
-  @Override
-  protected void configureTestNamespace(TestNamespace namespace) {
-    namespace.configure(
+  @BeforeAll
+  void startServer() {
+    OpcUaServerConfig config =
+        OpcUaServerConfig.builder().setCertificateManager(new DefaultCertificateManager()).build();
+    server = new OpcUaServer(config, transportProfile -> null);
+    testNamespace = new TestNamespace(server);
+    testNamespace.startup();
+
+    testNamespace.configure(
         (context, nodeManager) -> {
           var variantTypeNode =
               new UaDataTypeNode(
@@ -126,6 +143,27 @@ class MethodArgumentValidationTest extends AbstractClientServerTest {
                   typeId, new UnionOfScalar.Codec(), UnionOfScalar.BINARY_ENCODING_ID, null, null);
         });
     server.updateDataTypeTree();
+  }
+
+  @AfterAll
+  void stopServer() throws Exception {
+    try {
+      if (testNamespace != null) {
+        testNamespace.shutdown();
+      }
+    } finally {
+      if (server != null) {
+        server.shutdown().get(10, TimeUnit.SECONDS);
+      }
+    }
+  }
+
+  private NodeId newNodeId(String id) {
+    return new NodeId(testNamespace.getNamespaceIndex(), id);
+  }
+
+  private QualifiedName newQualifiedName(String name) {
+    return new QualifiedName(testNamespace.getNamespaceIndex(), name);
   }
 
   // Unions are Structure subtypes and must be validated by their concrete decoded type.

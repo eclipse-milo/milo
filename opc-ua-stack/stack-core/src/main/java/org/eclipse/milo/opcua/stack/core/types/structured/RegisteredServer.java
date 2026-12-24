@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -46,7 +47,7 @@ public class RegisteredServer extends Structure implements UaStructuredType {
 
   private final LocalizedText @Nullable [] serverNames;
 
-  private final ApplicationType serverType;
+  private final @Nullable UaEnumeratedType serverType;
 
   private final @Nullable String gatewayServerUri;
 
@@ -61,6 +62,26 @@ public class RegisteredServer extends Structure implements UaStructuredType {
       @Nullable String productUri,
       LocalizedText @Nullable [] serverNames,
       ApplicationType serverType,
+      @Nullable String gatewayServerUri,
+      String @Nullable [] discoveryUrls,
+      @Nullable String semaphoreFilePath,
+      Boolean isOnline) {
+    this(
+        serverUri,
+        productUri,
+        serverNames,
+        (UaEnumeratedType) serverType,
+        gatewayServerUri,
+        discoveryUrls,
+        semaphoreFilePath,
+        isOnline);
+  }
+
+  private RegisteredServer(
+      @Nullable String serverUri,
+      @Nullable String productUri,
+      LocalizedText @Nullable [] serverNames,
+      UaEnumeratedType serverType,
       @Nullable String gatewayServerUri,
       String @Nullable [] discoveryUrls,
       @Nullable String semaphoreFilePath,
@@ -107,8 +128,23 @@ public class RegisteredServer extends Structure implements UaStructuredType {
     return serverNames;
   }
 
-  public ApplicationType getServerType() {
-    return serverType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getServerTypeValue()} for
+   * the number.
+   */
+  public @Nullable ApplicationType getServerType() {
+    return this.serverType instanceof ApplicationType ? (ApplicationType) this.serverType : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumServerType() {
+    ApplicationType known = getServerType();
+    return known != null ? known : this.serverType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getServerTypeValue() {
+    return EnumValues.number(opcUaEnumServerType());
   }
 
   public @Nullable String getGatewayServerUri() {
@@ -139,7 +175,7 @@ public class RegisteredServer extends Structure implements UaStructuredType {
     eqb.append(getServerUri(), that.getServerUri());
     eqb.append(getProductUri(), that.getProductUri());
     eqb.append(getServerNames(), that.getServerNames());
-    eqb.append(getServerType(), that.getServerType());
+    eqb.append(opcUaEnumServerType(), that.opcUaEnumServerType());
     eqb.append(getGatewayServerUri(), that.getGatewayServerUri());
     eqb.append(getDiscoveryUrls(), that.getDiscoveryUrls());
     eqb.append(getSemaphoreFilePath(), that.getSemaphoreFilePath());
@@ -153,7 +189,7 @@ public class RegisteredServer extends Structure implements UaStructuredType {
     hcb.append(getServerUri());
     hcb.append(getProductUri());
     hcb.append(getServerNames());
-    hcb.append(getServerType());
+    hcb.append(opcUaEnumServerType());
     hcb.append(getGatewayServerUri());
     hcb.append(getDiscoveryUrls());
     hcb.append(getSemaphoreFilePath());
@@ -167,7 +203,7 @@ public class RegisteredServer extends Structure implements UaStructuredType {
     joiner.add("serverUri='" + getServerUri() + "'");
     joiner.add("productUri='" + getProductUri() + "'");
     joiner.add("serverNames=" + java.util.Arrays.toString(getServerNames()));
-    joiner.add("serverType=" + getServerType());
+    joiner.add("serverType=" + opcUaEnumServerType());
     joiner.add("gatewayServerUri='" + getGatewayServerUri() + "'");
     joiner.add("discoveryUrls=" + java.util.Arrays.toString(getDiscoveryUrls()));
     joiner.add("semaphoreFilePath='" + getSemaphoreFilePath() + "'");
@@ -259,7 +295,7 @@ public class RegisteredServer extends Structure implements UaStructuredType {
       final String serverUri;
       final String productUri;
       final LocalizedText[] serverNames;
-      final ApplicationType serverType;
+      final UaEnumeratedType serverType;
       final String gatewayServerUri;
       final String[] discoveryUrls;
       final String semaphoreFilePath;
@@ -267,7 +303,11 @@ public class RegisteredServer extends Structure implements UaStructuredType {
       serverUri = decoder.decodeString("ServerUri");
       productUri = decoder.decodeString("ProductUri");
       serverNames = decoder.decodeLocalizedTextArray("ServerNames");
-      serverType = ApplicationType.from(decoder.decodeEnum("ServerType"));
+      serverType =
+          EnumValues.decode(
+              decoder.decodeEnum("ServerType"),
+              ApplicationType::from,
+              ApplicationType.TypeInfo.TYPE_ID);
       gatewayServerUri = decoder.decodeString("GatewayServerUri");
       discoveryUrls = decoder.decodeStringArray("DiscoveryUrls");
       semaphoreFilePath = decoder.decodeString("SemaphoreFilePath");
@@ -288,7 +328,7 @@ public class RegisteredServer extends Structure implements UaStructuredType {
       encoder.encodeString("ServerUri", value.getServerUri());
       encoder.encodeString("ProductUri", value.getProductUri());
       encoder.encodeLocalizedTextArray("ServerNames", value.getServerNames());
-      encoder.encodeEnum("ServerType", value.getServerType());
+      encoder.encodeEnum("ServerType", value.opcUaEnumServerType());
       encoder.encodeString("GatewayServerUri", value.getGatewayServerUri());
       encoder.encodeStringArray("DiscoveryUrls", value.getDiscoveryUrls());
       encoder.encodeString("SemaphoreFilePath", value.getSemaphoreFilePath());

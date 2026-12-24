@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaStructuredType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -42,7 +43,7 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
 
   private final @Nullable String policyId;
 
-  private final UserTokenType tokenType;
+  private final @Nullable UaEnumeratedType tokenType;
 
   private final @Nullable String issuedTokenType;
 
@@ -53,6 +54,20 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
   public UserTokenPolicy(
       @Nullable String policyId,
       UserTokenType tokenType,
+      @Nullable String issuedTokenType,
+      @Nullable String issuerEndpointUrl,
+      @Nullable String securityPolicyUri) {
+    this(
+        policyId,
+        (UaEnumeratedType) tokenType,
+        issuedTokenType,
+        issuerEndpointUrl,
+        securityPolicyUri);
+  }
+
+  private UserTokenPolicy(
+      @Nullable String policyId,
+      UaEnumeratedType tokenType,
       @Nullable String issuedTokenType,
       @Nullable String issuerEndpointUrl,
       @Nullable String securityPolicyUri) {
@@ -87,8 +102,23 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
     return policyId;
   }
 
-  public UserTokenType getTokenType() {
-    return tokenType;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getTokenTypeValue()} for
+   * the number.
+   */
+  public @Nullable UserTokenType getTokenType() {
+    return this.tokenType instanceof UserTokenType ? (UserTokenType) this.tokenType : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumTokenType() {
+    UserTokenType known = getTokenType();
+    return known != null ? known : this.tokenType;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getTokenTypeValue() {
+    return EnumValues.number(opcUaEnumTokenType());
   }
 
   public @Nullable String getIssuedTokenType() {
@@ -113,7 +143,7 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
     UserTokenPolicy that = (UserTokenPolicy) object;
     var eqb = new EqualsBuilder();
     eqb.append(getPolicyId(), that.getPolicyId());
-    eqb.append(getTokenType(), that.getTokenType());
+    eqb.append(opcUaEnumTokenType(), that.opcUaEnumTokenType());
     eqb.append(getIssuedTokenType(), that.getIssuedTokenType());
     eqb.append(getIssuerEndpointUrl(), that.getIssuerEndpointUrl());
     eqb.append(getSecurityPolicyUri(), that.getSecurityPolicyUri());
@@ -124,7 +154,7 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
   public int hashCode() {
     var hcb = new HashCodeBuilder();
     hcb.append(getPolicyId());
-    hcb.append(getTokenType());
+    hcb.append(opcUaEnumTokenType());
     hcb.append(getIssuedTokenType());
     hcb.append(getIssuerEndpointUrl());
     hcb.append(getSecurityPolicyUri());
@@ -135,7 +165,7 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
   public String toString() {
     var joiner = new StringJoiner(", ", UserTokenPolicy.class.getSimpleName() + "[", "]");
     joiner.add("policyId='" + getPolicyId() + "'");
-    joiner.add("tokenType=" + getTokenType());
+    joiner.add("tokenType=" + opcUaEnumTokenType());
     joiner.add("issuedTokenType='" + getIssuedTokenType() + "'");
     joiner.add("issuerEndpointUrl='" + getIssuerEndpointUrl() + "'");
     joiner.add("securityPolicyUri='" + getSecurityPolicyUri() + "'");
@@ -200,12 +230,14 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
     @Override
     public UserTokenPolicy decodeType(EncodingContext context, UaDecoder decoder) {
       final String policyId;
-      final UserTokenType tokenType;
+      final UaEnumeratedType tokenType;
       final String issuedTokenType;
       final String issuerEndpointUrl;
       final String securityPolicyUri;
       policyId = decoder.decodeString("PolicyId");
-      tokenType = UserTokenType.from(decoder.decodeEnum("TokenType"));
+      tokenType =
+          EnumValues.decode(
+              decoder.decodeEnum("TokenType"), UserTokenType::from, UserTokenType.TypeInfo.TYPE_ID);
       issuedTokenType = decoder.decodeString("IssuedTokenType");
       issuerEndpointUrl = decoder.decodeString("IssuerEndpointUrl");
       securityPolicyUri = decoder.decodeString("SecurityPolicyUri");
@@ -216,7 +248,7 @@ public class UserTokenPolicy extends Structure implements UaStructuredType {
     @Override
     public void encodeType(EncodingContext context, UaEncoder encoder, UserTokenPolicy value) {
       encoder.encodeString("PolicyId", value.getPolicyId());
-      encoder.encodeEnum("TokenType", value.getTokenType());
+      encoder.encodeEnum("TokenType", value.opcUaEnumTokenType());
       encoder.encodeString("IssuedTokenType", value.getIssuedTokenType());
       encoder.encodeString("IssuerEndpointUrl", value.getIssuerEndpointUrl());
       encoder.encodeString("SecurityPolicyUri", value.getSecurityPolicyUri());

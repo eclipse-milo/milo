@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -24,7 +25,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.milo.opcua.sdk.core.Reference;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
@@ -33,6 +36,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
+import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
@@ -155,11 +159,15 @@ class TypeModelConsistencyTest {
           case "extension" -> ExtensionObject.encode(DefaultEncodingContext.INSTANCE, argument);
           default -> throw new AssertionError(container);
         };
-    var fx = TypeFixtures.create();
-    var type = fx.addObjectType("Arguments", NodeIds.BaseObjectType);
     var declaration =
-        fx.addVariableDeclaration(
-            type, "V", NodeIds.BaseDataVariableType, NodeIds.ModellingRule_Mandatory);
+        new UaVariableNode(
+            mock(UaNodeContext.class),
+            new NodeId(1, "Arguments.V"),
+            new QualifiedName(1, "V"),
+            LocalizedText.english("V"),
+            LocalizedText.NULL_VALUE,
+            UInteger.MIN,
+            UInteger.MIN);
     declaration.setDataType(NodeIds.Argument);
     declaration.setValue(new DataValue(new Variant(source)));
     AttributeSnapshot snapshot = AttributeSnapshot.of(declaration);

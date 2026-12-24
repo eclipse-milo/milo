@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
+import org.eclipse.milo.opcua.sdk.client.OpcUaClient;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -44,10 +45,19 @@ import org.jspecify.annotations.Nullable;
  */
 public final class EventTestSupport {
 
+  public static final double FAST_PUBLISHING_INTERVAL_MS = 50.0;
   private static final long AWAIT_TIMEOUT_MS = 5_000;
-  private static final long SETTLE_MS = 2_000;
+  private static final long SETTLE_MS = 300;
 
   private EventTestSupport() {}
+
+  /**
+   * Create an {@link OpcUaSubscription} configured with {@link #FAST_PUBLISHING_INTERVAL_MS} so
+   * event and condition tests deliver notifications quickly without waiting on the 1s default.
+   */
+  public static OpcUaSubscription newFastSubscription(OpcUaClient client) {
+    return new OpcUaSubscription(client, FAST_PUBLISHING_INTERVAL_MS);
+  }
 
   /**
    * Create a {@link SimpleAttributeOperand} selecting the Value of the event field at {@code
@@ -168,7 +178,7 @@ public final class EventTestSupport {
         }
       }
       //noinspection BusyWait
-      Thread.sleep(50);
+      Thread.sleep(10);
     }
 
     fail("expected event was not delivered: " + description);

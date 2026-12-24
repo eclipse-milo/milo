@@ -36,6 +36,7 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfig;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredDataItem;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -127,6 +128,62 @@ class AddressSpaceSamplingGroupTest {
     assertEquals(1, delivered.value().value());
     assertNotNull(delivered.sourceTime(), "Source timestamps were asked for");
     assertNull(delivered.serverTime(), "Server timestamps were not");
+  }
+
+  // The previous user's Read can return after the new user's queue has already been refreshed.
+  // Queuing that result would put an old reading ahead of the new user's first sample.
+  @Test
+  void aReadOvertakenByAUserChangeDoesNotRepopulateTheQueue() throws Exception {
+    MonitoredDataItem item = SamplingTestItems.item(server, session, "temperature");
+    var old = new DataValue(new Variant(21));
+    var fresh = new DataValue(new Variant(22));
+
+    when(addressSpace.read(any(), eq(0d), eq(TimestampsToReturn.Both), anyList()))
+        .thenAnswer(
+            invocation -> {
+              doReturn(1L).when(session).getAccessEpoch();
+              doReturn(1L).when(session).getUserEpoch();
+              item.setReadAccessResultAfterSessionChange(
+                  AccessResult.ALLOWED, session, item.getMoves(), 1L);
+              return List.of(old);
+            })
+        .thenAnswer(
+            invocation -> {
+              // The same user reactivating the Session during the next Read keeps that sample.
+              doReturn(2L).when(session).getAccessEpoch();
+              item.setReadAccessResultAfterSessionChange(
+                  AccessResult.ALLOWED, session, item.getMoves(), 2L);
+              return List.of(fresh);
+            });
+
+    group.sample(List.of(item)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+    assertTrue(SamplingTestItems.drain(item).isEmpty(), "the previous user's sample arrived late");
+
+    group.sample(List.of(item)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+    assertEquals(22, SamplingTestItems.drain(item).get(0).value().value());
+  }
+
+  // A transfer can take just one item away and back during a batch Read. Its original Session
+  // and user have not changed, but the item may have changed users while it was away.
+  @Test
+  void aRoundTripDuringAReadLeavesTheOtherItemsInTheBatchAlone() throws Exception {
+    MonitoredDataItem moved = SamplingTestItems.item(server, session, "temperature");
+    MonitoredDataItem stayed = SamplingTestItems.item(server, session, "pressure");
+
+    when(addressSpace.read(any(), eq(0d), eq(TimestampsToReturn.Both), anyList()))
+        .thenAnswer(
+            invocation -> {
+              moved.setSession(otherSession);
+              moved.setSession(session);
+              moved.setReadAccessResultAfterSessionChange(
+                  AccessResult.ALLOWED, session, moved.getMoves(), session.getAccessEpoch());
+              return List.of(new DataValue(new Variant(21)), new DataValue(new Variant(42)));
+            });
+
+    group.sample(List.of(moved, stayed)).toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+    assertTrue(SamplingTestItems.drain(moved).isEmpty(), "the item left during the Read");
+    assertEquals(42, SamplingTestItems.drain(stayed).get(0).value().value());
   }
 
   // A Read bigger than MaxNodesPerRead is what the server tells clients it refuses; the sampler

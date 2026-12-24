@@ -129,7 +129,8 @@ public class DatagramConnectionTransportDataType extends ConnectionTransportData
       final NetworkAddressDataType discoveryAddress;
       {
         ExtensionObject xo = decoder.decodeExtensionObject("DiscoveryAddress");
-        discoveryAddress = (NetworkAddressDataType) xo.decode(context);
+        discoveryAddress =
+            xo == null || xo.isNull() ? null : (NetworkAddressDataType) xo.decode(context);
       }
       return new DatagramConnectionTransportDataType(discoveryAddress);
     }
@@ -138,7 +139,9 @@ public class DatagramConnectionTransportDataType extends ConnectionTransportData
     public void encodeType(
         EncodingContext context, UaEncoder encoder, DatagramConnectionTransportDataType value) {
       {
-        ExtensionObject xo = ExtensionObject.encode(context, value.getDiscoveryAddress());
+        NetworkAddressDataType fieldValue = value.getDiscoveryAddress();
+        ExtensionObject xo =
+            fieldValue == null ? null : ExtensionObject.encode(context, fieldValue);
         encoder.encodeExtensionObject("DiscoveryAddress", xo);
       }
     }

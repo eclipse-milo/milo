@@ -35,11 +35,24 @@
  * selected endpoint then accompanies every inbound request via {@link
  * org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext#getEndpoint}, so the
  * application layers (Session creation and activation in particular) consume the channel's
- * selection instead of re-deriving it.
+ * selection instead of re-deriving it. A SecurityPolicy.None channel is the exception: no
+ * certificate binds it to the endpoint it selected, so the endpoint it carries keeps advertising
+ * the certificate that was current when it opened, and the application may resolve the same key
+ * against its current endpoints instead.
  *
  * <p>An unsecured (SecurityPolicy.None) channel that matches no explicit None endpoint carries no
  * endpoint selection at all: it is a discovery-only channel, on which the application may still
  * choose to serve Discovery services but must not create Sessions.
+ *
+ * <h2>Response size limits</h2>
+ *
+ * <p>A client limits the responses it receives in two places: the MaxMessageSize of the channel,
+ * from its Hello, and the MaxResponseMessageSize of its Session, from CreateSession. The transport
+ * knows the channel but not the Session, so when a request arrives it asks the application for the
+ * Session's limit through {@link
+ * org.eclipse.milo.opcua.stack.transport.server.ServerApplicationContext#getMaxResponseBodySize}.
+ * It measures the response while encoding it and sends a Bad_ResponseTooLarge ServiceFault in place
+ * of one over either limit, keeping the channel open.
  *
  * <p>{@link org.eclipse.milo.opcua.stack.transport.server.ServiceRequest} is the concrete carrier
  * of a request and its transport details; {@link

@@ -16,6 +16,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.GenericDataTypeCodec;
 import org.eclipse.milo.opcua.stack.core.encoding.UaDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.UaEncoder;
+import org.eclipse.milo.opcua.stack.core.types.UaEnumeratedType;
 import org.eclipse.milo.opcua.stack.core.types.UaRequestMessageType;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
@@ -44,7 +45,7 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
 
   private final UInteger subscriptionId;
 
-  private final MonitoringMode monitoringMode;
+  private final @Nullable UaEnumeratedType monitoringMode;
 
   private final UInteger @Nullable [] monitoredItemIds;
 
@@ -52,6 +53,14 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
       RequestHeader requestHeader,
       UInteger subscriptionId,
       MonitoringMode monitoringMode,
+      UInteger @Nullable [] monitoredItemIds) {
+    this(requestHeader, subscriptionId, (UaEnumeratedType) monitoringMode, monitoredItemIds);
+  }
+
+  private SetMonitoringModeRequest(
+      RequestHeader requestHeader,
+      UInteger subscriptionId,
+      UaEnumeratedType monitoringMode,
       UInteger @Nullable [] monitoredItemIds) {
     this.requestHeader = requestHeader;
     this.subscriptionId = subscriptionId;
@@ -87,8 +96,25 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
     return subscriptionId;
   }
 
-  public MonitoringMode getMonitoringMode() {
-    return monitoringMode;
+  /**
+   * Returns the known constant, or null if absent or unknown. See {@link #getMonitoringModeValue()}
+   * for the number.
+   */
+  public @Nullable MonitoringMode getMonitoringMode() {
+    return this.monitoringMode instanceof MonitoringMode
+        ? (MonitoringMode) this.monitoringMode
+        : null;
+  }
+
+  /** Returns the enum field for encoding, including any unknown numbers retained by a subtype. */
+  protected @Nullable UaEnumeratedType opcUaEnumMonitoringMode() {
+    MonitoringMode known = getMonitoringMode();
+    return known != null ? known : this.monitoringMode;
+  }
+
+  /** Returns the Int32 value, including unknown numbers, or null if absent. */
+  public @Nullable Integer getMonitoringModeValue() {
+    return EnumValues.number(opcUaEnumMonitoringMode());
   }
 
   public UInteger @Nullable [] getMonitoredItemIds() {
@@ -106,7 +132,7 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
     var eqb = new EqualsBuilder();
     eqb.append(getRequestHeader(), that.getRequestHeader());
     eqb.append(getSubscriptionId(), that.getSubscriptionId());
-    eqb.append(getMonitoringMode(), that.getMonitoringMode());
+    eqb.append(opcUaEnumMonitoringMode(), that.opcUaEnumMonitoringMode());
     eqb.append(getMonitoredItemIds(), that.getMonitoredItemIds());
     return eqb.build();
   }
@@ -116,7 +142,7 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
     var hcb = new HashCodeBuilder();
     hcb.append(getRequestHeader());
     hcb.append(getSubscriptionId());
-    hcb.append(getMonitoringMode());
+    hcb.append(opcUaEnumMonitoringMode());
     hcb.append(getMonitoredItemIds());
     return hcb.build();
   }
@@ -126,7 +152,7 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
     var joiner = new StringJoiner(", ", SetMonitoringModeRequest.class.getSimpleName() + "[", "]");
     joiner.add("requestHeader=" + getRequestHeader());
     joiner.add("subscriptionId=" + getSubscriptionId());
-    joiner.add("monitoringMode=" + getMonitoringMode());
+    joiner.add("monitoringMode=" + opcUaEnumMonitoringMode());
     joiner.add("monitoredItemIds=" + java.util.Arrays.toString(getMonitoredItemIds()));
     return joiner.toString();
   }
@@ -182,11 +208,15 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
     public SetMonitoringModeRequest decodeType(EncodingContext context, UaDecoder decoder) {
       final RequestHeader requestHeader;
       final UInteger subscriptionId;
-      final MonitoringMode monitoringMode;
+      final UaEnumeratedType monitoringMode;
       final UInteger[] monitoredItemIds;
       requestHeader = (RequestHeader) decoder.decodeStruct("RequestHeader", RequestHeader.TYPE_ID);
       subscriptionId = decoder.decodeUInt32("SubscriptionId");
-      monitoringMode = MonitoringMode.from(decoder.decodeEnum("MonitoringMode"));
+      monitoringMode =
+          EnumValues.decode(
+              decoder.decodeEnum("MonitoringMode"),
+              MonitoringMode::from,
+              MonitoringMode.TypeInfo.TYPE_ID);
       monitoredItemIds = decoder.decodeUInt32Array("MonitoredItemIds");
       return new SetMonitoringModeRequest(
           requestHeader, subscriptionId, monitoringMode, monitoredItemIds);
@@ -197,7 +227,7 @@ public class SetMonitoringModeRequest extends Structure implements UaRequestMess
         EncodingContext context, UaEncoder encoder, SetMonitoringModeRequest value) {
       encoder.encodeStruct("RequestHeader", value.getRequestHeader(), RequestHeader.TYPE_ID);
       encoder.encodeUInt32("SubscriptionId", value.getSubscriptionId());
-      encoder.encodeEnum("MonitoringMode", value.getMonitoringMode());
+      encoder.encodeEnum("MonitoringMode", value.opcUaEnumMonitoringMode());
       encoder.encodeUInt32Array("MonitoredItemIds", value.getMonitoredItemIds());
     }
   }

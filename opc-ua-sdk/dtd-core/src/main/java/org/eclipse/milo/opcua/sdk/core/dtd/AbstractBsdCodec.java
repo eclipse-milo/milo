@@ -297,7 +297,8 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
         DataTypeCodec codec = dictionary.getCodec(description);
 
         if (codec != null) {
-          return codec.decode(context, decoder);
+          // Through the decoder, which counts the nesting level.
+          return decoder.decodeStruct(fieldName, codec);
         } else {
           throw new UaSerializationException(
               StatusCodes.Bad_DecodingError,
@@ -359,7 +360,8 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
                     description, type.getDataTypeId(), type.getEncodingId(), structuredType);
             structValue = new BsdStructWrapper<>(dataType, value);
           }
-          codec.encode(context, encoder, structValue);
+          // Through the encoder, which counts the nesting level.
+          encoder.encodeStruct(fieldName, structValue, codec);
         } else {
           throw new UaSerializationException(
               StatusCodes.Bad_EncodingError,

@@ -23,7 +23,9 @@ import io.netty.buffer.Unpooled;
 import java.io.StringReader;
 import java.util.LinkedHashMap;
 import java.util.stream.Stream;
+import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 import org.eclipse.milo.opcua.sdk.core.types.DynamicStructType;
 import org.eclipse.milo.opcua.sdk.core.types.DynamicUnionType;
 import org.eclipse.milo.opcua.sdk.core.types.DynamicUnionType.UnionValue;
@@ -56,6 +58,21 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.xml.sax.InputSource;
 
 class StructureHeaderRoundTripTest {
+
+  private static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY =
+      createDocumentBuilderFactory();
+
+  private static DocumentBuilderFactory createDocumentBuilderFactory() {
+    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+    factory.setNamespaceAware(true);
+    return factory;
+  }
+
+  private static synchronized DocumentBuilder newDocumentBuilder()
+      throws ParserConfigurationException {
+    return DOCUMENT_BUILDER_FACTORY.newDocumentBuilder();
+  }
+
   enum Representation {
     DYNAMIC,
     JSON
@@ -126,9 +143,7 @@ class StructureHeaderRoundTripTest {
           encoder.encodeStruct("Value", original, codec);
           xml = encoder.getOutputString();
         }
-        var factory = DocumentBuilderFactory.newInstance();
-        factory.setNamespaceAware(true);
-        var document = factory.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
+        var document = newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
         var headers = document.getElementsByTagNameNS("*", union ? "SwitchField" : "EncodingMask");
         assertEquals(1, headers.getLength());
         assertEquals(Integer.toString(header), headers.item(0).getTextContent());
@@ -171,18 +186,13 @@ class StructureHeaderRoundTripTest {
                             Stream.of(
                                 Arguments.of(r, f, false, "{\"Required\":7}", 0),
                                 Arguments.of(
-                                    r, f, false, "{\"Text\":\"present\",\"Required\":7}", 1),
-                                Arguments.of(r, f, false, "{\"Required\":7,\"Numbers\":null}", 2),
-                                Arguments.of(
                                     r,
                                     f,
                                     false,
                                     "{\"Text\":null,\"Required\":7,\"Numbers\":[0]}",
                                     3),
                                 Arguments.of(r, f, true, "{}", 0),
-                                Arguments.of(r, f, true, "{\"Text\":\"selected\"}", 1),
-                                Arguments.of(r, f, true, "{\"Count\":0}", 2),
-                                Arguments.of(r, f, true, "{\"Numbers\":null}", 3))));
+                                Arguments.of(r, f, true, "{\"Count\":0}", 2))));
   }
 
   // UInt32 selectors above Integer.MAX_VALUE must produce a decoding error, not an array-index

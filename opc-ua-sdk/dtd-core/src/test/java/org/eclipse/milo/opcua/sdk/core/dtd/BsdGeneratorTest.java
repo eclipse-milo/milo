@@ -17,12 +17,28 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import javax.xml.namespace.QName;
+import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 import org.junit.jupiter.api.Test;
 import org.opcfoundation.opcua.binaryschema.StructuredType;
 import org.w3c.dom.Element;
 
 class BsdGeneratorTest {
+
+  private static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY =
+      createDocumentBuilderFactory();
+
+  private static DocumentBuilderFactory createDocumentBuilderFactory() {
+    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+    factory.setNamespaceAware(true);
+    return factory;
+  }
+
+  private static synchronized DocumentBuilder newDocumentBuilder()
+      throws ParserConfigurationException {
+    return DOCUMENT_BUILDER_FACTORY.newDocumentBuilder();
+  }
 
   // Array lengths and optional switches must survive dictionary export for other clients.
   @Test
@@ -44,11 +60,8 @@ class BsdGeneratorTest {
     var output = new ByteArrayOutputStream();
     BsdGenerator.generate(dictionary, output);
 
-    var factory = DocumentBuilderFactory.newInstance();
-    factory.setNamespaceAware(true);
     Element root =
-        factory
-            .newDocumentBuilder()
+        newDocumentBuilder()
             .parse(new ByteArrayInputStream(output.toByteArray()))
             .getDocumentElement();
     String namespace = "http://opcfoundation.org/BinarySchema/";

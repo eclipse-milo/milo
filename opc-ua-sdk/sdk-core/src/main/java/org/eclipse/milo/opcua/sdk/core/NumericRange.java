@@ -206,6 +206,22 @@ public final class NumericRange {
     return writeToValueAtRange(current, update, range);
   }
 
+  /**
+   * Write {@code update} into {@code current} at {@code range}, returning a copy of {@code current}
+   * with the range replaced.
+   *
+   * <p>In every dimension, the update must have exactly as many elements as the range selects (OPC
+   * 10000-4 §7.27); otherwise the write is refused with {@code Bad_IndexRangeDataMismatch}.
+   *
+   * @param current the current value.
+   * @param update the data to write at {@code range}.
+   * @param range the range to write.
+   * @return a copy of {@code current} with {@code update} written at {@code range}.
+   * @throws UaException with {@code Bad_IndexRangeNoData} if the range falls outside {@code
+   *     current}, {@code Bad_IndexRangeDataMismatch} if the size of {@code update} doesn't match
+   *     the range, or {@code Bad_TypeMismatch} if {@code update} holds a different type than {@code
+   *     current}.
+   */
   public static Object writeToValueAtRange(Object current, Object update, NumericRange range)
       throws UaException {
 
@@ -215,8 +231,10 @@ public final class NumericRange {
 
     try {
       return writeToValueAtRange(current, update, range, 1);
-    } catch (Throwable ex) {
-      throw new UaException(StatusCodes.Bad_IndexRangeNoData, ex);
+    } catch (UaException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new UaException(StatusCodes.Bad_IndexRangeNoData, e);
     }
   }
 
@@ -244,6 +262,7 @@ public final class NumericRange {
         if (low >= length || high >= length) {
           throw new UaException(StatusCodes.Bad_IndexRangeNoData);
         }
+        checkUpdateLength(update, low, high);
 
         for (int i = 0; i < length; i++) {
           Object element;
@@ -257,13 +276,17 @@ public final class NumericRange {
 
         return copy;
       } else if (current instanceof String cs) {
-        String us = (String) update;
+        if (!(update instanceof String us)) {
+          throw new UaException(StatusCodes.Bad_TypeMismatch);
+        }
+
         int length = cs.length();
         StringBuilder copy = new StringBuilder();
 
         if (low >= length || high >= length) {
           throw new UaException(StatusCodes.Bad_IndexRangeNoData);
         }
+        checkUpdateLength(us, low, high);
 
         for (int i = 0; i < length; i++) {
           if (i < low || i > high) {
@@ -275,13 +298,17 @@ public final class NumericRange {
 
         return copy.toString();
       } else if (current instanceof ByteString bs) {
-        ByteString us = (ByteString) update;
+        if (!(update instanceof ByteString us)) {
+          throw new UaException(StatusCodes.Bad_TypeMismatch);
+        }
+
         int length = bs.length();
         byte[] copy = new byte[length];
 
         if (low >= length || high >= length) {
           throw new UaException(StatusCodes.Bad_IndexRangeNoData);
         }
+        checkUpdateLength(us, low, high);
 
         for (int i = 0; i < length; i++) {
           if (i < low || i > high) {
@@ -303,6 +330,7 @@ public final class NumericRange {
       if (low >= length || high >= length) {
         throw new UaException(StatusCodes.Bad_IndexRangeNoData);
       }
+      checkUpdateLength(update, low, high);
 
       for (int i = 0; i < length; i++) {
         if (i < low || i > high) {
@@ -317,6 +345,34 @@ public final class NumericRange {
       }
 
       return copy;
+    }
+  }
+
+  /**
+   * Check that {@code update} holds exactly the {@code high - low + 1} elements the range selects
+   * in this dimension. OPC 10000-4 §7.27: "When writing a value, the size of the array shall match
+   * the size specified by the NumericRange."
+   */
+  private static void checkUpdateLength(Object update, int low, int high) throws UaException {
+    int expected = high - low + 1;
+
+    int actual;
+    if (update.getClass().isArray()) {
+      actual = Array.getLength(update);
+    } else if (update instanceof String s) {
+      actual = s.length();
+    } else if (update instanceof ByteString bs) {
+      actual = bs.length();
+    } else {
+      throw new UaException(
+          StatusCodes.Bad_IndexRangeDataMismatch,
+          "update is not an array: " + update.getClass().getSimpleName());
+    }
+
+    if (actual != expected) {
+      throw new UaException(
+          StatusCodes.Bad_IndexRangeDataMismatch,
+          String.format("range selects %d elements, update has %d", expected, actual));
     }
   }
 }

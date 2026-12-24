@@ -63,6 +63,8 @@ class OpcUaXmlNamespaceTest {
   private static final String CUSTOM_XML = "urn:milo:test:xml";
   private static final Map<String, String> MAPPINGS =
       Map.of(DI, DI_XML, AMB, AMB_XML, CUSTOM, CUSTOM_XML);
+  private static final DocumentBuilderFactory DOCUMENT_BUILDER_FACTORY =
+      createDocumentBuilderFactory();
   private static Schema schema;
 
   @BeforeAll
@@ -441,13 +443,23 @@ class OpcUaXmlNamespaceTest {
     validator.validate(new DOMSource(document(xml)));
   }
 
+  private static DocumentBuilderFactory createDocumentBuilderFactory() {
+    try {
+      var factory = DocumentBuilderFactory.newInstance();
+      factory.setNamespaceAware(true);
+      factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+      factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+      factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+      return factory;
+    } catch (Exception e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
+
   private static Document document(String xml) throws Exception {
-    var factory = DocumentBuilderFactory.newInstance();
-    factory.setNamespaceAware(true);
-    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-    factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
-    return factory.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
+    return DOCUMENT_BUILDER_FACTORY
+        .newDocumentBuilder()
+        .parse(new InputSource(new StringReader(xml)));
   }
 
   // Hand-written field layouts are deliberately independent of Milo's XML decoder. Test-only

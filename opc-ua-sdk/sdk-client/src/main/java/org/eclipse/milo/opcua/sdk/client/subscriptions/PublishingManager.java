@@ -51,6 +51,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.RepublishResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.StatusChangeNotification;
 import org.eclipse.milo.opcua.stack.core.types.structured.SubscriptionAcknowledgement;
+import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
 import org.eclipse.milo.opcua.stack.core.util.TaskQueue;
 import org.eclipse.milo.opcua.stack.core.util.Unit;
 import org.jspecify.annotations.Nullable;
@@ -990,30 +991,25 @@ public class PublishingManager {
                     // Nothing to process — no entry, or a queue already shut down — but the
                     // permit still has to be released, and doing it here would re-enter
                     // sendPublishRequest() on this thread.
-                    client
-                        .getTransport()
-                        .getConfig()
-                        .getExecutor()
-                        .execute(() -> releasePendingPublish(pendingCount, activation));
+                    RejectedExecutionFallback.execute(
+                        client.getTransport().getConfig().getExecutor(),
+                        () -> releasePendingPublish(pendingCount, activation));
                   }
                 } else {
                   // The failure path is dispatched asynchronously: it may run on a wheel timer
                   // thread (request timeout) or inline on the caller's thread (a request that
                   // fails before it is sent), and it re-enters maybeSendPublishRequests(), which
                   // would otherwise recurse into sendPublishRequest() on that same thread.
-                  client
-                      .getTransport()
-                      .getConfig()
-                      .getExecutor()
-                      .execute(
-                          () ->
-                              handlePublishFailure(
-                                  ex,
-                                  requestHandle,
-                                  pendingCount,
-                                  drainedAcknowledgements,
-                                  generation,
-                                  activation));
+                  RejectedExecutionFallback.execute(
+                      client.getTransport().getConfig().getExecutor(),
+                      () ->
+                          handlePublishFailure(
+                              ex,
+                              requestHandle,
+                              pendingCount,
+                              drainedAcknowledgements,
+                              generation,
+                              activation));
                 }
               });
     } catch (Exception e) {
@@ -1430,7 +1426,7 @@ public class PublishingManager {
 
             releasePendingPublish(pendingCount, activation);
           },
-          client.getTransport().getConfig().getExecutor());
+          RejectedExecutionFallback.wrap(client.getTransport().getConfig().getExecutor()));
     } else {
       // The delivery queue is shut down, so the message will never be delivered — but the permit
       // still has to be released, or the pipeline permanently shrinks by one.
@@ -1833,7 +1829,11 @@ public class PublishingManager {
    * a MonitoredItem of the current Subscription has a value that Subscription never reported, and,
    * for a Bad_Timeout StatusChangeNotification, would tear down a Subscription that has not timed
    * out. The entry's registration is what distinguishes the two: it is dropped the moment its
-   * Subscription is.
+   * Subscription is. It is checked before each NotificationData element and each data or event
+   * callback, because any earlier callback can reset the Subscription.
+   *
+   * <p>A NotificationData element that can't be decoded is skipped and reported as lost data in its
+   * place; the elements after it are delivered as usual.
    *
    * @param details the entry for the Subscription the message was received on.
    * @param notificationMessage the {@link NotificationMessage} to deliver.
@@ -1841,45 +1841,68 @@ public class PublishingManager {
   private void deliverNotificationMessage(
       SubscriptionDetails details, NotificationMessage notificationMessage) {
 
-    if (!details.registered) {
-      logger.debug(
-          "Discarding NotificationMessage for a Subscription that no longer exists, "
-              + "subscriptionId={}, sequenceNumber={}",
-          details.subscriptionId,
-          notificationMessage.getSequenceNumber());
-
-      ExtensionObject[] discardedData = notificationMessage.getNotificationData();
-
-      if (discardedData != null && discardedData.length > 0) {
-        // These notifications were received — and may already have been acknowledged, letting the
-        // Server delete its only retransmission copy — but can no longer be attributed: report
-        // them as lost data rather than discarding them without a trace.
-        details.subscription.notifyNotificationDataLost();
-      }
-
-      return;
-    }
-
     ExtensionObject[] notificationData = notificationMessage.getNotificationData();
 
     if (notificationData == null || notificationData.length == 0) {
-      details.subscription.notifyKeepAliveReceived();
+      if (details.registered) {
+        details.subscription.notifyKeepAliveReceived();
+      } else {
+        logger.debug(
+            "Discarding keep-alive for a Subscription that no longer exists, subscriptionId={}",
+            details.subscriptionId);
+      }
     } else {
       for (ExtensionObject xo : notificationData) {
-        Object notification = xo.decode(client.getStaticEncodingContext());
+        if (!details.registered) {
+          discardStaleNotifications(details, notificationMessage);
+          return;
+        }
 
-        if (notification instanceof DataChangeNotification) {
-          MonitoredItemNotification[] monitoredItems =
-              ((DataChangeNotification) notification).getMonitoredItems();
+        Object notification;
 
-          if (monitoredItems != null && monitoredItems.length > 0) {
-            details.subscription.notifyDataReceived(monitoredItems);
+        try {
+          notification = xo.decode(client.getStaticEncodingContext());
+        } catch (RuntimeException e) {
+          // Each element's body was split from the others when the response was decoded, so one
+          // that can't be decoded is skipped without costing the elements after it. Its
+          // notifications are lost all the same: the message was acknowledged on receipt, and a
+          // Republish would return the same bytes.
+          StatusCode status =
+              UaException.extractStatusCode(e)
+                  .orElse(new StatusCode(StatusCodes.Bad_DecodingError));
+
+          logger.warn(
+              "Discarding NotificationData that could not be decoded, subscriptionId={}, "
+                  + "sequenceNumber={}, encodingId={}, status={}: {}",
+              details.subscriptionId,
+              notificationMessage.getSequenceNumber(),
+              xo.getEncodingOrTypeId(),
+              status,
+              e.getMessage());
+
+          details.subscription.notifyNotificationDataLostDuringDelivery();
+
+          continue;
+        }
+
+        if (notification instanceof DataChangeNotification dataChange) {
+          MonitoredItemNotification[] monitoredItems = dataChange.getMonitoredItems();
+
+          if (monitoredItems != null
+              && monitoredItems.length > 0
+              && !details.subscription.notifyDataReceived(
+                  monitoredItems, () -> details.registered)) {
+            discardStaleNotifications(details, notificationMessage);
+            return;
           }
-        } else if (notification instanceof EventNotificationList) {
-          EventFieldList[] events = ((EventNotificationList) notification).getEvents();
+        } else if (notification instanceof EventNotificationList eventList) {
+          EventFieldList[] events = eventList.getEvents();
 
-          if (events != null && events.length > 0) {
-            details.subscription.notifyEventsReceived(events);
+          if (events != null
+              && events.length > 0
+              && !details.subscription.notifyEventsReceived(events, () -> details.registered)) {
+            discardStaleNotifications(details, notificationMessage);
+            return;
           }
         } else if (notification instanceof StatusChangeNotification scn) {
           StatusCode status = scn.getStatus();
@@ -1888,8 +1911,8 @@ public class PublishingManager {
             // The Subscription this message was received on no longer exists on the Server, so its
             // entry goes with it. Keyed on the entry's own id: the live object's current id belongs
             // to whatever Subscription it represents now, which has not timed out. The registered
-            // check at the top of this method is stale by now — application callbacks of arbitrary
-            // duration have run since — so the teardown happens only if this entry is still the
+            // check before this element can be stale by now — another thread can reset the
+            // Subscription at any moment — so the teardown happens only if this entry is still the
             // registered one, and the reset only if the object still represents the Subscription
             // the entry was registered for.
             if (!unregister(details)) {
@@ -1910,6 +1933,19 @@ public class PublishingManager {
         }
       }
     }
+  }
+
+  private void discardStaleNotifications(
+      SubscriptionDetails details, NotificationMessage notificationMessage) {
+
+    logger.debug(
+        "Discarding remaining notifications for a Subscription that no longer exists, "
+            + "subscriptionId={}, sequenceNumber={}",
+        details.subscriptionId,
+        notificationMessage.getSequenceNumber());
+
+    // The message was acknowledged on receipt, so the Server can delete its retransmission copy.
+    details.subscription.notifyNotificationDataLostDuringDelivery();
   }
 
   private long getMaxPendingPublishes() {

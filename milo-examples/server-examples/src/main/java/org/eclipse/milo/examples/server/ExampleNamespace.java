@@ -1146,7 +1146,7 @@ public class ExampleNamespace extends ManagedNamespaceWithLifecycle {
 
     CustomStructType value = new CustomStructType("foo", uint(42), true, CustomEnumType.Field0);
 
-    ExtensionObject xo = ExtensionObject.encode(getServer().getStaticEncodingContext(), value);
+    ExtensionObject xo = ExtensionObject.encode(getServer().getEncodingContext(), value);
 
     customStructTypeVariable.setValue(new DataValue(new Variant(xo)));
 
@@ -1178,7 +1178,7 @@ public class ExampleNamespace extends ManagedNamespaceWithLifecycle {
 
     CustomUnionType value = CustomUnionType.ofBar("hello");
 
-    ExtensionObject xo = ExtensionObject.encode(getServer().getStaticEncodingContext(), value);
+    ExtensionObject xo = ExtensionObject.encode(getServer().getEncodingContext(), value);
 
     customUnionTypeVariable.setValue(new DataValue(new Variant(xo)));
 
@@ -1234,11 +1234,10 @@ public class ExampleNamespace extends ManagedNamespaceWithLifecycle {
     members.put("baz", true);
     DynamicStructType value = new DynamicStructType(dataType, members);
 
-    // Note that we're using getDynamicEncodingContext() here
-    NodeId binaryEncodingId = dataType.getBinaryEncodingId();
-    assert binaryEncodingId != null;
-
-    ExtensionObject xo = ExtensionObject.encode(getServer().getDynamicEncodingContext(), value);
+    // getEncodingContext() finds the codec registered with the dynamic DataTypeManager. Encoding
+    // the value first is optional: the server encodes a DynamicStructType held decoded the same
+    // way.
+    ExtensionObject xo = ExtensionObject.encode(getServer().getEncodingContext(), value);
 
     dynamicStructTypeVariable.setValue(new DataValue(Variant.ofExtensionObject(xo)));
 

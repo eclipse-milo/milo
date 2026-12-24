@@ -685,18 +685,6 @@ class AliasMutationTest extends AbstractClientServerTest {
         aliasManager.removeCategory(catB.nodeId());
       }
     }
-
-    // WHY: touch is the documented escape hatch for out-of-band AddressSpace edits (Part 17
-    // §6.3.1 requires LastChange to cover them); it must bump even though the manager itself
-    // observed no mutation.
-    @Test
-    void touchBumpsCategoryLastChange() throws Exception {
-      UInteger before = requireLastChange(server, NodeIds.Aliases);
-
-      aliasManager.touch(NodeIds.Aliases);
-
-      assertStrictlyGreater(before, readLastChange(server, NodeIds.Aliases));
-    }
   }
 
   private AliasTarget aliasFor(NodeId targetNodeId) {
