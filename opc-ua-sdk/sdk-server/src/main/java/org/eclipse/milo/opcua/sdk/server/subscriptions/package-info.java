@@ -33,12 +33,12 @@
  * items are registered with the server's event notifier. Each item filters what it is given and
  * keeps a bounded queue of notifications. An event item also holds back each Event its Session may
  * not receive, as the server's {@link org.eclipse.milo.opcua.sdk.server.access.AccessController}
- * decides from the ReceiveEvents Permission on the Event's EventType and SourceNode (OPC 10000-3
- * §8.55); see {@link org.eclipse.milo.opcua.sdk.server.access}. When the user, channel, or Session
- * behind an event item changes, the item holds its queue back until the queued Events are checked
- * for the Session as it is now, and drops those it may not receive. The Subscription's publishing
- * timer drains those queues into NotificationMessages and completes queued Publish requests with
- * them.
+ * decides from the Session's access to the item's notifier and the ReceiveEvents Permission on the
+ * Event's EventType and SourceNode (OPC 10000-3 §8.55); see {@link
+ * org.eclipse.milo.opcua.sdk.server.access}. When the user, channel, or Session behind an event
+ * item changes, the item holds its queue back until the queued Events are checked for the Session
+ * as it is now, and drops those it may not receive. The Subscription's publishing timer drains
+ * those queues into NotificationMessages and completes queued Publish requests with them.
  *
  * <p>Deletion can overtake an item's creation callbacks, including when a listener deletes the
  * Subscription from inside a callback. The server-wide data item listener still hears of the
@@ -339,10 +339,11 @@
  *       back does not restore them: the Session counts its changes of user in its {@link
  *       org.eclipse.milo.opcua.sdk.server.Session#getUserEpoch() user epoch}.
  *   <li>For the same user, the recheck asks the AccessController about the Nodes the values in each
- *       message came from, and takes the ReceiveEvents decision for the EventType and SourceNode of
- *       each of its Events. Only a grant keeps a value: a Node the controller does not know counts
- *       against the message, since a kept value cannot be read again. A data item's own report that
- *       its Node may not be read counts as a value of that Node.
+ *       message came from, and checks each of its Events as the event item did: access to the
+ *       notifier the item monitors, and the ReceiveEvents decision for the Event's EventType and
+ *       SourceNode. Only a grant keeps a value: a Node the controller does not know counts against
+ *       the message, since a kept value cannot be read again. A data item's own report that its
+ *       Node may not be read counts as a value of that Node.
  * </ul>
  *
  * <p>The user has to stay the same along the Subscription's whole way. A Subscription counts the
@@ -385,12 +386,12 @@
  * Subscription does, and {@link
  * org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem#recheckQueuedEvents} drops the Events
  * queued for another user without asking whether the new user may receive them. The same user keeps
- * the queued Events the ReceiveEvents check allows, across an activation, a new channel, or a
- * transfer. A one-time Event dropped this way is not sent again, so a client that changes the user
- * of a Session should expect to miss the Events that were not yet published. The RefreshStart,
- * RefreshEnd, RefreshRequired, and EventQueueOverflow Events describe the item and stay queued, and
- * an item that may have dropped a Condition's Event asks for a RefreshRequired marker, so the
- * client knows to call ConditionRefresh.
+ * the queued Events the notifier and ReceiveEvents checks allow, across an activation, a new
+ * channel, or a transfer. A one-time Event dropped this way is not sent again, so a client that
+ * changes the user of a Session should expect to miss the Events that were not yet published. The
+ * RefreshStart, RefreshEnd, RefreshRequired, and EventQueueOverflow Events describe the item and
+ * stay queued, and an item that may have dropped a Condition's Event asks for a RefreshRequired
+ * marker, so the client knows to call ConditionRefresh.
  *
  * <p>A kept message belongs to the Session as it was when the message was sent, whatever its values
  * were queued for. A value an item queued before a change and published after it is in a message of

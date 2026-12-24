@@ -16,6 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.util.List;
+import java.util.Queue;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -23,8 +25,11 @@ import org.eclipse.milo.opcua.sdk.client.identity.UsernameProvider;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
+import org.eclipse.milo.opcua.sdk.core.Reference;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
+import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.sdk.test.EventTestSupport;
@@ -32,13 +37,19 @@ import org.eclipse.milo.opcua.sdk.test.TestNamespace;
 import org.eclipse.milo.opcua.sdk.test.TestServer;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
+import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElement;
+import org.eclipse.milo.opcua.stack.core.types.structured.EventFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
+import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,7 +60,7 @@ import org.junit.jupiter.api.Test;
  * assigned to the Session after a user identity change."
  *
  * <p>The user "admin" has the ConfigureAdmin Role and "user1" the Observer Role. Only
- * ConfigureAdmin has Permissions on the Variable the test monitors.
+ * ConfigureAdmin has Permissions on the Variable and the notifier the tests monitor.
  */
 class UserChangeAccessTest extends AbstractClientServerTest {
 
@@ -60,6 +71,8 @@ class UserChangeAccessTest extends AbstractClientServerTest {
   private volatile RoleMapper user1Roles = identity -> List.of(OBSERVER);
 
   private UaVariableNode variable;
+  private UaObjectNode area;
+  private UaObjectNode source;
   private OpcUaSubscription subscription;
 
   @Override
@@ -90,6 +103,29 @@ class UserChangeAccessTest extends AbstractClientServerTest {
               .buildAndAdd();
       variable.setRolePermissions(
           grant(ADMIN, PermissionType.Field.Browse, PermissionType.Field.Read));
+
+      area =
+          UaObjectNode.builder(context)
+              .setNodeId(newNodeId("UserChange.Area"))
+              .setBrowseName(newQualifiedName("Area"))
+              .setDisplayName(LocalizedText.english("Area"))
+              .setTypeDefinition(NodeIds.BaseObjectType)
+              .buildAndAdd();
+      namespace.registerEventNotifier(area);
+      area.setRolePermissions(grant(ADMIN, PermissionType.Field.Browse));
+
+      // The Events themselves are open to both users.
+      source =
+          UaObjectNode.builder(context)
+              .setNodeId(newNodeId("UserChange.Source"))
+              .setBrowseName(newQualifiedName("Source"))
+              .setDisplayName(LocalizedText.english("Source"))
+              .setTypeDefinition(NodeIds.BaseObjectType)
+              .buildAndAdd();
+      nodeManager.addReferences(
+          new Reference(
+              area.getNodeId(), NodeIds.HasEventSource, source.getNodeId().expanded(), true),
+          server.getNamespaceTable());
     });
   }
 
@@ -143,6 +179,43 @@ class UserChangeAccessTest extends AbstractClientServerTest {
     assertEquals(1, resumed.value().value());
   }
 
+  // Access to the notifier is part of what a change of user has the Server evaluate again, beside
+  // the ReceiveEvents Permission on each Event's type and source. An item on the Server Object,
+  // open to both users, shows when each Event has been through the Subscription.
+  @Test
+  void anEventItemDeliversNothingWhileTheUserMayNotAccessItsNotifier() throws Exception {
+    var fromArea = new LinkedBlockingQueue<Variant>();
+    var fromServer = new LinkedBlockingQueue<Variant>();
+    monitorMessages(area.getNodeId(), fromArea);
+    monitorMessages(NodeIds.Server, fromServer);
+
+    Variant forAdmin = fireEvent("for admin");
+    assertEquals(forAdmin, next(fromServer));
+    assertEquals(forAdmin, next(fromArea));
+
+    client.changeIdentity(new UsernameProvider("user1", "password"));
+
+    Variant forUser1 = fireEvent("for user1");
+    assertEquals(forUser1, next(fromServer));
+    assertNull(
+        fromArea.poll(200, TimeUnit.MILLISECONDS), "user1 may not browse the item's notifier");
+
+    client.changeIdentity(new UsernameProvider("admin", "password"));
+
+    Variant forAdminAgain = fireEvent("for admin again");
+    assertEquals(forAdminAgain, next(fromServer));
+    assertEquals(forAdminAgain, next(fromArea));
+  }
+
+  private void monitorMessages(NodeId notifier, Queue<Variant> messages) throws Exception {
+    OpcUaMonitoredItem item = OpcUaMonitoredItem.newEventItem(notifier, messageFilter());
+    item.setQueueSize(uint(10));
+    item.setEventValueListener((monitoredItem, eventFields) -> messages.add(eventFields[0]));
+
+    subscription.addMonitoredItem(item);
+    subscription.synchronizeMonitoredItems();
+  }
+
   private static <T> T next(BlockingQueue<T> queue) throws InterruptedException {
     T next = queue.poll(5, TimeUnit.SECONDS);
     assertNotNull(next, "a notification was expected");
@@ -151,6 +224,41 @@ class UserChangeAccessTest extends AbstractClientServerTest {
 
   private void setValue(int value) {
     variable.setValue(new DataValue(new Variant(value)));
+  }
+
+  /** Fire an Event from the source in the area, and return its Message field. */
+  private Variant fireEvent(String message) throws Exception {
+    UUID eventId = UUID.randomUUID();
+    BaseEventTypeNode eventNode =
+        server
+            .getEventInstantiator()
+            .createEvent(newNodeId("UserChange/" + eventId), NodeIds.BaseEventType);
+
+    try {
+      eventNode.setBrowseName(newQualifiedName("Event"));
+      eventNode.setDisplayName(LocalizedText.english("Event"));
+      eventNode.setEventId(ByteString.of(eventId.toString().getBytes()));
+      eventNode.setEventType(NodeIds.BaseEventType);
+      eventNode.setSourceNode(source.getNodeId());
+      eventNode.setSourceName("Source");
+      eventNode.setTime(DateTime.now());
+      eventNode.setReceiveTime(DateTime.NULL_VALUE);
+      eventNode.setMessage(LocalizedText.english(message));
+
+      server.getEventNotifier().fire(eventNode);
+
+      return new Variant(eventNode.getMessage());
+    } finally {
+      eventNode.delete();
+    }
+  }
+
+  private static EventFilter messageFilter() {
+    return new EventFilter(
+        new SimpleAttributeOperand[] {
+          EventTestSupport.eventField(NodeIds.BaseEventType, "Message")
+        },
+        new ContentFilter(new ContentFilterElement[0]));
   }
 
   private static RolePermissionType[] grant(NodeId role, PermissionType.Field... fields) {

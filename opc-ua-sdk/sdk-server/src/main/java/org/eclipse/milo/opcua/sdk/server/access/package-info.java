@@ -17,8 +17,8 @@
  * org.eclipse.milo.opcua.sdk.server.access.AccessController}. TranslateBrowsePathsToNodeIds checks
  * browse access through it, on the starting Node and on every Node a path reaches.
  * CreateMonitoredItems checks read access through it, and TransferSubscriptions rechecks read
- * access for transferred data items. Event MonitoredItems check the ReceiveEvents Permission
- * through it before they deliver each Event.
+ * access for transferred data items. Event MonitoredItems check access to their notifier and the
+ * ReceiveEvents Permission through it before they deliver each Event.
  *
  * <p>A Call can name the Method of an Object by the MethodId of the Object's type. The default
  * controller checks the Method the Call invokes, the one the Object itself has, whichever MethodId
@@ -72,7 +72,8 @@
  * UserRolePermissions} needs it too (OPC 10000-3 §8.55), NodeId and NodeClass included, and is
  * otherwise denied with {@code Bad_UserAccessDenied}. A data MonitoredItem on such an attribute is
  * still created and reports that status as its value. An event MonitoredItem names its notifier's
- * EventNotifier attribute, so it fails at creation when the Session can't browse the notifier.
+ * EventNotifier attribute, so it fails at creation when the Session can't browse the notifier, and
+ * an existing one delivers nothing while the Session can't.
  *
  * <p>For a VariableType's Value write, the controller checks the ValueForVariableType bit of {@code
  * WriteMask} and {@code UserWriteMask} when those attributes are present.
@@ -125,18 +126,22 @@
  * org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager#scheduleReadAccessRetry()}
  * checks the item again until a check can be made. This does not depend on who samples the item.
  *
- * <h2>ReceiveEvents for event MonitoredItems</h2>
+ * <h2>Access to Events for event MonitoredItems</h2>
  *
  * <p>Which Events an event MonitoredItem delivers depends on the Session as well as on the item's
  * filter. When the Session has roles, an Event reaches it only if its Permissions include
  * ReceiveEvents on both the Node the Event's EventType field identifies and the Node its SourceNode
- * field identifies (OPC 10000-3 §8.55). The notifier the item monitors plays no part. A Node
- * restricts Events only when it has {@code RolePermissions} or {@code UserRolePermissions}, or a
- * {@link org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter} supplies
- * permissions for it; a null EventType or SourceNode, or one the AddressSpace does not know,
- * restricts nothing. Condition Events replayed by ConditionRefresh are checked like live Events;
- * the RefreshStart, RefreshEnd, RefreshRequired, and EventQueueOverflow Events describe the item
- * itself and are delivered without a check.
+ * field identifies (OPC 10000-3 §8.55). An EventType or SourceNode restricts Events only when it
+ * has {@code RolePermissions} or {@code UserRolePermissions}, or a {@link
+ * org.eclipse.milo.opcua.sdk.server.access.FallbackUserRolePermissionsFilter} supplies permissions
+ * for it; a null EventType or SourceNode, or one the AddressSpace does not know, restricts nothing.
+ * Condition Events replayed by ConditionRefresh are checked like live Events; the RefreshStart,
+ * RefreshEnd, RefreshRequired, and EventQueueOverflow Events describe the item itself and are
+ * delivered without a check.
+ *
+ * <p>The Session also needs access to the notifier the item monitors, as it did to create the item.
+ * The user may have changed since, so the item asks the {@link
+ * org.eclipse.milo.opcua.sdk.server.access.ReadAccessCache} for each Event.
  *
  * <p>Events arrive far more often than their types and sources change, so an item asks the {@link
  * org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache}, which is keyed by Session,
@@ -185,11 +190,11 @@
  * outside any Subscription lock. It discards the messages sent to another user without a check, and
  * for the rest asks {@link
  * org.eclipse.milo.opcua.sdk.server.access.AccessController#checkReadAccess} about the Nodes each
- * message's values came from and takes the ReceiveEvents decision for each of its Events. It
- * discards the messages the Session may not receive and makes the others available again. A value
- * is kept only on a grant; a Node the controller does not know counts against the message. A
- * message is kept or discarded whole, so one value or Event the Session may not receive costs it
- * the rest of that message.
+ * message's values came from, and takes the notifier and ReceiveEvents decisions for each of its
+ * Events. It discards the messages the Session may not receive and makes the others available
+ * again. A value is kept only on a grant; a Node the controller does not know counts against the
+ * message. A message is kept or discarded whole, so one value or Event the Session may not receive
+ * costs it the rest of that message.
  *
  * <h2>Ownership</h2>
  *

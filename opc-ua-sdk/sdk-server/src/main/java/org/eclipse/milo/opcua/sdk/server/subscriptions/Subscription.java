@@ -38,10 +38,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.AccessControlManager;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SubscriptionDiagnostics;
 import org.eclipse.milo.opcua.sdk.server.items.BaseMonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
+import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem.OriginCollector;
 import org.eclipse.milo.opcua.sdk.server.items.MonitoredItem;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.PublishQueue.PendingPublish;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -720,7 +722,7 @@ public class Subscription {
     int max = maxNotifications - notifications.size();
 
     if (item instanceof MonitoredEventItem eventItem) {
-      return eventItem.getNotifications(notifications, max, origins);
+      return eventItem.getNotifications(notifications, max, origins.collectorFor(eventItem));
     }
 
     int gathered = notifications.size();
@@ -1670,8 +1672,9 @@ public class Subscription {
    *       that the Session may read every Node the values in the message came from. A Node the
    *       controller does not know counts against the message, since a kept value cannot be read
    *       again.
-   *   <li>the Session may not receive one of its Events, by the ReceiveEvents decision for the
-   *       Event's EventType and SourceNode.
+   *   <li>the Session may not receive one of its Events: it may not access the Node the Event's
+   *       item monitors, or the ReceiveEvents decision for the Event's EventType and SourceNode is
+   *       a denial.
    *   <li>it holds a notification of unknown origin, which an event item reports for a notification
    *       that a subclass of the item added on its own: nothing says what to check such a
    *       notification against.
@@ -1835,16 +1838,23 @@ public class Subscription {
         .distinct()
         .forEach(origin -> {
           try {
-            AccessResult result =
-                manager
-                    .getServer()
-                    .getAccessControlManager()
+            AccessControlManager accessControlManager =
+                manager.getServer().getAccessControlManager();
+
+            AccessResult notifierResult =
+                accessControlManager
+                    .getReadAccessCache()
+                    .getOrCheck(session, List.of(origin.notifier()))
+                    .get(origin.notifier());
+
+            AccessResult eventResult =
+                accessControlManager
                     .getReceiveEventsAccessCache()
                     .getOrCheck(session, origin.eventType(), origin.sourceNode());
 
-            // As an event item decides when the Event arrives: an Event whose EventType
-            // or SourceNode names no Node is received.
-            if (result.isDenied()) {
+            // As an event item decides when the Event arrives, only a denial counts: an Event
+            // whose EventType or SourceNode names no Node is received.
+            if ((notifierResult != null && notifierResult.isDenied()) || eventResult.isDenied()) {
               denied.add(origin);
             }
           } catch (Exception e) {
@@ -1921,15 +1931,19 @@ public class Subscription {
    */
   private record Authorization(long moves, long accessEpoch, long userGeneration) {}
 
-  /** The EventType and SourceNode of an Event: the Nodes its ReceiveEvents check is made on. */
-  private record EventOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
+  /**
+   * What an Event was checked for: access to {@code notifier}, which its item monitors, and the
+   * ReceiveEvents Permission on its EventType and SourceNode.
+   */
+  private record EventOrigin(
+      ReadValueId notifier, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {}
 
   /**
    * What the notifications in a NotificationMessage were read from, which is what a Session needs
    * access to in order to receive the message. Filled while the message is gathered, under this
    * Subscription's lock.
    */
-  private static final class MessageOrigins implements MonitoredEventItem.OriginCollector {
+  private static final class MessageOrigins {
 
     /** The Nodes and Attributes of the values in the message. */
     private final List<ReadValueId> readValueIds = new ArrayList<>();
@@ -1940,14 +1954,19 @@ public class Subscription {
     /** Whether the message holds a notification that nothing can be checked for. */
     private boolean unknownOrigin = false;
 
-    @Override
-    public void addOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {
-      eventOrigins.add(new EventOrigin(eventType, sourceNode));
-    }
+    /** Get a collector that adds the origins of the notifications gathered from {@code item}. */
+    private OriginCollector collectorFor(MonitoredEventItem item) {
+      return new OriginCollector() {
+        @Override
+        public void addOrigin(@Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+          eventOrigins.add(new EventOrigin(item.getReadValueId(), eventType, sourceNode));
+        }
 
-    @Override
-    public void addUnknownOrigin() {
-      unknownOrigin = true;
+        @Override
+        public void addUnknownOrigin() {
+          unknownOrigin = true;
+        }
+      };
     }
   }
 

@@ -29,6 +29,7 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.access.ReadAccessCache;
 import org.eclipse.milo.opcua.sdk.server.events.EventContentFilter;
 import org.eclipse.milo.opcua.sdk.server.events.FilterContext;
 import org.eclipse.milo.opcua.sdk.server.events.internal.SessionFilterContext;
@@ -73,12 +74,12 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Events reach an item in three ways. {@link #onEvent} takes live Events from the server's
  * EventNotifier and the Condition Events that ConditionRefresh replays, and delivers those that
- * pass the item's where clause and that its Session may receive: the ReceiveEvents Permission on
- * the Event's EventType and SourceNode (OPC 10000-3 §8.55), as decided by the server's {@link
- * AccessController}. {@link #onRefreshMarker} takes the RefreshStart, RefreshEnd, and
- * RefreshRequired markers, and the item makes an EventQueueOverflow Event itself when its queue
- * overflows. Those tell the client about the item, so they skip both the where clause and the
- * ReceiveEvents check.
+ * pass the item's where clause and that its Session may receive. The server's {@link
+ * AccessController} decides that: the Session needs access to the Node the item monitors, as it did
+ * to create the item, and the ReceiveEvents Permission on the Event's EventType and SourceNode (OPC
+ * 10000-3 §8.55). {@link #onRefreshMarker} takes the RefreshStart, RefreshEnd, and RefreshRequired
+ * markers, and the item makes an EventQueueOverflow Event itself when its queue overflows. Those
+ * tell the client about the item, so they skip the where clause and the access checks.
  *
  * <p>Each queued Event keeps the EventType and SourceNode it was checked for, and the queue as a
  * whole is published only while the Events in it were checked for the Session as it is now: the
@@ -94,9 +95,9 @@ import org.slf4j.LoggerFactory;
  * the item had not yet published, and a one-time Event among them is not sent again. A switch to
  * another user and back loses them too. An activation by the same user, and a
  * TransferSubscriptions, which moves the item between two Sessions of one user, keep them, subject
- * to the ReceiveEvents check. The RefreshStart, RefreshEnd, RefreshRequired, and EventQueueOverflow
- * Events belong to no user and are never dropped. If a dropped Event may have been a Condition's,
- * the item asks for a RefreshRequired marker, as it does after an overflow.
+ * to the notifier and ReceiveEvents checks. The RefreshStart, RefreshEnd, RefreshRequired, and
+ * EventQueueOverflow Events belong to no user and are never dropped. If a dropped Event may have
+ * been a Condition's, the item asks for a RefreshRequired marker, as it does after an overflow.
  */
 public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.QueuedEvent>
     implements EventItem {
@@ -204,8 +205,9 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
   /**
    * Deliver {@code eventNode} to this item if it passes the where clause and this item's Session
-   * may receive it: the server's {@link AccessController} must not deny the Session the
-   * ReceiveEvents Permission on the Event's EventType and SourceNode (OPC 10000-3 §8.55).
+   * may receive it: the server's {@link AccessController} must not deny the Session access to the
+   * Node this item monitors, or the ReceiveEvents Permission on the Event's EventType and
+   * SourceNode (OPC 10000-3 §8.55).
    *
    * <p>Live Events and the Condition Events that ConditionRefresh replays both arrive here. An
    * exception from the filter or the access check is logged and the Event is not delivered.
@@ -291,10 +293,15 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
-   * Whether {@code session} may receive an Event from {@code origin}, as the server's cached
-   * ReceiveEvents decision says.
+   * Whether {@code session} may receive an Event from {@code origin} through this item, as the
+   * server's cached decisions say: it may still access the Node this item monitors, and it has the
+   * ReceiveEvents Permission on the Event's own Nodes.
    */
   private boolean mayReceive(Session session, EventOrigin origin) {
+    if (!mayAccessNotifier(session)) {
+      return false;
+    }
+
     AccessResult result =
         server
             .getAccessControlManager()
@@ -302,6 +309,27 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
             .getOrCheck(session, origin.eventType(), origin.sourceNode());
 
     return !result.isDenied();
+  }
+
+  /**
+   * Whether {@code session} may access the Node this item monitors, by the check
+   * CreateMonitoredItems made for the user who created the item. The user may have changed since,
+   * and the item must not deliver to a user it could not have been created for (Part 4 §5.7.3.1).
+   *
+   * <p>As when the item is created, only a denial counts. This is asked for every Event, so a
+   * decision the cache has is taken from it directly.
+   */
+  private boolean mayAccessNotifier(Session session) {
+    ReadValueId notifier = getReadValueId();
+
+    ReadAccessCache cache = server.getAccessControlManager().getReadAccessCache();
+
+    AccessResult result =
+        cache
+            .get(session, notifier)
+            .orElseGet(() -> cache.getOrCheck(session, List.of(notifier)).get(notifier));
+
+    return result == null || !result.isDenied();
   }
 
   /**
