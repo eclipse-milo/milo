@@ -72,6 +72,7 @@ import org.eclipse.milo.opcua.sdk.server.typetree.DataTypeTreeBuilder;
 import org.eclipse.milo.opcua.sdk.server.typetree.ObjectTypeTreeBuilder;
 import org.eclipse.milo.opcua.sdk.server.typetree.ReferenceTypeTreeBuilder;
 import org.eclipse.milo.opcua.sdk.server.typetree.VariableTypeTreeBuilder;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.Diagnostic;
 import org.eclipse.milo.opcua.stack.core.DiagnosticEncoder;
 import org.eclipse.milo.opcua.stack.core.NamespaceTable;
@@ -409,12 +410,46 @@ public class OpcUaServer extends AbstractServiceHandler {
       participant.startup();
       startedParticipants.add(participant);
     }
+
+    warnIfRolePermissionsNeedRoleMapper();
+
     abortStartupIfShutdownRequested();
 
     bindEndpoints();
 
     if (boundEndpoints.isEmpty()) {
       throw new UaException(StatusCodes.Bad_ConfigurationError, "No endpoints bound");
+    }
+  }
+
+  /**
+   * Warn if the application has put RolePermissions on its Nodes without configuring a {@link
+   * RoleMapper}, which the default AccessController needs to enforce most of them.
+   *
+   * <p>Called once, at startup. It sees the RolePermissions set on the Nodes of registered
+   * NodeManagers by then, and neither those an attribute filter supplies nor those of Nodes added
+   * later. The standard Nodes have none unless the application sets them. A failure to look is
+   * logged and does not stop the startup.
+   */
+  private void warnIfRolePermissionsNeedRoleMapper() {
+    try {
+      if (getRoleMapper().isPresent()) {
+        return;
+      }
+
+      addressSpaceManager
+          .findManagedNode(node -> node.getAttribute(AttributeId.RolePermissions) != null)
+          .ifPresent(node ->
+              logger.warn(
+                  "RolePermissions are configured (on Node {}, for example) but no RoleMapper is."
+                      + " Without one, the default AccessController of Milo 1.x does not enforce"
+                      + " most Permissions, Browse, Read, Write, and Call included. Set one with"
+                      + " OpcUaServerConfigBuilder.setRoleMapper(). Milo 2.0 will always enforce"
+                      + " RolePermissions, since every Session has at least the Anonymous Role"
+                      + " (OPC 10000-3 §4.9.1).",
+                  node.getAttribute(AttributeId.NodeId)));
+    } catch (RuntimeException e) {
+      logger.debug("Could not look for RolePermissions without a RoleMapper", e);
     }
   }
 
