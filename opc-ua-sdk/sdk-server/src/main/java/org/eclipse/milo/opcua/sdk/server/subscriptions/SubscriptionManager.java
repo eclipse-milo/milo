@@ -120,8 +120,6 @@ import org.eclipse.milo.opcua.stack.core.types.structured.SetPublishingModeRespo
 import org.eclipse.milo.opcua.stack.core.types.structured.SetTriggeringRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.SetTriggeringResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.SubscriptionAcknowledgement;
-import org.eclipse.milo.opcua.stack.core.types.structured.TranslateBrowsePathsToNodeIdsRequest;
-import org.eclipse.milo.opcua.stack.core.types.structured.TranslateBrowsePathsToNodeIdsResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.ViewDescription;
 import org.eclipse.milo.opcua.stack.core.util.Lists;
 import org.eclipse.milo.opcua.stack.core.util.RejectedExecutionFallback;
@@ -1812,29 +1810,18 @@ public class SubscriptionManager {
       return Collections.emptyMap();
     }
 
-    var browsePaths =
-        analogItemNodeIds.stream().map(this::createEURangeBrowsePath).toArray(BrowsePath[]::new);
+    List<BrowsePath> browsePaths =
+        analogItemNodeIds.stream().map(this::createEURangeBrowsePath).toList();
 
-    var request =
-        new TranslateBrowsePathsToNodeIdsRequest(
-            new RequestHeader(
-                NodeId.NULL_VALUE, DateTime.now(), uint(0), uint(0), null, uint(0), null),
-            browsePaths);
-
-    TranslateBrowsePathsToNodeIdsResponse response;
-    try {
-      var helper = new BrowsePathsHelper(() -> Optional.of(session), server);
-      response = helper.translateBrowsePaths(request);
-    } catch (UaException e) {
-      LOGGER.warn("Failed to translate EURange browse paths", e);
-      return Collections.emptyMap();
-    }
+    // One path per item. The client's request was already checked against MaxMonitoredItemsPerCall.
+    var helper = new BrowsePathsHelper(() -> Optional.of(session), server);
+    List<BrowsePathResult> results = helper.translate(browsePaths);
 
     var euRangeNodeIds = new ArrayList<NodeId>();
     var nodeIdMapping = new HashMap<Integer, NodeId>();
 
-    for (int i = 0; i < Objects.requireNonNull(response.getResults()).length; i++) {
-      BrowsePathResult result = response.getResults()[i];
+    for (int i = 0; i < results.size(); i++) {
+      BrowsePathResult result = results.get(i);
       if (result.getStatusCode().isGood()
           && Objects.requireNonNull(result.getTargets()).length > 0) {
         BrowsePathTarget target = result.getTargets()[0];

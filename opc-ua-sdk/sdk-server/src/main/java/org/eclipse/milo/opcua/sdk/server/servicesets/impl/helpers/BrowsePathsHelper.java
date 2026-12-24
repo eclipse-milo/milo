@@ -78,6 +78,14 @@ public class BrowsePathsHelper {
     this.server = server;
   }
 
+  /**
+   * Translate the BrowsePaths of a client's request.
+   *
+   * @param request the client's request.
+   * @return the response to the request.
+   * @throws UaException with Bad_NothingToDo if the request has no BrowsePaths, or
+   *     Bad_TooManyOperations if it has more than MaxNodesPerTranslateBrowsePathsToNodeIds.
+   */
   public TranslateBrowsePathsToNodeIdsResponse translateBrowsePaths(
       TranslateBrowsePathsToNodeIdsRequest request) throws UaException {
 
@@ -93,9 +101,24 @@ public class BrowsePathsHelper {
       throw new UaException(StatusCodes.Bad_TooManyOperations);
     }
 
+    List<BrowsePathResult> results = translate(browsePaths);
+    ResponseHeader header = createResponseHeader(request);
+
+    return new TranslateBrowsePathsToNodeIdsResponse(
+        header, results.toArray(BrowsePathResult[]::new), new DiagnosticInfo[0]);
+  }
+
+  /**
+   * Translate any number of BrowsePaths, such as those the server follows to answer another
+   * service. The limit on the BrowsePaths of a client's request does not apply.
+   *
+   * @param browsePaths the BrowsePaths to translate.
+   * @return a result for each of {@code browsePaths}, in the same order.
+   */
+  public List<BrowsePathResult> translate(List<BrowsePath> browsePaths) {
     var results = new ArrayList<BrowsePathResult>(browsePaths.size());
 
-    // Shared by every path in this request, and only this request.
+    // Shared by every path in this call, and only this call.
     var lookups = new Lookups(new HashMap<>(), new HashMap<>());
 
     // One access check covers the starting Node of every path.
@@ -107,10 +130,7 @@ public class BrowsePathsHelper {
       results.add(translate(browsePath, lookups));
     }
 
-    ResponseHeader header = createResponseHeader(request);
-
-    return new TranslateBrowsePathsToNodeIdsResponse(
-        header, results.toArray(BrowsePathResult[]::new), new DiagnosticInfo[0]);
+    return results;
   }
 
   private BrowsePathResult translate(BrowsePath browsePath, Lookups lookups) {

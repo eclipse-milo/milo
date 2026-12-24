@@ -55,6 +55,10 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
 
   private static final String NODE_ID_RANGE_100 = "PercentDeadbandTest_Range100";
   private static final String NODE_ID_ARRAY_DOUBLE = "PercentDeadbandTest_ArrayDouble";
+  private static final String NODE_ID_MANY = "PercentDeadbandTest_Many";
+
+  /** One more than the default MaxNodesPerTranslateBrowsePathsToNodeIds. */
+  private static final int MANY = 251;
 
   private OpcUaSubscription subscription;
 
@@ -81,6 +85,10 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
           new Range(0.0, 100.0),
           new Double[] {10.0, 20.0, 30.0},
           NodeIds.Double);
+
+      for (int i = 0; i < MANY; i++) {
+        createAnalogItemNode(namespace, NODE_ID_MANY + i, new Range(0.0, 100.0), 50.0);
+      }
     } catch (UaException e) {
       throw new RuntimeException(e);
     }
@@ -238,6 +246,24 @@ public class PercentDeadbandTest extends AbstractClientServerTest {
     DataValue reported = receivedValues.poll(5, TimeUnit.SECONDS);
     assertNotNull(reported, "Should notify when any array element exceeds deadband");
     assertArrayEquals(expected, (Double[]) reported.value().value());
+  }
+
+  // The server looks up the EURange of all items in a request at once, by browse path. When that
+  // lookup was held to the limit for a client's TranslateBrowsePathsToNodeIds request, a request
+  // for
+  // more items than the limit failed for every one of them.
+  @Test
+  void oneRequestCanCreateMoreItemsThanAClientMayTranslateBrowsePaths() throws Exception {
+    for (int i = 0; i < MANY; i++) {
+      OpcUaMonitoredItem item = OpcUaMonitoredItem.newDataItem(newNodeId(NODE_ID_MANY + i));
+      item.setFilter(
+          new DataChangeFilter(
+              DataChangeTrigger.StatusValue, uint(DeadbandType.Percent.getValue()), 10.0));
+      subscription.addMonitoredItem(item);
+    }
+
+    // Throws if any item could not be created.
+    subscription.synchronizeMonitoredItems();
   }
 
   private void createAnalogItemNode(
