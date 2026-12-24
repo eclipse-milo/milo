@@ -11,8 +11,11 @@
 package org.eclipse.milo.opcua.sdk.server.nodes;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -761,6 +764,68 @@ public class UaNodeTest {
     Mockito.when(session.getRoleIds())
         .thenReturn(Optional.of(List.of(NodeIds.WellKnownRole_Observer)));
     return session;
+  }
+
+  // Part 4 §7.11.1: picoseconds belong to the timestamp they come with. Reading a Value replaces
+  // the server timestamp with the current time, so the stored picoseconds of the old server
+  // timestamp must not be returned with the new one. Reading used to keep them.
+  @Test
+  void readingValueClearsPicosecondsOfReplacedServerTimestamp() {
+    UaVariableNode node = variable();
+    DataValue stored =
+        new DataValue(
+            new Variant(42),
+            StatusCode.GOOD,
+            new DateTime(1_000L),
+            ushort(11),
+            new DateTime(2_000L),
+            ushort(22));
+    node.setValue(stored);
+
+    DataValue both =
+        AttributeReader.readAttribute(
+            AccessContext.INTERNAL, node, AttributeId.Value, TimestampsToReturn.Both, null, null);
+
+    assertEquals(stored.value(), both.value());
+    assertEquals(stored.statusCode(), both.statusCode());
+    assertEquals(stored.sourceTime(), both.sourceTime());
+    assertEquals(stored.sourcePicoseconds(), both.sourcePicoseconds());
+    assertNotNull(both.serverTime());
+    assertNotEquals(stored.serverTime(), both.serverTime());
+    assertNull(both.serverPicoseconds());
+
+    DataValue server =
+        AttributeReader.readAttribute(
+            AccessContext.INTERNAL, node, AttributeId.Value, TimestampsToReturn.Server, null, null);
+
+    assertNull(server.sourceTime());
+    assertNull(server.sourcePicoseconds());
+    assertNotNull(server.serverTime());
+    assertNotEquals(stored.serverTime(), server.serverTime());
+    assertNull(server.serverPicoseconds());
+
+    DataValue source =
+        AttributeReader.readAttribute(
+            AccessContext.INTERNAL, node, AttributeId.Value, TimestampsToReturn.Source, null, null);
+
+    assertEquals(stored.sourceTime(), source.sourceTime());
+    assertEquals(stored.sourcePicoseconds(), source.sourcePicoseconds());
+    assertNull(source.serverTime());
+    assertNull(source.serverPicoseconds());
+
+    DataValue neither =
+        AttributeReader.readAttribute(
+            AccessContext.INTERNAL,
+            node,
+            AttributeId.Value,
+            TimestampsToReturn.Neither,
+            null,
+            null);
+
+    assertNull(neither.sourceTime());
+    assertNull(neither.sourcePicoseconds());
+    assertNull(neither.serverTime());
+    assertNull(neither.serverPicoseconds());
   }
 
   private UaVariableNode variable() {
