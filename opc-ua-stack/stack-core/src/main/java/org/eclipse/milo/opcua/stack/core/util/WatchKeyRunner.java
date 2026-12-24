@@ -11,13 +11,19 @@
 package org.eclipse.milo.opcua.stack.core.util;
 
 import java.nio.file.ClosedWatchServiceException;
-import java.nio.file.StandardWatchEventKinds;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * Runs a callback when the directory its {@link WatchKey} was registered for may have changed.
+ *
+ * <p>A key that becomes invalid, for example because its directory was deleted, is no longer
+ * watched. The runner returns once no key is valid, the {@link WatchService} is closed, or its
+ * thread is interrupted.
+ */
 public class WatchKeyRunner implements Runnable {
 
   private final Logger logger = LoggerFactory.getLogger(getClass());
@@ -35,19 +41,19 @@ public class WatchKeyRunner implements Runnable {
     while (!Thread.currentThread().isInterrupted()) {
       try {
         WatchKey key = watchService.take();
+        Runnable callback = watchKeys.get(key);
 
-        if (watchKeys.containsKey(key)) {
-          boolean runKey =
-              key.pollEvents().stream().anyMatch(e -> e.kind() != StandardWatchEventKinds.OVERFLOW);
-
-          if (runKey) {
-            watchKeys.get(key).run();
-          }
+        // OVERFLOW counts too: it says that events were lost, so something may have changed.
+        if (callback != null && !key.pollEvents().isEmpty()) {
+          callback.run();
         }
 
         if (!key.reset()) {
-          logger.warn("Failed to reset watch key");
-          break;
+          logger.warn("{} can no longer be watched for changes", key.watchable());
+
+          if (watchKeys.keySet().stream().noneMatch(WatchKey::isValid)) {
+            break;
+          }
         }
       } catch (ClosedWatchServiceException e) {
         logger.info("Watcher got closed");
