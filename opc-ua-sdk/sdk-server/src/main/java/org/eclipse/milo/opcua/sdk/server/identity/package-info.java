@@ -58,6 +58,16 @@
  * defaults. Ciphertexts must be a positive multiple of the asymmetric cipher block size, and all
  * padding bytes after the decrypted secret and ServerNonce must be zero.
  *
+ * <h2>Repeated failed logins</h2>
+ *
+ * <p>The server counts the tokens each client presents that the validator does not accept, whatever
+ * the reason, and stops calling the validator for a client that has presented too many. {@link
+ * org.eclipse.milo.opcua.sdk.server.OpcUaServerConfigLimits#getMaxFailedLoginsPerClient()} sets the
+ * limit. Anonymous tokens are not counted. A validator that fails because it cannot reach its user
+ * database counts as well, so a client may have to wait for up to one window after the database is
+ * back. A validator that needs more than this, such as locking a user account, keeps that state
+ * itself.
+ *
  * <h2>Extension guidance</h2>
  *
  * <p>Applications usually extend the abstract validators and implement only the final credential

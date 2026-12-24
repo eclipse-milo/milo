@@ -130,11 +130,14 @@ public class SessionManager {
    */
   private final List<ByteString> clientNonces = new CopyOnWriteArrayList<>();
 
+  private final FailedLoginLimiter failedLoginLimiter;
+
   private final OpcUaServer server;
 
   SessionManager(OpcUaServer server, Executor executor) {
     this.server = server;
 
+    failedLoginLimiter = new FailedLoginLimiter(server.getConfig().getLimits(), System::nanoTime);
     sessionListenerTaskQueue = new TaskQueue(executor);
   }
 
@@ -925,7 +928,8 @@ public class SessionManager {
                   request.getUserIdentityToken(), session.getEndpoint().getUserIdentityTokens());
 
           Identity identity =
-              validateIdentityToken(
+              login(
+                  context,
                   session,
                   session.getEndpoint(),
                   session.getSecurityConfiguration(),
@@ -985,7 +989,8 @@ public class SessionManager {
               decodeIdentityToken(request.getUserIdentityToken(), endpoint.getUserIdentityTokens());
 
           Identity identity =
-              validateIdentityToken(
+              login(
+                  context,
                   session,
                   endpoint,
                   newSecurityConfiguration,
@@ -1059,7 +1064,8 @@ public class SessionManager {
               request.getUserIdentityToken(), session.getEndpoint().getUserIdentityTokens());
 
       Identity identity =
-          validateIdentityToken(
+          login(
+              context,
               session,
               session.getEndpoint(),
               session.getSecurityConfiguration(),
@@ -1283,6 +1289,55 @@ public class SessionManager {
             .orElse(null);
 
     return new AnonymousIdentityToken(policyId);
+  }
+
+  /**
+   * Validate an identity token, unless the client that sent it has failed too many logins recently.
+   *
+   * @param context the context of the ActivateSession request carrying the token.
+   * @throws UaException with Bad_ServerTooBusy if the client's logins are refused, or as thrown by
+   *     {@link #validateIdentityToken}.
+   */
+  private Identity login(
+      ServiceRequestContext context,
+      Session session,
+      EndpointDescription endpoint,
+      SecurityConfiguration configuration,
+      UserIdentityToken token,
+      SignatureData tokenSignature)
+      throws UaException {
+
+    // There is no secret behind an anonymous token, so nothing to try repeatedly.
+    if (token instanceof AnonymousIdentityToken) {
+      return validateIdentityToken(session, endpoint, configuration, token, tokenSignature);
+    }
+
+    return failedLoginLimiter.login(
+        getClientId(context, configuration),
+        () -> validateIdentityToken(session, endpoint, configuration, token, tokenSignature));
+  }
+
+  /**
+   * Identify the client to count failed logins for. OPC 10000-4 §5.7.3.1 goes by the ApplicationUri
+   * on a secured channel and by the IP address on an unsecured one. A certificate without an
+   * ApplicationUri stands for itself.
+   */
+  private static Object getClientId(
+      ServiceRequestContext context, SecurityConfiguration configuration) throws UaException {
+
+    X509Certificate certificate = configuration.getClientCertificate();
+
+    if (certificate == null) {
+      return context.clientAddress();
+    }
+
+    // The client proved that it holds this certificate. The ApplicationUri it gave CreateSession is
+    // only as good as the server's check that the two are the same.
+    Optional<String> applicationUri = CertificateUtil.getSanUri(certificate);
+
+    return applicationUri.isPresent()
+        ? applicationUri.get()
+        : CertificateUtil.thumbprint(certificate);
   }
 
   /**
