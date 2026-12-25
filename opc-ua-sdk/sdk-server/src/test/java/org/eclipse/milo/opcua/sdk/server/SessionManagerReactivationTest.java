@@ -15,6 +15,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -53,10 +54,12 @@ import org.eclipse.milo.opcua.sdk.server.items.MonitoredEventItem;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaNodeContext;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
+import org.eclipse.milo.opcua.sdk.server.servicesets.impl.DefaultSessionServiceSet;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.SubscriptionManager;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.SecureChannel;
 import org.eclipse.milo.opcua.stack.core.channel.ServerSecureChannel;
@@ -81,6 +84,7 @@ import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.UserTokenType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ActivateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.ApplicationDescription;
+import org.eclipse.milo.opcua.stack.core.types.structured.CancelRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
@@ -108,7 +112,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * When {@link SessionManager} reports a re-activated Session's identity or endpoint change to its
- * listeners.
+ * listeners, and which Session service requests keep a Session alive.
  */
 class SessionManagerReactivationTest {
 
@@ -236,6 +240,54 @@ class SessionManagerReactivationTest {
         List.of(listener.closed.get()),
         invalidations.sessions(),
         "the Session's read access answers are invalidated once, for that Session only");
+  }
+
+  /**
+   * Part 4 §5.7.2.1: the Server closes a Session only when no Service request arrives on it for the
+   * whole Session timeout. Each successful ActivateSession is such a request, whether it activates
+   * the Session, re-activates it on the same SecureChannel, or moves it to another one. Each of the
+   * three paths has to record it, or the Session expires a timeout after CreateSession or the
+   * previous request.
+   */
+  @Test
+  void everySuccessfulActivationRestartsTheSessionTimeout() throws Exception {
+    NodeId token = createSession();
+    Session session = sessions.getAllSessions().iterator().next();
+
+    long beforeActivation = nextMillis();
+    sessions.activateSession(channel, activateAnonymous(token));
+    assertLastContactNotBefore(beforeActivation, session, "first activation");
+
+    long beforeReactivation = nextMillis();
+    sessions.activateSession(channel, activateAnonymous(token));
+    assertLastContactNotBefore(beforeReactivation, session, "same-channel re-activation");
+
+    long beforeMove = nextMillis();
+    sessions.activateSession(replacementChannel, activateAnonymous(token));
+    assertLastContactNotBefore(beforeMove, session, "re-activation on another channel");
+  }
+
+  /**
+   * Part 4 §5.7.3.1: a Client has to call ActivateSession before any Service request other than
+   * CloseSession, or the Server closes the Session. Cancel is a Service request on the Session, so
+   * it is refused and closes the Session like a Read would. Answering it Good left the Session open
+   * and ready to be activated.
+   */
+  @Test
+  void cancelBeforeActivateSessionIsRefusedAndClosesTheSession() throws Exception {
+    NodeId token = createSession();
+    var serviceSet = new DefaultSessionServiceSet(server);
+
+    UaException cancelFailure =
+        assertThrows(
+            UaException.class,
+            () -> serviceSet.onCancel(channel, new CancelRequest(requestHeader(token), uint(1))));
+    assertEquals(StatusCodes.Bad_SessionNotActivated, cancelFailure.getStatusCode().value());
+
+    UaException activateFailure =
+        assertThrows(
+            UaException.class, () -> sessions.activateSession(channel, activateAnonymous(token)));
+    assertEquals(StatusCodes.Bad_SessionIdInvalid, activateFailure.getStatusCode().value());
   }
 
   // A re-activation that fails, here with a policy id the endpoint does not offer, leaves the
@@ -522,6 +574,27 @@ class SessionManagerReactivationTest {
     Field field = SubscriptionManager.class.getDeclaredField("subscriptions");
     field.setAccessible(true);
     return (Map<UInteger, Subscription>) field.get(manager);
+  }
+
+  /** Wait for the wall clock to tick, so a contact time recorded from now on is distinguishable. */
+  private static long nextMillis() {
+    long now = System.currentTimeMillis();
+    long next;
+
+    while ((next = System.currentTimeMillis()) == now) {
+      Thread.onSpinWait();
+    }
+
+    return next;
+  }
+
+  private static void assertLastContactNotBefore(long millis, Session session, String request) {
+    DateTime lastContact = session.getLastContactTime();
+
+    assertNotNull(lastContact, request + " records no contact");
+    assertTrue(
+        lastContact.getJavaTime() >= millis,
+        request + " does not record contact: " + lastContact.getJavaInstant());
   }
 
   private NodeId createSession() throws UaException {
