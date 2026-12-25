@@ -288,6 +288,9 @@ class SessionManagerReactivationTest {
         assertThrows(
             UaException.class, () -> sessions.activateSession(channel, activateAnonymous(token)));
     assertEquals(StatusCodes.Bad_SessionIdInvalid, activateFailure.getStatusCode().value());
+
+    // The closed notification is queued. Wait for it, or it can reach the next test's listener.
+    listener.closed.get(10, SECONDS);
   }
 
   // A re-activation that fails, here with a policy id the endpoint does not offer, leaves the
