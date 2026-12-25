@@ -92,7 +92,14 @@ public class DefaultSessionServiceSet implements SessionServiceSet {
   }
 
   @Override
-  public CancelResponse onCancel(ServiceRequestContext context, CancelRequest request) {
+  public CancelResponse onCancel(ServiceRequestContext context, CancelRequest request)
+      throws UaException {
+
+    // Cancel is a Service request on the Session like any other. Before ActivateSession it is
+    // refused and the Session is closed (Part 4 §5.7.3.1), and afterwards it restarts the
+    // Session timeout (Part 4 §5.7.2.1).
+    server.getSessionManager().getSession(context, request.getRequestHeader());
+
     return new CancelResponse(createResponseHeader(request), UInteger.MIN);
   }
 }
