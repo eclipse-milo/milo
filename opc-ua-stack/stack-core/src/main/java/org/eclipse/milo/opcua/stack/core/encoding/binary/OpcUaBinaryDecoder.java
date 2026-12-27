@@ -497,6 +497,12 @@ public class OpcUaBinaryDecoder implements UaDecoder {
         boolean dimensionsEncoded = (encodingMask & 0x40) == 0x40;
         boolean arrayEncoded = (encodingMask & 0x80) == 0x80;
 
+        // Part 6 §5.2.2.16: type ids 26 through 31 are reserved for future builtin types. Decoders
+        // shall accept them and assume the value is a ByteString or an array of ByteStrings.
+        if (typeId >= 26 && typeId <= 31) {
+          typeId = OpcUaDataType.ByteString.getTypeId();
+        }
+
         if (arrayEncoded) {
           int length = buffer.readIntLE();
 
