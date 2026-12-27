@@ -235,6 +235,8 @@ public class EventContentFilter {
           new DiagnosticInfo[0]);
     }
 
+    Operator<?> operator = getOperator(filterOperator);
+
     FilterOperand[] operands = new FilterOperand[xos.length];
     StatusCode[] operandStatusCodes = new StatusCode[xos.length];
 
@@ -260,8 +262,8 @@ public class EventContentFilter {
         } else if (operand instanceof ElementOperand elementOperand) {
           operandStatusCodes[i] =
               validateElementOperand(elementOperand, elementIndex, elementCount);
-        } else if (operand instanceof LiteralOperand) {
-          operandStatusCodes[i] = StatusCode.GOOD;
+        } else if (operand instanceof LiteralOperand literalOperand) {
+          operandStatusCodes[i] = operator.validateLiteral(i, literalOperand);
         } else {
           // includes AttributeOperand and any unknown/unhandle subclasses
           operandStatusCodes[i] = new StatusCode(StatusCodes.Bad_FilterOperandInvalid);
@@ -274,7 +276,6 @@ public class EventContentFilter {
     StatusCode operatorStatus = StatusCode.GOOD;
 
     try {
-      Operator<?> operator = getOperator(filterOperator);
       operator.validate(context, operands);
     } catch (ValidationException e) {
       operatorStatus = e.getStatusCode();

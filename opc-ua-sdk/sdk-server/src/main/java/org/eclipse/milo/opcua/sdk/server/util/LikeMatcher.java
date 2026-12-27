@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Matches strings against OPC UA {@code Like} patterns (Part 4 §7.7.3, Table 120).
@@ -50,6 +51,12 @@ public final class LikeMatcher {
    * distinct patterns cannot grow the cache without bound.
    */
   private static final int MAX_CACHED_PATTERNS = 256;
+
+  /**
+   * The length of the longest pattern that is cached. {@link #MAX_CACHED_PATTERNS} limits only the
+   * number of patterns, and a client can send one as long as a message.
+   */
+  private static final int MAX_CACHED_PATTERN_LENGTH = 512;
 
   /**
    * Token sentinel for a {@code %} wildcard, which matches any run of characters (including none).
@@ -90,6 +97,30 @@ public final class LikeMatcher {
   }
 
   /**
+   * Matches {@code value} against {@code pattern}, unless that takes more than {@code maxSteps}
+   * steps.
+   *
+   * <p>Comparing one character of {@code value} with one element of {@code pattern} is one step,
+   * or, if the element is a character class, one step for each character and range in the class. A
+   * match takes at most about {@code value.length() * pattern.length()} steps. Most take far fewer:
+   * searching for a word, as in {@code %word%}, takes little more than one step per character.
+   *
+   * <p>The number of steps depends only on {@code value} and {@code pattern}, so the same arguments
+   * always give the same result.
+   *
+   * @param value the string to test.
+   * @param pattern the {@code Like} pattern to test against.
+   * @param maxSteps the number of steps after which to give up.
+   * @return whether {@code value} matches {@code pattern}, or {@code null} if {@code maxSteps}
+   *     steps were not enough to decide.
+   * @throws IllegalArgumentException if {@code pattern} is malformed; see {@link #matches(String,
+   *     String)}.
+   */
+  public @Nullable Boolean matchesWithin(String value, String pattern, long maxSteps) {
+    return matches(value, getTokens(pattern), maxSteps);
+  }
+
+  /**
    * Parses {@code pattern} once and returns a compiled form for repeated matching.
    *
    * <p>Prefer this over {@link #matches(String, String)} when one pattern is matched against many
@@ -126,6 +157,10 @@ public final class LikeMatcher {
   }
 
   private Object[] getTokens(String pattern) {
+    if (pattern.length() > MAX_CACHED_PATTERN_LENGTH) {
+      return parse(pattern);
+    }
+
     Object[] tokens = patternCache.get(pattern);
 
     if (tokens == null) {
@@ -145,6 +180,14 @@ public final class LikeMatcher {
    * client-supplied pattern such as {@code %a%a%a...}.
    */
   private static boolean matches(String text, Object[] tokens) {
+    return Boolean.TRUE.equals(matches(text, tokens, Long.MAX_VALUE));
+  }
+
+  /**
+   * Matches like {@link #matches(String, Object[])}, but returns {@code null} once it has taken
+   * more than {@code maxSteps} steps.
+   */
+  private static @Nullable Boolean matches(String text, Object[] tokens, long maxSteps) {
     int n = text.length();
     int m = tokens.length;
 
@@ -152,12 +195,23 @@ public final class LikeMatcher {
     int t = 0; // index into tokens
     int starToken = -1; // most recent STAR token index, or -1 if none seen
     int starText = -1; // text index captured when that STAR was entered
+    long steps = 0;
 
     while (s < n) {
-      if (t < m && tokens[t] instanceof CharMatcher matcher && matcher.matches(text.charAt(s))) {
+      Object token = t < m ? tokens[t] : null;
+
+      steps += token instanceof CharacterClass c ? c.ranges.size() : 1;
+      if (steps > maxSteps) {
+        return null;
+      }
+
+      if (token instanceof CharMatcher matcher && matcher.matches(text.charAt(s))) {
         s++;
         t++;
-      } else if (t < m && tokens[t] == STAR) {
+      } else if (token == STAR) {
+        if (t == m - 1) {
+          return true; // a final STAR matches the rest of the text, however long
+        }
         starToken = t;
         starText = s;
         t++;
@@ -235,8 +289,7 @@ public final class LikeMatcher {
           throw new IllegalArgumentException("empty character class");
         }
 
-        boolean finalNegated = negated;
-        tokens.add((CharMatcher) ch -> inRanges(ranges, ch) != finalNegated);
+        tokens.add(new CharacterClass(ranges, negated));
 
         return i;
       }
@@ -285,18 +338,27 @@ public final class LikeMatcher {
     throw new IllegalArgumentException("unclosed character class");
   }
 
-  private static boolean inRanges(List<char[]> ranges, char ch) {
-    for (char[] range : ranges) {
-      if (ch >= range[0] && ch <= range[1]) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
   @FunctionalInterface
   private interface CharMatcher {
     boolean matches(char c);
+  }
+
+  /** A {@code [...]} character class; a single character is a range of one. */
+  private record CharacterClass(List<char[]> ranges, boolean negated) implements CharMatcher {
+
+    @Override
+    public boolean matches(char c) {
+      return inRanges(c) != negated;
+    }
+
+    private boolean inRanges(char c) {
+      for (char[] range : ranges) {
+        if (c >= range[0] && c <= range[1]) {
+          return true;
+        }
+      }
+
+      return false;
+    }
   }
 }

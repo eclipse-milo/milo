@@ -10,6 +10,7 @@
 
 package org.eclipse.milo.opcua.sdk.server.events.operators;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -20,6 +21,7 @@ import org.eclipse.milo.opcua.sdk.server.events.OperatorContext;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElement;
 import org.eclipse.milo.opcua.stack.core.types.structured.FilterOperand;
 import org.eclipse.milo.opcua.stack.core.types.structured.LiteralOperand;
 import org.junit.jupiter.api.Test;
@@ -64,8 +66,34 @@ public class LikeTest {
     assertNull(like("event message", null));
   }
 
+  // An Event field can hold a long text, such as a stack trace. Like limits the work of a match and
+  // not the length of the value, so that searching such a text for a word still gives an answer.
+  @Test
+  void longTextIsSearchedForAWord() throws Exception {
+    String text = "The quick brown fox jumps over the lazy dog. ".repeat(10_000);
+
+    assertEquals(Boolean.TRUE, like(text + "error", "%error%"));
+    assertEquals(Boolean.FALSE, like(text, "%error%"));
+  }
+
+  // Every Like element is matched for every Event, and a client can send hundreds of them. If each
+  // had the work of a whole filter to itself, one Event could take seconds.
+  @Test
+  void elementsOfAWhereClauseShareTheWork() throws Exception {
+    String text = "a".repeat(50_000);
+
+    assertEquals(Boolean.FALSE, like(text, "%error%", 1));
+    assertNull(like(text, "%error%", 500));
+  }
+
   private static Boolean like(Object value, Object pattern) throws Exception {
+    return like(value, pattern, 1);
+  }
+
+  private static Boolean like(Object value, Object pattern, int elementCount) throws Exception {
     OperatorContext context = mock(OperatorContext.class);
+    when(context.getElements()).thenReturn(new ContentFilterElement[elementCount]);
+
     BaseEventTypeNode eventNode = mock(BaseEventTypeNode.class);
 
     FilterOperand op0 = new LiteralOperand(new Variant(value));

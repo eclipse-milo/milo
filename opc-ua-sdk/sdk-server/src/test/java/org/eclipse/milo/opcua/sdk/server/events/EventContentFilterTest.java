@@ -13,13 +13,16 @@ package org.eclipse.milo.opcua.sdk.server.events;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
@@ -46,7 +49,9 @@ import org.eclipse.milo.opcua.stack.core.types.structured.SimpleAttributeOperand
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 public class EventContentFilterTest {
 
@@ -260,6 +265,66 @@ public class EventContentFilterTest {
                       filterContext(), new ContentFilter(elements), mock(BaseEventTypeNode.class)));
 
       assertEquals(StatusCodes.Bad_FilterOperandInvalid, e.getStatusCode().value());
+    }
+  }
+
+  @Nested
+  class LikeLimits {
+
+    /**
+     * Like limits the length of its pattern and the work of one match, and operands that are known
+     * only when an Event is evaluated can exceed both. OPC 10000-4 §7.7.3 allows FALSE or NULL for
+     * an operator that fails, but FALSE would be wrong here: a filter that excludes Events with
+     * Not(Like(...)) would let through an Event that was never compared with the pattern.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource
+    void negatedLikeThatIsTooLargeDoesNotPassTheEvent(String name, String value, String pattern)
+        throws Exception {
+
+      assertFalse(notLike(value, pattern));
+      assertTrue(notLike("b", "a%"), "control: Not(Like) passes a value that does not match");
+    }
+
+    static Stream<Arguments> negatedLikeThatIsTooLargeDoesNotPassTheEvent() {
+      return Stream.of(
+          arguments("pattern too long", "b", "a".repeat(513)),
+          arguments("long value and pattern", "a".repeat(5000), "%" + "a".repeat(510) + "b"),
+          arguments("large character class", "a".repeat(5000), "%[" + "b".repeat(509) + "]"));
+    }
+
+    /**
+     * OPC 10000-4 §7.7.2 has Bad_FilterOperandInvalid for an operand, not for the element it is
+     * part of. A client looks there to find out which operand to correct.
+     */
+    @Test
+    void literalPatternThatIsTooLongIsRefusedAsAnOperand() throws Exception {
+      ContentFilterElement[] elements = {
+        element(FilterOperator.Like, literal("b"), literal("a".repeat(513)))
+      };
+
+      EventFilterResult result =
+          EventContentFilter.validate(filterContext(), eventFilter(elements));
+
+      ContentFilterElementResult elementResult =
+          result.getWhereClauseResult().getElementResults()[0];
+
+      assertTrue(elementResult.getStatusCode().isGood());
+      assertTrue(elementResult.getOperandStatusCodes()[0].isGood());
+      assertEquals(
+          StatusCodes.Bad_FilterOperandInvalid, elementResult.getOperandStatusCodes()[1].value());
+    }
+
+    /** Evaluate Not(Like(value, pattern)), with a pattern the filter computes for each Event. */
+    private boolean notLike(String value, String pattern) throws UaException {
+      ContentFilterElement[] elements = {
+        element(FilterOperator.Not, elementOperand(1)),
+        element(FilterOperator.Like, literal(value), elementOperand(2)),
+        element(FilterOperator.Cast, literal(pattern), literal(NodeIds.String))
+      };
+
+      return EventContentFilter.evaluate(
+          filterContext(), new ContentFilter(elements), mock(BaseEventTypeNode.class));
     }
   }
 
