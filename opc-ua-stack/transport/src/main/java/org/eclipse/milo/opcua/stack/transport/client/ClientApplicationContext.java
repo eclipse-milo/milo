@@ -52,6 +52,11 @@ public interface ClientApplicationContext {
   /**
    * Get the client's {@link CertificateValidator}.
    *
+   * <p>The transport uses it each time it opens a secured channel, and passes {@code null} for the
+   * ApplicationUri and the host names: it does not know whether the channel will carry a Session,
+   * nor which server the application expects. An application that wants these checked when a
+   * channel opens returns a validator that supplies them.
+   *
    * @return the client's {@link CertificateValidator}.
    */
   CertificateValidator getCertificateValidator();

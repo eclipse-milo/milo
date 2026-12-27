@@ -461,7 +461,12 @@ public class OpcUaClient {
 
           @Override
           public CertificateValidator getCertificateValidator() {
-            return config.getCertificateValidator();
+            // CreateSession checks the server's ApplicationUri and host name, but reactivating a
+            // Session on a new channel does not, and a refresh may have replaced the server's
+            // certificate since. Check them each time a channel opens, against the endpoint the
+            // application configured; the refreshed one comes from unauthenticated discovery.
+            return new EndpointCertificateValidator(
+                config.getCertificateValidator(), config.getEndpoint());
           }
 
           @Override

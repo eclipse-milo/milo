@@ -409,6 +409,55 @@ class ServerCertificateRotationTest {
     }
   }
 
+  // Reactivation has no CreateSession, where the client checks the ApplicationUri and host name of
+  // the server's certificate. After a refresh the client therefore reactivated its Session with any
+  // trusted certificate, such as another server's (#2535). The check is made when the channel
+  // opens, so a refusal closes the channel, and the client recovers once the server has the right
+  // certificate.
+  @ParameterizedTest(name = "{0}, host={1}")
+  @MethodSource("certificatesOfOtherServers")
+  void refusesToReactivateWithCertificateOfAnotherServer(
+      String applicationUri, String hostname, long expectedStatus) throws Exception {
+    try (var f = new Fixture(SecurityPolicy.Basic256Sha256)) {
+      f.connect();
+      OpcUaSession original = f.client.getSession();
+
+      var refused = new CompletableFuture<Throwable>();
+      f.client.addSessionActivityListener(
+          new SessionActivityListener() {
+            @Override
+            public void onSessionAttemptFailed(AttemptStep step, Throwable failure) {
+              boolean expected =
+                  UaException.extractStatusCode(failure)
+                      .map(status -> status.value() == expectedStatus)
+                      .orElse(false);
+              if (step == AttemptStep.REACTIVATE_SESSION && expected) refused.complete(failure);
+            }
+          });
+
+      f.activeSessions.clear();
+      X509Certificate other =
+          signedCertificate(f.serverKey, applicationUri, List.of(hostname), f.caKey, f.ca);
+      f.install(other);
+      f.channel().close().sync();
+
+      refused.get(20, TimeUnit.SECONDS);
+      assertEquals(
+          ByteString.of(other.getEncoded()), f.client.getEndpoint().getServerCertificate());
+      assertNull(f.activeSessions.poll());
+
+      f.rotate(false, true);
+      assertSame(original, f.activeSessions.poll(40, TimeUnit.SECONDS));
+      f.read();
+    }
+  }
+
+  static Stream<Arguments> certificatesOfOtherServers() {
+    return Stream.of(
+        Arguments.of("urn:milo:rotation:other", "localhost", StatusCodes.Bad_CertificateUriInvalid),
+        Arguments.of(SERVER_URI, "other.invalid", StatusCodes.Bad_CertificateHostNameInvalid));
+  }
+
   // Disconnecting during a refresh must neither open a Session nor leave a channel behind.
   @Test
   void closeDuringRefreshDiscardsLateResult() throws Exception {
@@ -1174,6 +1223,13 @@ class ServerCertificateRotationTest {
       return replacement;
     }
 
+    /** Replace the server's certificate with one the CA issued for {@link #serverKey}. */
+    void install(X509Certificate replacement) throws Exception {
+      serverGroup.updateCertificate(
+          certificateType, serverKey, new X509Certificate[] {replacement, ca});
+      server.resetEndpointDescriptionCache();
+    }
+
     DefaultCertificateGroup group(KeyPair key, X509Certificate certificate) throws Exception {
       var trust = new MemoryTrustListManager();
       trust.setTrustedCertificates(List.of(ca));
@@ -1355,17 +1411,19 @@ class ServerCertificateRotationTest {
 
   private static X509Certificate signedCertificate(
       KeyPair key, String uri, KeyPair caKey, X509Certificate ca) throws Exception {
+    return signedCertificate(key, uri, List.of("localhost", "advertised.invalid"), caKey, ca);
+  }
+
+  private static X509Certificate signedCertificate(
+      KeyPair key, String uri, List<String> hostnames, KeyPair caKey, X509Certificate ca)
+      throws Exception {
     SelfSignedCertificateBuilder leafBuilder =
         key.getPublic().getAlgorithm().equals("RSA")
             ? new SelfSignedCertificateBuilder(key)
             : SelfSignedCertificateBuilder.forEccApplicationCertificate(key);
-    X509Certificate template =
-        leafBuilder
-            .setCommonName("Rotation application")
-            .setApplicationUri(uri)
-            .addDnsName("localhost")
-            .addDnsName("advertised.invalid")
-            .build();
+    leafBuilder.setCommonName("Rotation application").setApplicationUri(uri);
+    hostnames.forEach(leafBuilder::addDnsName);
+    X509Certificate template = leafBuilder.build();
     var holder = new X509CertificateHolder(template.getEncoded());
     var builder =
         new JcaX509v3CertificateBuilder(

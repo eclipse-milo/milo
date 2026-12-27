@@ -782,6 +782,8 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
           StatusCodes.Bad_SecurityChecksFailed, "SenderCertificate is not that of the endpoint");
     }
 
+    // No ApplicationUri or host name: a validator that has to check them supplies them itself.
+    // Not every channel carries a Session, and its endpoint may not describe the server exactly.
     application
         .getCertificateValidator()
         .validateCertificateChain(serverCertificateChain, null, null, securityPolicy.getProfile());

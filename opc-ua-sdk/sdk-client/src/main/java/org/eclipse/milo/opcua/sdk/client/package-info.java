@@ -48,6 +48,12 @@
  * the new channel's certificate and thumbprint; failed reactivation follows normal Session and
  * subscription recovery. Neither discovery nor a server error grants trust in a new certificate.
  *
+ * <p>Each time a secured channel opens, the configured certificate validator checks the server's
+ * certificate chain together with the ApplicationUri and host name of the configured endpoint. A
+ * channel whose certificate it refuses is never used, so a Session is not reactivated with a
+ * replacement certificate that belongs to another server. The validator decides which of these
+ * checks are optional. CreateSession makes them again for the certificate in its response.
+ *
  * <p>Operation limits flow through one cache per Session. {@link
  * org.eclipse.milo.opcua.sdk.client.OpcUaClient#getOperationLimits()} reads the server's
  * OperationLimits on first use after each Session activation, applies any overrides from {@link
