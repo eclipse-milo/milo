@@ -10,10 +10,13 @@
 
 package org.eclipse.milo.opcua.sdk.server.events;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -71,6 +74,24 @@ public class EventContentFilter {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(EventContentFilter.class);
 
+  /** The most elements a where clause can have. */
+  private static final int MAX_WHERE_CLAUSE_ELEMENTS = 1024;
+
+  /** The most operands the elements of a where clause can have, all of them together. */
+  private static final int MAX_WHERE_CLAUSE_OPERANDS = 1024;
+
+  /**
+   * Validate the select clauses and the where clause of an {@link EventFilter}.
+   *
+   * <p>An invalid select clause, where clause element, or operand does not fail the validation. The
+   * result holds its status.
+   *
+   * @param context the Session to validate the filter for, and its server.
+   * @param filter the filter to validate.
+   * @return the status of each select clause and of each element of the where clause.
+   * @throws UaException with {@code Bad_EventFilterInvalid} if the filter has no select clause, or
+   *     if its where clause has more than 1024 elements or more than 1024 operands in total.
+   */
   public static EventFilterResult validate(FilterContext context, EventFilter filter)
       throws UaException {
     SimpleAttributeOperand[] selectClauses = filter.getSelectClauses();
@@ -193,13 +214,15 @@ public class EventContentFilter {
   }
 
   private static ContentFilterResult validateWhereClause(
-      FilterContext context, ContentFilter whereClause) {
+      FilterContext context, ContentFilter whereClause) throws UaException {
 
     ContentFilterElement[] filterElements = whereClause.getElements();
 
     if (filterElements == null) {
       return new ContentFilterResult(new ContentFilterElementResult[0], new DiagnosticInfo[0]);
     }
+
+    checkWhereClauseSize(filterElements);
 
     var elementResults = new ContentFilterElementResult[filterElements.length];
 
@@ -209,6 +232,29 @@ public class EventContentFilter {
     }
 
     return new ContentFilterResult(elementResults, new DiagnosticInfo[0]);
+  }
+
+  private static void checkWhereClauseSize(ContentFilterElement[] filterElements)
+      throws UaException {
+
+    if (filterElements.length > MAX_WHERE_CLAUSE_ELEMENTS) {
+      throw new UaException(
+          StatusCodes.Bad_EventFilterInvalid,
+          "where clause has more than " + MAX_WHERE_CLAUSE_ELEMENTS + " elements");
+    }
+
+    long operandCount = 0;
+
+    for (ContentFilterElement filterElement : filterElements) {
+      ExtensionObject[] operands = filterElement.getFilterOperands();
+      operandCount += operands != null ? operands.length : 0;
+    }
+
+    if (operandCount > MAX_WHERE_CLAUSE_OPERANDS) {
+      throw new UaException(
+          StatusCodes.Bad_EventFilterInvalid,
+          "where clause has more than " + MAX_WHERE_CLAUSE_OPERANDS + " operands");
+    }
   }
 
   private static ContentFilterElementResult validateFilterElement(
@@ -349,10 +395,7 @@ public class EventContentFilter {
       @NonNull ContentFilterElement element)
       throws UaException {
 
-    FilterOperator filterOperator = element.getFilterOperator();
-    if (filterOperator == null) {
-      throw new UaException(StatusCodes.Bad_FilterOperatorInvalid);
-    }
+    FilterOperator filterOperator = requireFilterOperator(element);
 
     FilterOperand[] filterOperands =
         decodeOperands(context.getServer().getStaticEncodingContext(), element.getFilterOperands());
@@ -360,6 +403,18 @@ public class EventContentFilter {
     Operator<?> operator = getOperator(filterOperator);
 
     return operator.apply(context, eventNode, filterOperands);
+  }
+
+  @NonNull
+  private static FilterOperator requireFilterOperator(@NonNull ContentFilterElement element)
+      throws UaException {
+
+    FilterOperator filterOperator = element.getFilterOperator();
+    if (filterOperator == null) {
+      throw new UaException(StatusCodes.Bad_FilterOperatorInvalid);
+    }
+
+    return filterOperator;
   }
 
   @NonNull
@@ -530,13 +585,10 @@ public class EventContentFilter {
     private final FilterContext filterContext;
     private final ContentFilterElement[] elements;
 
-    // Indices of the elements currently being evaluated, used to detect ElementOperand cycles.
-    private final Set<Integer> evaluatingElements = new HashSet<>();
-
     // Results of elements already evaluated for this event. Element evaluation has no side
     // effects within a single event, so an element referenced from more than one place is
     // evaluated once and its result (or failure) is reused.
-    private final Map<Integer, ElementResult> elementResults = new HashMap<>();
+    private final Map<Integer, OperandResult> elementResults = new HashMap<>();
 
     DefaultOperatorContext(FilterContext filterContext, ContentFilterElement[] elements) {
       this.filterContext = filterContext;
@@ -564,40 +616,13 @@ public class EventContentFilter {
       if (operand instanceof LiteralOperand literalOperand) {
         return literalOperand.getValue().value();
       } else if (operand instanceof ElementOperand elementOperand) {
-        UInteger index = elementOperand.getIndex();
+        int elementIndex = getElementIndex(elementOperand);
 
-        if (index == null || index.longValue() >= elements.length) {
-          throw new UaException(
-              StatusCodes.Bad_FilterOperandInvalid, "ElementOperand index out of range: " + index);
+        if (!elementResults.containsKey(elementIndex)) {
+          evaluateElement(elementIndex, eventNode);
         }
 
-        int elementIndex = index.intValue();
-
-        ElementResult cached = elementResults.get(elementIndex);
-        if (cached != null) {
-          return cached.get();
-        }
-
-        // Guard against self- or mutually referential ElementOperands, which would otherwise
-        // recurse until a StackOverflowError escaped the per-event handler.
-        if (!evaluatingElements.add(elementIndex)) {
-          throw new UaException(
-              StatusCodes.Bad_FilterOperandInvalid,
-              "ElementOperand cycle detected at index: " + elementIndex);
-        }
-
-        ElementResult result;
-        try {
-          result = ElementResult.value(evaluate(this, eventNode, elements[elementIndex]));
-        } catch (UaException e) {
-          result = ElementResult.failure(e);
-        } finally {
-          evaluatingElements.remove(elementIndex);
-        }
-
-        elementResults.put(elementIndex, result);
-
-        return result.get();
+        return elementResults.get(elementIndex).get();
       } else if (operand instanceof AttributeOperand ao) {
         return getAttribute(filterContext, ao, eventNode);
       } else if (operand instanceof SimpleAttributeOperand sao) {
@@ -606,17 +631,257 @@ public class EventContentFilter {
         throw new UaException(StatusCodes.Bad_FilterOperandInvalid);
       }
     }
-  }
 
-  /** The outcome of evaluating one ContentFilterElement: a value (possibly null) or a failure. */
-  private record ElementResult(@Nullable Object value, @Nullable UaException failure) {
+    private int getElementIndex(ElementOperand operand) throws UaException {
+      UInteger index = operand.getIndex();
 
-    static ElementResult value(@Nullable Object value) {
-      return new ElementResult(value, null);
+      if (index == null || index.longValue() >= elements.length) {
+        throw new UaException(
+            StatusCodes.Bad_FilterOperandInvalid, "ElementOperand index out of range: " + index);
+      }
+
+      return index.intValue();
     }
 
-    static ElementResult failure(UaException failure) {
-      return new ElementResult(null, failure);
+    /**
+     * Evaluate the element at {@code elementIndex}, and each element it turns out to need, into
+     * {@link #elementResults}.
+     *
+     * <p>The client decides how long a chain of ElementOperands is, so the elements being evaluated
+     * are kept on a stack here instead of calling each other. When the operator of the element on
+     * top needs an element that has no result yet, that element goes on top, and the operator is
+     * applied again once it has one.
+     */
+    private void evaluateElement(int elementIndex, BaseEventTypeNode eventNode) {
+      Deque<ElementEvaluation> stack = new ArrayDeque<>();
+
+      // Indices of the elements on the stack, used to detect ElementOperand cycles.
+      Set<Integer> evaluatingElements = new HashSet<>();
+
+      stack.push(new ElementEvaluation(elementIndex, evaluatingElements));
+      evaluatingElements.add(elementIndex);
+
+      while (!stack.isEmpty()) {
+        ElementEvaluation evaluation = stack.element();
+        OperandResult result = evaluation.applyOperator(eventNode);
+
+        if (result != null) {
+          elementResults.put(evaluation.elementIndex, result);
+          evaluatingElements.remove(evaluation.elementIndex);
+          stack.pop();
+        } else {
+          int neededElement = evaluation.neededElement;
+          stack.push(new ElementEvaluation(neededElement, evaluatingElements));
+          evaluatingElements.add(neededElement);
+        }
+      }
+    }
+
+    /**
+     * An element on the evaluation stack, and the context its operator is applied with.
+     *
+     * <p>Its operator may be applied more than once. The decoded operands and the attributes they
+     * read are kept in between, so each attribute is read once and has one value throughout.
+     */
+    private class ElementEvaluation implements OperatorContext {
+
+      private final int elementIndex;
+      private final Set<Integer> evaluatingElements;
+
+      private Operator<?> operator;
+      private FilterOperand[] operands;
+
+      // By identity: two operands that are equal are still two reads.
+      private final Map<FilterOperand, OperandResult> attributeResults = new IdentityHashMap<>(4);
+
+      /** The element the operator was left for when it was last applied, or null if it finished. */
+      @Nullable private Integer neededElement;
+
+      ElementEvaluation(int elementIndex, Set<Integer> evaluatingElements) {
+        this.elementIndex = elementIndex;
+        this.evaluatingElements = evaluatingElements;
+      }
+
+      /**
+       * Apply this element's operator.
+       *
+       * @return the element's result, or null if {@link #neededElement} must be evaluated first.
+       */
+      @Nullable OperandResult applyOperator(BaseEventTypeNode eventNode) {
+        neededElement = null;
+
+        OperandResult result;
+        try {
+          if (operator == null) {
+            decodeElement();
+          }
+          result = OperandResult.value(operator.apply(this, eventNode, operands));
+        } catch (UaException e) {
+          result = OperandResult.failure(e);
+        } catch (ElementNeeded e) {
+          result = null;
+        }
+
+        // An operator that catches ElementNeeded may come to a result without the element. It does
+        // not count.
+        return neededElement == null ? result : null;
+      }
+
+      private void decodeElement() throws UaException {
+        ContentFilterElement element = elements[elementIndex];
+        FilterOperator filterOperator = requireFilterOperator(element);
+
+        operands =
+            decodeOperands(getServer().getStaticEncodingContext(), element.getFilterOperands());
+
+        operator =
+            filterOperator == FilterOperator.InList
+                ? new ResumableInList()
+                : getOperator(filterOperator);
+      }
+
+      @Override
+      public Optional<Session> getSession() {
+        return DefaultOperatorContext.this.getSession();
+      }
+
+      @Override
+      public OpcUaServer getServer() {
+        return DefaultOperatorContext.this.getServer();
+      }
+
+      @Override
+      public ContentFilterElement[] getElements() {
+        return elements;
+      }
+
+      @Nullable
+      @Override
+      public Object resolve(FilterOperand operand, BaseEventTypeNode eventNode) throws UaException {
+
+        if (neededElement != null) {
+          // The operator caught ElementNeeded and goes on, but it will be applied again anyway.
+          throw ElementNeeded.INSTANCE;
+        }
+
+        if (operand instanceof ElementOperand elementOperand) {
+          return resolveElement(elementOperand);
+        } else if (operand instanceof LiteralOperand) {
+          return DefaultOperatorContext.this.resolve(operand, eventNode);
+        } else {
+          return resolveAttribute(operand, eventNode);
+        }
+      }
+
+      @Nullable
+      private Object resolveElement(ElementOperand operand) throws UaException {
+        int index = getElementIndex(operand);
+
+        OperandResult result = elementResults.get(index);
+        if (result != null) {
+          return result.get();
+        }
+
+        if (evaluatingElements.contains(index)) {
+          throw new UaException(
+              StatusCodes.Bad_FilterOperandInvalid,
+              "ElementOperand cycle detected at index: " + index);
+        }
+
+        neededElement = index;
+        throw ElementNeeded.INSTANCE;
+      }
+
+      @Nullable
+      private Object resolveAttribute(FilterOperand operand, BaseEventTypeNode eventNode)
+          throws UaException {
+
+        OperandResult result = attributeResults.get(operand);
+
+        if (result == null) {
+          try {
+            result = OperandResult.value(DefaultOperatorContext.this.resolve(operand, eventNode));
+          } catch (UaException e) {
+            result = OperandResult.failure(e);
+          }
+
+          attributeResults.put(operand, result);
+        }
+
+        return result.get();
+      }
+    }
+  }
+
+  /**
+   * Leaves an operator that resolves an element without a result, until the element has one.
+   *
+   * <p>This is an Error so that an operator that handles the failure of an operand does not take it
+   * for one. It holds no state, so one instance serves every evaluation.
+   */
+  private static class ElementNeeded extends Error {
+
+    static final ElementNeeded INSTANCE = new ElementNeeded();
+
+    private ElementNeeded() {
+      super(null, null, false, false);
+    }
+  }
+
+  /**
+   * {@link Operators#IN_LIST} for one element, continuing with the candidate it was left at when it
+   * is applied again.
+   *
+   * <p>An operator is applied again after each element it needed. The other operators resolve three
+   * operands at most, but InList can need an element for every candidate, and would compare all the
+   * candidates before that one again each time.
+   */
+  private static class ResumableInList implements Operator<Boolean> {
+
+    private int nextCandidate = 1;
+    private boolean sawNull = false;
+
+    @Override
+    public void validate(FilterContext context, FilterOperand[] operands)
+        throws ValidationException {
+
+      Operators.IN_LIST.validate(context, operands);
+    }
+
+    @Nullable
+    @Override
+    public Boolean apply(
+        OperatorContext context, BaseEventTypeNode eventNode, FilterOperand[] operands)
+        throws UaException {
+
+      validate(context, operands);
+
+      while (nextCandidate < operands.length) {
+        FilterOperand[] valueAndCandidate = {operands[0], operands[nextCandidate]};
+        Boolean match = Operators.IN_LIST.apply(context, eventNode, valueAndCandidate);
+
+        if (Boolean.TRUE.equals(match)) {
+          return true;
+        } else if (match == null) {
+          sawNull = true;
+        }
+
+        nextCandidate++;
+      }
+
+      return sawNull ? null : false;
+    }
+  }
+
+  /** The outcome of resolving an operand: a value (possibly null) or a failure. */
+  private record OperandResult(@Nullable Object value, @Nullable UaException failure) {
+
+    static OperandResult value(@Nullable Object value) {
+      return new OperandResult(value, null);
+    }
+
+    static OperandResult failure(UaException failure) {
+      return new OperandResult(null, failure);
     }
 
     @Nullable Object get() throws UaException {

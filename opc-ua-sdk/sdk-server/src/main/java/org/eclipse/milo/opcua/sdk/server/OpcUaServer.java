@@ -1941,7 +1941,7 @@ public class OpcUaServer extends AbstractServiceHandler {
         if (isInScope(eventListener, notifierScope)) {
           try {
             eventListener.onEvent(event);
-          } catch (Exception e) {
+          } catch (Exception | StackOverflowError e) {
             logger.error("Error notifying EventListener {}: {}", eventListener, e.getMessage(), e);
           }
         }

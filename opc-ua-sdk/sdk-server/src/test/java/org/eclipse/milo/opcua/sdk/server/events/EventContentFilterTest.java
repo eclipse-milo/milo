@@ -18,7 +18,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -36,6 +41,7 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.FilterOperator;
+import org.eclipse.milo.opcua.stack.core.types.enumerated.NodeClass;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilter;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElement;
 import org.eclipse.milo.opcua.stack.core.types.structured.ContentFilterElementResult;
@@ -266,6 +272,75 @@ public class EventContentFilterTest {
 
       assertEquals(StatusCodes.Bad_FilterOperandInvalid, e.getStatusCode().value());
     }
+
+    // The client decides how long a chain of ElementOperands is. Evaluated by recursion, this one
+    // is a StackOverflowError on the thread that fired the event.
+    @Test
+    void longElementOperandChainDoesNotOverflowTheStack() throws Exception {
+      int chainLength = 50_001;
+      ContentFilterElement[] elements = new ContentFilterElement[chainLength];
+
+      for (int i = 0; i < chainLength - 1; i++) {
+        elements[i] = element(FilterOperator.Not, elementOperand(i + 1));
+      }
+      elements[chainLength - 1] = element(FilterOperator.Equals, literal(1), literal(1));
+
+      assertTrue(
+          EventContentFilter.evaluate(
+              filterContext(), new ContentFilter(elements), mock(BaseEventTypeNode.class)));
+    }
+
+    // Element 1 resolves the attribute, needs element 2, and is applied again with its result.
+    // The attribute must not be read again: a read runs the Node's attribute filters, and could
+    // return another value than the first.
+    @Test
+    void attributeIsReadOnceThoughAnElementIsNeededAfterIt() throws Exception {
+      BaseEventTypeNode eventNode = eventNodeWithDisplayName("name");
+
+      ContentFilterElement[] elements = {
+        element(FilterOperator.Not, elementOperand(1)),
+        element(FilterOperator.Equals, displayName(), elementOperand(2)),
+        element(FilterOperator.Cast, literal("other"), literal(NodeIds.String))
+      };
+
+      assertTrue(
+          EventContentFilter.evaluate(filterContext(), new ContentFilter(elements), eventNode));
+
+      verify(eventNode, times(1)).readAttribute(any(), eq(AttributeId.DisplayName));
+    }
+
+    // And and Or do not resolve an operand that cannot change their result, so an element only they
+    // use costs nothing, and cannot fail the filter, until they need it. Evaluating the elements
+    // from the last to the first would also get by without recursion, but would lose that.
+    @Test
+    void elementThatNoOperatorNeedsIsNotEvaluated() throws Exception {
+      BaseEventTypeNode eventNode = eventNodeWithDisplayName("name");
+
+      ContentFilterElement[] elements = {
+        element(FilterOperator.Not, elementOperand(1)),
+        element(FilterOperator.And, elementOperand(2), elementOperand(3)),
+        element(FilterOperator.Equals, literal(1), literal(2)),
+        element(FilterOperator.IsNull, displayName())
+      };
+
+      assertTrue(
+          EventContentFilter.evaluate(filterContext(), new ContentFilter(elements), eventNode));
+
+      verify(eventNode, never()).readAttribute(any(), any(AttributeId.class));
+    }
+  }
+
+  private static BaseEventTypeNode eventNodeWithDisplayName(String displayName) throws Exception {
+    BaseEventTypeNode eventNode = mock(BaseEventTypeNode.class);
+    when(eventNode.getNodeClass()).thenReturn(NodeClass.Object);
+    when(eventNode.readAttribute(any(), eq(AttributeId.DisplayName))).thenReturn(displayName);
+
+    return eventNode;
+  }
+
+  private static SimpleAttributeOperand displayName() {
+    return new SimpleAttributeOperand(
+        NodeIds.BaseEventType, null, AttributeId.DisplayName.uid(), null);
   }
 
   @Nested

@@ -218,7 +218,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       if (whereClauseGood) {
         deliver(eventNode, filter.getWhereClause());
       }
-    } catch (Exception e) {
+    } catch (Exception | StackOverflowError e) {
       LOGGER.error("Event filter or access check failed: {}", e.getMessage(), e);
     }
   }
