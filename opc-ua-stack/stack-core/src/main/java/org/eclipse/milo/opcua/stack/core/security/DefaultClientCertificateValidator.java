@@ -125,7 +125,8 @@ public class DefaultClientCertificateValidator implements CertificateValidator {
    * here.
    *
    * <p>As with {@code validateCertificateChain}, a chain for which no trusted path can be built is
-   * added to this validator's {@link CertificateQuarantine}.
+   * added to this validator's {@link CertificateQuarantine}, though no more than its first 16
+   * certificates.
    *
    * @param certificateChain the certificate chain to validate, beginning with the end-entity
    *     certificate.
@@ -155,7 +156,9 @@ public class DefaultClientCertificateValidator implements CertificateValidator {
               trustListSnapshot.issuerCertificates(),
               approvedUriIssuers);
     } catch (UaException e) {
-      certificateChain.forEach(certificateQuarantine::addRejectedCertificate);
+      certificateChain.stream()
+          .limit(DefaultServerCertificateValidator.MAX_QUARANTINED_CERTIFICATES)
+          .forEach(certificateQuarantine::addRejectedCertificate);
 
       LOGGER.debug("validateCertificateChain failed, underlying status: {}", e.getStatusCode(), e);
 

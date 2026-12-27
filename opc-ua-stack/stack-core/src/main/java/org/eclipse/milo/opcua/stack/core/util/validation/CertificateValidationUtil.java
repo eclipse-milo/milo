@@ -182,6 +182,14 @@ public class CertificateValidationUtil {
    * StatusCodes#Bad_SecurityChecksFailed}. All but {@link StatusCodes#Bad_CertificateUntrusted}
    * keep the path builder's exception as their cause.
    *
+   * <p>The work done for a chain is limited. {@link StatusCodes#Bad_SecurityChecksFailed} is thrown
+   * before any path is built if {@code certificateChain} has more than 16 certificates, or if a
+   * certificate in it that is in neither collection repeats a certificate policy, has a policy or
+   * name constraints extension that cannot be read, or has unusually many policies or names. It is
+   * also thrown, without looking for a more specific reason, when too many candidate certificates
+   * have been examined without finding a path. Policy mappings are not followed: a policy an issuer
+   * maps to another one is no longer valid below that issuer.
+   *
    * <p>The {@link CertPath} and {@link TrustAnchor} from the result is meant to be further
    * validated by {@link #validateTrustedCertPath(CertPath, TrustAnchor, Collection, Set, boolean)},
    * which can return more detailed failure {@link StatusCodes} in its exceptions after the trusted
@@ -200,8 +208,8 @@ public class CertificateValidationUtil {
    *     StatusCodes#Bad_CertificateChainIncomplete} if an issuer needed to build the path is in
    *     neither the chain nor either collection, {@link StatusCodes#Bad_CertificateTimeInvalid} if
    *     the end-entity certificate is outside its validity period but the path built at a time
-   *     inside it is trusted, or {@link StatusCodes#Bad_SecurityChecksFailed} if no valid path can
-   *     be built for another reason.
+   *     inside it is trusted, or {@link StatusCodes#Bad_SecurityChecksFailed} if the chain exceeds
+   *     a limit or no valid path can be built for another reason.
    */
   public static PKIXCertPathBuilderResult buildTrustedCertPath(
       List<X509Certificate> certificateChain,
@@ -239,8 +247,31 @@ public class CertificateValidationUtil {
 
     Preconditions.checkArgument(!certificateChain.isEmpty(), "certificateChain must not be empty");
 
+    PresentedChainLimits.check(
+        certificateChain, c -> trustedCertificates.contains(c) || issuerCertificates.contains(c));
+
     // A caller's set may compare only subjects. Match by certificate equality on every build.
     Set<X509Certificate> approvals = Set.copyOf(approvedUriIssuers);
+
+    try {
+      return buildTrustedCertPath(
+          certificateChain,
+          trustedCertificates,
+          issuerCertificates,
+          approvals,
+          new CandidateLimitChecker());
+    } catch (CandidateLimitChecker.LimitExceededException e) {
+      throw new UaException(StatusCodes.Bad_SecurityChecksFailed, e.getMessage(), e);
+    }
+  }
+
+  private static PKIXCertPathBuilderResult buildTrustedCertPath(
+      List<X509Certificate> certificateChain,
+      Collection<X509Certificate> trustedCertificates,
+      Collection<X509Certificate> issuerCertificates,
+      Set<X509Certificate> approvals,
+      CandidateLimitChecker candidateLimit)
+      throws UaException {
 
     if (LOGGER.isTraceEnabled()) {
       LOGGER.trace("certificateChain: {}", certificateChain);
@@ -283,6 +314,7 @@ public class CertificateValidationUtil {
               issuerCertificates,
               trustAnchors,
               approvals,
+              candidateLimit,
               null);
     } catch (UaException e) {
       // Only a failure of the path builder itself can be explained by a missing issuer or by the
@@ -300,7 +332,12 @@ public class CertificateValidationUtil {
         }
 
         if (isTrustedOutsideValidityPeriod(
-            certificateChain, trustedCertificates, issuerCertificates, trustAnchors, approvals)) {
+            certificateChain,
+            trustedCertificates,
+            issuerCertificates,
+            trustAnchors,
+            approvals,
+            candidateLimit)) {
 
           throw new UaException(
               StatusCodes.Bad_CertificateTimeInvalid,
@@ -393,6 +430,7 @@ public class CertificateValidationUtil {
       Collection<X509Certificate> issuerCertificates,
       Set<TrustAnchor> trustAnchors,
       Set<X509Certificate> approvedUriIssuers,
+      CandidateLimitChecker candidateLimit,
       @Nullable Date date)
       throws UaException {
 
@@ -400,11 +438,21 @@ public class CertificateValidationUtil {
     try {
       configuredRootResult =
           buildCertPath(
-              certificateChain, trustedCertificates, issuerCertificates, trustAnchors, date);
+              certificateChain,
+              trustedCertificates,
+              issuerCertificates,
+              trustAnchors,
+              candidateLimit,
+              date);
     } catch (UaException e) {
       PKIXCertPathBuilderResult presentedRootResult =
           buildPathToPresentedRoot(
-              certificateChain, trustedCertificates, issuerCertificates, approvedUriIssuers, date);
+              certificateChain,
+              trustedCertificates,
+              issuerCertificates,
+              approvedUriIssuers,
+              candidateLimit,
+              date);
 
       if (presentedRootResult != null) {
         return presentedRootResult;
@@ -419,7 +467,12 @@ public class CertificateValidationUtil {
 
     PKIXCertPathBuilderResult presentedRootResult =
         buildPathToPresentedRoot(
-            certificateChain, trustedCertificates, issuerCertificates, approvedUriIssuers, date);
+            certificateChain,
+            trustedCertificates,
+            issuerCertificates,
+            approvedUriIssuers,
+            candidateLimit,
+            date);
 
     if (presentedRootResult != null
         && containsTrustedCertificate(presentedRootResult, trustedCertificates)) {
@@ -449,6 +502,7 @@ public class CertificateValidationUtil {
       Collection<X509Certificate> trustedCertificates,
       Collection<X509Certificate> issuerCertificates,
       Set<X509Certificate> approvedUriIssuers,
+      CandidateLimitChecker candidateLimit,
       @Nullable Date date) {
 
     X509Certificate candidateRoot = certificateChain.get(certificateChain.size() - 1);
@@ -474,6 +528,7 @@ public class CertificateValidationUtil {
           trustedCertificates,
           issuerCertificates,
           Set.of(new TrustAnchor(candidateRoot, null)),
+          candidateLimit,
           date);
     } catch (UaException ignored) {
       return null;
@@ -496,7 +551,8 @@ public class CertificateValidationUtil {
       Collection<X509Certificate> trustedCertificates,
       Collection<X509Certificate> issuerCertificates,
       Set<TrustAnchor> trustAnchors,
-      Set<X509Certificate> approvedUriIssuers) {
+      Set<X509Certificate> approvedUriIssuers,
+      CandidateLimitChecker candidateLimit) {
 
     X509Certificate endEntity = certificateChain.get(0);
     Date now = new Date();
@@ -519,6 +575,7 @@ public class CertificateValidationUtil {
               issuerCertificates,
               trustAnchors,
               approvedUriIssuers,
+              candidateLimit,
               insideValidityPeriod);
 
       // The trust anchor sits outside the path (RFC 5280 §6.1). The builder checks its dates only
@@ -954,6 +1011,10 @@ public class CertificateValidationUtil {
           .forEach(pathCertificates::add);
       configureSignatureProvider(parameters, pathCertificates, List.of(anchorCert));
 
+      // As when the path was built. The peer can add issuers above a trusted certificate, so their
+      // policy mappings reach this step as well.
+      parameters.setPolicyMappingInhibited(true);
+
       parameters.addCertPathChecker(
           new OpcUaCertificateUsageChecker(
               certPath, validationChecks, endEntityIsClient, securityPolicyProfile));
@@ -1284,6 +1345,7 @@ public class CertificateValidationUtil {
       Collection<X509Certificate> trustedCertificates,
       Collection<X509Certificate> issuerCertificates,
       Set<TrustAnchor> trustAnchors,
+      CandidateLimitChecker candidateLimit,
       @Nullable Date date)
       throws UaException {
 
@@ -1329,11 +1391,18 @@ public class CertificateValidationUtil {
       // checked by a PKIXCertPathValidator after the CertPath is built.
       builderParams.setRevocationEnabled(false);
 
+      // Following policy mappings can multiply the policies to track with every CA in the path.
+      builderParams.setPolicyMappingInhibited(true);
+
+      builderParams.addCertPathChecker(candidateLimit);
+
       if (date != null) {
         builderParams.setDate(date);
       }
 
-      CertPathBuilder builder = CertPathBuilder.getInstance("PKIX");
+      // Only the JDK's own builder ends when a checker throws an unchecked exception, which the
+      // candidate limit depends on. Another provider's builder may go on with the next path.
+      CertPathBuilder builder = CertPathBuilder.getInstance("PKIX", "SUN");
 
       var result = (PKIXCertPathBuilderResult) builder.build(builderParams);
       if (RootPathLengthChecker.permits(result)) {
