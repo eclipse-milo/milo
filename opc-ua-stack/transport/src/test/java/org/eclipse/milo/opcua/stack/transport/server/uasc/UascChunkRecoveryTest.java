@@ -730,6 +730,87 @@ class UascChunkRecoveryTest {
     }
   }
 
+  // An Error ends the connection, but Netty still hands over input that arrived with the refused
+  // request while the channel closes. The server used to handle a second request in it like the
+  // first of a new connection: it opened a SecureChannel after the cleanup for the disconnect had
+  // run, and the timer that closes an unused channel then held on to it for its whole lifetime.
+  @Test
+  void requestBehindARefusedOneIsDiscarded() throws Exception {
+    var fixture = new Fixture(SecurityPolicy.None);
+    var handler =
+        new UascServerAsymmetricHandler(
+            CONFIG, fixture.application(), TransportProfile.TCP_UASC_UABINARY, PARAMETERS);
+    EmbeddedChannel channel = new EmbeddedChannel(handler);
+    channel.freezeTime();
+    try {
+      channel.attr(UascServerHelloHandler.ENDPOINT_URL_KEY).set(ENDPOINT_URL);
+
+      ByteBuf refused = fixture.asymmetricChunk('F', 7, 1, openRequestBody());
+      ByteBuf next = fixture.asymmetricChunk('F', 0, 2, openRequestBody());
+      channel.writeInbound(Unpooled.wrappedBuffer(refused, next));
+
+      ByteBuf errorBuffer = outbound(channel);
+      try {
+        assertEquals(
+            new StatusCode(StatusCodes.Bad_TcpSecureChannelUnknown),
+            TcpMessageDecoder.decodeError(errorBuffer).getError());
+      } finally {
+        errorBuffer.release();
+      }
+      assertFalse(channel.isOpen(), "an Error closes the channel");
+
+      // The server closes the connection after 2 seconds even if the client doesn't read the Error.
+      channel.advanceTimeBy(2, TimeUnit.SECONDS);
+      assertEquals(
+          -1, channel.runScheduledPendingTasks(), "a timer is left for a channel nobody uses");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  // Some refusals leave the connection open for a while: up to 2 seconds after a ServiceFault, for
+  // the client to read it, and up to a second after a message that cannot be verified. A valid
+  // request that arrives in that time must not open a SecureChannel.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("refusedRequestsThatDelayTheClose")
+  void requestOnAConnectionThatIsToBeClosedIsDiscarded(
+      String name, char firstChunkType, List<Integer> sequenceNumbers) throws Exception {
+
+    var fixture = new Fixture(SecurityPolicy.None);
+    var handler =
+        new UascServerAsymmetricHandler(
+            CONFIG, fixture.application(), TransportProfile.TCP_UASC_UABINARY, PARAMETERS);
+    EmbeddedChannel channel = new EmbeddedChannel(new Socket(), handler);
+    channel.freezeTime();
+    try {
+      channel.attr(UascServerHelloHandler.ENDPOINT_URL_KEY).set(ENDPOINT_URL);
+
+      // Renew needs the id of an open channel, so this one is refused.
+      byte[] renew = openRequestBody(SecurityTokenRequestType.Renew, MessageSecurityMode.None);
+
+      var input = new ArrayList<ByteBuf>();
+      for (int sequenceNumber : sequenceNumbers) {
+        char chunkType = input.isEmpty() ? firstChunkType : 'F';
+        input.add(fixture.asymmetricChunk(chunkType, 0, sequenceNumber, renew));
+      }
+      input.add(fixture.asymmetricChunk('F', 0, 2, openRequestBody()));
+
+      // One call, because the timer that closes the connection can run at the end of each.
+      channel.writeInbound(input.toArray());
+
+      assertNull(
+          channel.pipeline().get(UascServerSymmetricHandler.class), "a SecureChannel was opened");
+    } finally {
+      channel.finishAndReleaseAll();
+    }
+  }
+
+  private static Stream<Arguments> refusedRequestsThatDelayTheClose() {
+    return Stream.of(
+        Arguments.of("answered with a ServiceFault", 'F', List.of(1)),
+        Arguments.of("with a repeated sequence number", 'C', List.of(1, 1)));
+  }
+
   // Part 6 §6.7.4: "If an error occurs after the Server has verified Message security it shall
   // return a ServiceFault instead of a OpenSecureChannel response." The server used to close the
   // socket without a reply, and the client could only report Bad_ConnectionClosed.

@@ -93,6 +93,11 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
   private boolean symmetricHandlerAdded = false;
 
+  // Set once the connection is to be closed, or has closed. Input still arrives until then, and
+  // Netty hands over what is unread even while the channel closes. All of it is discarded. Decoded,
+  // an OpenSecureChannel request behind a refused one would open a channel nobody uses.
+  private boolean failed = false;
+
   private final ChunkBufferAccumulator chunkBuffers = new ChunkBufferAccumulator();
 
   private final AtomicReference<AsymmetricSecurityHeader> headerRef = new AtomicReference<>();
@@ -136,6 +141,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
   @Override
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+    failed = true;
     chunkBuffers.releaseAll();
 
     if (secureChannelTimeout != null) {
@@ -155,6 +161,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
   @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+    failed = true;
     chunkBuffers.releaseAll();
 
     //noinspection DuplicatedCode
@@ -184,6 +191,11 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
   @Override
   protected void decode(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out)
       throws Exception {
+    if (failed) {
+      buffer.skipBytes(buffer.readableBytes());
+      return;
+    }
+
     if (buffer.readableBytes() >= HEADER_LENGTH) {
       int messageLength = getMessageLength(buffer, maxChunkSize);
 
@@ -206,6 +218,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
               secureChannelTimeout = null;
             }
 
+            failed = true;
             ctx.close();
             break;
 
@@ -397,6 +410,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       } catch (MessageDecodeException e) {
         LOGGER.error("Error decoding asymmetric message", e);
 
+        failed = true;
         ctx.executor()
             .schedule(() -> ctx.close(), new Random().nextInt(1000), TimeUnit.MILLISECONDS);
 
@@ -440,6 +454,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       } catch (Throwable t) {
         LOGGER.error("Error handling OpenSecureChannelRequest", t);
 
+        failed = true;
         ctx.close();
       } finally {
         message.release();
@@ -500,6 +515,8 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         ctx.channel().remoteAddress(),
         refusal.getStatusCode(),
         refusal);
+
+    failed = true;
 
     var serviceFault =
         new ServiceFault(
