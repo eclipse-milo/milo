@@ -204,7 +204,9 @@ public class AttributeWriter {
             updateVariant,
             value.statusCode(),
             missingSource ? now : sourceTime,
-            missingServer ? now : serverTime);
+            missingSource ? null : value.sourcePicoseconds(),
+            missingServer ? now : serverTime,
+            missingServer ? null : value.serverPicoseconds());
 
     if (attributeId == AttributeId.Value) {
       try {
@@ -269,12 +271,7 @@ public class AttributeWriter {
             Object merged =
                 OptionSetMerger.merge(server, dataTypeId, value.value().value(), current);
 
-            value =
-                new DataValue(
-                    new Variant(merged),
-                    value.statusCode(),
-                    value.sourceTime(),
-                    value.serverTime());
+            value = withValue(value, new Variant(merged));
           }
         }
       } catch (UaException e) {
@@ -581,11 +578,7 @@ public class AttributeWriter {
       // Part 4, 5.11.4.2 and Part 6, 5.1.5: ByteString is structurally equivalent
       // to a one-dimensional Byte array and must be accepted when Byte[] is expected.
       if (o instanceof ByteString byteString && expectedClass == UByte.class) {
-        return new DataValue(
-            new Variant(byteString.uBytes()),
-            value.statusCode(),
-            value.sourceTime(),
-            value.serverTime());
+        return withValue(value, new Variant(byteString.uBytes()));
       } else if (expectedClass == Variant.class) {
         // Allow writing anything to a Variant
         return value;
@@ -675,11 +668,7 @@ public class AttributeWriter {
           // store the Matrix the declared rank calls for, with a zero length in every dimension.
           // The declared maxima are not checked: an empty value has no element to exceed them.
           if (valueDimensions.length == 1 && valueDimensions[0] == 0) {
-            return new DataValue(
-                new Variant(new Matrix(o, new int[valueRank])),
-                value.statusCode(),
-                value.sourceTime(),
-                value.serverTime());
+            return withValue(value, new Variant(new Matrix(o, new int[valueRank])));
           }
 
           throw new UaException(StatusCodes.Bad_TypeMismatch);
@@ -701,5 +690,15 @@ public class AttributeWriter {
     }
 
     return value;
+  }
+
+  private static DataValue withValue(DataValue dataValue, Variant value) {
+    return new DataValue(
+        value,
+        dataValue.statusCode(),
+        dataValue.sourceTime(),
+        dataValue.sourcePicoseconds(),
+        dataValue.serverTime(),
+        dataValue.serverPicoseconds());
   }
 }
