@@ -11,11 +11,15 @@
 package org.eclipse.milo.opcua.sdk.server.nodes;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Optional;
@@ -50,6 +54,7 @@ import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.OpcUaEncodingManager;
 import org.eclipse.milo.opcua.stack.core.types.builtin.*;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
@@ -901,5 +906,42 @@ public class UaNodeTest {
     chain.readAttribute(session, node, requested);
     assertEquals(ubyte(0), nestedAccess.get());
     assertEquals(ubyte(1), chain.readAttribute(session, node, AttributeId.UserAccessLevel));
+  }
+
+  // Part 4 §7.11.1: serverPicoseconds extends serverTimestamp in 10-picosecond intervals.
+  // UaVariableNode.getAttribute(Value) replaces serverTimestamp with DateTime.now(), so it must
+  // clear the stored serverPicoseconds instead of pairing them with the new timestamp while
+  // keeping sourceTimestamp and sourcePicoseconds intact.
+  @Test
+  void readingVariableValueClearsServerPicosecondsWhenReplacingServerTime() {
+    UaVariableNode node = variable();
+
+    var sourceTime = new DateTime(1_000L);
+    UShort sourcePicoseconds = ushort(123);
+    var storedServerTime = new DateTime(2_000L);
+    UShort storedServerPicoseconds = ushort(456);
+
+    node.setValue(
+        new DataValue(
+            new Variant(42),
+            StatusCode.GOOD,
+            sourceTime,
+            sourcePicoseconds,
+            storedServerTime,
+            storedServerPicoseconds));
+
+    DataValue read = node.getValue();
+
+    assertEquals(new Variant(42), read.value());
+    assertEquals(StatusCode.GOOD, read.statusCode());
+    assertEquals(sourceTime, read.sourceTime());
+    assertEquals(sourcePicoseconds, read.sourcePicoseconds());
+    assertNotNull(read.serverTime());
+    assertNotEquals(storedServerTime, read.serverTime());
+    assertTrue(
+        read.serverTime().getUtcTime() > storedServerTime.getUtcTime(),
+        "serverTime should be updated to current time");
+    assertNull(
+        read.serverPicoseconds(), "serverPicoseconds must be cleared when serverTime is replaced");
   }
 }
