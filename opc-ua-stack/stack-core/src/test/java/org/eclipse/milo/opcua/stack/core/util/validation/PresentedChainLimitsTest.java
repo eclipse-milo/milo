@@ -16,23 +16,39 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
 import java.math.BigInteger;
+import java.security.KeyFactory;
 import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Principal;
+import java.security.Provider;
+import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.cert.CertPath;
 import java.security.cert.CertPathBuilderException;
+import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateFactory;
+import java.security.cert.CertificateNotYetValidException;
+import java.security.cert.CertificateParsingException;
 import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.RSAPublicKeySpec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import javax.security.auth.x500.X500Principal;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
@@ -49,6 +65,7 @@ import org.bouncycastle.asn1.x509.PolicyMappings;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -167,37 +184,371 @@ class PresentedChainLimitsTest {
   }
 
   // One validation can build several paths, here to the root from the trust list and then to the
-  // same root from the chain. The limit applies to all of them together, and it has to end the
-  // validation. The code around the builds treats their other failures as a reason to try the next
-  // one, and the JDK goes on to the next candidate after a CertPathValidatorException.
+  // same root from the chain. The limits apply to all of them together, and exceeding them has to
+  // end the validation. Presented chains are linearized before path building, so the branching CAs
+  // are supplied through the local issuer list to exercise multi-build limit sharing.
   @Test
   void allBuildsOfAValidationShareTheCandidateLimit() throws Exception {
-    // Every CA has the issuers of the next level to choose from, which gives 162 paths. All of
-    // them fail at the last signature to be checked, the one on the leaf.
+    // Every CA has the issuers of the next level to choose from, which gives 72 paths (139
+    // forward candidates and 360 verified intermediates per build, staying below 500 for one build
+    // and exceeding 500 across two builds). All paths fail at the leaf signature.
+    var issuers = new ArrayList<X509Certificate>();
+    int[] casPerLevel = {3, 3, 2, 2, 2};
+    for (int level = 0; level < casPerLevel.length; level++) {
+      String issuer = level == casPerLevel.length - 1 ? "root" : "ca" + (level + 1);
+
+      for (int i = 0; i < casPerLevel[level]; i++) {
+        issuers.add(createCa("ca" + level, issuer));
+      }
+    }
+
+    X509Certificate leaf = createLeaf("ca0", otherKeyPair);
+
+    UaException oneBuild =
+        assertRefused(() -> buildTrustedCertPath(List.of(leaf), Set.of(root), issuers));
+    assertInstanceOf(
+        CertPathBuilderException.class, oneBuild.getCause(), "one build stays below the limit");
+
+    UaException twoBuilds =
+        assertRefused(() -> buildTrustedCertPath(List.of(leaf, root), Set.of(root), issuers));
+    assertInstanceOf(
+        CandidateLimitChecker.LimitExceededException.class,
+        twoBuilds.getCause(),
+        "two builds exceed the limit");
+  }
+
+  // Presented certificates with RSA keys larger than 4096 bits or oversized public exponents must
+  // be refused before path building so signature verification cost stays bounded. A certificate
+  // configured locally keeps working, as with the other presented-chain limits.
+  @Test
+  void oversizedRsaPublicKeyIsRefusedUnlessConfigured() throws Exception {
+    PublicKey rsa4096 = syntheticRsaPublicKey(4096, BigInteger.valueOf(65537));
+    PublicKey rsa8192 = syntheticRsaPublicKey(8192, BigInteger.valueOf(65537));
+    PublicKey largeExponent = syntheticRsaPublicKey(2048, BigInteger.ONE.shiftLeft(256).setBit(0));
+
+    X509Certificate validLeaf = createCertificateWithKey("leaf-4096", "root", rsa4096, false);
+    X509Certificate oversizedLeaf = createCertificateWithKey("leaf-8192", "root", rsa8192, false);
+    X509Certificate largeExponentLeaf =
+        createCertificateWithKey("leaf-exp", "root", largeExponent, false);
+
+    assertDoesNotThrow(() -> buildTrustedCertPath(List.of(validLeaf), Set.of(root), Set.of()));
+    assertRefused(() -> buildTrustedCertPath(List.of(oversizedLeaf), Set.of(root), Set.of()));
+    assertDoesNotThrow(
+        () -> buildTrustedCertPath(List.of(oversizedLeaf), Set.of(root, oversizedLeaf), Set.of()));
+    assertRefused(() -> buildTrustedCertPath(List.of(largeExponentLeaf), Set.of(root), Set.of()));
+  }
+
+  // Presented certificates using unsupported curves or public key algorithms must be refused
+  // before path building. Standard NIST/Brainpool curves and EdDSA keys remain allowed.
+  @Test
+  void unsupportedPublicKeyCurveOrAlgorithmIsRefused() throws Exception {
+    KeyPairGenerator secp256k1Gen = KeyPairGenerator.getInstance("EC", new BouncyCastleProvider());
+    secp256k1Gen.initialize(new ECGenParameterSpec("secp256k1"));
+    X509Certificate secp256k1Leaf =
+        createCertificateWithKey(
+            "leaf-secp256k1", "root", secp256k1Gen.generateKeyPair().getPublic(), false);
+
+    KeyPairGenerator dsaGen = KeyPairGenerator.getInstance("DSA");
+    dsaGen.initialize(2048);
+    X509Certificate dsaLeaf =
+        createCertificateWithKey("leaf-dsa", "root", dsaGen.generateKeyPair().getPublic(), false);
+
+    KeyPair p521KeyPair = SelfSignedCertificateGenerator.generateEcKeyPair("secp521r1");
+    X509Certificate p521Leaf =
+        createCertificateWithKey("leaf-p521", "root", p521KeyPair.getPublic(), false);
+
+    assertRefused(() -> buildTrustedCertPath(List.of(secp256k1Leaf), Set.of(root), Set.of()));
+    assertRefused(() -> buildTrustedCertPath(List.of(dsaLeaf), Set.of(root), Set.of()));
+    assertDoesNotThrow(() -> buildTrustedCertPath(List.of(p521Leaf), Set.of(root), Set.of()));
+  }
+
+  // Presented intermediate certificates are reduced to a verified linear chain starting from the
+  // end entity before PKIX path building so branching presented graphs do not trigger backtracking
+  // across combinations of same-named intermediates. Unordered valid chains still succeed.
+  @Test
+  void presentedBranchingChainDoesNotTriggerPkixBacktracking() throws Exception {
+    var verifyCount = new AtomicInteger();
     var chain = new ArrayList<X509Certificate>();
-    chain.add(createLeaf("ca0", otherKeyPair));
+    chain.add(new CountingCertificate(createLeaf("ca0", otherKeyPair), verifyCount));
 
     int[] casPerLevel = {3, 3, 3, 3, 2};
     for (int level = 0; level < casPerLevel.length; level++) {
       String issuer = level == casPerLevel.length - 1 ? "root" : "ca" + (level + 1);
 
       for (int i = 0; i < casPerLevel[level]; i++) {
-        chain.add(createCa("ca" + level, issuer));
+        chain.add(new CountingCertificate(createCa("ca" + level, issuer), verifyCount));
       }
     }
 
-    UaException oneBuild = assertRefused(() -> buildTrustedCertPath(chain, Set.of(root), Set.of()));
-    assertInstanceOf(
-        CertPathBuilderException.class, oneBuild.getCause(), "one build stays below the limit");
+    assertRefused(() -> buildTrustedCertPath(chain, Set.of(root), Set.of()));
+    assertTrue(
+        verifyCount.get() <= 16,
+        "expected linearizer to stop without PKIX backtracking, got "
+            + verifyCount.get()
+            + " signature checks");
 
-    chain.add(root);
+    // Control: an unordered valid chain [leaf, root, intermediate] still builds.
+    X509Certificate intermediate = createCa("interm", "root");
+    X509Certificate validLeaf = createLeaf("interm", caKeyPair);
+    assertDoesNotThrow(
+        () -> buildTrustedCertPath(List.of(validLeaf, root, intermediate), Set.of(root), Set.of()));
+  }
 
-    UaException twoBuilds =
-        assertRefused(() -> buildTrustedCertPath(chain, Set.of(root), Set.of()));
+  // Forward candidate counting alone does not bound final path verification work: 162 complete
+  // paths examine 283 forward candidates (below MAX_CANDIDATES) while verifying 810 intermediate
+  // certificates before failing on the leaf signature. A verification step limit stops the build
+  // even when the branching CAs come from the local issuer list.
+  @Test
+  void verificationBudgetStopsExcessiveFinalPathVerification() throws Exception {
+    var issuers = new ArrayList<X509Certificate>();
+    int[] casPerLevel = {3, 3, 3, 3, 2};
+    for (int level = 0; level < casPerLevel.length; level++) {
+      String issuer = level == casPerLevel.length - 1 ? "root" : "ca" + (level + 1);
+
+      for (int i = 0; i < casPerLevel[level]; i++) {
+        issuers.add(createCa("ca" + level, issuer));
+      }
+    }
+
+    X509Certificate leaf = createLeaf("ca0", otherKeyPair);
+    UaException e = assertRefused(() -> buildTrustedCertPath(List.of(leaf), Set.of(root), issuers));
     assertInstanceOf(
         CandidateLimitChecker.LimitExceededException.class,
-        twoBuilds.getCause(),
-        "two builds exceed the limit");
+        e.getCause(),
+        "verification limit must stop final path verification before all 162 paths run");
+  }
+
+  private static PublicKey syntheticRsaPublicKey(int bits, BigInteger exponent) throws Exception {
+    BigInteger modulus = BigInteger.ONE.shiftLeft(bits - 1).setBit(0);
+    return KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
+  }
+
+  private static X509Certificate createCertificateWithKey(
+      String subject, String issuer, PublicKey publicKey, boolean isCa) throws Exception {
+
+    Instant now = Instant.now();
+
+    var builder =
+        new X509v3CertificateBuilder(
+            new X500Name("O=" + issuer),
+            new BigInteger(64, new SecureRandom()),
+            Date.from(now.minus(Duration.ofDays(1))),
+            Date.from(now.plus(Duration.ofDays(1))),
+            new X500Name("O=" + subject),
+            SubjectPublicKeyInfo.getInstance(publicKey.getEncoded()));
+
+    builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(isCa));
+
+    byte[] encoded =
+        builder
+            .build(new JcaContentSignerBuilder("SHA256withECDSA").build(caKeyPair.getPrivate()))
+            .getEncoded();
+
+    return (X509Certificate)
+        CertificateFactory.getInstance("X.509")
+            .generateCertificate(new ByteArrayInputStream(encoded));
+  }
+
+  private static final class CountingCertificate extends X509Certificate {
+
+    private final X509Certificate delegate;
+    private final AtomicInteger verifyCount;
+
+    CountingCertificate(X509Certificate delegate, AtomicInteger verifyCount) {
+      this.delegate = delegate;
+      this.verifyCount = verifyCount;
+    }
+
+    @Override
+    public void verify(PublicKey key)
+        throws java.security.cert.CertificateException,
+            java.security.NoSuchAlgorithmException,
+            java.security.InvalidKeyException,
+            java.security.NoSuchProviderException,
+            java.security.SignatureException {
+      verifyCount.incrementAndGet();
+      delegate.verify(key);
+    }
+
+    @Override
+    public void verify(PublicKey key, String sigProvider)
+        throws java.security.cert.CertificateException,
+            java.security.NoSuchAlgorithmException,
+            java.security.InvalidKeyException,
+            java.security.NoSuchProviderException,
+            java.security.SignatureException {
+      verifyCount.incrementAndGet();
+      delegate.verify(key, sigProvider);
+    }
+
+    @Override
+    public void verify(PublicKey key, Provider sigProvider)
+        throws java.security.cert.CertificateException,
+            java.security.NoSuchAlgorithmException,
+            java.security.InvalidKeyException,
+            java.security.SignatureException {
+      verifyCount.incrementAndGet();
+      delegate.verify(key, sigProvider);
+    }
+
+    @Override
+    public void checkValidity()
+        throws CertificateExpiredException, CertificateNotYetValidException {
+      delegate.checkValidity();
+    }
+
+    @Override
+    public void checkValidity(Date date)
+        throws CertificateExpiredException, CertificateNotYetValidException {
+      delegate.checkValidity(date);
+    }
+
+    @Override
+    public int getVersion() {
+      return delegate.getVersion();
+    }
+
+    @Override
+    public BigInteger getSerialNumber() {
+      return delegate.getSerialNumber();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public Principal getIssuerDN() {
+      return delegate.getIssuerDN();
+    }
+
+    @Override
+    public X500Principal getIssuerX500Principal() {
+      return delegate.getIssuerX500Principal();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public Principal getSubjectDN() {
+      return delegate.getSubjectDN();
+    }
+
+    @Override
+    public X500Principal getSubjectX500Principal() {
+      return delegate.getSubjectX500Principal();
+    }
+
+    @Override
+    public Date getNotBefore() {
+      return delegate.getNotBefore();
+    }
+
+    @Override
+    public Date getNotAfter() {
+      return delegate.getNotAfter();
+    }
+
+    @Override
+    public byte[] getTBSCertificate() throws CertificateEncodingException {
+      return delegate.getTBSCertificate();
+    }
+
+    @Override
+    public byte[] getSignature() {
+      return delegate.getSignature();
+    }
+
+    @Override
+    public String getSigAlgName() {
+      return delegate.getSigAlgName();
+    }
+
+    @Override
+    public String getSigAlgOID() {
+      return delegate.getSigAlgOID();
+    }
+
+    @Override
+    public byte[] getSigAlgParams() {
+      return delegate.getSigAlgParams();
+    }
+
+    @Override
+    public boolean[] getIssuerUniqueID() {
+      return delegate.getIssuerUniqueID();
+    }
+
+    @Override
+    public boolean[] getSubjectUniqueID() {
+      return delegate.getSubjectUniqueID();
+    }
+
+    @Override
+    public boolean[] getKeyUsage() {
+      return delegate.getKeyUsage();
+    }
+
+    @Override
+    public List<String> getExtendedKeyUsage() throws CertificateParsingException {
+      return delegate.getExtendedKeyUsage();
+    }
+
+    @Override
+    public int getBasicConstraints() {
+      return delegate.getBasicConstraints();
+    }
+
+    @Override
+    public Collection<List<?>> getSubjectAlternativeNames() throws CertificateParsingException {
+      return delegate.getSubjectAlternativeNames();
+    }
+
+    @Override
+    public Collection<List<?>> getIssuerAlternativeNames() throws CertificateParsingException {
+      return delegate.getIssuerAlternativeNames();
+    }
+
+    @Override
+    public byte[] getEncoded() throws CertificateEncodingException {
+      return delegate.getEncoded();
+    }
+
+    @Override
+    public String toString() {
+      return delegate.toString();
+    }
+
+    @Override
+    public PublicKey getPublicKey() {
+      return delegate.getPublicKey();
+    }
+
+    @Override
+    public boolean hasUnsupportedCriticalExtension() {
+      return delegate.hasUnsupportedCriticalExtension();
+    }
+
+    @Override
+    public Set<String> getCriticalExtensionOIDs() {
+      return delegate.getCriticalExtensionOIDs();
+    }
+
+    @Override
+    public Set<String> getNonCriticalExtensionOIDs() {
+      return delegate.getNonCriticalExtensionOIDs();
+    }
+
+    @Override
+    public byte[] getExtensionValue(String oid) {
+      return delegate.getExtensionValue(oid);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return delegate.equals(other);
+    }
+
+    @Override
+    public int hashCode() {
+      return delegate.hashCode();
+    }
   }
 
   private static UaException assertRefused(Executable validation) {
