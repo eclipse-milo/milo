@@ -17,13 +17,17 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.core.Reference;
@@ -31,6 +35,8 @@ import org.eclipse.milo.opcua.sdk.core.ValueRanks;
 import org.eclipse.milo.opcua.sdk.core.WriteMask;
 import org.eclipse.milo.opcua.sdk.server.AccessContext;
 import org.eclipse.milo.opcua.sdk.server.AttributeWriter;
+import org.eclipse.milo.opcua.sdk.server.model.objects.DataTypeEncodingTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.AttributeObserver;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaDataTypeNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaServerNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
@@ -40,8 +46,10 @@ import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.types.DataTypeEncoding;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DataValue;
+import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
@@ -49,9 +57,13 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UByte;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
+import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UShort;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.TimestampsToReturn;
 import org.eclipse.milo.opcua.stack.core.types.structured.AccessLevelExType;
+import org.eclipse.milo.opcua.stack.core.types.structured.EnumDefinition;
+import org.eclipse.milo.opcua.stack.core.types.structured.EnumField;
 import org.eclipse.milo.opcua.stack.core.types.structured.PermissionType;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.eclipse.milo.opcua.stack.core.types.structured.RolePermissionType;
@@ -65,6 +77,13 @@ import org.junit.jupiter.params.provider.MethodSource;
 public class AttributeWriterTest extends AbstractClientServerTest {
 
   private static final int UNDEFINED_VALUE_RANK = -4;
+  private static final NodeId OPTION_SET_TYPE_ID = new NodeId(2, "PicosecondsOptionSetType");
+  private static final NodeId OPTION_SET_ENCODING_ID =
+      new NodeId(2, "PicosecondsOptionSetType.BinaryEncoding");
+  private static final DateTime SOURCE_TIME = new DateTime(133_000_000_000_000_000L);
+  private static final DateTime SERVER_TIME = new DateTime(133_000_000_010_000_000L);
+  private static final UShort SOURCE_PICOS = ushort(123);
+  private static final UShort SERVER_PICOS = ushort(456);
 
   @Test
   void writeNullAllowed() throws Exception {
@@ -996,6 +1015,74 @@ public class AttributeWriterTest extends AbstractClientServerTest {
             b.setUserWriteMask(UInteger.valueOf(WriteMask.RolePermissions.getValue()));
             return b.buildAndAdd();
           });
+
+      var optionSetDefinition =
+          new EnumDefinition(
+              new EnumField[] {
+                new EnumField(0L, LocalizedText.english("Bit0"), LocalizedText.NULL_VALUE, "Bit0"),
+                new EnumField(1L, LocalizedText.english("Bit1"), LocalizedText.NULL_VALUE, "Bit1"),
+                new EnumField(2L, LocalizedText.english("Bit2"), LocalizedText.NULL_VALUE, "Bit2")
+              });
+
+      var optionSetTypeNode =
+          new UaDataTypeNode(
+              context,
+              OPTION_SET_TYPE_ID,
+              new QualifiedName(2, "PicosecondsOptionSetType"),
+              LocalizedText.english("PicosecondsOptionSetType"),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              null,
+              null,
+              null,
+              false,
+              optionSetDefinition);
+      optionSetTypeNode.addReference(
+          new Reference(
+              OPTION_SET_TYPE_ID,
+              NodeIds.HasSubtype,
+              NodeIds.OptionSet.expanded(),
+              Reference.Direction.INVERSE));
+      nodeManager.addNode(optionSetTypeNode);
+
+      var optionSetEncodingNode =
+          new DataTypeEncodingTypeNode(
+              context,
+              OPTION_SET_ENCODING_ID,
+              DataTypeEncoding.BINARY_ENCODING_NAME,
+              LocalizedText.english(DataTypeEncoding.BINARY_ENCODING_NAME.name()),
+              LocalizedText.NULL_VALUE,
+              uint(0),
+              uint(0),
+              null,
+              null,
+              null);
+      optionSetEncodingNode.addReference(
+          new Reference(
+              OPTION_SET_ENCODING_ID,
+              NodeIds.HasTypeDefinition,
+              NodeIds.DataTypeEncodingType.expanded(),
+              Reference.Direction.FORWARD));
+      optionSetEncodingNode.addReference(
+          new Reference(
+              OPTION_SET_ENCODING_ID,
+              NodeIds.HasEncoding,
+              OPTION_SET_TYPE_ID.expanded(),
+              Reference.Direction.INVERSE));
+      nodeManager.addNode(optionSetEncodingNode);
+
+      UaVariableNode.build(
+          context,
+          b -> {
+            b.setNodeId(new NodeId(2, "WritableOptionSet"));
+            b.setBrowseName(new QualifiedName(2, "WritableOptionSet"));
+            b.setDisplayName(LocalizedText.english("WritableOptionSet"));
+            b.setDataType(OPTION_SET_TYPE_ID);
+            b.setAccessLevel(AccessLevel.READ_WRITE);
+            b.setUserAccessLevel(AccessLevel.READ_WRITE);
+            return b.buildAndAdd();
+          });
     });
   }
 
@@ -1099,6 +1186,200 @@ public class AttributeWriterTest extends AbstractClientServerTest {
             AttributeId.RolePermissions,
             DataValue.valueOnly(new Variant(new ExtensionObject[] {null})),
             null));
+  }
+
+  // Part 4 §5.11.4.2 and §7.11.1: a Write must keep client-specified SourceTimestamp,
+  // ServerTimestamp, and their paired picoseconds. AttributeWriter used to rebuild the DataValue
+  // with the 4-argument constructor on the main path and in three value-converting steps
+  // (OptionSet merge, ByteString-to-Byte[], and empty array-to-Matrix), dropping picoseconds.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("picosecondPreservingWritePaths")
+  void writeValuePreservesPicosecondsAcrossAllPaths(
+      String path,
+      String nodeName,
+      Variant initialValue,
+      Variant writtenValue,
+      Consumer<Variant> verifyStoredValue)
+      throws Exception {
+
+    UaVariableNode node = (UaVariableNode) getManagedNode(nodeName);
+    if (initialValue != null) {
+      node.setValue(DataValue.valueOnly(initialValue));
+    }
+
+    DataValue stored =
+        writeViaClientAndCapture(
+            node,
+            new DataValue(
+                writtenValue,
+                StatusCode.GOOD,
+                SOURCE_TIME,
+                SOURCE_PICOS,
+                SERVER_TIME,
+                SERVER_PICOS));
+
+    verifyStoredValue.accept(stored.value());
+    assertPreservedTimestampsAndPicoseconds(stored, path);
+  }
+
+  static Stream<Arguments> picosecondPreservingWritePaths() {
+    return Stream.of(
+        Arguments.of(
+            "plain write",
+            "ReadWriteVariable",
+            null,
+            new Variant(42),
+            (Consumer<Variant>) v -> assertEquals(new Variant(42), v)),
+        Arguments.of(
+            "OptionSet merge",
+            "WritableOptionSet",
+            Variant.ofExtensionObject(optionSet(0x05, 0x07)),
+            Variant.ofExtensionObject(optionSet(0x00, 0x01)),
+            (Consumer<Variant>)
+                v ->
+                    assertEquals(
+                        optionSet(0x04, 0x07).getBody(),
+                        assertInstanceOf(ExtensionObject.class, v.value()).getBody(),
+                        "OptionSet bits merged")),
+        Arguments.of(
+            "ByteString to UByte[] conversion",
+            "UByteArray",
+            null,
+            new Variant(ByteString.of(new byte[] {1, 2, 3})),
+            (Consumer<Variant>)
+                v ->
+                    assertArrayEquals(
+                        new UByte[] {ubyte(1), ubyte(2), ubyte(3)},
+                        assertInstanceOf(UByte[].class, v.value()),
+                        "ByteString converted to UByte[]")),
+        Arguments.of(
+            "empty array to Matrix conversion",
+            "Int32Matrix",
+            null,
+            new Variant(new Integer[0]),
+            (Consumer<Variant>)
+                v -> {
+                  Matrix matrix = assertInstanceOf(Matrix.class, v.value());
+                  assertArrayEquals(new int[] {0, 0}, matrix.getDimensions());
+                }));
+  }
+
+  // Part 4 §7.11.1: sourcePicoseconds refines sourceTimestamp. When a Write omits sourceTimestamp
+  // (null over the wire or DateTime.NULL_VALUE directly) and the server fills current time, any
+  // supplied sourcePicoseconds must be cleared while serverTimestamp and serverPicoseconds stay
+  // intact.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("omittedTimestampRepresentations")
+  void writeValueClearsSourcePicosecondsWhenSourceTimeIsOmitted(
+      String description, DateTime omittedSourceTime, boolean viaClient) throws Exception {
+
+    UaVariableNode node = (UaVariableNode) getManagedNode("ReadWriteVariable");
+    var toWrite =
+        new DataValue(
+            new Variant(99),
+            StatusCode.GOOD,
+            omittedSourceTime,
+            SOURCE_PICOS,
+            SERVER_TIME,
+            SERVER_PICOS);
+
+    DataValue stored =
+        viaClient ? writeViaClientAndCapture(node, toWrite) : writeDirectAndCapture(node, toWrite);
+
+    assertNotNull(stored.sourceTime());
+    assertTrue(stored.sourceTime().isNotNull(), "server should fill omitted sourceTime");
+    assertNull(
+        stored.sourcePicoseconds(), "sourcePicoseconds must be cleared when sourceTime is omitted");
+    assertEquals(SERVER_TIME, stored.serverTime());
+    assertEquals(SERVER_PICOS, stored.serverPicoseconds());
+  }
+
+  // Part 4 §7.11.1: serverPicoseconds refines serverTimestamp. When a Write omits serverTimestamp
+  // (null over the wire or DateTime.NULL_VALUE directly) and the server fills current time, any
+  // supplied serverPicoseconds must be cleared while sourceTimestamp and sourcePicoseconds stay
+  // intact.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("omittedTimestampRepresentations")
+  void writeValueClearsServerPicosecondsWhenServerTimeIsOmitted(
+      String description, DateTime omittedServerTime, boolean viaClient) throws Exception {
+
+    UaVariableNode node = (UaVariableNode) getManagedNode("ReadWriteVariable");
+    var toWrite =
+        new DataValue(
+            new Variant(99),
+            StatusCode.GOOD,
+            SOURCE_TIME,
+            SOURCE_PICOS,
+            omittedServerTime,
+            SERVER_PICOS);
+
+    DataValue stored =
+        viaClient ? writeViaClientAndCapture(node, toWrite) : writeDirectAndCapture(node, toWrite);
+
+    assertEquals(SOURCE_TIME, stored.sourceTime());
+    assertEquals(SOURCE_PICOS, stored.sourcePicoseconds());
+    assertNotNull(stored.serverTime());
+    assertTrue(stored.serverTime().isNotNull(), "server should fill omitted serverTime");
+    assertNull(
+        stored.serverPicoseconds(), "serverPicoseconds must be cleared when serverTime is omitted");
+  }
+
+  static Stream<Arguments> omittedTimestampRepresentations() {
+    return Stream.of(
+        Arguments.of("null via client", null, true),
+        Arguments.of("DateTime.NULL_VALUE direct", DateTime.NULL_VALUE, false));
+  }
+
+  private static void assertPreservedTimestampsAndPicoseconds(DataValue stored, String path) {
+    assertEquals(SOURCE_TIME, stored.sourceTime(), path + ": sourceTime");
+    assertEquals(SOURCE_PICOS, stored.sourcePicoseconds(), path + ": sourcePicoseconds");
+    assertEquals(SERVER_TIME, stored.serverTime(), path + ": serverTime");
+    assertEquals(SERVER_PICOS, stored.serverPicoseconds(), path + ": serverPicoseconds");
+  }
+
+  private static ExtensionObject optionSet(int value, int validBits) {
+    byte[] body = {1, 0, 0, 0, (byte) value, 1, 0, 0, 0, (byte) validBits};
+
+    return ExtensionObject.of(ByteString.of(body), OPTION_SET_ENCODING_ID);
+  }
+
+  private DataValue writeViaClientAndCapture(UaVariableNode node, DataValue toWrite)
+      throws Exception {
+    return captureWrite(
+        node, () -> client.writeValues(List.of(node.getNodeId()), List.of(toWrite)).get(0));
+  }
+
+  private DataValue writeDirectAndCapture(UaVariableNode node, DataValue toWrite) throws Exception {
+    return captureWrite(
+        node,
+        () ->
+            AttributeWriter.writeAttribute(
+                AccessContext.INTERNAL, node, AttributeId.Value, toWrite, null));
+  }
+
+  @FunctionalInterface
+  private interface WriteOperation {
+    StatusCode execute() throws Exception;
+  }
+
+  private DataValue captureWrite(UaVariableNode node, WriteOperation operation) throws Exception {
+    var written = new AtomicReference<DataValue>();
+    AttributeObserver observer =
+        (n, attributeId, value) -> {
+          if (attributeId == AttributeId.Value) {
+            written.set((DataValue) value);
+          }
+        };
+
+    node.addAttributeObserver(observer);
+    try {
+      assertEquals(StatusCode.GOOD, operation.execute());
+      DataValue captured = written.get();
+      assertNotNull(captured, "AttributeObserver should observe the written DataValue");
+      return captured;
+    } finally {
+      node.removeAttributeObserver(observer);
+    }
   }
 
   private UaServerNode getManagedNode(String identifier) {

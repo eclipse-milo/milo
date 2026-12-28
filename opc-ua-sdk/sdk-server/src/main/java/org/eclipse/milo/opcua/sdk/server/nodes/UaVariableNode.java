@@ -320,14 +320,7 @@ public class UaVariableNode extends UaNode implements VariableNode {
         // a new timestamp to the value.
         // This ensures that when static values are read they have a
         // current value for serverTimestamp.
-        DataValue v = value;
-        yield new DataValue(
-            v.value(),
-            v.statusCode(),
-            v.sourceTime(),
-            v.sourcePicoseconds(),
-            DateTime.now(),
-            v.serverPicoseconds());
+        yield value.withServerTime(DateTime.now());
       }
       case DataType -> dataType;
       case ValueRank -> valueRank;
