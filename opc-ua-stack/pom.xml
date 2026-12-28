@@ -32,8 +32,6 @@
     <module>stack-core</module>
     <module>stack-tests</module>
     <module>transport</module>
-    <module>transport-https</module>
-    <module>transport-websocket</module>
   </modules>
 
   <dependencies>
