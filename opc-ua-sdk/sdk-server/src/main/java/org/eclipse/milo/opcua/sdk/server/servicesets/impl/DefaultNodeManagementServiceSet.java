@@ -65,11 +65,11 @@ public class DefaultNodeManagementServiceSet implements NodeManagementServiceSet
     try {
       return addNodes(request, session);
     } catch (UaException e) {
-      session.getSessionDiagnostics().getDeleteNodesCount().incrementErrorCount();
+      session.getSessionDiagnostics().getAddNodesCount().incrementErrorCount();
       session.getSessionDiagnostics().getTotalRequestCount().incrementErrorCount();
       throw e;
     } finally {
-      session.getSessionDiagnostics().getDeleteNodesCount().incrementTotalCount();
+      session.getSessionDiagnostics().getAddNodesCount().incrementTotalCount();
       session.getSessionDiagnostics().getTotalRequestCount().incrementTotalCount();
     }
   }

@@ -613,6 +613,25 @@ class SubscriptionRepublishAccessTest {
     assertNull(subscription.republish(sequenceNumber));
   }
 
+  /**
+   * The diagnostics structure used to report the number of Republish requests as the number of
+   * messages republished. A Republish that returns no message counts as a request only (Part 5
+   * §12.15).
+   */
+  @Test
+  void aRepublishThatReturnsNoMessageIsNotCountedAsARepublishedMessage() throws Exception {
+    UInteger sequenceNumber = publish();
+
+    assertNotNull(subscription.republish(sequenceNumber));
+    assertNull(subscription.republish(uint(999)));
+
+    var diagnostics =
+        subscription.getSubscriptionDiagnostics().getSubscriptionDiagnosticsDataType();
+
+    assertEquals(uint(2), diagnostics.getRepublishRequestCount());
+    assertEquals(uint(1), diagnostics.getRepublishMessageCount());
+  }
+
   /** Recheck the kept messages for {@code session}, as the server does after a change. */
   private UInteger[] recheck(Session session) {
     return session

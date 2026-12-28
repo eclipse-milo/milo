@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.server.servicesets.impl;
 import static java.util.Objects.requireNonNull;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -34,6 +35,7 @@ import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.diagnostics.SessionDiagnostics;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExpandedNodeId;
@@ -46,6 +48,7 @@ import org.eclipse.milo.opcua.stack.core.types.structured.AddNodesRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.AddNodesResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.AddNodesResult;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
+import org.eclipse.milo.opcua.stack.core.types.structured.ServiceCounterDataType;
 import org.eclipse.milo.opcua.stack.transport.server.ServiceRequestContext;
 import org.junit.jupiter.api.Test;
 
@@ -120,6 +123,40 @@ class DefaultNodeManagementServiceSetTest {
         new AddNodesResult(new StatusCode(StatusCodes.Bad_UserAccessDenied), NodeId.NULL_VALUE),
         results[1]);
     assertEquals(new AddNodesResult(StatusCode.GOOD, new NodeId(1, "second-allowed")), results[2]);
+  }
+
+  /**
+   * AddNodes requests used to be counted as DeleteNodes requests in the session diagnostics, and
+   * the AddNodes counter always stayed at zero (Part 5 §12.11). An empty request fails, so it has
+   * to show up in both the total and the error count.
+   */
+  @Test
+  void addNodesIsNotCountedAsDeleteNodes() throws Exception {
+    RequestHeader requestHeader =
+        new RequestHeader(NodeId.NULL_VALUE, DateTime.now(), uint(1), uint(0), null, uint(0), null);
+
+    OpcUaServer server = mock(OpcUaServer.class);
+    SessionManager sessionManager = mock(SessionManager.class);
+    Session session = mock(Session.class);
+    ServiceRequestContext context = mock(ServiceRequestContext.class);
+    SessionDiagnostics diagnostics = new SessionDiagnostics(session);
+
+    when(server.getSessionManager()).thenReturn(sessionManager);
+    when(sessionManager.getSession(context, requestHeader)).thenReturn(session);
+    when(session.getSessionDiagnostics()).thenReturn(diagnostics);
+
+    var serviceSet = new DefaultNodeManagementServiceSet(server);
+
+    assertThrows(
+        UaException.class,
+        () -> serviceSet.onAddNodes(context, new AddNodesRequest(requestHeader, null)));
+
+    assertEquals(
+        new ServiceCounterDataType(uint(1), uint(1)),
+        diagnostics.getAddNodesCount().getServiceCounter());
+    assertEquals(
+        new ServiceCounterDataType(uint(0), uint(0)),
+        diagnostics.getDeleteNodesCount().getServiceCounter());
   }
 
   private static AddNodesItem addNodesItem(String name) {

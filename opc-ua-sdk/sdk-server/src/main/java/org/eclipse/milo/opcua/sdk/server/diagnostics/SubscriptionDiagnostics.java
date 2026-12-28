@@ -188,7 +188,7 @@ public class SubscriptionDiagnostics {
         uint(getDisableCount().sum()),
         uint(getRepublishRequestCount().sum()),
         uint(getRepublishMessageRequestCount().sum()),
-        uint(getRepublishRequestCount().sum()),
+        uint(getRepublishMessageCount().sum()),
         uint(getTransferRequestCount().sum()),
         uint(getTransferredToAltClientCount().sum()),
         uint(getTransferredToSameClientCount().sum()),
