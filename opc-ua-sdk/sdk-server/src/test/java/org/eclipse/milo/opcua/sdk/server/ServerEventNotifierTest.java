@@ -86,6 +86,22 @@ public class ServerEventNotifierTest {
     verify(outOfScopeItem, never()).onEvent(any());
   }
 
+  // StackOverflowError is not an Exception. Thrown by one listener, it ended the delivery to the
+  // listeners after it and reached the application thread that fired the event.
+  @Test
+  void stackOverflowInOneListenerDoesNotKeepTheEventFromOthers() throws Exception {
+    EventNotifier notifier = newServerEventNotifier();
+    AtomicInteger eventCount = new AtomicInteger();
+
+    notifier.register(event -> {
+      throw new StackOverflowError();
+    });
+    notifier.register(event -> eventCount.incrementAndGet());
+
+    assertDoesNotThrow(() -> notifier.fire(null));
+    assertEquals(1, eventCount.get());
+  }
+
   private static EventItem eventItem(NodeId monitoredNodeId) {
     EventItem item = mock(EventItem.class);
     when(item.getReadValueId())

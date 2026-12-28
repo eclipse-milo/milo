@@ -15,9 +15,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.ClosedWatchServiceException;
+import java.nio.file.Path;
+import java.nio.file.StandardWatchEventKinds;
+import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
+import java.nio.file.Watchable;
+import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -116,6 +123,92 @@ class WatchKeyRunnerTest {
       closeSignal.countDown();
       thread.interrupt();
       thread.join(5000);
+    }
+  }
+
+  // OVERFLOW says that events were lost, so a batch that holds nothing else still means that the
+  // directory may have changed. Ignoring it left a trust list without its latest changes.
+  @Test
+  void overflowRunsTheKeysCallback() {
+    var directory = new StubWatchKey("directory", true, StandardWatchEventKinds.OVERFLOW);
+    var changes = new AtomicInteger();
+
+    runUntilClosed(Map.of(directory, changes::incrementAndGet), directory);
+
+    assertEquals(1, changes.get());
+  }
+
+  // A directory that is deleted can't be watched any more, which used to end the watch of the
+  // others too.
+  @Test
+  void otherKeysAreWatchedAfterOneBecomesInvalid() {
+    var deleted = new StubWatchKey("deleted", false, StandardWatchEventKinds.ENTRY_DELETE);
+    var remaining = new StubWatchKey("remaining", true, StandardWatchEventKinds.ENTRY_CREATE);
+    var changes = new AtomicInteger();
+
+    runUntilClosed(
+        Map.of(deleted, () -> {}, remaining, changes::incrementAndGet), deleted, remaining);
+
+    assertEquals(1, changes.get());
+  }
+
+  /** Run a runner over {@code signalled}, in order, and close its watch service after the last. */
+  private static void runUntilClosed(Map<WatchKey, Runnable> watchKeys, WatchKey... signalled) {
+    Queue<WatchKey> remaining = new ArrayDeque<>(List.of(signalled));
+
+    WatchService watchService =
+        new StubWatchService() {
+          @Override
+          public WatchKey take() {
+            WatchKey key = remaining.poll();
+            if (key == null) {
+              throw new ClosedWatchServiceException();
+            }
+            return key;
+          }
+        };
+
+    new WatchKeyRunner(watchService, watchKeys).run();
+  }
+
+  /** A signalled key holding one event, which {@code valid} says can be reset or not. */
+  private record StubWatchKey(String directory, boolean valid, WatchEvent.Kind<?> kind)
+      implements WatchKey {
+
+    @Override
+    public boolean isValid() {
+      return valid;
+    }
+
+    @Override
+    public List<WatchEvent<?>> pollEvents() {
+      return List.of(new StubWatchEvent<>(kind));
+    }
+
+    @Override
+    public boolean reset() {
+      return valid;
+    }
+
+    @Override
+    public void cancel() {}
+
+    @Override
+    public Watchable watchable() {
+      return Path.of(directory);
+    }
+  }
+
+  private record StubWatchEvent<T>(Kind<T> kind) implements WatchEvent<T> {
+
+    @Override
+    public int count() {
+      return 1;
+    }
+
+    @Override
+    public T context() {
+      return null;
     }
   }
 

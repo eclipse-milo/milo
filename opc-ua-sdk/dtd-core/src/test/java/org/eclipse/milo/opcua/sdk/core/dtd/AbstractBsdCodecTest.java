@@ -145,6 +145,11 @@ public abstract class AbstractBsdCodecTest {
     }
   }
 
+  /** Decode {@code encoded} with {@code codec}, using the default {@link EncodingLimits}. */
+  protected void decode(BinaryDataTypeCodec codec, ByteBuf encoded) {
+    codec.decodeBinary(context, new OpcUaBinaryDecoder(context).setBuffer(encoded));
+  }
+
   private UaStructuredType wrap(String type, Object value) {
     DataTypeDictionary dictionary = dataTypeManager.getTypeDictionary(BSD_CODEC_TEST_NAMESPACE);
     assertNotNull(dictionary);

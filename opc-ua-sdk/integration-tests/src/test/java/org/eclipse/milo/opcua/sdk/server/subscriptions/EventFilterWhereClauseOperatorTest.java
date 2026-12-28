@@ -20,10 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaMonitoredItem;
 import org.eclipse.milo.opcua.sdk.client.subscriptions.OpcUaSubscription;
@@ -31,6 +34,7 @@ import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.test.AbstractClientServerTest;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DateTime;
@@ -233,6 +237,43 @@ public class EventFilterWhereClauseOperatorTest extends AbstractClientServerTest
 
     assertFalse(latch.await(300, TimeUnit.MILLISECONDS), "non-matching event was delivered");
     assertTrue(events.isEmpty());
+  }
+
+  /**
+   * A where clause is evaluated for every Event the item could deliver, so the server limits its
+   * size. A modification refused for its size must leave the item with the filter it has: the
+   * client is told that nothing changed.
+   */
+  @Test
+  void refusedWhereClauseLeavesTheItemWithItsFilter() throws Exception {
+    BlockingQueue<Variant[]> events = new LinkedBlockingQueue<>();
+
+    OpcUaMonitoredItem item =
+        OpcUaMonitoredItem.newEventItem(
+            NodeIds.Server,
+            eventFilter(
+                where(element(FilterOperator.Equals, eventField("Severity"), literal(ushort(2))))));
+    item.setEventValueListener((monitoredItem, eventFields) -> events.add(eventFields));
+
+    subscription.addMonitoredItem(item);
+    subscription.synchronizeMonitoredItems();
+
+    var operands = new FilterOperand[1025];
+    Arrays.fill(operands, literal(ushort(99)));
+    operands[0] = eventField("Severity");
+
+    item.setFilter(eventFilter(where(element(FilterOperator.InList, operands))));
+    subscription.modifyMonitoredItems();
+
+    assertEquals(StatusCodes.Bad_EventFilterInvalid, item.getModifyResult().orElseThrow().value());
+
+    fireBaseEvent(ushort(99), "matches the refused filter");
+    fireBaseEvent(ushort(2), "matches the first filter");
+
+    Variant[] eventFields = events.poll(5, TimeUnit.SECONDS);
+
+    assertNotNull(eventFields, "the Event that matches the first filter was not delivered");
+    assertEquals(ushort(2), eventFields[1].value());
   }
 
   private EventFilter eventFilter(ContentFilter whereClause) {

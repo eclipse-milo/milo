@@ -79,6 +79,8 @@ public class DataChangeMonitoringFilterTest {
             new Range(50.0, 50.0)));
   }
 
+  // Part 4 §7.10: a value that becomes NaN is reported once, whatever the deadband. The difference
+  // to NaN is NaN, which exceeds no deadband, so clients were not told of the change.
   @ParameterizedTest(name = "{0}")
   @MethodSource("nanCases")
   void nanHandlingAcrossDeadbandTypes(
@@ -106,7 +108,13 @@ public class DataChangeMonitoringFilterTest {
         Arguments.of("NaN to value (None)", DeadbandType.None, 0.0, Double.NaN, 10.0, true),
         Arguments.of("NaN to NaN (None)", DeadbandType.None, 0.0, Double.NaN, Double.NaN, false),
         Arguments.of("NaN to value (Absolute)", DeadbandType.Absolute, 5.0, Double.NaN, 10.0, true),
-        Arguments.of("NaN to value (Percent)", DeadbandType.Percent, 10.0, Double.NaN, 50.0, true));
+        Arguments.of("value to NaN (Absolute)", DeadbandType.Absolute, 5.0, 10.0, Double.NaN, true),
+        Arguments.of(
+            "NaN to NaN (Absolute)", DeadbandType.Absolute, 5.0, Double.NaN, Double.NaN, false),
+        Arguments.of("NaN to value (Percent)", DeadbandType.Percent, 10.0, Double.NaN, 50.0, true),
+        Arguments.of("value to NaN (Percent)", DeadbandType.Percent, 10.0, 50.0, Double.NaN, true),
+        Arguments.of(
+            "NaN to NaN (Percent)", DeadbandType.Percent, 10.0, Double.NaN, Double.NaN, false));
   }
 
   @ParameterizedTest
@@ -403,7 +411,9 @@ public class DataChangeMonitoringFilterTest {
         DataChangeMonitoringFilter.filter(lastValue, currentValue, filter, euRange));
   }
 
-  // Value-shape transitions (scalar/array/matrix) must always trigger regardless of deadband.
+  // Value-shape transitions (scalar/array/matrix) must always trigger regardless of deadband, and
+  // so must a value that isn't a number. The Percent Deadband used to throw for one, which ended
+  // the delivery of every other sample in the batch.
   @ParameterizedTest(name = "{0}")
   @MethodSource("typeTransitionCases")
   void typeTransitionsTriggerNotification(
@@ -456,6 +466,7 @@ public class DataChangeMonitoringFilterTest {
             10.0,
             50.0,
             new double[] {50.0, 60.0}),
+        Arguments.of("Number to String (Percent)", DeadbandType.Percent, 10.0, 50.0, "offline"),
         Arguments.of(
             "Scalar to Array (None)", DeadbandType.None, 0.0, 100.0, new double[] {100.0}));
   }

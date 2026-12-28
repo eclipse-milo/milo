@@ -22,6 +22,7 @@ import io.netty.buffer.ByteBufUtil;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -101,6 +102,13 @@ public class Subscription {
   private @Nullable Set<MonitoredItem> creatingItems;
 
   private final Map<UInteger, BaseMonitoredItem<?>> itemsById = new ConcurrentHashMap<>();
+
+  /**
+   * The items that trigger each linked item, by the linked item's id. It finds the links to an item
+   * that is deleted without a search through every other item. Guarded by this Subscription's lock.
+   */
+  private final Map<UInteger, Set<BaseMonitoredItem<?>>> triggeringItemsByLinkedId =
+      new HashMap<>();
 
   private final AtomicReference<State> state = new AtomicReference<>(State.Normal);
   private final AtomicReference<StateListener> stateListener = new AtomicReference<>();
@@ -324,6 +332,7 @@ public class Subscription {
   public synchronized void removeMonitoredItems(List<BaseMonitoredItem<?>> deletedItems) {
     for (BaseMonitoredItem<?> item : deletedItems) {
       itemsById.remove(item.getId());
+      removeTriggeringLinks(item);
     }
 
     // If every remaining item was deleted, the next Publish request must wait. Stop at the
@@ -341,6 +350,63 @@ public class Subscription {
     resetLifetimeCounter();
 
     LOGGER.debug("[id={}] deleted {} MonitoredItems.", subscriptionId, deletedItems.size());
+  }
+
+  /** Have {@code triggeringItem} trigger {@code linkedItem} until either of them is deleted. */
+  synchronized void addTriggeringLink(
+      BaseMonitoredItem<?> triggeringItem, BaseMonitoredItem<?> linkedItem) {
+
+    triggeringItem.getTriggeredItems().put(linkedItem.getId(), linkedItem);
+
+    triggeringItemsByLinkedId
+        .computeIfAbsent(
+            linkedItem.getId(), id -> Collections.newSetFromMap(new IdentityHashMap<>()))
+        .add(triggeringItem);
+  }
+
+  /**
+   * Remove the link that {@link #addTriggeringLink} made.
+   *
+   * @return {@code false} if {@code triggeringItem} did not trigger {@code linkedItem}.
+   */
+  synchronized boolean removeTriggeringLink(
+      BaseMonitoredItem<?> triggeringItem, BaseMonitoredItem<?> linkedItem) {
+
+    forgetTriggeringItem(triggeringItem, linkedItem.getId());
+
+    return triggeringItem.getTriggeredItems().remove(linkedItem.getId()) != null;
+  }
+
+  /**
+   * Remove every link to and from {@code deletedItem}. A value that was already on its way when the
+   * item was deleted must not trigger anything, so its own links are removed under its lock.
+   */
+  private void removeTriggeringLinks(BaseMonitoredItem<?> deletedItem) {
+    if (triggeringItemsByLinkedId.isEmpty()) {
+      return;
+    }
+
+    Set<BaseMonitoredItem<?>> triggeringItems =
+        triggeringItemsByLinkedId.remove(deletedItem.getId());
+
+    if (triggeringItems != null) {
+      triggeringItems.forEach(item -> item.getTriggeredItems().remove(deletedItem.getId()));
+    }
+
+    synchronized (deletedItem) {
+      Map<UInteger, BaseMonitoredItem<?>> linkedItems = deletedItem.getTriggeredItems();
+      linkedItems.keySet().forEach(linkedId -> forgetTriggeringItem(deletedItem, linkedId));
+      linkedItems.clear();
+    }
+  }
+
+  private void forgetTriggeringItem(BaseMonitoredItem<?> triggeringItem, UInteger linkedId) {
+    triggeringItemsByLinkedId.computeIfPresent(
+        linkedId,
+        (id, triggeringItems) -> {
+          triggeringItems.remove(triggeringItem);
+          return triggeringItems.isEmpty() ? null : triggeringItems;
+        });
   }
 
   private boolean isCurrent(BaseMonitoredItem<?> item) {

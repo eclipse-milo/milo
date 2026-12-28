@@ -45,6 +45,10 @@
  * at debug), whereas unencrypted username tokens return {@code Bad_UserAccessDenied} when
  * application authentication rejects the credentials.
  *
+ * <p>An ephemeral key is good for one token. The server clears it when the validator returns,
+ * whether the token was accepted or not, so every username validator of a {@link
+ * org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator} can decrypt the same token.
+ *
  * <h2>Certificate-token signatures</h2>
  *
  * <p>A certificate token's advertised policy selects the user signature algorithm. Its public-key

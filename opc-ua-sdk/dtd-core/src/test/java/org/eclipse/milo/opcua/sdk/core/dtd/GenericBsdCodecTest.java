@@ -10,8 +10,15 @@
 
 package org.eclipse.milo.opcua.sdk.core.dtd;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import io.netty.buffer.Unpooled;
 import org.eclipse.milo.opcua.sdk.core.dtd.generic.Struct;
 import org.eclipse.milo.opcua.sdk.core.dtd.generic.StructCodec;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaSerializationException;
+import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.structured.Range;
 import org.junit.jupiter.api.Test;
@@ -92,6 +99,19 @@ public class GenericBsdCodecTest extends AbstractBsdCodecTest {
     BinaryDataTypeCodec codec = getCodec("ArrayContainer");
 
     assertRoundTrip("ArrayContainer", arrayContainer, codec);
+  }
+
+  // The length of an array is whatever the message says it is. The codec used to allocate an array
+  // of that length before it had read a single element.
+  @Test
+  public void arrayLengthOverTheEncodingLimitsIsRefused() {
+    var encoded = Unpooled.buffer().writeIntLE(EncodingLimits.DEFAULT_MAX_MESSAGE_SIZE + 1);
+
+    var exception =
+        assertThrows(
+            UaSerializationException.class, () -> decode(getCodec("ArrayContainer"), encoded));
+
+    assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, exception.getStatusCode().value());
   }
 
   @Test

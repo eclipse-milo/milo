@@ -18,7 +18,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
 import org.bouncycastle.util.Arrays;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -40,70 +39,64 @@ public class NonceUtil {
 
   private static volatile boolean SECURE_RANDOM_ENABLED = true;
 
-  private static final CompletableFuture<Void> SEED_FUTURE = new CompletableFuture<>();
+  /**
+   * Seeded while this class is initialized, so the first nonce waits for the seed instead of coming
+   * from a weaker generator.
+   */
+  private static final SecureRandom SECURE_RANDOM = createSecureRandom();
 
-  private static final AtomicReference<SecureRandom> SECURE_RANDOM = new AtomicReference<>();
+  private static SecureRandom createSecureRandom() {
+    long start = System.nanoTime();
 
-  static {
-    // The first call to a SecureRandom causes it to seed, which is potentially blocking, so don't
-    // make the
-    // SecureRandom instance available until after a seed has been generated.
-    new Thread(
-            () -> {
-              long start = System.nanoTime();
+    // A SecureRandom seeds itself the first time it is used, and may wait for entropy.
+    var secureRandom = new SecureRandom();
+    secureRandom.nextBytes(new byte[32]);
 
-              SecureRandom sr = new SecureRandom();
-              sr.nextBytes(new byte[32]);
-              SECURE_RANDOM.set(sr);
+    long deltaMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
 
-              long delta = System.nanoTime() - start;
-              long deltaMillis = TimeUnit.MILLISECONDS.convert(delta, TimeUnit.NANOSECONDS);
+    LoggerFactory.getLogger(NonceUtil.class)
+        .atLevel(deltaMillis < 1000 ? Level.DEBUG : Level.INFO)
+        .log("SecureRandom seeded in {}ms.", deltaMillis);
 
-              LoggerFactory.getLogger(NonceUtil.class)
-                  .atLevel(deltaMillis < 1000 ? Level.DEBUG : Level.INFO)
-                  .log("SecureRandom seeded in {}ms.", deltaMillis);
-
-              SEED_FUTURE.complete(null);
-            },
-            "milo-nonce-util-secure-random")
-        .start();
+    return secureRandom;
   }
 
   /**
    * Block until the {@link SecureRandom} instance has been seeded.
    *
-   * @throws ExecutionException if seeding completed exceptionally.
-   * @throws InterruptedException if the current thread was interrupted.
+   * <p>Any call to this class waits for the seed, so this method returns immediately. Calling it at
+   * startup keeps the first connection from having to wait.
+   *
+   * @throws ExecutionException never; declared for compatibility.
+   * @throws InterruptedException never; declared for compatibility.
    */
   public static void blockUntilSecureRandomSeeded()
-      throws ExecutionException, InterruptedException {
-    SEED_FUTURE.get();
-  }
+      throws ExecutionException, InterruptedException {}
 
   /**
-   * Block for at most {@code timeout} waiting for the {@link SecureRandom} instance to be seeded.
+   * Block until the {@link SecureRandom} instance has been seeded.
    *
-   * @param timeout the maximum time to wait.
-   * @param unit the {@link TimeUnit} of the {@code timeout} argument.
-   * @throws ExecutionException if seeding completed exceptionally.
-   * @throws InterruptedException if the current thread was interrupted.
-   * @throws TimeoutException if the wait timed out.
+   * <p>Any call to this class waits for the seed, so this method returns immediately, and {@code
+   * timeout} does not limit that wait. Calling it at startup keeps the first connection from having
+   * to wait.
+   *
+   * @param timeout not used.
+   * @param unit not used.
+   * @throws ExecutionException never; declared for compatibility.
+   * @throws InterruptedException never; declared for compatibility.
+   * @throws TimeoutException never; declared for compatibility.
    */
   public static void blockUntilSecureRandomSeeded(long timeout, TimeUnit unit)
-      throws ExecutionException, InterruptedException, TimeoutException {
-
-    SEED_FUTURE.get(timeout, unit);
-  }
+      throws ExecutionException, InterruptedException, TimeoutException {}
 
   /**
    * Get a {@link CompletionStage} that is completed when the {@link SecureRandom} instance has been
    * seeded.
    *
-   * @return a {@link CompletionStage} that is completed when the {@link SecureRandom} instance has
-   *     been seeded.
+   * @return a completed {@link CompletionStage}, because any call to this class waits for the seed.
    */
   public static CompletionStage<Void> secureRandomSeeded() {
-    return SEED_FUTURE;
+    return CompletableFuture.completedFuture(null);
   }
 
   /** Enable the use of a {@link SecureRandom} for nonce generation. This is the default. */
@@ -111,7 +104,10 @@ public class NonceUtil {
     SECURE_RANDOM_ENABLED = true;
   }
 
-  /** Disable the use of a {@link SecureRandom} for nonce generation. Not recommended. */
+  /**
+   * Disable the use of a {@link SecureRandom} for nonce generation. Not recommended: the nonces
+   * become predictable.
+   */
   public static void disableSecureRandom() {
     SECURE_RANDOM_ENABLED = false;
   }
@@ -124,10 +120,11 @@ public class NonceUtil {
   }
 
   /**
-   * @return {@code true} if the {@link SecureRandom} instance is seeded and available.
+   * @return {@code true}, because any call to this class waits for the {@link SecureRandom}
+   *     instance to be seeded.
    */
   public static boolean isSecureRandomSeeded() {
-    return SECURE_RANDOM.get() != null;
+    return true;
   }
 
   /**
@@ -139,16 +136,7 @@ public class NonceUtil {
 
     byte[] bs = new byte[length];
 
-    Random random = null;
-
-    if (SECURE_RANDOM_ENABLED) {
-      random = SECURE_RANDOM.get();
-    }
-
-    if (random == null) {
-      random = ThreadLocalRandom.current();
-    }
-
+    Random random = SECURE_RANDOM_ENABLED ? SECURE_RANDOM : ThreadLocalRandom.current();
     random.nextBytes(bs);
 
     return new ByteString(bs);

@@ -218,7 +218,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       if (whereClauseGood) {
         deliver(eventNode, filter.getWhereClause());
       }
-    } catch (Exception e) {
+    } catch (Exception | StackOverflowError e) {
       LOGGER.error("Event filter or access check failed: {}", e.getMessage(), e);
     }
   }
@@ -227,7 +227,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    * Queue {@code eventNode} if it passes {@code whereClause} and this item's Session may receive
    * it.
    *
-   * <p>The where clause, the access check, and the select clauses all run for the Session the item
+   * <p>The access check, the where clause, and the select clauses all run for the Session the item
    * is on when the attempt starts, at that Session's access epoch, and the Event is queued, for the
    * user the Session had then, only if the item is still on that Session at that epoch. Otherwise
    * the answers may be for the Session as it was before a change, so the Event is checked again.
@@ -247,8 +247,9 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       Session session = authorization.session();
       FilterContext context = filterContext(session);
 
-      if (!EventContentFilter.evaluate(context, whereClause, eventNode)
-          || !mayReceive(session, origin)) {
+      // The access check is a cache lookup for most Events; the where clause can be expensive.
+      if (!mayReceive(session, origin)
+          || !EventContentFilter.evaluate(context, whereClause, eventNode)) {
         return;
       }
 

@@ -27,7 +27,7 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>The server owns one instance, available from {@link
  * AccessControlManager#getReceiveEventsAccessCache()}. An event MonitoredItem looks up every Event
- * its filter passes here and pays a map lookup for a hit; a miss is answered by the server's {@link
+ * it is given here and pays a map lookup for a hit; a miss is answered by the server's {@link
  * AccessController#checkReceiveEventsAccess} and stored. A Session holds one entry for each pair of
  * EventType and SourceNode its items have been offered, so the cache grows with the variety of
  * Events, not with their rate.

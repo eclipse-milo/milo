@@ -67,10 +67,12 @@ import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionRequest;
 import org.eclipse.milo.opcua.stack.core.types.structured.CreateSessionResponse;
 import org.eclipse.milo.opcua.stack.core.types.structured.EndpointDescription;
 import org.eclipse.milo.opcua.stack.core.types.structured.EphemeralKeyType;
+import org.eclipse.milo.opcua.stack.core.types.structured.IssuedIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.RequestHeader;
 import org.eclipse.milo.opcua.stack.core.types.structured.SignatureData;
 import org.eclipse.milo.opcua.stack.core.types.structured.SignedSoftwareCertificate;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserIdentityToken;
+import org.eclipse.milo.opcua.stack.core.types.structured.UserNameIdentityToken;
 import org.eclipse.milo.opcua.stack.core.types.structured.UserTokenPolicy;
 import org.eclipse.milo.opcua.stack.core.util.CertificateUtil;
 import org.eclipse.milo.opcua.stack.core.util.NonceUtil;
@@ -1313,12 +1315,44 @@ public class SessionManager {
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }
 
-    return identityValidator.validateIdentityToken(
-        session,
-        token,
-        tokenPolicy,
-        tokenSignature,
-        new IdentityTokenChannel(endpoint, configuration));
+    Optional<KeyPair> ephemeralKeyPair = session.getUserTokenEphemeralKeyPair();
+
+    try {
+      return identityValidator.validateIdentityToken(
+          session,
+          token,
+          tokenPolicy,
+          tokenSignature,
+          new IdentityTokenChannel(endpoint, configuration));
+    } finally {
+      // Part 6, 6.8.2: an EphemeralKey is good for one token, accepted or not. It is cleared here,
+      // not by a validator, because a CompositeValidator can give the token to several of them.
+      if (usesUserTokenEphemeralKey(token, tokenPolicy, configuration)) {
+        ephemeralKeyPair.ifPresent(session::clearUserTokenEphemeralKeyPair);
+      }
+    }
+  }
+
+  /**
+   * Whether {@code token} is encrypted with the EphemeralKey the server issued to its Session. A
+   * token that isn't leaves the key for a later one to use (Part 6, 6.8.2).
+   */
+  private static boolean usesUserTokenEphemeralKey(
+      UserIdentityToken token, UserTokenPolicy tokenPolicy, SecurityConfiguration configuration) {
+
+    // Only these tokens carry an encrypted secret.
+    if (!(token instanceof UserNameIdentityToken || token instanceof IssuedIdentityToken)) {
+      return false;
+    }
+
+    // Part 4, 7.41: a UserTokenPolicy without a SecurityPolicy uses the channel's.
+    String securityPolicyUri = tokenPolicy.getSecurityPolicyUri();
+    SecurityPolicy securityPolicy =
+        securityPolicyUri == null || securityPolicyUri.isEmpty()
+            ? configuration.getSecurityPolicy()
+            : SecurityPolicy.fromUriSafe(securityPolicyUri).orElse(null);
+
+    return securityPolicy != null && securityPolicy.getProfile().usesEnhancedUserTokenSecret();
   }
 
   /**

@@ -15,6 +15,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -30,6 +31,7 @@ import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +46,7 @@ import org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.identity.AnonymousIdentityValidator;
 import org.eclipse.milo.opcua.sdk.server.identity.CompositeValidator;
+import org.eclipse.milo.opcua.sdk.server.identity.DefaultUsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity.UsernameIdentity;
 import org.eclipse.milo.opcua.sdk.server.identity.IdentityTokenChannel;
@@ -109,6 +112,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * When {@link SessionManager} reports a re-activated Session's identity or endpoint change to its
@@ -136,6 +141,15 @@ class SessionManagerReactivationTest {
   private static final UserTokenPolicy USERNAME_POLICY =
       new UserTokenPolicy("username", UserTokenType.UserName, null, null, null);
 
+  // The password is encrypted with the Session's EphemeralKey.
+  private static final UserTokenPolicy ENHANCED_USERNAME_POLICY =
+      new UserTokenPolicy(
+          "enhanced-username",
+          UserTokenType.UserName,
+          null,
+          null,
+          SecurityPolicy.ECC_nistP256_AesGcm.getUri());
+
   private static final OpcServerTransportFactory NO_OP_TRANSPORTS =
       transportProfile ->
           new OpcServerTransport() {
@@ -152,6 +166,12 @@ class SessionManagerReactivationTest {
 
   /** Runs inside every identity validation, until the test that sets it puts back the no-op. */
   private static volatile Consumer<IdentityTokenChannel> duringValidation = ignored -> {};
+
+  /**
+   * Whether to accept tokens under {@link #ENHANCED_USERNAME_POLICY}. The SDK's own validators
+   * always reject them here, because they need a secured channel.
+   */
+  private static volatile boolean acceptEnhancedTokens = false;
 
   private final RecordingListener listener = new RecordingListener();
   private final RecordingInvalidations invalidations = new RecordingInvalidations();
@@ -191,6 +211,7 @@ class SessionManagerReactivationTest {
         .setSecurityMode(MessageSecurityMode.None)
         .addTokenPolicy(ANONYMOUS_POLICY)
         .addTokenPolicy(USERNAME_POLICY)
+        .addTokenPolicy(ENHANCED_USERNAME_POLICY)
         .build();
   }
 
@@ -476,6 +497,65 @@ class SessionManagerReactivationTest {
   }
 
   /**
+   * OPC 10000-6 §6.8.2: the server keeps an EphemeralKey until a token has used it, and a client
+   * can't use the same one again, whether the server accepted its token or not. An anonymous token
+   * doesn't use the key, so it must not take it away from the username token that follows.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theEphemeralKeyIsClearedOnceATokenHasUsedIt(boolean accepted) throws Exception {
+    NodeId token = createSession();
+    Session session = sessions.getAllSessions().iterator().next();
+    var keyPair = new KeyPair(null, null);
+    session.setUserTokenEphemeralKeyPair(keyPair, ByteString.of(new byte[64]));
+
+    sessions.activateSession(channel, activateAnonymous(token));
+    assertEquals(
+        Optional.of(keyPair), session.getUserTokenEphemeralKeyPair(), "nothing has used the key");
+
+    ActivateSessionRequest request =
+        activateUsername(token, ENHANCED_USERNAME_POLICY.getPolicyId());
+    acceptEnhancedTokens = accepted;
+    try {
+      if (accepted) {
+        sessions.activateSession(channel, request);
+      } else {
+        assertThrows(UaException.class, () -> sessions.activateSession(channel, request));
+      }
+    } finally {
+      acceptEnhancedTokens = false;
+    }
+
+    assertNotEquals(
+        Optional.of(keyPair), session.getUserTokenEphemeralKeyPair(), "the key can be used again");
+  }
+
+  /**
+   * ActivateSession requests can overlap. One that is still being validated must not clear the key
+   * that the response to another has given to the client in the meantime.
+   */
+  @Test
+  void aKeyIssuedDuringValidationIsKept() throws Exception {
+    NodeId token = createSession();
+    Session session = sessions.getAllSessions().iterator().next();
+    session.setUserTokenEphemeralKeyPair(new KeyPair(null, null), ByteString.of(new byte[64]));
+
+    var newKeyPair = new KeyPair(null, null);
+    duringValidation =
+        ignored -> session.setUserTokenEphemeralKeyPair(newKeyPair, ByteString.of(new byte[64]));
+    acceptEnhancedTokens = true;
+    try {
+      sessions.activateSession(
+          channel, activateUsername(token, ENHANCED_USERNAME_POLICY.getPolicyId()));
+    } finally {
+      acceptEnhancedTokens = false;
+      duringValidation = ignored -> {};
+    }
+
+    assertEquals(Optional.of(newKeyPair), session.getUserTokenEphemeralKeyPair());
+  }
+
+  /**
    * Put an event item on the Server object into {@code session}'s Subscriptions, selecting each
    * Event's Message.
    */
@@ -713,6 +793,13 @@ class SessionManagerReactivationTest {
         throws UaException {
 
       duringValidation.accept(channel);
+
+      if (acceptEnhancedTokens
+          && policy.equals(ENHANCED_USERNAME_POLICY)
+          && token instanceof UserNameIdentityToken usernameToken) {
+        return new DefaultUsernameIdentity(usernameToken.getUserName());
+      }
+
       return delegate.validateIdentityToken(session, token, policy, signature, channel);
     }
 

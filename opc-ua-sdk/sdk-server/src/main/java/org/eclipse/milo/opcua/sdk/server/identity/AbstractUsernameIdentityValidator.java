@@ -129,8 +129,7 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
         throw new UaException(StatusCodes.Bad_IdentityTokenInvalid, "invalid password length");
       }
 
-      if (passwordLength
-          > session.getServer().getConfig().getLimits().getMaxPasswordLength().longValue()) {
+      if (passwordLength > getMaxPasswordLength(session)) {
         throw new UaException(
             StatusCodes.Bad_IdentityTokenInvalid, "password length exceeds limits");
       }
@@ -171,6 +170,11 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
         throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
       }
     } else {
+      if (tokenBytes.length > getMaxPasswordLength(session)) {
+        throw new UaException(
+            StatusCodes.Bad_IdentityTokenInvalid, "password length exceeds limits");
+      }
+
       String password = new String(tokenBytes, StandardCharsets.UTF_8);
 
       return authenticateUsernameOrThrow(session, username, password);
@@ -233,12 +237,9 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     } catch (UaException e) {
       logTokenFailure("Failed to validate enhanced username token", session, e);
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
-    } finally {
-      session.clearUserTokenEphemeralKeyPair();
     }
 
-    long maxPasswordLength =
-        session.getServer().getConfig().getLimits().getMaxPasswordLength().longValue();
+    long maxPasswordLength = getMaxPasswordLength(session);
     if (passwordBytes.length() > maxPasswordLength) {
       LOGGER.debug(
           "Enhanced username token password length {} exceeds limit {} for session {}",
@@ -258,6 +259,10 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
           "Enhanced username token authentication failed for session {}", session.getSessionId());
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }
+  }
+
+  private static long getMaxPasswordLength(Session session) {
+    return session.getServer().getConfig().getLimits().getMaxPasswordLength().longValue();
   }
 
   private SecurityPolicy getTokenSecurityPolicy(

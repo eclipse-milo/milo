@@ -172,7 +172,7 @@ public interface AccessController {
    * and whose SourceNode field is {@code sourceNode}: the ReceiveEvents Permission (OPC 10000-3
    * §8.55).
    *
-   * <p>An event MonitoredItem asks before it delivers each Event its filter passes, live Events and
+   * <p>An event MonitoredItem asks for each Event before it evaluates its filter, live Events and
    * the Condition Events ConditionRefresh replays alike, and holds back an Event whose result is a
    * denial. It asks through {@link ReceiveEventsAccessCache}, which keeps the answer for the
    * Session and the pair of Nodes until {@link AccessControlManager#invalidateReadAccess} drops it,

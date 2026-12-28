@@ -229,6 +229,37 @@ class MonitoredEventItemTest {
     }
 
     /**
+     * The where clause is the client's and can be expensive, and it runs on the thread that fires
+     * the Event. An Event the Session may not receive must not cost that.
+     */
+    @Test
+    void whereClauseIsNotEvaluatedForAnEventTheSessionMayNotReceive() throws Exception {
+      item.installFilter(
+          eventFilter(
+              where(
+                  element(
+                      FilterOperator.IsNull, selectClause(NodeIds.BaseEventType, "Severity")))));
+
+      var evaluations = new AtomicInteger(0);
+      when(eventNode.findNode(eq(new QualifiedName(0, "Severity")), any(), any()))
+          .thenAnswer(invocation -> {
+            evaluations.incrementAndGet();
+            return Optional.empty();
+          });
+
+      when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+          .thenReturn(AccessResult.DENIED_USER_ACCESS);
+      item.onEvent(eventNode);
+      assertEquals(0, evaluations.get(), "evaluations for an Event that is held back");
+
+      when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+          .thenReturn(AccessResult.ALLOWED);
+      when(eventNode.getSourceNode()).thenReturn(RECEIVABLE);
+      item.onEvent(eventNode);
+      assertEquals(1, evaluations.get(), "control: evaluations for an Event that is delivered");
+    }
+
+    /**
      * The server rechecks an item's queue after a change that can deny its Session Events it was
      * allowed, such as a new user. An Event whose check passed before the change, but that was
      * still on its way into the queue when the recheck read it, must be checked again before it is

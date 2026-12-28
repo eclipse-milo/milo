@@ -18,10 +18,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import java.lang.reflect.Array;
+import java.util.List;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
@@ -29,7 +33,9 @@ import org.eclipse.milo.opcua.stack.core.types.builtin.Variant;
 import org.eclipse.milo.opcua.stack.core.types.structured.XVType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class OpcUaBinaryDecoderTest {
@@ -329,11 +335,50 @@ public class OpcUaBinaryDecoderTest {
     assertEquals(dataType.getBackingClass(), elements.getClass().getComponentType());
   }
 
-  // A builtin type id outside 1..25 in an array-encoded Variant is malformed input from a peer.
-  // It must surface as Bad_DecodingError; it previously escaped the codec as a NullPointerException
-  // from Array.newInstance(null, length).
+  static Stream<Arguments> variantsWithReservedTypeIds() {
+    ByteString a = ByteString.of(new byte[] {1, 2, 3});
+    ByteString b = ByteString.of(new byte[] {4});
+    ByteString n = ByteString.NULL_VALUE;
+
+    List<Variant> variants =
+        List.of(
+            new Variant(a),
+            new Variant(n),
+            new Variant(new ByteString[] {a, n, b}),
+            new Variant(Matrix.ofByteString(new ByteString[][] {{a, n}, {b, a}})));
+
+    return IntStream.rangeClosed(26, 31)
+        .boxed()
+        .flatMap(typeId -> variants.stream().map(variant -> Arguments.of(typeId, variant)));
+  }
+
+  // Part 6 §5.2.2.16 reserves the type ids 26 through 31 for future builtin types. Decoders shall
+  // accept them and assume the value is a ByteString or an array of ByteStrings. Rejecting them
+  // fails the whole message, not only the value. Encoders shall not use these ids, so the test
+  // encodes a ByteString Variant and replaces the type id.
   @ParameterizedTest
-  @ValueSource(ints = {0, 26, 63})
+  @MethodSource("variantsWithReservedTypeIds")
+  void decodeVariantReadsReservedTypeIdsAsByteString(int typeId, Variant expected) {
+    ByteBuf buffer = Unpooled.buffer();
+    new OpcUaBinaryEncoder(DefaultEncodingContext.INSTANCE)
+        .setBuffer(buffer)
+        .encodeVariant(expected);
+
+    int arrayBits = buffer.getByte(0) & 0xC0;
+    buffer.setByte(0, arrayBits | typeId);
+
+    Variant decoded =
+        new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer).decodeVariant();
+
+    assertEquals(expected, decoded);
+    assertEquals(0, buffer.readableBytes(), "the value must be consumed");
+  }
+
+  // A type id that is neither a builtin type nor reserved (26 through 31) in an array-encoded
+  // Variant is malformed input from a peer. It must surface as Bad_DecodingError; it previously
+  // escaped the codec as a NullPointerException from Array.newInstance(null, length).
+  @ParameterizedTest
+  @ValueSource(ints = {0, 32, 63})
   void decodeVariantRejectsUnknownArrayTypeId(int typeId) {
     ByteBuf buffer = Unpooled.buffer();
     buffer.writeByte(typeId | 0x80);

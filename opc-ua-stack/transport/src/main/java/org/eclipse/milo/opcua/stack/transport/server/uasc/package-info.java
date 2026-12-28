@@ -14,6 +14,9 @@
  * after a token is established. Both handlers share the connection's chunk encoder and decoder, so
  * asymmetric renewals and symmetric service messages use the same directional sequence streams.
  *
+ * <p>An Issue has to name the certificate of a current endpoint. The channel keeps that certificate
+ * until it closes, so a Renew is accepted after the endpoints have been given a new one.
+ *
  * <p>Each Issue or Renew grants a SecurityToken for the revised lifetime, counted from its
  * CreatedAt. On a signed channel, the symmetric handler refuses a message or CloseSecureChannel
  * secured with an expired token, the previous token's included, with {@code
