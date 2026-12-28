@@ -20,9 +20,11 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.AbstractMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,8 +34,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.structured.ReadValueId;
 import org.junit.jupiter.api.BeforeEach;
@@ -120,6 +124,61 @@ class ReadAccessCacheTest {
 
     assertEquals(Optional.empty(), cache.get(session, a));
     assertEquals(Optional.of(AccessResult.DENIED_USER_ACCESS), cache.get(session, b));
+  }
+
+  // A Node whose RolePermissions could not be read looks like one that grants the Session nothing.
+  // An event item asks this cache about its notifier for every Event, so a denial kept from one
+  // failed read would hold back every later Event, until something invalidated the cache.
+  @Test
+  void aDenialFromACheckThatCouldNotReadRolePermissionsIsNotStored() {
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenAnswer(invocation -> {
+          RolePermissionsReadScope.putRolePermissionsFailure(
+              session, mock(UaNode.class), new UaException(StatusCodes.Bad_Timeout));
+          return Map.of(a, AccessResult.DENIED_USER_ACCESS, b, AccessResult.ALLOWED);
+        });
+
+    cache.getOrCheck(session, List.of(a, b));
+
+    assertEquals(Optional.empty(), cache.get(session, a));
+    assertEquals(Optional.of(AccessResult.ALLOWED), cache.get(session, b));
+  }
+
+  // A controller can return a view that decides as it is read. A failure to read RolePermissions is
+  // recorded only while the check runs, so the view must be read by then, or the denial above is
+  // stored after all.
+  @Test
+  void aMapThatDecidesAsItIsReadIsReadDuringTheCheck() {
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(
+            new AbstractMap<>() {
+              @Override
+              public Set<Entry<ReadValueId, AccessResult>> entrySet() {
+                RolePermissionsReadScope.putRolePermissionsFailure(
+                    session, mock(UaNode.class), new UaException(StatusCodes.Bad_Timeout));
+
+                return Map.of(a, AccessResult.DENIED_USER_ACCESS).entrySet();
+              }
+            });
+
+    cache.getOrCheck(session, List.of(a));
+
+    assertEquals(Optional.empty(), cache.get(session, a));
+  }
+
+  // The Session's access epoch moves the moment its user or endpoint changes, before the SDK's
+  // invalidation for the change arrives. An Event delivered in between must be decided for the
+  // Session as it is now.
+  @Test
+  void aDecisionIsNotAnsweredAfterTheSessionsAccessEpochMoves() {
+    cache.getOrCheck(session, List.of(a));
+
+    when(session.getAccessEpoch()).thenReturn(1L);
+    when(accessController.checkReadAccess(eq(session), anyList()))
+        .thenReturn(Map.of(a, AccessResult.DENIED_USER_ACCESS));
+
+    assertEquals(Optional.empty(), cache.get(session, a));
+    assertEquals(Map.of(a, AccessResult.DENIED_USER_ACCESS), cache.getOrCheck(session, List.of(a)));
   }
 
   // A closed Session keeps its items until its Subscriptions expire; refilling for it would only

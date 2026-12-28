@@ -71,6 +71,13 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
    */
   private static final int MAX_READ_ACCESS_CHECKS = 3;
 
+  /**
+   * The answer for an item when the check made after its transfer threw: a denial that {@linkplain
+   * AccessResult#isReadCheckFailure() says its check could not be made}.
+   */
+  private static final AccessResult READ_ACCESS_CHECK_FAILED =
+      new AccessResult.Denied(StatusCodes.Bad_InternalError);
+
   private final OpcUaServer server;
 
   public DefaultSubscriptionServiceSet(OpcUaServer server) {
@@ -597,13 +604,18 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
    * endpoint change of the Session overtook the check made before the transfer, and apply each
    * answer to an item still on the Session at the access epoch read before this check.
    *
-   * <p>An item whose check failed or answered no decision falls back on the first check's denial,
-   * if that check denied it and no other check has answered for the item since it moved, and keeps
-   * the answer it has otherwise. It discards the values it queued, so nothing sampled for the
-   * Session as it was is sent on it. An item whose check was overtaken again keeps holding its
-   * queue back; the refresh of the change that overtook this check applies the answer for that
-   * change. An item that another transfer has moved since this check began, even back to {@code
-   * session}, is left alone too: that transfer applies the answer for the item's new stay.
+   * <p>If the check throws, every item is denied with {@link #READ_ACCESS_CHECK_FAILED}, whatever
+   * it was answered before. The answer an item holds can be the one for the user the Session had
+   * before the change, as {@link SubscriptionManager#refreshReadAccess()} describes. The transfer
+   * then has the items checked again until a check can be made.
+   *
+   * <p>An item whose check answered no decision falls back on the first check's denial, if that
+   * check denied it and no other check has answered for the item since it moved, and keeps the
+   * answer it has otherwise. It discards the values it queued, so nothing sampled for the Session
+   * as it was is sent on it. An item whose check was overtaken again keeps holding its queue back;
+   * the refresh of the change that overtook this check applies the answer for that change. An item
+   * that another transfer has moved since this check began, even back to {@code session}, is left
+   * alone too: that transfer applies the answer for the item's new stay.
    *
    * <p>The refresh of the change that overtook the transfer can check the same items beside this
    * check, at the same access epoch. Each check {@linkplain
@@ -650,12 +662,12 @@ public class DefaultSubscriptionServiceSet implements SubscriptionServiceSet {
               .toArray();
     }
 
-    Map<ReadValueId, AccessResult> results =
-        checkReadAccess(session, subscription).orElse(Map.of());
+    Optional<Map<ReadValueId, AccessResult>> checked = checkReadAccess(session, subscription);
 
     for (int i = 0; i < items.size(); i++) {
       BaseMonitoredItem<?> item = items.get(i);
-      AccessResult result = results.get(item.getReadValueId());
+      AccessResult result =
+          checked.isPresent() ? checked.get().get(item.getReadValueId()) : READ_ACCESS_CHECK_FAILED;
       boolean decided = result != null && result.isDecision();
 
       if (item instanceof MonitoredDataItem dataItem) {

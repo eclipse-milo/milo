@@ -134,8 +134,11 @@ affected items itself; the application invalidates for everything it controls.
 
 A result that is not a decision never changes an item's decision. A check that throws, a Session
 whose check failed, and `AccessResult.NODE_UNKNOWN` all leave the item's last result in place.
-TransferSubscriptions is the exception: the last results answered for the old Session, so a
-transfer whose check throws is refused with `Bad_InternalError` and the Subscription stays put.
+The checks the SDK makes itself when the user, endpoint, or Session behind an item changes are the
+exception, since the last results answered for the Session as it was. A transfer whose check throws
+is refused with `Bad_InternalError` and the Subscription stays put. When the check for an
+ActivateSession throws, every data item of the Session is denied with `Bad_InternalError` and
+checked again until a check can be made.
 An item whose last result is a denial is not read, so on `NODE_UNKNOWN` it reports
 `Bad_NodeIdUnknown` once in place of the denial, still with no value, until a decision arrives.
 The

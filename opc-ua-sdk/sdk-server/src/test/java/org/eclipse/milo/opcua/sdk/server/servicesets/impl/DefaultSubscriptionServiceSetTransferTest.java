@@ -301,11 +301,13 @@ class DefaultSubscriptionServiceSetTransferTest {
         "the last value checked for the Session as it was is not sent");
   }
 
-  // When the second check fails, the item keeps the answer for the Session as it was, as a failed
-  // check keeps the last answer anywhere else, but the last value sampled for that Session is not
-  // sent on it.
+  // The answer an item holds when the second check throws is for the Session as it was, so it must
+  // not decide for the Session as it is. The item reports that the check could not be made, sends
+  // neither the initial value nor a new sample, and is checked again, as after an ActivateSession
+  // whose check throws.
   @Test
-  void transferOvertakenByAChangeWhoseSecondCheckFailsSendsNoInitialValue() throws Exception {
+  void transferOvertakenByAChangeWhoseSecondCheckThrowsWithholdsValuesUntilACheckSucceeds()
+      throws Exception {
     MonitoredDataItem dataItem = publishedDataItem(uint(1), 42);
     monitoredItems.put(dataItem.getId(), dataItem);
     var accessEpoch = new AtomicLong();
@@ -317,11 +319,30 @@ class DefaultSubscriptionServiceSetTransferTest {
         })
         .thenThrow(new IllegalStateException("controller failed"));
 
+    // Asked for before the item has its answer, the manager would find nothing to check again.
+    var resultsWhenAsked = new ArrayList<AccessResult>();
+    SubscriptionManager newManager = newSession.getSubscriptionManager();
+    doAnswer(
+            invocation -> {
+              resultsWhenAsked.add(dataItem.getReadAccessResult());
+              return null;
+            })
+        .when(newManager)
+        .scheduleReadAccessRetry();
+
     TransferSubscriptionsResponse response =
         serviceSet.onTransferSubscriptions(context, transferRequest(true));
 
     assertEquals(StatusCode.GOOD, requireNonNull(response.getResults())[0].getStatusCode());
-    assertTrue(SamplingTestItems.drain(dataItem).isEmpty());
+    assertEquals(List.of(new AccessResult.Denied(StatusCodes.Bad_InternalError)), resultsWhenAsked);
+
+    dataItem.setValue(new DataValue(new Variant(43)));
+    assertEquals(
+        List.of(new StatusCode(StatusCodes.Bad_InternalError)),
+        SamplingTestItems.drain(dataItem).stream().map(DataValue::statusCode).toList());
+
+    assertTrue(dataItem.setReadAccessResult(AccessResult.ALLOWED, newSession, accessEpoch.get()));
+    assertEquals(List.of(44), valuesOfTheNextSample(dataItem, 44));
   }
 
   // The transfer's first answers are for the new Session as it was before the change. Until the
@@ -354,12 +375,12 @@ class DefaultSubscriptionServiceSetTransferTest {
 
   // The transfer's first answers release nothing once a change of the new Session has overtaken
   // them, but a denial among them is the only answer the item has for that Session. It used to be
-  // skipped with the rest, so when the second check failed the item went on under the grant it
-  // carried from the old Session and reported new samples to a Session nothing had allowed to
+  // skipped with the rest, so when the second check left the item out it went on under the grant
+  // it carried from the old Session and reported new samples to a Session nothing had allowed to
   // read them. The denial is enforced and reported instead, no value or initial value is sent,
   // and a later answer for the Session as it is lifts it.
   @Test
-  void transferOvertakenByAChangeEnforcesTheFirstChecksDenialWhenTheSecondCheckFails()
+  void transferOvertakenByAChangeEnforcesTheFirstChecksDenialWhenTheSecondCheckLeavesTheItemOut()
       throws Exception {
     MonitoredDataItem dataItem = queuedDataItem(uint(1), 1, 2);
     var accessEpoch = new AtomicLong();
@@ -369,7 +390,7 @@ class DefaultSubscriptionServiceSetTransferTest {
           accessEpoch.incrementAndGet();
           return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
         })
-        .thenThrow(new IllegalStateException("controller failed"));
+        .thenReturn(Map.of());
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
 
@@ -389,11 +410,10 @@ class DefaultSubscriptionServiceSetTransferTest {
 
   // The control for the test above: only a denial among the overtaken answers is enforced. A
   // grant is an answer for the Session as it was, so it must not lift the denial the item
-  // carries. When the second check fails the item stays denied and says so, instead of reporting
-  // samples under an answer no check made for the Session as it is.
+  // carries. When the second check leaves the item out it stays denied and says so, instead of
+  // reporting samples under an answer no check made for the Session as it is.
   @Test
-  void transferOvertakenByAChangeDoesNotApplyTheFirstChecksGrantWhenTheSecondCheckFails()
-      throws Exception {
+  void transferOvertakenByAChangeKeepsADenialWhenTheSecondCheckLeavesTheItemOut() throws Exception {
     MonitoredDataItem dataItem = queuedDataItem(uint(1));
     dataItem.setReadAccessResult(AccessResult.DENIED_USER_ACCESS);
     var accessEpoch = new AtomicLong();
@@ -403,7 +423,7 @@ class DefaultSubscriptionServiceSetTransferTest {
           accessEpoch.incrementAndGet();
           return Map.of(dataItem.getReadValueId(), AccessResult.ALLOWED);
         })
-        .thenThrow(new IllegalStateException("controller failed"));
+        .thenReturn(Map.of());
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
     dataItem.setValue(new DataValue(new Variant(3)));
@@ -446,11 +466,11 @@ class DefaultSubscriptionServiceSetTransferTest {
   // transfer used to hand it over after the move, with its answers, and only to an item whose
   // queue was still held back. A check that began after the move, such as the delayed second
   // check of a create, could decide nothing in between. It released the queue with nothing to
-  // fall back on, the transfer then kept its denial to itself, and when the second check failed
-  // too the item went on under the grant it carried from the old Session, with no denial
+  // fall back on, the transfer then kept its denial to itself, and when the second check decided
+  // nothing too the item went on under the grant it carried from the old Session, with no denial
   // reported. The denial now moves with the item, so the first answer to release the queue falls
-  // back on it. A check that failed reports the denial, and one that found the Node unknown
-  // reports that in its place (Part 4 §5.13.1.6). Either way the item enforces the denial,
+  // back on it. A check that left the item out reports the denial, and one that found the Node
+  // unknown reports that in its place (Part 4 §5.13.1.6). Either way the item enforces the denial,
   // reports one status, sends neither the queued values nor an initial value, withholds new
   // samples, and recovers when a later check allows it.
   @ParameterizedTest
@@ -497,7 +517,7 @@ class DefaultSubscriptionServiceSetTransferTest {
           accessEpoch.incrementAndGet();
           return Map.of(dataItem.getReadValueId(), AccessResult.DENIED_USER_ACCESS);
         })
-        .thenThrow(new IllegalStateException("controller failed"));
+        .thenReturn(Map.of());
 
     serviceSet.onTransferSubscriptions(context, transferRequest(true));
 

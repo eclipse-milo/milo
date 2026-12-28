@@ -957,7 +957,7 @@ public abstract class UaNode implements UaServerNode {
     List<NodeId> mappedRoles = RolePermissionsReadScope.getRoleIds(session).orElse(List.of());
 
     for (RolePermissionType rp : rolePermissions) {
-      if (isValidRolePermission(rp)
+      if (RolePermissionsSupport.isValidRolePermission(rp)
           && (NodeIds.WellKnownRole_Anonymous.equals(rp.getRoleId())
               || mappedRoles.contains(rp.getRoleId()))
           && rp.getPermissions().getReadRolePermissions()) {
@@ -972,15 +972,8 @@ public abstract class UaNode implements UaServerNode {
       RolePermissionType[] rolePermissions) {
 
     return Stream.of(rolePermissions)
-        .filter(UaNode::isValidRolePermission)
+        .filter(RolePermissionsSupport::isValidRolePermission)
         .toArray(RolePermissionType[]::new);
-  }
-
-  private static boolean isValidRolePermission(@Nullable RolePermissionType rolePermission) {
-    return rolePermission != null
-        && rolePermission.getRoleId() != null
-        && rolePermission.getPermissions() != null
-        && rolePermission.getPermissions().getValue() != null;
   }
 
   @Override

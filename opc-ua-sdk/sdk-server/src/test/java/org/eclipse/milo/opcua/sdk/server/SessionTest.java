@@ -122,6 +122,18 @@ class SessionTest {
     verify(timeoutFuture, times(1)).cancel(false);
   }
 
+  // An empty Optional says that the Server has no RoleMapper. One that returns null is configured
+  // and has mapped no Roles, so the answer must be an empty List. Optional.map() would turn the
+  // null into an empty Optional.
+  @Test
+  void aRoleMapperThatReturnsNullGrantsNoRoles() {
+    Session session = newSession(Duration.ofMinutes(1));
+    assertEquals(Optional.empty(), session.getRoleIds(), "no RoleMapper");
+
+    when(server.getRoleMapper()).thenReturn(Optional.of(identity -> null));
+    assertEquals(Optional.of(List.of()), session.getRoleIds());
+  }
+
   @Nested
   class Timeouts {
 

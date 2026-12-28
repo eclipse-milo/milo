@@ -108,6 +108,31 @@ public class AddressSpaceManager extends AddressSpaceComposite {
   }
 
   /**
+   * Find a managed {@link UaNode} that passes {@code filter}, in the registered {@link
+   * NodeManager}s that can list their Nodes. One that throws while it is searched is passed over.
+   *
+   * @param filter the test the {@link UaNode} must pass.
+   * @return a managed {@link UaNode} that passes {@code filter}, if one was found.
+   */
+  Optional<UaNode> findManagedNode(Predicate<UaNode> filter) {
+    for (NodeManager<UaNode> nodeManager : nodeManagers) {
+      if (nodeManager instanceof AbstractNodeManager<UaNode> searchable) {
+        try {
+          Optional<UaNode> node = searchable.getNodes().stream().filter(filter).findFirst();
+
+          if (node.isPresent()) {
+            return node;
+          }
+        } catch (RuntimeException e) {
+          logger.debug("Could not search the Nodes of NodeManager: {}", nodeManager, e);
+        }
+      }
+    }
+
+    return Optional.empty();
+  }
+
+  /**
    * Collect all {@link Reference}s from all registered {@link NodeManager}s where {@code nodeId} is
    * the source {@link NodeId} in the Reference.
    *

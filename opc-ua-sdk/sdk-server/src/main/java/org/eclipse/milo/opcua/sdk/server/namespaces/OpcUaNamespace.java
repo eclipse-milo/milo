@@ -14,6 +14,7 @@ import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -58,11 +59,23 @@ import org.slf4j.LoggerFactory;
 public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
 
   /**
-   * <a href="https://profiles.opcfoundation.org/profile/1333">Standard 2022 UA Server Profile</a>
+   * The OPC UA 1.04 <a href="https://profiles.opcfoundation.org">profile and facets</a> that the
+   * SDK supports by itself. Facets that need something from the application, such as Alarms and
+   * Conditions or AliasName, are not in this list.
+   *
+   * <p>The profile includes user name tokens and a minimum number of Sessions and Subscriptions. An
+   * application that supports less, or more, sets its own ServerProfileArray.
    */
   @SuppressWarnings("HttpUrlsUsage")
-  private static final String SERVER_PROFILE_STANDARD_2022 =
-      "http://opcfoundation.org/UA-Profile/Server/StandardUA2022";
+  private static final List<String> SERVER_PROFILES =
+      List.of(
+          "http://opcfoundation.org/UA-Profile/Server/EmbeddedUA2017",
+          "http://opcfoundation.org/UA-Profile/Server/EnhancedDataChangeSubscription2017",
+          "http://opcfoundation.org/UA-Profile/Server/StandardEventSubscription",
+          "http://opcfoundation.org/UA-Profile/Server/Methods",
+          "http://opcfoundation.org/UA-Profile/Server/DataAccess",
+          "http://opcfoundation.org/UA-Profile/Server/ComplexTypes2017",
+          "http://opcfoundation.org/UA-Profile/Server/ClientRedundancy");
 
   private static final double MIN_SAMPLING_INTERVAL = 100.0;
 
@@ -176,7 +189,7 @@ public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
 
     final OpcUaServerConfigLimits limits = server.getConfig().getLimits();
     ServerCapabilitiesTypeNode serverCapabilities = serverTypeNode.getServerCapabilitiesNode();
-    serverCapabilities.setServerProfileArray(new String[] {SERVER_PROFILE_STANDARD_2022});
+    serverCapabilities.setServerProfileArray(SERVER_PROFILES.toArray(String[]::new));
     serverCapabilities.setLocaleIdArray(new String[] {Locale.ENGLISH.getLanguage()});
     serverCapabilities.setMaxArrayLength(limits.getMaxArrayLength());
     serverCapabilities.setMaxStringLength(limits.getMaxStringLength());
@@ -255,8 +268,8 @@ public class OpcUaNamespace extends ManagedNamespaceWithLifecycle {
     // The standard FindAlias Methods have no behavior unless an application installs an
     // AliasManager. Marking them non-executable surfaces alias support as an absent feature
     // instead of a callable Method that always fails with Bad_NotImplemented; an installed
-    // AliasManager restores both flags when it binds its handlers. UserExecutable is the flag
-    // access control enforces on Call.
+    // AliasManager restores both flags when it binds its handlers. Access control enforces both on
+    // Call.
     NodeId[] findAliasNodeIds = {
       NodeIds.Aliases_FindAlias, NodeIds.TagVariables_FindAlias, NodeIds.Topics_FindAlias
     };

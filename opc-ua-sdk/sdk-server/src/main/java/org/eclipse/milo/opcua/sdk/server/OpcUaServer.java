@@ -409,6 +409,9 @@ public class OpcUaServer extends AbstractServiceHandler {
       participant.startup();
       startedParticipants.add(participant);
     }
+
+    AccessControlStartupWarnings.log(this);
+
     abortStartupIfShutdownRequested();
 
     bindEndpoints();

@@ -138,6 +138,45 @@ public interface OpcUaServerConfigLimits {
   }
 
   /**
+   * Get the number of failed logins after which the server refuses a client's logins.
+   *
+   * <p>A login fails when the server does not accept the user identity token of an ActivateSession
+   * request. A client with this many failed logins inside the {@link #getFailedLoginWindow()} gets
+   * {@code Bad_ServerTooBusy} for its logins, valid or not, until the oldest of them leaves the
+   * window. It gets the same for a login while {@link #getMaxSessions()} others are in progress.
+   *
+   * <p>Anonymous logins are not affected. A Session that is already active goes on working, but to
+   * change its user or move it to another SecureChannel is a login too.
+   *
+   * <p>A client is known by the ApplicationUri in its certificate on a secured channel, and by its
+   * IP address on an unsecured one, so clients behind one proxy count together there. The user name
+   * plays no part: failed logins never keep a user from logging in from another client.
+   *
+   * <p>The Embedded 2017 UA Server Profile, which the server advertises, requires a measure like
+   * this. An application that turns it off should limit logins in its {@code IdentityValidator}.
+   *
+   * <p>The server reads this limit once, when it is created.
+   *
+   * @return the number of failed logins, or {@code 0} to never refuse a client's logins.
+   */
+  default UInteger getMaxFailedLoginsPerClient() {
+    return uint(10);
+  }
+
+  /**
+   * Get the time, in milliseconds, for which a failed login counts toward {@link
+   * #getMaxFailedLoginsPerClient()}.
+   *
+   * <p>The server reads this time once, when it is created.
+   *
+   * @return the time, in milliseconds, for which a failed login counts, or {@code 0} to never
+   *     refuse a client's logins.
+   */
+  default long getFailedLoginWindow() {
+    return TimeUnit.MILLISECONDS.convert(1, TimeUnit.MINUTES);
+  }
+
+  /**
    * Get the maximum allowed SigningTime skew, in milliseconds, for enhanced (ECC/RSA-DH)
    * username-token {@code EccEncryptedSecret} payloads.
    *

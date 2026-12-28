@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,13 +30,14 @@ import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.access.ReadAccessCache;
 import org.eclipse.milo.opcua.sdk.server.events.EventContentFilter;
 import org.eclipse.milo.opcua.sdk.server.events.FilterContext;
+import org.eclipse.milo.opcua.sdk.server.events.internal.RequiredEventFields;
 import org.eclipse.milo.opcua.sdk.server.events.internal.SessionFilterContext;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
 import org.eclipse.milo.opcua.sdk.server.model.objects.ConditionTypeNode;
 import org.eclipse.milo.opcua.sdk.server.subscriptions.Subscription;
-import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
@@ -73,12 +75,12 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Events reach an item in three ways. {@link #onEvent} takes live Events from the server's
  * EventNotifier and the Condition Events that ConditionRefresh replays, and delivers those that
- * pass the item's where clause and that its Session may receive: the ReceiveEvents Permission on
- * the Event's EventType and SourceNode (OPC 10000-3 §8.55), as decided by the server's {@link
- * AccessController}. {@link #onRefreshMarker} takes the RefreshStart, RefreshEnd, and
- * RefreshRequired markers, and the item makes an EventQueueOverflow Event itself when its queue
- * overflows. Those tell the client about the item, so they skip both the where clause and the
- * ReceiveEvents check.
+ * pass the item's where clause and that its Session may receive. The server's {@link
+ * AccessController} decides that: the Session needs access to the Node the item monitors, as it did
+ * to create the item, and the ReceiveEvents Permission on the Event's EventType and SourceNode (OPC
+ * 10000-3 §8.55). {@link #onRefreshMarker} takes the RefreshStart, RefreshEnd, and RefreshRequired
+ * markers, and the item makes an EventQueueOverflow Event itself when its queue overflows. Those
+ * tell the client about the item, so they skip the where clause and the access checks.
  *
  * <p>Each queued Event keeps the EventType and SourceNode it was checked for, and the queue as a
  * whole is published only while the Events in it were checked for the Session as it is now: the
@@ -94,9 +96,9 @@ import org.slf4j.LoggerFactory;
  * the item had not yet published, and a one-time Event among them is not sent again. A switch to
  * another user and back loses them too. An activation by the same user, and a
  * TransferSubscriptions, which moves the item between two Sessions of one user, keep them, subject
- * to the ReceiveEvents check. The RefreshStart, RefreshEnd, RefreshRequired, and EventQueueOverflow
- * Events belong to no user and are never dropped. If a dropped Event may have been a Condition's,
- * the item asks for a RefreshRequired marker, as it does after an overflow.
+ * to the notifier and ReceiveEvents checks. The RefreshStart, RefreshEnd, RefreshRequired, and
+ * EventQueueOverflow Events belong to no user and are never dropped. If a dropped Event may have
+ * been a Condition's, the item asks for a RefreshRequired marker, as it does after an overflow.
  */
 public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.QueuedEvent>
     implements EventItem {
@@ -105,13 +107,6 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
   /** How many times an Event is checked before Session changes that keep overtaking it win. */
   private static final int MAX_DELIVERY_ATTEMPTS = 3;
-
-  /** The fields an event can't be sent without: they can't hold a StatusCode (Part 4 §7.22.3). */
-  private static final Set<QualifiedName> REQUIRED_FIELDS =
-      Set.of(
-          new QualifiedName(0, "EventId"),
-          new QualifiedName(0, "EventType"),
-          new QualifiedName(0, "ReceiveTime"));
 
   private volatile EventFilter filter;
   private volatile EventFilterResult filterResult;
@@ -204,11 +199,13 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
   /**
    * Deliver {@code eventNode} to this item if it passes the where clause and this item's Session
-   * may receive it: the server's {@link AccessController} must not deny the Session the
-   * ReceiveEvents Permission on the Event's EventType and SourceNode (OPC 10000-3 §8.55).
+   * may receive it: the server's {@link AccessController} must not deny the Session access to the
+   * Node this item monitors, or the ReceiveEvents Permission on the Event's EventType and
+   * SourceNode (OPC 10000-3 §8.55).
    *
    * <p>Live Events and the Condition Events that ConditionRefresh replays both arrive here. An
-   * exception from the filter or the access check is logged and the Event is not delivered.
+   * exception from the filter, or from the check of whether the Session may receive the Event, is
+   * logged and the Event is not delivered. One from the check of a field costs only that field.
    *
    * @param eventNode the Event to deliver.
    */
@@ -292,10 +289,15 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
   }
 
   /**
-   * Whether {@code session} may receive an Event from {@code origin}, as the server's cached
-   * ReceiveEvents decision says.
+   * Whether {@code session} may receive an Event from {@code origin} through this item, as the
+   * server's cached decisions say: it may still access the Node this item monitors, and it has the
+   * ReceiveEvents Permission on the Event's own Nodes.
    */
   private boolean mayReceive(Session session, EventOrigin origin) {
+    if (!mayAccessNotifier(session)) {
+      return false;
+    }
+
     AccessResult result =
         server
             .getAccessControlManager()
@@ -303,6 +305,27 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
             .getOrCheck(session, origin.eventType(), origin.sourceNode());
 
     return !result.isDenied();
+  }
+
+  /**
+   * Whether {@code session} may access the Node this item monitors, by the check
+   * CreateMonitoredItems made for the user who created the item. The user may have changed since,
+   * and the item must not deliver to a user it could not have been created for (Part 4 §5.7.3.1).
+   *
+   * <p>As when the item is created, only a denial counts. This is asked for every Event, so a
+   * decision the cache has is taken from it directly.
+   */
+  private boolean mayAccessNotifier(Session session) {
+    ReadValueId notifier = getReadValueId();
+
+    ReadAccessCache cache = server.getAccessControlManager().getReadAccessCache();
+
+    AccessResult result =
+        cache
+            .get(session, notifier)
+            .orElseGet(() -> cache.getOrCheck(session, List.of(notifier)).get(notifier));
+
+    return result == null || !result.isDenied();
   }
 
   /**
@@ -539,7 +562,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
    */
   public synchronized void onRefreshMarker(BaseEventTypeNode eventNode) {
     if (whereClauseGood) {
-      Variant[] fields = selectEventFields(filterContext(session), eventNode);
+      Variant[] fields = selectEventFields(itemEventContext(), eventNode);
 
       if (fields != null) {
         enqueueChecked(currentAuthorization(), new QueuedEvent(fields), false);
@@ -569,7 +592,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     Variant[] fields = EventContentFilter.select(context, selectClauses, eventNode);
 
     for (int i = 0; i < selectClauses.length && i < fields.length; i++) {
-      if (isRequiredField(selectClauses[i])) {
+      if (RequiredEventFields.isSelectedBy(selectClauses[i])) {
         Throwable failure = encodeFailure(fields[i]);
 
         if (failure != null) {
@@ -587,15 +610,6 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
     }
 
     return fields;
-  }
-
-  private static boolean isRequiredField(SimpleAttributeOperand selectClause) {
-    QualifiedName[] browsePath = selectClause.getBrowsePath();
-
-    return AttributeId.Value.uid().equals(selectClause.getAttributeId())
-        && browsePath != null
-        && browsePath.length == 1
-        && REQUIRED_FIELDS.contains(browsePath[0]);
   }
 
   /**
@@ -870,7 +884,7 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
       overflowEvent.setSeverity(ushort(0));
 
       return requireNonNullElse(
-          selectEventFields(filterContext(session), overflowEvent), new Variant[0]);
+          selectEventFields(itemEventContext(), overflowEvent), new Variant[0]);
     } catch (UaException e) {
       LOGGER.error("Error creating overflow event: {}", e.getMessage(), e);
 
@@ -966,6 +980,25 @@ public class MonitoredEventItem extends BaseMonitoredItem<MonitoredEventItem.Que
 
   private FilterContext filterContext(Session session) {
     return new SessionFilterContext(server, session);
+  }
+
+  /**
+   * The context to select the fields of an Event that tells the client about this item with. It
+   * names no Session, so the fields are not checked: they hold nothing of the AddressSpace, and the
+   * {@link AccessController} is not called under this item's lock.
+   */
+  private FilterContext itemEventContext() {
+    return new FilterContext() {
+      @Override
+      public OpcUaServer getServer() {
+        return server;
+      }
+
+      @Override
+      public Optional<Session> getSession() {
+        return Optional.empty();
+      }
+    };
   }
 
   /** The EventType and SourceNode of an Event: the Nodes its ReceiveEvents check is made on. */

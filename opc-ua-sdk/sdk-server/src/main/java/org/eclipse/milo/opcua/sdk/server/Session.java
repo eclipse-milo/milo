@@ -223,17 +223,27 @@ public class Session {
    * If this Server has a {@link RoleMapper} configured, use it to get the Roles mapped to this
    * Session.
    *
-   * @return a List of Roles mapped to this Session, or an empty list if no {@link RoleMapper} is
-   *     configured.
+   * <p>An empty Optional turns off the checks of RolePermissions that need a Session's Roles, so it
+   * only ever means that the Server has no {@link RoleMapper}. A {@link RoleMapper} that returns
+   * {@code null} has mapped no Roles: the result is an empty List, and the Session has only the
+   * Anonymous Role that every Session has (OPC 10000-3 §4.9.1).
+   *
+   * @return a List of Roles mapped to this Session, which may be empty, or an empty Optional if no
+   *     {@link RoleMapper} is configured.
    * @see RoleMapper#getRoleIds(Identity)
    * @see RoleMapper#getRoleIds(Identity, String, EndpointDescription)
    */
   public Optional<List<NodeId>> getRoleIds() {
     return server
         .getRoleMapper()
-        .map(roleMapper ->
-            roleMapper.getRoleIds(
-                accessState.identity(), clientDescription.getApplicationUri(), endpoint));
+        .map(roleMapper -> {
+          List<NodeId> roleIds =
+              roleMapper.getRoleIds(
+                  accessState.identity(), clientDescription.getApplicationUri(), endpoint);
+
+          // Optional.map() would answer null with an empty Optional: no RoleMapper.
+          return roleIds != null ? roleIds : List.of();
+        });
   }
 
   /**

@@ -3494,8 +3494,10 @@ public class SessionFsmFactory {
   /**
    * Return {@code true} only when {@code failure} is a {@link UaServiceFaultException} carrying an
    * OPC 10000-4 §5.7.3.3 rejection status code that proves the Server rejected {@code
-   * ActivateSession} before replacing the Session's identity. Post-commit response faults (such as
-   * {@link StatusCodes#Bad_ResponseTooLarge}), session faults, and unknown status codes return
+   * ActivateSession} before replacing the Session's identity, or {@link
+   * StatusCodes#Bad_ServerTooBusy}, which says it did not process the request. A Milo server
+   * answers the latter to a client with too many failed logins. Post-commit response faults (such
+   * as {@link StatusCodes#Bad_ResponseTooLarge}), session faults, and unknown status codes return
    * {@code false} so the client recovers the Session under its retained provider.
    */
   private static boolean isDefinitiveIdentityChangeRefusal(Throwable failure) {
@@ -3509,7 +3511,8 @@ public class SessionFsmFactory {
               || code == StatusCodes.Bad_UserSignatureInvalid
               || code == StatusCodes.Bad_IdentityChangeNotSupported
               || code == StatusCodes.Bad_ApplicationSignatureInvalid
-              || code == StatusCodes.Bad_SecurityPolicyRejected;
+              || code == StatusCodes.Bad_SecurityPolicyRejected
+              || code == StatusCodes.Bad_ServerTooBusy;
         })
         .orElse(false);
   }

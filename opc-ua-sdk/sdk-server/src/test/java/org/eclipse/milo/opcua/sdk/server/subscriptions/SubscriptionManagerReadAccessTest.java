@@ -294,18 +294,28 @@ class SubscriptionManagerReadAccessTest {
     assertEquals(List.of(1, 2), drain(item).stream().map(value -> value.value().value()).toList());
   }
 
-  // ActivateSession calls the refresh after committing the change, so a check that throws must
-  // neither fail the service nor change any item.
+  // ActivateSession calls the refresh after committing the change, so a check that throws must not
+  // fail the service. Part 4 §5.7.3.1 has the Server evaluate the Permissions again after a change
+  // of user, so the answer an item had does not carry over. The item is denied until the check that
+  // is scheduled in its place succeeds.
   @Test
-  void refreshReadAccessWhoseCheckThrowsChangesNothing() throws Exception {
-    MonitoredDataItem item = createAllowedItem();
+  void refreshReadAccessWhoseCheckThrowsWithholdsValuesUntilACheckSucceeds() throws Exception {
+    MonitoredDataItem item = createAllowedItemWithQueuedValues(1, 2);
+    changeUser();
     when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenThrow(new IllegalStateException("attribute filter failed"));
+        .thenThrow(new IllegalStateException("role mapper failed"))
+        .thenReturn(Map.of(itemToMonitor, AccessResult.ALLOWED));
 
     assertDoesNotThrow(() -> manager.refreshReadAccess());
 
-    assertEquals(AccessResult.ALLOWED, item.getReadAccessResult());
-    assertTrue(drain(item).isEmpty());
+    assertEquals(List.of(StatusCodes.Bad_InternalError), statusCodes(drain(item)));
+
+    item.setValue(new DataValue(new Variant(3)));
+    assertTrue(drain(item).isEmpty(), "nothing was decided for the new user");
+
+    runScheduled();
+
+    assertEquals(List.of(3), values(drain(item)), "the new user may read the Node");
   }
 
   // Two identity changes in quick succession each run a refresh. One whose check straddles the
@@ -412,16 +422,15 @@ class SubscriptionManagerReadAccessTest {
     assertEquals(List.of(2), values(drain(item)), "the new user's first sample is reported");
   }
 
-  // A check that throws decides nothing for the changed Session, so the values queued before the
-  // change are never sent. The item is released all the same: held, it would publish nothing
-  // until the Session changed again.
+  // A controller that leaves an item out decides nothing for the changed Session, so the values
+  // queued before the change are never sent. The item is released all the same: held, it would
+  // publish nothing until the Session changed again.
   @Test
-  void refreshReadAccessWhoseCheckThrowsAfterAChangeDropsTheQueuedValuesAndResumes()
+  void refreshReadAccessThatLeavesAnItemOutAfterAChangeDropsTheQueuedValuesAndResumes()
       throws Exception {
     MonitoredDataItem item = createAllowedItemWithQueuedValues(1, 2);
     changeChannel();
-    when(accessController.checkReadAccess(eq(session), anyList()))
-        .thenThrow(new IllegalStateException("attribute filter failed"));
+    when(accessController.checkReadAccess(eq(session), anyList())).thenReturn(Map.of());
 
     manager.refreshReadAccess();
 
@@ -519,11 +528,11 @@ class SubscriptionManagerReadAccessTest {
   }
 
   // The denial of an overtaken create check is the only answer a new item has. If the check for
-  // the Session as it is fails, the item must enforce and report that denial. Dropped with the
-  // overtaken check, it would leave the item reporting values under the grant every item starts
-  // with.
+  // the Session as it is fails, the item must stay denied, and report that the check could not be
+  // made. Dropped with the overtaken check, the denial would leave the item reporting values under
+  // the grant every item starts with.
   @Test
-  void aDenialFromAnOvertakenCreateCheckIsEnforcedWhenTheSecondCheckFails() throws Exception {
+  void aNewItemDeniedByAnOvertakenCheckStaysDeniedWhenTheSecondCheckFails() throws Exception {
     when(accessController.checkReadAccess(eq(session), anyList()))
         .thenAnswer(invocation -> {
           changeChannel();
@@ -536,8 +545,8 @@ class SubscriptionManagerReadAccessTest {
     MonitoredDataItem item =
         assertInstanceOf(MonitoredDataItem.class, ownedMonitoredItems.values().iterator().next());
 
-    assertEquals(AccessResult.DENIED_USER_ACCESS, item.getReadAccessResult());
-    assertEquals(List.of(StatusCodes.Bad_UserAccessDenied), statusCodes(drain(item)));
+    assertTrue(item.getReadAccessResult().isDenied());
+    assertEquals(List.of(StatusCodes.Bad_InternalError), statusCodes(drain(item)));
 
     item.setValue(new DataValue(new Variant(1)));
     assertTrue(drain(item).isEmpty(), "the denial withholds the sample");

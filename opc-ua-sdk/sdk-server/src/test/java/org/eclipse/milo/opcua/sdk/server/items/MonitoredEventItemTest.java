@@ -36,6 +36,7 @@ import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.access.AccessControlManager;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.access.ReadAccessCache;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessScope;
 import org.eclipse.milo.opcua.sdk.server.access.ReceiveEventsAccessCache;
 import org.eclipse.milo.opcua.sdk.server.conditions.ConditionManager;
@@ -104,8 +105,13 @@ class MonitoredEventItemTest {
     AccessControlManager accessControlManager = mock(AccessControlManager.class);
     when(accessControlManager.getReceiveEventsAccessCache())
         .thenReturn(new ReceiveEventsAccessCache(accessController));
+    when(accessControlManager.getReadAccessCache())
+        .thenReturn(new ReadAccessCache(accessController));
     when(server.getAccessControlManager()).thenReturn(accessControlManager);
+    when(server.getAccessController()).thenReturn(accessController);
     when(accessController.checkReceiveEventsAccess(any(), any(), any()))
+        .thenReturn(AccessResult.ALLOWED);
+    when(accessController.checkEventFieldAccess(any(), any(), any()))
         .thenReturn(AccessResult.ALLOWED);
 
     when(nodeContext.getServer()).thenReturn(server);

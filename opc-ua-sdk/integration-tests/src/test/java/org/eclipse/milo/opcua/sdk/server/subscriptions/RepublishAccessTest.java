@@ -33,6 +33,7 @@ import org.eclipse.milo.opcua.sdk.server.Session;
 import org.eclipse.milo.opcua.sdk.server.SessionListener;
 import org.eclipse.milo.opcua.sdk.server.identity.Identity;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaObjectNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.UaVariableNode;
 import org.eclipse.milo.opcua.sdk.server.nodes.filters.AttributeFilter;
@@ -227,6 +228,33 @@ public class RepublishAccessTest extends AbstractClientServerTest {
       assertRepublishRefused(client, retained);
     } finally {
       observers = true;
+      client.disconnect();
+    }
+  }
+
+  // The other thing a Session needs to receive an Event is access to the notifier its item
+  // monitors. An item drops the Events it has queued when the user has lost that, so a kept message
+  // records the notifier of each of its Events and is checked in the same way.
+  @Test
+  void aSameUserActivationChecksTheNotifierOfAKeptMessagesEventsAgain() throws Exception {
+    UaNode notifier = server.getAddressSpaceManager().getManagedNode(NodeIds.Server).orElseThrow();
+
+    OpcUaClient client = createClient();
+    try {
+      client.connect();
+      Retained retained = retainEvent(client, guardedSource);
+
+      notifier.setRolePermissions(
+          new RolePermissionType[] {
+            new RolePermissionType(
+                NodeIds.WellKnownRole_ConfigureAdmin,
+                PermissionType.of(PermissionType.Field.Browse))
+          });
+      client.changeIdentity(new UsernameProvider(USER_1, "password"));
+
+      assertRepublishRefused(client, retained);
+    } finally {
+      notifier.setRolePermissions(null);
       client.disconnect();
     }
   }

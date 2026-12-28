@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import org.eclipse.milo.opcua.sdk.core.AccessLevel;
 import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
 import org.eclipse.milo.opcua.sdk.server.access.DefaultAccessController;
 import org.eclipse.milo.opcua.sdk.server.access.ReadAccessListener;
@@ -600,6 +601,10 @@ class SessionManagerReactivationTest {
     when(messageNode.getNodeClass()).thenReturn(NodeClass.Variable);
     when(messageNode.readAttribute(any(), eq(AttributeId.Value)))
         .thenReturn(new DataValue(new Variant(LocalizedText.english(message))));
+    for (AttributeId accessLevel : List.of(AttributeId.AccessLevel, AttributeId.UserAccessLevel)) {
+      when(messageNode.readAttribute(any(), eq(accessLevel)))
+          .thenReturn(AccessLevel.toValue(AccessLevel.READ_ONLY));
+    }
 
     BaseEventTypeNode event = mock(BaseEventTypeNode.class);
     when(event.getNodeContext()).thenReturn(nodeContext);

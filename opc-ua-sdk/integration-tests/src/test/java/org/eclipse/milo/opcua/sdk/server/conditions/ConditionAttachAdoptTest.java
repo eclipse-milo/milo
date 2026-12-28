@@ -635,6 +635,45 @@ public class ConditionAttachAdoptTest extends AbstractClientServerTest {
     assertTrue(requireNonNull(confirm.getStatusCode()).isGood());
   }
 
+  // ConditionRefresh replays an Event from copies of the Condition's nodes. A loaded Condition can
+  // have any NodeIds, and a client that selects one, or an AccessController that decides by one,
+  // has to see the same NodeId in the replayed Event as in the live one.
+  @Test
+  void aRefreshSnapshotHasTheNodeIdsOfTheLoadedCondition() throws Exception {
+    AcknowledgeableConditionTypeNode node =
+        server
+            .getNodeInstantiator()
+            .instantiate(
+                InstantiationRequest.of(
+                        AcknowledgeableConditionTypeNode.class,
+                        NodeIds.AcknowledgeableConditionType)
+                    .nodeId(newNodeId("ConditionAttachAdoptTest/LoadedNodeIds"))
+                    .browseName(newQualifiedName("LoadedNodeIds"))
+                    .displayName(LocalizedText.english("LoadedNodeIds"))
+                    .target(testNamespace.getNodeManager())
+                    .nodeIdStrategy(ctx -> newNodeId("Loaded:" + ctx.path()))
+                    .build())
+            .root();
+    initializeRawCondition(
+        node, NodeIds.AcknowledgeableConditionType, ByteString.of(new byte[] {4}), DateTime.now());
+    setTwoState(requireNonNull(node.getAckedStateNode()), false, "Unacknowledged", DateTime.now());
+
+    AcknowledgeableCondition condition = AcknowledgeableCondition.attach(node);
+    server.getConditionManager().register(condition);
+
+    List<ConditionEventSnapshot> snapshots = condition.createRefreshSnapshots();
+    try {
+      var copy = (AcknowledgeableConditionTypeNode) snapshots.get(0).getEventNode();
+
+      assertEquals(node.getSeverityNode().getNodeId(), copy.getSeverityNode().getNodeId());
+      assertEquals(
+          requireNonNull(node.getAckedStateNode()).getIdNode().getNodeId(),
+          requireNonNull(copy.getAckedStateNode()).getIdNode().getNodeId());
+    } finally {
+      snapshots.forEach(ConditionEventSnapshot::delete);
+    }
+  }
+
   // Seeding the one identity visible on a loaded node must remain a pre-live operation: an
   // application may still restore the persisted full EventId window before registering behavior.
   @Test

@@ -33,6 +33,10 @@ import org.eclipse.milo.opcua.sdk.server.AddressSpaceManager;
 import org.eclipse.milo.opcua.sdk.server.AttributeReader;
 import org.eclipse.milo.opcua.sdk.server.OpcUaServer;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController;
+import org.eclipse.milo.opcua.sdk.server.access.AccessController.AccessResult;
+import org.eclipse.milo.opcua.sdk.server.access.RolePermissionsReadScope;
+import org.eclipse.milo.opcua.sdk.server.events.internal.RequiredEventFields;
 import org.eclipse.milo.opcua.sdk.server.events.operators.Operator;
 import org.eclipse.milo.opcua.sdk.server.events.operators.Operators;
 import org.eclipse.milo.opcua.sdk.server.model.objects.BaseEventTypeNode;
@@ -347,33 +351,152 @@ public class EventContentFilter {
     return StatusCode.GOOD;
   }
 
+  /**
+   * Select the fields of an Event.
+   *
+   * <p>A field the Session of {@code context} may not read holds the StatusCode of the denial in
+   * place of its value, {@code Bad_UserAccessDenied} for a Permission the user lacks (Part 4
+   * §7.22.3). The server's {@link AccessController#checkEventFieldAccess} decides, and so can the
+   * Node, by answering the read with {@code Bad_UserAccessDenied}. If the check of a field throws,
+   * that field holds {@code Bad_InternalError}. The fields that {@linkplain RequiredEventFields
+   * can't hold a StatusCode} are not checked: a Session that may receive the Event gets them.
+   * Nothing is checked if {@code context} has no Session.
+   *
+   * @param context the Session to select the fields for, and its server.
+   * @param selectClauses the clauses that select the fields.
+   * @param eventNode the Event.
+   * @return the fields, in the order of {@code selectClauses}. A field the Event does not have, or
+   *     that could not be read for another reason, is null.
+   */
   public static Variant[] select(
       @NonNull FilterContext context,
       @NonNull SimpleAttributeOperand[] selectClauses,
       @NonNull BaseEventTypeNode eventNode) {
 
-    return Arrays.stream(selectClauses)
-        .map(operand -> {
-          try {
-            return new Variant(getSimpleAttribute(context, operand, eventNode));
-          } catch (UaException e) {
-            return Variant.NULL_VALUE;
-          }
-        })
-        .toArray(Variant[]::new);
+    Session session = context.getSession().orElse(null);
+
+    if (session == null) {
+      return Arrays.stream(selectClauses)
+          .map(operand -> selectField(context, operand, eventNode, null))
+          .toArray(Variant[]::new);
+    }
+
+    // One scope for all the fields, so the Session's Roles are mapped once per Event. It is always
+    // a new one: an Event can fire from inside a Read, which has a scope of its own.
+    try (var ignored = RolePermissionsReadScope.open(session)) {
+      return Arrays.stream(selectClauses)
+          .map(operand -> selectField(context, operand, eventNode, session))
+          .toArray(Variant[]::new);
+    }
   }
 
+  /** Select one field, checked for {@code session} unless that is {@code null}. */
+  private static Variant selectField(
+      @NonNull FilterContext context,
+      @NonNull SimpleAttributeOperand operand,
+      @NonNull BaseEventTypeNode eventNode,
+      @Nullable Session session) {
+
+    try {
+      UaNode targetNode = findTargetNode(context, operand, eventNode);
+
+      if (targetNode == null) {
+        return Variant.NULL_VALUE;
+      }
+
+      if (session == null || RequiredEventFields.isSelectedBy(operand)) {
+        return readAttribute(context, operand, targetNode).value();
+      }
+
+      AccessResult accessResult = checkFieldAccess(context, session, operand, targetNode);
+
+      if (accessResult instanceof AccessResult.Denied denied) {
+        return new Variant(denied.statusCode());
+      }
+
+      DataValue value = readAttribute(context, operand, targetNode);
+
+      // An attribute filter can deny the read itself.
+      return value.statusCode().getValue() == StatusCodes.Bad_UserAccessDenied
+          ? new Variant(value.statusCode())
+          : value.value();
+    } catch (UaException e) {
+      return Variant.NULL_VALUE;
+    }
+  }
+
+  /**
+   * Check whether {@code session} may read the field {@code operand} selects from {@code
+   * targetNode}. If the check throws, the field is denied and the Event keeps its other fields.
+   */
+  private static AccessResult checkFieldAccess(
+      @NonNull FilterContext context,
+      @NonNull Session session,
+      @NonNull SimpleAttributeOperand operand,
+      @NonNull UaNode targetNode)
+      throws UaException {
+
+    AttributeId attributeId = getAttributeId(operand);
+
+    try {
+      return context
+          .getServer()
+          .getAccessController()
+          .checkEventFieldAccess(session, targetNode, attributeId);
+    } catch (RuntimeException e) {
+      LOGGER.error(
+          "Error checking access to {} of Event field {}",
+          attributeId,
+          Arrays.toString(operand.getBrowsePath()),
+          e);
+
+      return new AccessResult.Denied(StatusCodes.Bad_InternalError);
+    }
+  }
+
+  /**
+   * Evaluate a where clause against an Event.
+   *
+   * <p>A field the Session of {@code context} may not read counts as null, as a field the Event
+   * does not have does. Whether the Event passes would otherwise tell the user about a value that
+   * {@link #select} withholds. The fields are checked as {@code select} checks them, so nothing is
+   * checked if {@code context} has no Session.
+   *
+   * @param context the Session to evaluate the where clause for, and its server.
+   * @param whereClause the where clause. Every Event passes one without elements.
+   * @param eventNode the Event.
+   * @return {@code true} if the Event passes.
+   * @throws UaException if the where clause can't be evaluated.
+   */
   public static boolean evaluate(
       @NonNull FilterContext context,
       @NonNull ContentFilter whereClause,
       @NonNull BaseEventTypeNode eventNode)
       throws UaException {
 
-    if (whereClause.getElements() == null || whereClause.getElements().length == 0) {
+    ContentFilterElement[] elements = whereClause.getElements();
+
+    if (elements == null || elements.length == 0) {
       return true;
     }
 
-    ContentFilterElement[] elements = whereClause.getElements();
+    Session session = context.getSession().orElse(null);
+
+    if (session == null) {
+      return evaluate(context, elements, eventNode);
+    }
+
+    // One scope for all the operands, so the Session's Roles are mapped once per where clause.
+    try (var ignored = RolePermissionsReadScope.open(session)) {
+      return evaluate(context, elements, eventNode);
+    }
+  }
+
+  private static boolean evaluate(
+      @NonNull FilterContext context,
+      @NonNull ContentFilterElement[] elements,
+      @NonNull BaseEventTypeNode eventNode)
+      throws UaException {
 
     OperatorContext operatorContext = new DefaultOperatorContext(context, elements);
 
@@ -487,11 +610,48 @@ public class EventContentFilter {
     throw new UaException(StatusCodes.Bad_EventFilterInvalid);
   }
 
+  @Nullable
   private static Object getSimpleAttribute(
       @NonNull FilterContext context,
       @NonNull SimpleAttributeOperand operand,
       @NonNull BaseEventTypeNode eventNode)
       throws UaException {
+
+    UaNode targetNode = findTargetNode(context, operand, eventNode);
+
+    if (targetNode == null) {
+      return null;
+    }
+
+    Session session = context.getSession().orElse(null);
+
+    if (session == null || RequiredEventFields.isSelectedBy(operand)) {
+      return readAttribute(context, operand, targetNode).value().value();
+    }
+
+    if (checkFieldAccess(context, session, operand, targetNode) instanceof AccessResult.Denied) {
+      return null;
+    }
+
+    DataValue value = readAttribute(context, operand, targetNode);
+
+    // An attribute filter can deny the read itself, and may leave the value next to the status.
+    return value.statusCode().getValue() == StatusCodes.Bad_UserAccessDenied
+        ? null
+        : value.value().value();
+  }
+
+  /**
+   * Find the Node {@code operand} names on {@code eventNode}.
+   *
+   * @return the Node, or {@code null} if the Event is not of the operand's type or has no such
+   *     Node.
+   */
+  @Nullable
+  private static UaNode findTargetNode(
+      @NonNull FilterContext context,
+      @NonNull SimpleAttributeOperand operand,
+      @NonNull BaseEventTypeNode eventNode) {
 
     NodeId typeDefinitionId = operand.getTypeDefinitionId();
 
@@ -533,27 +693,30 @@ public class EventContentFilter {
       }
     }
 
-    if (targetNode != null) {
-      // read the attribute
-      AttributeId attributeId =
-          AttributeId.from(operand.getAttributeId())
-              .orElseThrow(() -> new UaException(StatusCodes.Bad_AttributeIdInvalid));
+    return targetNode;
+  }
 
-      String indexRange = operand.getIndexRange();
+  private static DataValue readAttribute(
+      @NonNull FilterContext context,
+      @NonNull SimpleAttributeOperand operand,
+      @NonNull UaNode targetNode)
+      throws UaException {
 
-      DataValue value =
-          AttributeReader.readAttribute(
-              context,
-              targetNode,
-              attributeId,
-              TimestampsToReturn.Neither,
-              indexRange,
-              QualifiedName.NULL_VALUE);
+    return AttributeReader.readAttribute(
+        context,
+        targetNode,
+        getAttributeId(operand),
+        TimestampsToReturn.Neither,
+        operand.getIndexRange(),
+        QualifiedName.NULL_VALUE);
+  }
 
-      return value.value().value();
-    } else {
-      return null;
-    }
+  @NonNull
+  private static AttributeId getAttributeId(@NonNull SimpleAttributeOperand operand)
+      throws UaException {
+
+    return AttributeId.from(operand.getAttributeId())
+        .orElseThrow(() -> new UaException(StatusCodes.Bad_AttributeIdInvalid));
   }
 
   public static boolean subtypeOf(NodeId typeId, NodeId superTypeId, OpcUaServer server) {

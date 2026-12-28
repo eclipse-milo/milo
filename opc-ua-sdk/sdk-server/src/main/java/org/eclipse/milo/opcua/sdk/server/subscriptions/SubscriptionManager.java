@@ -138,6 +138,13 @@ public class SubscriptionManager {
   /** How long after a read access check that could not be made it is made again. */
   private static final long READ_ACCESS_RETRY_DELAY_MILLIS = 1_000L;
 
+  /**
+   * The answer for an item whose read access check threw: a denial that {@linkplain
+   * AccessResult#isReadCheckFailure() says its check could not be made}.
+   */
+  private static final AccessResult READ_ACCESS_CHECK_FAILED =
+      new AccessResult.Denied(StatusCodes.Bad_InternalError);
+
   private static final Logger LOGGER = LoggerFactory.getLogger(SubscriptionManager.class);
   private final Map<UInteger, Subscription> subscriptions = new ConcurrentHashMap<>();
   private final AtomicLong monitoredItemCount = new AtomicLong(0L);
@@ -237,19 +244,21 @@ public class SubscriptionManager {
    * long)} releases those the same user may still read and discards the rest. A {@link
    * MonitoredEventItem} has held back the Events it queued for the previous user or channel since
    * the change; {@link MonitoredEventItem#recheckQueuedEvents} drops those queued for another user,
-   * checks the others against the Session's ReceiveEvents decisions as they are now, and releases
-   * those the Session may receive. A {@link Subscription} has held back the NotificationMessages it
-   * keeps for Republish in the same way; {@link #recheckRetainedMessages} discards those sent to
-   * the previous user, checks what each of the others was read from, and makes those the Session
-   * may receive available again. It is called from ActivateSession after the change is committed,
-   * so it never throws: a failure is logged. A data item whose check failed keeps the answer it had
-   * and discards what it queued before the change. An item that a TransferSubscriptions moved to
-   * another Session meanwhile is skipped, even if another has moved it back since, because each
-   * transfer applies the answer for the item's new Session itself, and so is any data item this
-   * refresh reaches after the Session's identity or endpoint changed again, since that change runs
-   * a refresh of its own. An answer from this refresh never lands on an item after that later
-   * refresh's answer. An item left with a denial that says its check could not be made is checked
-   * again, as {@link #scheduleReadAccessRetry()} describes.
+   * checks the others against the Session's access to the item's notifier and its ReceiveEvents
+   * decisions as they are now, and releases those the Session may receive. A {@link Subscription}
+   * has held back the NotificationMessages it keeps for Republish in the same way; {@link
+   * #recheckRetainedMessages} discards those sent to the previous user, checks what each of the
+   * others was read from, and makes those the Session may receive available again. It is called
+   * from ActivateSession after the change is committed, so it never throws: a failure is logged.
+   * When the check itself throws, no data item keeps the answer it had, which may be another
+   * user's: each withholds its values, reports {@code Bad_InternalError}, and is checked again
+   * until a check can be made. An item that a TransferSubscriptions moved to another Session
+   * meanwhile is skipped, even if another has moved it back since, because each transfer applies
+   * the answer for the item's new Session itself, and so is any data item this refresh reaches
+   * after the Session's identity or endpoint changed again, since that change runs a refresh of its
+   * own. An answer from this refresh never lands on an item after that later refresh's answer. An
+   * item left with a denial that says its check could not be made is checked again, as {@link
+   * #scheduleReadAccessRetry()} describes.
    */
   public void refreshReadAccess() {
     refreshDataItems();
@@ -281,10 +290,15 @@ public class SubscriptionManager {
    * if the item is still on this Session at {@code accessEpoch} and has not moved since the check
    * began, even to another Session and back.
    *
+   * <p>If the check throws, every item is denied with {@link #READ_ACCESS_CHECK_FAILED}, whatever
+   * it was answered before. The answer an item holds can be the one for the user the Session had
+   * before, and a check that cannot be made must not extend it to the user it has now (Part 4
+   * §5.7.3.1). {@link #scheduleReadAccessRetry()} checks the items again.
+   *
    * <p>A {@link MonitoredDataItem} has held its queue back since the change this check is made for,
-   * and the answer releases it. An item the check decided nothing for, because the check threw,
-   * left the item out, or does not know its Node, is released too, without what it queued before
-   * the change: held back, it would publish nothing until the Session changed again.
+   * and the answer releases it. An item the check decided nothing for, because the controller left
+   * the item out or does not know its Node, is released too, without what it queued before the
+   * change: held back, it would publish nothing until the Session changed again.
    *
    * <p>Another check of the same items can overlap this one at the same access epoch. Each check
    * {@linkplain MonitoredDataItem#beginReadAccessCheck() begins} before it calls the controller,
@@ -321,8 +335,8 @@ public class SubscriptionManager {
                 item instanceof MonitoredDataItem dataItem ? dataItem.beginReadAccessCheck() : 0L)
             .toArray();
 
-    // Copied here, so that a failure of the controller, or of the Map it returns, leaves every
-    // item without an answer rather than some of them without a visit.
+    // Copied here, so that a failure of the controller, or of the Map it returns, denies every
+    // item rather than leaves some of them without a visit.
     var results = new HashMap<ReadValueId, AccessResult>();
 
     try {
@@ -337,9 +351,14 @@ public class SubscriptionManager {
         }
       }
     } catch (Throwable t) {
-      LOGGER.warn("Read access check failed for Session {}", session.getSessionId(), t);
+      if (retry) {
+        // Logged as a warning when it first failed, and made again every second until it succeeds.
+        LOGGER.debug("Read access check failed again for Session {}", session.getSessionId(), t);
+      } else {
+        LOGGER.warn("Read access check failed for Session {}", session.getSessionId(), t);
+      }
 
-      results.clear();
+      readValueIds.forEach(readValueId -> results.put(readValueId, READ_ACCESS_CHECK_FAILED));
     }
 
     for (int i = 0; i < dataItems.size(); i++) {

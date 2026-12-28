@@ -13,6 +13,8 @@ package org.eclipse.milo.opcua.sdk.server.access;
 import java.util.List;
 import java.util.Map;
 import org.eclipse.milo.opcua.sdk.server.Session;
+import org.eclipse.milo.opcua.sdk.server.nodes.UaNode;
+import org.eclipse.milo.opcua.stack.core.AttributeId;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
@@ -192,6 +194,39 @@ public interface AccessController {
    */
   default AccessResult checkReceiveEventsAccess(
       Session session, @Nullable NodeId eventType, @Nullable NodeId sourceNode) {
+
+    return AccessResult.ALLOWED;
+  }
+
+  /**
+   * Check if the current Session may read {@code attributeId} of {@code node}, a Node an Event it
+   * may receive takes one of its fields from (OPC 10000-4 §7.22.3).
+   *
+   * <p>An event MonitoredItem asks for each field its filter selects from an Event it delivers, and
+   * sends the status of a denial in place of the field's value. It also asks for each field its
+   * where clause compares, and a denied field counts as null there. It asks for every Event, and
+   * the answer is not kept. The EventId, EventType, and ReceiveTime fields cannot hold a status, so
+   * they are used without asking, and so are the fields of the RefreshStart, RefreshEnd,
+   * RefreshRequired, and EventQueueOverflow Events.
+   *
+   * <p>The call is made on the thread that fires the Event. A Condition fires its Events while it
+   * is locked, so an implementation must be quick and must not wait for another thread.
+   *
+   * <p>The Node is passed, not its NodeId, because the Nodes of most Events exist only while the
+   * Event is delivered and no AddressSpace answers for them. Those of a Condition are in the
+   * AddressSpace, except when ConditionRefresh replays the Event from copies of them.
+   *
+   * <p>The default implementation allows every field, so a controller that does not override it
+   * delivers every field, as before this check existed. A controller that wraps {@link
+   * DefaultAccessController} delegates this method to it to have the fields checked.
+   *
+   * @param session the Session to check access for.
+   * @param node the Node the field is read from.
+   * @param attributeId the attribute the field is read from.
+   * @return the {@link AccessResult} for the field; anything but a denial sends its value.
+   */
+  default AccessResult checkEventFieldAccess(
+      Session session, UaNode node, AttributeId attributeId) {
 
     return AccessResult.ALLOWED;
   }

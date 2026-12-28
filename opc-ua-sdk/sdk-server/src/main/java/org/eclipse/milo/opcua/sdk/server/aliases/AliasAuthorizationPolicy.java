@@ -22,10 +22,10 @@ import org.jspecify.annotations.Nullable;
  * manager's programmatic API is trusted application code and bypasses it. A null session means an
  * internal, trusted call.
  *
- * <p>The policy runs <em>in addition to</em> the Server's general access control (RolePermissions
- * and {@code UserExecutable} checks), which remains the first gate. Implementations that need role
- * information can use {@link Session#getRoleIds()}, which resolves through the configured {@code
- * RoleMapper}.
+ * <p>The policy runs <em>in addition to</em> the Server's general access control (RolePermissions,
+ * {@code Executable}, and {@code UserExecutable} checks), which remains the first gate.
+ * Implementations that need role information can use {@link Session#getRoleIds()}, which resolves
+ * through the configured {@code RoleMapper}.
  *
  * <p>A denial surfaces to the Client as {@code Bad_UserAccessDenied}.
  */
