@@ -57,7 +57,6 @@ import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.security.CertificateCompatibility;
 import org.eclipse.milo.opcua.stack.core.security.CertificateIdentity;
-import org.eclipse.milo.opcua.stack.core.security.CertificateValidator;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicyProfile;
 import org.eclipse.milo.opcua.stack.core.types.UaMessageType;
@@ -96,6 +95,11 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
   private ScheduledFuture<?> renewFuture;
   private Timeout secureChannelTimeout;
+
+  // Set once the connection fails or closes. Netty hands over input that is still unread even while
+  // a channel closes, and it is discarded. Decoded, an OpenSecureChannel response behind a refused
+  // one would install its token and schedule a renewal for a channel that is gone.
+  private boolean failed = false;
 
   // AEAD profiles may need renewal because their sequence/nonce space is nearly exhausted, not only
   // because the server-issued token lifetime is close to expiring.
@@ -169,8 +173,15 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     handshakeFuture.completeExceptionally(new SecureChannelHandshakeException(cause));
   }
 
+  /** Close the connection and discard the input that is still unread. */
+  private void fail(ChannelHandlerContext ctx) {
+    failed = true;
+    ctx.close();
+  }
+
   @Override
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+    failed = true;
     releaseChunkBuffers();
 
     if (renewFuture != null) {
@@ -199,7 +210,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     // channelInactive() will use.
     failHandshake(HandshakeFailures.of(cause));
 
-    ctx.close();
+    fail(ctx);
   }
 
   @Override
@@ -324,7 +335,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       ctx.fireUserEventTriggered(response);
 
       // failure during symmetric encoding is fatal
-      ctx.close();
+      fail(ctx);
     } catch (UaSerializationException e) {
       LOGGER.error("Error serializing {}: {}", request, e.getMessage(), e);
 
@@ -435,6 +446,11 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
   @Override
   protected void decode(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out)
       throws Exception {
+    if (failed) {
+      buffer.skipBytes(buffer.readableBytes());
+      return;
+    }
+
     if (buffer.readableBytes() >= 8) {
       int frameStart = buffer.readerIndex();
       int messageLength = getMessageLength(buffer, channelParameters.getLocalReceiveBufferSize());
@@ -511,7 +527,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     } catch (MessageDecodeException e) {
       LOGGER.error("Error decoding symmetric message", e);
 
-      ctx.close();
+      fail(ctx);
     } finally {
       buffer.setIndex(frameStart + messageLength, savedWriterIndex);
     }
@@ -552,7 +568,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       } catch (MessageDecodeException e) {
         LOGGER.error("Error decoding symmetric message", e);
 
-        ctx.close();
+        fail(ctx);
       } finally {
         if (messageBuffer != null) {
           messageBuffer.release();
@@ -626,7 +642,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
         failHandshake(
             new UaException(StatusCodes.Bad_Timeout, "timed out waiting for secure channel"));
-        ctx.close();
+        fail(ctx);
         return;
       }
     }
@@ -637,27 +653,17 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
         AsymmetricSecurityHeader.decode(
             buffer, application.getEncodingContext().getEncodingLimits());
 
-    if (headerRef.compareAndSet(null, securityHeader)) {
-      // first time we've received the header; validate and verify the server certificate
-      CertificateValidator certificateValidator = application.getCertificateValidator();
+    AsymmetricSecurityHeader acceptedHeader = headerRef.get();
 
-      SecurityPolicy securityPolicy = SecurityPolicy.fromUri(securityHeader.getSecurityPolicyUri());
+    if (acceptedHeader == null) {
+      checkSecurityHeader(securityHeader);
 
-      if (securityPolicy != SecurityPolicy.None) {
-        ByteString serverCertificateBytes = securityHeader.getSenderCertificate();
-
-        List<X509Certificate> serverCertificateChain =
-            CertificateUtil.decodeCertificates(serverCertificateBytes.bytesOrEmpty());
-
-        certificateValidator.validateCertificateChain(
-            serverCertificateChain, null, null, securityPolicy.getProfile());
-      }
-    } else {
-      if (!securityHeader.equals(headerRef.get())) {
-        throw new UaException(
-            StatusCodes.Bad_SecurityChecksFailed,
-            "subsequent AsymmetricSecurityHeader did not match");
-      }
+      // Later chunks and renewals only have to repeat this header, so it must have passed first.
+      headerRef.set(securityHeader);
+    } else if (!securityHeader.equals(acceptedHeader)) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed,
+          "subsequent AsymmetricSecurityHeader did not match");
     }
 
     if (accumulateChunk(buffer)) {
@@ -711,7 +717,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
                   : new ServiceFault(responseMessage.getResponseHeader());
 
           failHandshake(new UaServiceFaultException(serviceFault));
-          ctx.close();
+          fail(ctx);
         }
       } catch (MessageAbortException e) {
         logMessageAbort(e);
@@ -720,19 +726,67 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
         failHandshake(e);
 
-        ctx.close();
+        fail(ctx);
       } catch (Exception e) {
         LOGGER.error("Error decoding OpenSecureChannelResponse", e);
 
         failHandshake(e);
 
-        ctx.close();
+        fail(ctx);
       } finally {
         if (messageBuffer != null) {
           messageBuffer.release();
         }
       }
     }
+  }
+
+  /**
+   * Check that {@code header}, from an OpenSecureChannel response, names the SecurityPolicy and the
+   * certificates this channel was opened with, and that the server's certificate is valid.
+   *
+   * <p>Part 6 §6.7.7 defines the checks and their order, and §6.7.4 requires that the server signs
+   * with the certificate the request was encrypted for.
+   */
+  private void checkSecurityHeader(AsymmetricSecurityHeader header) throws UaException {
+    SecurityPolicy securityPolicy = secureChannel.getSecurityPolicy();
+
+    if (!securityPolicy.getUri().equals(header.getSecurityPolicyUri())) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed,
+          "SecurityPolicy is not the one requested: " + header.getSecurityPolicyUri());
+    }
+
+    if (securityPolicy == SecurityPolicy.None) {
+      return;
+    }
+
+    if (!secureChannel.getLocalCertificateThumbprint().equals(header.getReceiverThumbprint())) {
+      throw new UaException(
+          StatusCodes.Bad_CertificateInvalid,
+          "ReceiverCertificateThumbprint is not that of the client's certificate");
+    }
+
+    List<X509Certificate> serverCertificateChain =
+        CertificateUtil.decodeCertificates(header.getSenderCertificate().bytesOrEmpty());
+
+    if (serverCertificateChain.isEmpty()) {
+      throw new UaException(StatusCodes.Bad_SecurityChecksFailed, "SenderCertificate is missing");
+    }
+
+    // The signature is verified with the endpoint's certificate, not with the one in the header, so
+    // the certificate validated below has to be the same one. Compared first, so that the validator
+    // never sees, or puts in its quarantine, a certificate this channel cannot use anyway.
+    if (!serverCertificateChain.get(0).equals(secureChannel.getRemoteCertificate())) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed, "SenderCertificate is not that of the endpoint");
+    }
+
+    // No ApplicationUri or host name: a validator that has to check them supplies them itself.
+    // Not every channel carries a Session, and its endpoint may not describe the server exactly.
+    application
+        .getCertificateValidator()
+        .validateCertificateChain(serverCertificateChain, null, null, securityPolicy.getProfile());
   }
 
   private void logMessageAbort(MessageAbortException e) {
@@ -861,7 +915,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
 
       failHandshake(e);
     } finally {
-      ctx.close();
+      fail(ctx);
     }
   }
 
@@ -974,12 +1028,12 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       LOGGER.error("Error encoding {}: {}", request, e.getMessage(), e);
 
       failHandshake(e);
-      ctx.close();
+      fail(ctx);
     } catch (UaException e) {
       LOGGER.error("Error preparing OpenSecureChannelRequest: {}", e.getStatusCode(), e);
 
       failHandshake(e);
-      ctx.close();
+      fail(ctx);
     } finally {
       messageBuffer.release();
     }
@@ -1069,11 +1123,11 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
     } catch (MessageEncodeException e) {
       LOGGER.error("Error encoding {}: {}", request, e.getMessage(), e);
       failHandshake(e);
-      ctx.close();
+      fail(ctx);
     } catch (UaSerializationException e) {
       LOGGER.error("Error serializing {}: {}", request, e.getMessage(), e);
       failHandshake(e);
-      ctx.close();
+      fail(ctx);
     } finally {
       messageBuffer.release();
     }

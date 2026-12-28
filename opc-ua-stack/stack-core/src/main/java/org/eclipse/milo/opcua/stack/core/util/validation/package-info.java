@@ -39,6 +39,17 @@
  * root limits in force, so it can find a shorter path to the same root or use another root. The
  * same rule applies when diagnosing an end-entity validity error.
  *
+ * <p><b>Limits.</b> A peer's chain is processed before the peer is authenticated, on the channel's
+ * event loop, and even when the trust list is empty. For some chains the JDK's work grows much
+ * faster than their size: CAs that can follow each other in any order, repeated or mapped
+ * certificate policies, and name constraints. {@code PresentedChainLimits} therefore checks the
+ * presented chain before any path is built, and {@code CandidateLimitChecker} counts the candidate
+ * certificates examined by all builds of one validation, retries and the dated build included.
+ * Exceeding a limit ends the validation with {@code Bad_SecurityChecksFailed}. Certificates in the
+ * trust or issuer list may have extensions of any size, also when the peer presents them, but they
+ * count as candidates unless they are trust anchors. CRLs are not limited. Policy mappings are
+ * inhibited in both steps, which RFC 5280 §6.1.1 (e) leaves to the relying party.
+ *
  * <p>The default validators run both steps on one trust-list snapshot, and their {@code
  * validateCertificateChainAndGetPath} methods return the path and trust anchor that passed. A
  * caller that needs the accepted anchor should use that result rather than build the path again: a

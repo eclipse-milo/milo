@@ -93,6 +93,11 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
   private boolean symmetricHandlerAdded = false;
 
+  // Set once the connection is to be closed, or has closed. Input still arrives until then, and
+  // Netty hands over what is unread even while the channel closes. All of it is discarded. Decoded,
+  // an OpenSecureChannel request behind a refused one would open a channel nobody uses.
+  private boolean failed = false;
+
   private final ChunkBufferAccumulator chunkBuffers = new ChunkBufferAccumulator();
 
   private final AtomicReference<AsymmetricSecurityHeader> headerRef = new AtomicReference<>();
@@ -136,6 +141,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
   @Override
   public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+    failed = true;
     chunkBuffers.releaseAll();
 
     if (secureChannelTimeout != null) {
@@ -155,6 +161,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
 
   @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
+    failed = true;
     chunkBuffers.releaseAll();
 
     //noinspection DuplicatedCode
@@ -184,6 +191,11 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
   @Override
   protected void decode(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out)
       throws Exception {
+    if (failed) {
+      buffer.skipBytes(buffer.readableBytes());
+      return;
+    }
+
     if (buffer.readableBytes() >= HEADER_LENGTH) {
       int messageLength = getMessageLength(buffer, maxChunkSize);
 
@@ -206,6 +218,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
               secureChannelTimeout = null;
             }
 
+            failed = true;
             ctx.close();
             break;
 
@@ -230,12 +243,12 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         AsymmetricSecurityHeader.decode(
             buffer, application.getEncodingContext().getEncodingLimits());
 
-    if (!headerRef.compareAndSet(null, header)) {
-      if (!header.equals(headerRef.get())) {
-        throw new UaException(
-            StatusCodes.Bad_SecurityChecksFailed,
-            "subsequent AsymmetricSecurityHeader did not match");
-      }
+    AsymmetricSecurityHeader acceptedHeader = headerRef.get();
+
+    if (acceptedHeader != null && !header.equals(acceptedHeader)) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed,
+          "subsequent AsymmetricSecurityHeader did not match");
     }
 
     if (secureChannelId != 0) {
@@ -253,63 +266,11 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
     }
 
     if (secureChannel == null) {
-      secureChannel = new ServerSecureChannel();
-      secureChannel.setChannelId(application.getNextSecureChannelId());
-
-      String securityPolicyUri = header.getSecurityPolicyUri();
-      SecurityPolicy securityPolicy = SecurityPolicy.fromUri(securityPolicyUri);
-
-      secureChannel.setSecurityPolicy(securityPolicy);
-
-      if (securityPolicy != SecurityPolicy.None) {
-        if (header.getReceiverThumbprint().isNullOrEmpty()) {
-          // Part 6 6.7.2.3: the receiver certificate thumbprint identifies the public key used
-          // to encrypt the message and is required whenever the OPN is asymmetrically secured.
-          // Reject explicitly rather than relying on certificate or endpoint lookups to fail,
-          // so the client receives an ERR message identifying the actual problem.
-          throw new UaException(
-              StatusCodes.Bad_SecurityChecksFailed,
-              "receiverCertificateThumbprint must be present when SecurityPolicy is not None");
-        }
-
-        CertificateManager certificateManager = application.getCertificateManager();
-
-        Optional<X509Certificate[]> localCertificateChain =
-            certificateManager.getCertificateChain(header.getReceiverThumbprint());
-
-        Optional<KeyPair> keyPair = certificateManager.getKeyPair(header.getReceiverThumbprint());
-
-        if (localCertificateChain.isPresent() && keyPair.isPresent()) {
-          secureChannel.setRemoteCertificate(header.getSenderCertificate().bytesOrEmpty());
-
-          CertificateGroup certificateGroup =
-              application
-                  .getCertificateManager()
-                  .getCertificateGroup(header.getReceiverThumbprint())
-                  .orElseThrow(() ->
-                      new UaException(
-                          StatusCodes.Bad_SecurityChecksFailed,
-                          "no certificate group for provided thumbprint"));
-
-          CertificateValidator certificateValidator = certificateGroup.getCertificateValidator();
-
-          certificateValidator.validateCertificateChain(
-              secureChannel.getRemoteCertificateChain(), null, null, securityPolicy.getProfile());
-
-          X509Certificate[] chain = localCertificateChain.get();
-          if (securityPolicy.getProfile().secureChannelEnhancements()) {
-            CertificateCompatibility.checkCompatible(securityPolicy.getProfile(), chain[0]);
-          }
-
-          secureChannel.setLocalCertificate(chain[0]);
-          secureChannel.setLocalCertificateChain(chain);
-          secureChannel.setKeyPair(keyPair.get());
-        } else {
-          throw new UaException(
-              StatusCodes.Bad_CertificateInvalid, "no certificate for provided thumbprint");
-        }
-      }
+      secureChannel = createSecureChannel(header);
     }
+
+    // Set only after the checks above, so a header they refuse never counts as accepted.
+    headerRef.set(header);
 
     // Before attempting decryption, ensure the SecurityPolicy used in the
     // AsymmetricSecurityHeader is one that is supported by the configured
@@ -397,6 +358,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       } catch (MessageDecodeException e) {
         LOGGER.error("Error decoding asymmetric message", e);
 
+        failed = true;
         ctx.executor()
             .schedule(() -> ctx.close(), new Random().nextInt(1000), TimeUnit.MILLISECONDS);
 
@@ -440,6 +402,7 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
       } catch (Throwable t) {
         LOGGER.error("Error handling OpenSecureChannelRequest", t);
 
+        failed = true;
         ctx.close();
       } finally {
         message.release();
@@ -479,6 +442,78 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
   }
 
   /**
+   * Create the channel for a client's first OpenSecureChannel message.
+   *
+   * @param header the header of the message's first chunk.
+   * @return a channel with the SecurityPolicy and, if that isn't None, the certificates and key
+   *     pair {@code header} calls for.
+   * @throws UaException if the SecurityPolicy, the thumbprint of the server's certificate, or the
+   *     client's certificate chain isn't accepted.
+   */
+  private ServerSecureChannel createSecureChannel(AsymmetricSecurityHeader header)
+      throws UaException {
+
+    var channel = new ServerSecureChannel();
+    channel.setChannelId(application.getNextSecureChannelId());
+
+    String securityPolicyUri = header.getSecurityPolicyUri();
+    SecurityPolicy securityPolicy = SecurityPolicy.fromUri(securityPolicyUri);
+
+    channel.setSecurityPolicy(securityPolicy);
+
+    if (securityPolicy != SecurityPolicy.None) {
+      if (header.getReceiverThumbprint().isNullOrEmpty()) {
+        // Part 6 6.7.2.3: the receiver certificate thumbprint identifies the public key used
+        // to encrypt the message and is required whenever the OPN is asymmetrically secured.
+        // Reject explicitly rather than relying on certificate or endpoint lookups to fail,
+        // so the client receives an ERR message identifying the actual problem.
+        throw new UaException(
+            StatusCodes.Bad_SecurityChecksFailed,
+            "receiverCertificateThumbprint must be present when SecurityPolicy is not None");
+      }
+
+      CertificateManager certificateManager = application.getCertificateManager();
+
+      Optional<X509Certificate[]> localCertificateChain =
+          certificateManager.getCertificateChain(header.getReceiverThumbprint());
+
+      Optional<KeyPair> keyPair = certificateManager.getKeyPair(header.getReceiverThumbprint());
+
+      if (localCertificateChain.isPresent() && keyPair.isPresent()) {
+        channel.setRemoteCertificate(header.getSenderCertificate().bytesOrEmpty());
+
+        CertificateGroup certificateGroup =
+            application
+                .getCertificateManager()
+                .getCertificateGroup(header.getReceiverThumbprint())
+                .orElseThrow(() ->
+                    new UaException(
+                        StatusCodes.Bad_SecurityChecksFailed,
+                        "no certificate group for provided thumbprint"));
+
+        CertificateValidator certificateValidator = certificateGroup.getCertificateValidator();
+
+        certificateValidator.validateCertificateChain(
+            channel.getRemoteCertificateChain(), null, null, securityPolicy.getProfile());
+
+        X509Certificate[] chain = localCertificateChain.get();
+        if (securityPolicy.getProfile().secureChannelEnhancements()) {
+          CertificateCompatibility.checkCompatible(securityPolicy.getProfile(), chain[0]);
+        }
+
+        channel.setLocalCertificate(chain[0]);
+        channel.setLocalCertificateChain(chain);
+        channel.setKeyPair(keyPair.get());
+      } else {
+        throw new UaException(
+            StatusCodes.Bad_CertificateInvalid, "no certificate for provided thumbprint");
+      }
+    }
+
+    return channel;
+  }
+
+  /**
    * Answer an OpenSecureChannel request refused after its security was verified, then close the
    * channel.
    *
@@ -500,6 +535,8 @@ public class UascServerAsymmetricHandler extends ByteToMessageDecoder implements
         ctx.channel().remoteAddress(),
         refusal.getStatusCode(),
         refusal);
+
+    failed = true;
 
     var serviceFault =
         new ServiceFault(

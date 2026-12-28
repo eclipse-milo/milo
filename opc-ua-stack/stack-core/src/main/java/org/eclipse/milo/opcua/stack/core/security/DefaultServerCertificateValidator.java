@@ -35,6 +35,12 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
   private static final Logger LOGGER =
       LoggerFactory.getLogger(DefaultServerCertificateValidator.class);
 
+  /**
+   * The most certificates of one rejected chain that are added to the quarantine. A longer chain is
+   * rejected for its length alone, and adding all of it could push every other certificate out.
+   */
+  static final int MAX_QUARANTINED_CERTIFICATES = 16;
+
   private final TrustListManager trustListManager;
   private final Set<ValidationCheck> validationChecks;
   private final CertificateQuarantine certificateQuarantine;
@@ -129,8 +135,8 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
    * here.
    *
    * <p>As with {@code validateCertificateChain}, a chain for which no trusted path can be built is
-   * added to this validator's {@link CertificateQuarantine}, and failures are reported with the
-   * same status codes.
+   * added to this validator's {@link CertificateQuarantine}, though no more than its first 16
+   * certificates, and failures are reported with the same status codes.
    *
    * @param certificateChain the certificate chain to validate, beginning with the end-entity
    *     certificate.
@@ -160,7 +166,9 @@ public class DefaultServerCertificateValidator implements CertificateValidator {
               trustListSnapshot.issuerCertificates(),
               approvedUriIssuers);
     } catch (UaException e) {
-      certificateChain.forEach(certificateQuarantine::addRejectedCertificate);
+      certificateChain.stream()
+          .limit(MAX_QUARANTINED_CERTIFICATES)
+          .forEach(certificateQuarantine::addRejectedCertificate);
 
       LOGGER.debug("validateCertificateChain failed, underlying status: {}", e.getStatusCode(), e);
 
