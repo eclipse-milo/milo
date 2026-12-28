@@ -63,30 +63,92 @@ public class ArrayUtil {
    * @return a multi-dimensional array of the provided dimensions.
    */
   public static Object unflatten(Object array, int[] dimensions) {
+    Preconditions.checkArgument(array != null && array.getClass().isArray(), "array");
+    Preconditions.checkArgument(dimensions != null && dimensions.length > 0, "dimensions");
+
     Class<?> type = getType(array);
+    int arrayLength = Array.getLength(array);
+    boolean hasZero = false;
 
-    return unflatten(type, array, dimensions, 0);
-  }
-
-  private static Object unflatten(Class<?> type, Object array, int[] dimensions, int offset) {
-    Object a;
-    if (dimensions.length == 1) {
-      a = Array.newInstance(type, dimensions[0]);
-
-      for (int i = 0; i < dimensions[0]; i++) {
-        Array.set(a, i, Array.get(array, offset + i));
-      }
-    } else {
-      a = Array.newInstance(type, dimensions);
-
-      int[] tail = Arrays.copyOfRange(dimensions, 1, dimensions.length);
-
-      for (int i = 0; i < dimensions[0]; i++) {
-        Object element = unflatten(type, array, tail, offset + i * length(tail));
-        Array.set(a, i, element);
+    for (int dimension : dimensions) {
+      Preconditions.checkArgument(dimension >= 0, "dimension must not be negative: %s", dimension);
+      if (dimension == 0) {
+        hasZero = true;
       }
     }
-    return a;
+
+    if (hasZero) {
+      Preconditions.checkArgument(
+          arrayLength == 0,
+          "array length %s does not match dimensions %s",
+          arrayLength,
+          Arrays.toString(dimensions));
+
+      return Array.newInstance(type, new int[dimensions.length]);
+    }
+
+    long expectedLength = 1L;
+    for (int dimension : dimensions) {
+      expectedLength *= dimension;
+      if (expectedLength > arrayLength) {
+        throw new IllegalArgumentException(
+            String.format(
+                "array length %s does not match dimensions %s",
+                arrayLength, Arrays.toString(dimensions)));
+      }
+    }
+
+    if (expectedLength != arrayLength) {
+      throw new IllegalArgumentException(
+          String.format(
+              "array length %s does not match dimensions %s",
+              arrayLength, Arrays.toString(dimensions)));
+    }
+
+    int rank = dimensions.length;
+    Class<?>[] componentTypes = new Class<?>[rank];
+    int[] strides = new int[rank];
+
+    componentTypes[rank - 1] = type;
+    strides[rank - 1] = 1;
+    for (int i = rank - 2; i >= 0; i--) {
+      componentTypes[i] = componentTypes[i + 1].arrayType();
+      strides[i] = strides[i + 1] * dimensions[i + 1];
+    }
+
+    return unflatten(array, dimensions, componentTypes, strides, 0, 0);
+  }
+
+  private static Object unflatten(
+      Object array,
+      int[] dimensions,
+      Class<?>[] componentTypes,
+      int[] strides,
+      int dimIndex,
+      int offset) {
+
+    int len = dimensions[dimIndex];
+    Class<?> componentType = componentTypes[dimIndex];
+
+    if (dimIndex == dimensions.length - 1) {
+      Object leaf = Array.newInstance(componentType, len);
+      if (array.getClass().getComponentType() == componentType) {
+        System.arraycopy(array, offset, leaf, 0, len);
+      } else {
+        for (int i = 0; i < len; i++) {
+          Array.set(leaf, i, Array.get(array, offset + i));
+        }
+      }
+      return leaf;
+    }
+
+    Object[] result = (Object[]) Array.newInstance(componentType, len);
+    int stride = strides[dimIndex];
+    for (int i = 0; i < len; i++) {
+      result[i] =
+          unflatten(array, dimensions, componentTypes, strides, dimIndex + 1, offset + i * stride);
+    }
+    return result;
   }
 
   public static int[] getDimensions(Object array) {
@@ -229,7 +291,10 @@ public class ArrayUtil {
   private static int length(int[] tail) {
     int product = 1;
     for (int aTail : tail) {
-      product *= aTail;
+      if (aTail == 0) {
+        return 0;
+      }
+      product = Math.multiplyExact(product, aTail);
     }
     return product;
   }

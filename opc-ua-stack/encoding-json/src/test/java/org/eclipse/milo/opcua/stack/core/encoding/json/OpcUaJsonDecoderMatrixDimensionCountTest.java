@@ -120,9 +120,9 @@ class OpcUaJsonDecoderMatrixDimensionCountTest {
   @Test
   void decodesEmptyMatrixWithTwoDimensions() {
     Matrix matrix =
-        decoder("{\"Array\":[],\"Dimensions\":[0,2]}").decodeMatrix(null, OpcUaDataType.Int32);
+        decoder("{\"Array\":[],\"Dimensions\":[0,0]}").decodeMatrix(null, OpcUaDataType.Int32);
 
-    assertArrayEquals(new int[] {0, 2}, matrix.getDimensions());
+    assertArrayEquals(new int[] {0, 0}, matrix.getDimensions());
     assertEquals(0, Array.getLength(matrix.getElements()));
   }
 
@@ -171,5 +171,61 @@ class OpcUaJsonDecoderMatrixDimensionCountTest {
     assertArrayEquals(new int[] {2, 1}, matrix.getDimensions());
     assertTrue(matrix.getDataType().isPresent());
     assertEquals(OpcUaDataType.Int32, matrix.getDataType().orElseThrow());
+  }
+
+  // Variant Dimensions entries must be positive (OPC 10000-6 §5.4.2.17 / §5.2.2.16).
+  @ParameterizedTest(name = "Dimensions {0}")
+  @ValueSource(strings = {"[1448,1448,0]", "[0,0]"})
+  void variantRejectsNonPositiveDimensions(String dimensions) {
+    OpcUaJsonDecoder decoder =
+        decoder("{\"UaType\":6,\"Value\":[],\"Dimensions\":" + dimensions + "}");
+
+    UaSerializationException e =
+        assertThrows(UaSerializationException.class, () -> decoder.decodeVariant(null));
+
+    assertEquals(StatusCodes.Bad_DecodingError, e.getStatusCode().value());
+  }
+
+  // Variant matrix rank is capped at 32 dimensions.
+  @Test
+  void variantRejectsRankAboveLimit() {
+    String dims = "[" + "1,".repeat(32) + "1]";
+    OpcUaJsonDecoder decoder = decoder("{\"UaType\":6,\"Value\":[1],\"Dimensions\":" + dims + "}");
+
+    UaSerializationException e =
+        assertThrows(UaSerializationException.class, () -> decoder.decodeVariant(null));
+
+    assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, e.getStatusCode().value());
+  }
+
+  // Structure-field matrices reject mixed zero and positive dimensions while allowing all-zero
+  // empty shapes.
+  @ParameterizedTest(name = "{0} with Dimensions {1}")
+  @MethodSource("decodersWithMixedZeroDimensions")
+  void matrixRejectsMixedZeroAndPositiveDimensions(MatrixDecoder decoder, String dimensions) {
+    String json = "{\"Array\":[],\"Dimensions\":" + dimensions + "}";
+
+    UaSerializationException e =
+        assertThrows(UaSerializationException.class, () -> decoder.decode().apply(decoder(json)));
+
+    assertEquals(StatusCodes.Bad_DecodingError, e.getStatusCode().value());
+  }
+
+  static Stream<Arguments> decodersWithMixedZeroDimensions() {
+    return matrixDecoders()
+        .flatMap(d -> Stream.of(Arguments.of(d, "[1448,1448,0]"), Arguments.of(d, "[0,2]")));
+  }
+
+  // Structure-field matrix rank is capped at 32 dimensions.
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("matrixDecoders")
+  void matrixRejectsRankAboveLimit(MatrixDecoder decoder) {
+    String dims = "[" + "1,".repeat(32) + "1]";
+    String json = "{\"Array\":[" + decoder.elementJson() + "],\"Dimensions\":" + dims + "}";
+
+    UaSerializationException e =
+        assertThrows(UaSerializationException.class, () -> decoder.decode().apply(decoder(json)));
+
+    assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, e.getStatusCode().value());
   }
 }

@@ -12,15 +12,19 @@ package org.eclipse.milo.sdk.core.types.json;
 
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import java.io.StringReader;
+import java.util.Arrays;
 import java.util.stream.Stream;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -28,6 +32,9 @@ import javax.xml.parsers.ParserConfigurationException;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataType;
 import org.eclipse.milo.opcua.sdk.core.typetree.DataTypeTree;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
+import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
@@ -38,11 +45,13 @@ import org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonEncoder.Encoding
 import org.eclipse.milo.opcua.stack.core.encoding.xml.OpcUaXmlDecoder;
 import org.eclipse.milo.opcua.stack.core.encoding.xml.OpcUaXmlEncoder;
 import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
+import org.eclipse.milo.opcua.stack.core.types.builtin.Matrix;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.QualifiedName;
 import org.eclipse.milo.opcua.stack.core.types.enumerated.StructureType;
 import org.eclipse.milo.opcua.stack.core.types.structured.StructureDefinition;
 import org.eclipse.milo.opcua.stack.core.types.structured.StructureField;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -246,6 +255,35 @@ class JsonStructCodecNullMatrixTest {
     }
 
     assertEquals(members, members(decoded));
+  }
+
+  // Empty matrices with non-zero leading dimensions must short-circuit to an empty JsonArray
+  // rather than recursively constructing nested empty JsonArrays for the leading dimensions.
+  @Test
+  void decodeEmptyMatrixShortCircuitsToEmptyJsonArray() {
+    Matrix builtinEmpty =
+        new Matrix(new Integer[0], new int[] {46340, 46340, 0}, OpcUaDataType.Int32);
+    JsonElement builtinResult = JsonStructCodec.decodeBuiltinDataTypeMatrix(builtinEmpty);
+    assertEquals(new JsonArray(), builtinResult);
+
+    Matrix structEmpty =
+        new Matrix(new JsonStruct[0], new int[] {46340, 46340, 0}, OpcUaDataType.ExtensionObject);
+    JsonElement structResult = JsonStructCodec.decodeStructMatrix(context(), structEmpty, false);
+    assertEquals(new JsonArray(), structResult);
+  }
+
+  // Matrix conversion enforces the 32-dimension rank cap.
+  @Test
+  void decodeMatrixRejectsRankAboveLimit() {
+    int[] dims = new int[33];
+    Arrays.fill(dims, 1);
+    Matrix highRank = new Matrix(new Integer[] {1}, dims, OpcUaDataType.Int32);
+
+    UaSerializationException ex =
+        assertThrows(
+            UaSerializationException.class,
+            () -> JsonStructCodec.decodeBuiltinDataTypeMatrix(highRank));
+    assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, ex.getStatusCode().value());
   }
 
   private record Fixture(DataType dataType, JsonStructCodec codec) {}

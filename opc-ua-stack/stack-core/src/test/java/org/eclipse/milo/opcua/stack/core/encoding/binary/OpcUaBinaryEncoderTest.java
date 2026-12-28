@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
+import java.util.Arrays;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
@@ -411,6 +412,36 @@ public class OpcUaBinaryEncoderTest {
     assertEquals(0, buffer.readableBytes(), "decoder consumed the whole encoding");
   }
 
+  // Empty matrices with mixed zero/positive dimensions such as new Integer[2][0] must normalize
+  // to all-zero dimensions on the wire so they round-trip through the matching decoder methods.
+  @Test
+  void emptyMatrixWithMixedZeroDimensionsRoundTrips() {
+    var decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE);
+
+    encoder.encodeMatrix(null, new Matrix(new Integer[2][0]));
+    decoder.setBuffer(buffer);
+    Matrix decodedBuiltin = decoder.decodeMatrix(null, OpcUaDataType.Int32);
+    assertArrayEquals(new int[] {0, 0}, decodedBuiltin.getDimensions());
+    assertArrayEquals(new Integer[0], (Integer[]) decodedBuiltin.getElements());
+    assertEquals(0, buffer.readableBytes());
+
+    buffer.clear();
+    encoder.encodeEnumMatrix(null, new Matrix(new ApplicationType[0], new int[] {2, 0}));
+    decoder.setBuffer(buffer);
+    Matrix decodedEnum = decoder.decodeEnumMatrix(null);
+    assertArrayEquals(new int[] {0, 0}, decodedEnum.getDimensions());
+    assertArrayEquals(new Integer[0], (Integer[]) decodedEnum.getElements());
+    assertEquals(0, buffer.readableBytes());
+
+    buffer.clear();
+    encoder.encodeStructMatrix(null, new Matrix(new XVType[0], new int[] {2, 0}), XVType.TYPE_ID);
+    decoder.setBuffer(buffer);
+    Matrix decodedStruct = decoder.decodeStructMatrix(null, XVType.TYPE_ID);
+    assertArrayEquals(new int[] {0, 0}, decodedStruct.getDimensions());
+    assertArrayEquals(new XVType[0], (XVType[]) decodedStruct.getElements());
+    assertEquals(0, buffer.readableBytes());
+  }
+
   @Test
   void dataValueEncodingMaskValueBitAndDefaultGoodStatusCode() {
     DataValue dataValue = new DataValue(Variant.ofBoolean(true), StatusCode.GOOD, null);
@@ -503,6 +534,43 @@ public class OpcUaBinaryEncoderTest {
 
     var decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer);
     decoder.decodeVariant();
+    assertEquals(0, buffer.readableBytes());
+  }
+
+  // The encoder enforces the same 32-dimension matrix rank limit as the decoder across Variants
+  // and structure-field matrices so written values remain readable by upgraded peers.
+  @Test
+  void matrixExceedingMaxRankIsRejectedByEncoder() {
+    int[] overLimitDimensions = new int[33];
+    Arrays.fill(overLimitDimensions, 1);
+
+    assertEncodingLimitsExceeded(() ->
+        encoder.encodeVariant(new Variant(new Matrix(new Integer[] {1}, overLimitDimensions))));
+    assertEquals(0, buffer.readableBytes());
+
+    assertEncodingLimitsExceeded(
+        () -> encoder.encodeMatrix(null, new Matrix(new Integer[] {1}, overLimitDimensions)));
+    assertEquals(0, buffer.readableBytes());
+
+    assertEncodingLimitsExceeded(() ->
+        encoder.encodeEnumMatrix(
+            null, new Matrix(new ApplicationType[] {ApplicationType.Client}, overLimitDimensions)));
+    assertEquals(0, buffer.readableBytes());
+
+    assertEncodingLimitsExceeded(() ->
+        encoder.encodeStructMatrix(
+            null,
+            new Matrix(new XVType[] {new XVType(1.0d, 2.0f)}, overLimitDimensions),
+            XVType.TYPE_ID));
+    assertEquals(0, buffer.readableBytes());
+
+    // Control: a 32-dimension matrix still encodes and round-trips through the decoder.
+    int[] maxDimensions = new int[32];
+    Arrays.fill(maxDimensions, 1);
+    encoder.encodeVariant(new Variant(new Matrix(new Integer[] {42}, maxDimensions)));
+    var decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer);
+    Variant decoded = decoder.decodeVariant();
+    assertArrayEquals(maxDimensions, ((Matrix) decoded.value()).getDimensions());
     assertEquals(0, buffer.readableBytes());
   }
 

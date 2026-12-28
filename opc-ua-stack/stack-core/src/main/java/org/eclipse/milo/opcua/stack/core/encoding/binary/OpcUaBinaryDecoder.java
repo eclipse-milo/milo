@@ -70,6 +70,9 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   /** The most elements an array is allocated room for before any of them have been decoded. */
   private static final int MAX_INITIAL_ARRAY_CAPACITY = 1024;
 
+  /** The maximum number of dimensions a decoded Matrix or Variant array may declare. */
+  static final int MAX_MATRIX_RANK = 32;
+
   /** Bytes read per block by fixed-width array decoders. */
   private static final int ARRAY_BLOCK_SIZE = 8192;
 
@@ -525,7 +528,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
             int[] dimensions = decodeDimensions();
 
             if (dimensions.length > 0) {
-              int dimensionsLength = calculateMatrixLength(dimensions);
+              int dimensionsLength = calculateMatrixLength(dimensions, false);
               if (dimensionsLength != length) {
                 throw new UaSerializationException(
                     StatusCodes.Bad_DecodingError,
@@ -601,6 +604,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     } else {
       checkArrayLength(length);
       checkRemainingBytes(length, Integer.BYTES);
+      checkMatrixRank(length);
 
       int[] is = new int[length];
       for (int i = 0; i < length; i++) {
@@ -1693,8 +1697,20 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     return values;
   }
 
-  private int calculateMatrixLength(int[] dimensions) throws UaSerializationException {
-    int length = 1;
+  private static void checkMatrixRank(int rank) throws UaSerializationException {
+    if (rank > MAX_MATRIX_RANK) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded,
+          String.format("matrix rank exceeds max rank (rank=%s, max=%s)", rank, MAX_MATRIX_RANK));
+    }
+  }
+
+  private int calculateMatrixLength(int[] dimensions, boolean allowEmpty)
+      throws UaSerializationException {
+
+    checkMatrixRank(dimensions.length);
+
+    int zeros = 0;
 
     for (int dimension : dimensions) {
       if (dimension < 0) {
@@ -1703,26 +1719,51 @@ public class OpcUaBinaryDecoder implements UaDecoder {
             String.format("matrix dimension must not be negative (dimension=%s)", dimension));
       }
 
-      checkArrayLength(dimension);
-
-      if (length == 0 || dimension == 0) {
-        length = 0;
-      } else {
-        try {
-          length = Math.multiplyExact(length, dimension);
-        } catch (ArithmeticException e) {
+      if (dimension == 0) {
+        if (!allowEmpty) {
           throw new UaSerializationException(
-              StatusCodes.Bad_EncodingLimitsExceeded,
-              String.format(
-                  "matrix length exceeds Integer.MAX_VALUE (dimensions=%s)",
-                  Arrays.toString(dimensions)));
+              StatusCodes.Bad_DecodingError,
+              String.format("matrix dimension must be positive (dimension=%s)", dimension));
         }
+        zeros++;
       }
     }
 
-    checkArrayLength(length);
+    if (zeros > 0) {
+      if (zeros != dimensions.length) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_DecodingError,
+            String.format(
+                "matrix dimensions must be all zero or all positive (dimensions=%s)",
+                Arrays.toString(dimensions)));
+      }
+      return 0;
+    }
 
-    return length;
+    int maxMessageSize = context.getEncodingLimits().getMaxMessageSize();
+    long length = 1L;
+
+    for (int dimension : dimensions) {
+      if (dimension > maxMessageSize) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            String.format(
+                "matrix dimension exceeds max message size (dimension=%s, max=%s)",
+                dimension, maxMessageSize));
+      }
+
+      length *= dimension;
+
+      if (length > maxMessageSize) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            String.format(
+                "matrix length exceeds max message size (dimensions=%s, max=%s)",
+                Arrays.toString(dimensions), maxMessageSize));
+      }
+    }
+
+    return (int) length;
   }
 
   @Override
@@ -1730,7 +1771,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     int[] dimensions = decodeMatrixDimensions();
     if (dimensions == null) return Matrix.ofNull();
 
-    int length = calculateMatrixLength(dimensions);
+    int length = calculateMatrixLength(dimensions, true);
     checkRemainingBytes(length, MIN_BUILTIN_ELEMENT_SIZE);
 
     Object flatArray = decodeBuiltinTypeArray(dataType.getTypeId(), length);
@@ -1749,7 +1790,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     int[] dimensions = decodeMatrixDimensions();
     if (dimensions == null) return Matrix.ofNull();
 
-    int length = calculateMatrixLength(dimensions);
+    int length = calculateMatrixLength(dimensions, true);
 
     DataTypeCodec codec = context.getDataTypeManager().getCodec(dataTypeId);
 
@@ -1801,6 +1842,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       }
 
       checkRemainingBytes(length, Integer.BYTES);
+      checkMatrixRank(length);
 
       int[] dimensions = new int[length];
       for (int i = 0; i < length; i++) {

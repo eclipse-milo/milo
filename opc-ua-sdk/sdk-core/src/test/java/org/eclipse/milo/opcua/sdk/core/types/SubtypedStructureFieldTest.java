@@ -126,11 +126,12 @@ class SubtypedStructureFieldTest {
       if (parentType == StructureType.UnionWithSubtypedValues) {
         encoder.encodeUInt32(null, uint(1));
       }
+      int[] expectedDimensions =
+          expected.length == 0 ? new int[] {0, 0} : new int[] {1, expected.length};
       switch (rank) {
         case -1 -> encoder.encodeExtensionObject("Items", expected[0]);
         case 1 -> encoder.encodeExtensionObjectArray("Items", expected);
-        default ->
-            encoder.encodeMatrix("Items", new Matrix(expected, new int[] {1, expected.length}));
+        default -> encoder.encodeMatrix("Items", new Matrix(expected, expectedDimensions));
       }
       UaStructuredType decoded =
           new OpcUaBinaryDecoder(context).setBuffer(input).decodeStruct(null, codec);
@@ -152,7 +153,7 @@ class SubtypedStructureFieldTest {
         case 1 -> assertArrayEquals(expected, decoder.decodeExtensionObjectArray("Items"));
         default -> {
           Matrix matrix = decoder.decodeMatrix("Items", OpcUaDataType.ExtensionObject);
-          assertArrayEquals(new int[] {1, expected.length}, matrix.getDimensions());
+          assertArrayEquals(expectedDimensions, matrix.getDimensions());
           assertArrayEquals(expected, (ExtensionObject[]) matrix.getElements());
         }
       }
@@ -198,7 +199,9 @@ class SubtypedStructureFieldTest {
       actual = assertInstanceOf(UaStructuredType[].class, value);
     } else {
       var matrix = assertInstanceOf(Matrix.class, value);
-      assertArrayEquals(new int[] {1, expected.length}, matrix.getDimensions());
+      int[] expectedDimensions =
+          expected.length == 0 ? new int[] {0, 0} : new int[] {1, expected.length};
+      assertArrayEquals(expectedDimensions, matrix.getDimensions());
       actual = assertInstanceOf(UaStructuredType[].class, matrix.getElements());
     }
     assertEquals(expected.length, actual.length);

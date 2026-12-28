@@ -74,6 +74,9 @@ import org.jspecify.annotations.Nullable;
  */
 public class OpcUaJsonDecoder implements UaDecoder {
 
+  /** The maximum number of dimensions a decoded Matrix or Variant array may declare. */
+  static final int MAX_MATRIX_RANK = 32;
+
   private Encoding encoding = Encoding.COMPACT;
 
   private String peekedNextName = null;
@@ -1070,16 +1073,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
         fields.body = JsonValueBuffer.read(jsonReader, context.getEncodingLimits());
         return true;
       case "Dimensions":
-        var dims = new ArrayList<Integer>();
-        jsonReader.beginArray();
-        while (jsonReader.peek() == JsonToken.NUMBER) {
-          dims.add(jsonReader.nextInt());
-        }
-        jsonReader.endArray();
-        fields.dimensions = new int[dims.size()];
-        for (int i = 0; i < dims.size(); i++) {
-          fields.dimensions[i] = dims.get(i);
-        }
+        fields.dimensions = readDimensions();
         return true;
       default:
         return false;
@@ -1146,7 +1140,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
               StatusCodes.Bad_DecodingError, "Variant Dimensions is empty");
         }
 
-        checkMatrixElementCount(flatArray, dimensions);
+        checkMatrixElementCount(flatArray, dimensions, false);
 
         if (dimensions.length == 1) {
           // One dimension describes a one-dimensional array, as in OpcUaBinaryDecoder.
@@ -1205,18 +1199,44 @@ public class OpcUaJsonDecoder implements UaDecoder {
               Arrays.toString(dimensions)));
     }
 
-    checkMatrixElementCount(flatArray, dimensions);
+    checkMatrixElementCount(flatArray, dimensions, true);
+  }
+
+  private int[] readDimensions() throws IOException {
+    var dims = new ArrayList<Integer>();
+    jsonReader.beginArray();
+    while (jsonReader.peek() == JsonToken.NUMBER) {
+      if (dims.size() >= MAX_MATRIX_RANK) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            String.format("matrix rank exceeds max rank (max=%s)", MAX_MATRIX_RANK));
+      }
+      dims.add(jsonReader.nextInt());
+    }
+    jsonReader.endArray();
+    int[] dimensions = new int[dims.size()];
+    for (int i = 0; i < dims.size(); i++) {
+      dimensions[i] = dims.get(i);
+    }
+    return dimensions;
   }
 
   /**
-   * Validate that every dimension is non-negative, within the encoding limits, and that the product
-   * of {@code dimensions} equals the length of {@code flatArray}.
+   * Validate that every dimension is valid, within the encoding limits, and that the product of
+   * {@code dimensions} equals the length of {@code flatArray}.
    */
-  private void checkMatrixElementCount(Object flatArray, int[] dimensions)
+  private void checkMatrixElementCount(Object flatArray, int[] dimensions, boolean allowEmpty)
       throws UaSerializationException {
-    int maxMessageSize = context.getEncodingLimits().getMaxMessageSize();
+    if (dimensions.length > MAX_MATRIX_RANK) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded,
+          String.format(
+              "matrix rank exceeds max rank (rank=%s, max=%s)",
+              dimensions.length, MAX_MATRIX_RANK));
+    }
+
     int flatArrayLength = Array.getLength(flatArray);
-    int expectedLength = 1;
+    int zeros = 0;
 
     for (int dimension : dimensions) {
       if (dimension < 0) {
@@ -1225,25 +1245,49 @@ public class OpcUaJsonDecoder implements UaDecoder {
             String.format("matrix dimension is negative (dimension=%s)", dimension));
       }
 
-      if (dimension > maxMessageSize) {
-        throw new UaSerializationException(
-            StatusCodes.Bad_EncodingLimitsExceeded,
-            String.format(
-                "matrix dimension exceeds max message size (dimension=%s, max=%s)",
-                dimension, maxMessageSize));
+      if (dimension == 0) {
+        if (!allowEmpty) {
+          throw new UaSerializationException(
+              StatusCodes.Bad_DecodingError,
+              String.format("matrix dimension must be positive (dimension=%s)", dimension));
+        }
+        zeros++;
       }
+    }
 
-      if (expectedLength == 0 || dimension == 0) {
-        expectedLength = 0;
-      } else {
-        if (expectedLength > maxMessageSize / dimension) {
+    int expectedLength;
+    if (zeros > 0) {
+      if (zeros != dimensions.length) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_DecodingError,
+            String.format(
+                "matrix dimensions must be all zero or all positive (dimensions=%s)",
+                Arrays.toString(dimensions)));
+      }
+      expectedLength = 0;
+    } else {
+      int maxMessageSize = context.getEncodingLimits().getMaxMessageSize();
+      long product = 1L;
+
+      for (int dimension : dimensions) {
+        if (dimension > maxMessageSize) {
+          throw new UaSerializationException(
+              StatusCodes.Bad_EncodingLimitsExceeded,
+              String.format(
+                  "matrix dimension exceeds max message size (dimension=%s, max=%s)",
+                  dimension, maxMessageSize));
+        }
+
+        product *= dimension;
+
+        if (product > maxMessageSize) {
           throw new UaSerializationException(
               StatusCodes.Bad_EncodingLimitsExceeded,
               String.format("matrix length exceeds max message size (max=%s)", maxMessageSize));
         }
-
-        expectedLength *= dimension;
       }
+
+      expectedLength = (int) product;
     }
 
     if (expectedLength != flatArrayLength) {
@@ -1772,18 +1816,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
             }
             break;
           case "Dimensions":
-            {
-              var dims = new ArrayList<Integer>();
-              jsonReader.beginArray();
-              while (jsonReader.peek() == JsonToken.NUMBER) {
-                dims.add(jsonReader.nextInt());
-              }
-              jsonReader.endArray();
-              dimensions = new int[dims.size()];
-              for (int i = 0; i < dims.size(); i++) {
-                dimensions[i] = dims.get(i);
-              }
-            }
+            dimensions = readDimensions();
             break;
           default:
             throw new UaSerializationException(
@@ -1860,18 +1893,7 @@ public class OpcUaJsonDecoder implements UaDecoder {
               }
               break;
             case "Dimensions":
-              {
-                var dims = new ArrayList<Integer>();
-                jsonReader.beginArray();
-                while (jsonReader.peek() == JsonToken.NUMBER) {
-                  dims.add(jsonReader.nextInt());
-                }
-                jsonReader.endArray();
-                dimensions = new int[dims.size()];
-                for (int i = 0; i < dims.size(); i++) {
-                  dimensions[i] = dims.get(i);
-                }
-              }
+              dimensions = readDimensions();
               break;
             default:
               throw new UaSerializationException(

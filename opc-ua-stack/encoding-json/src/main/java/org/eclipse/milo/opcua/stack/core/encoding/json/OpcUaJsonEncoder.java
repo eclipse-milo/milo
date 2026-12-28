@@ -19,6 +19,7 @@ import java.io.*;
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.Stack;
@@ -1026,6 +1027,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     Class<?> valueClass;
     if (value instanceof Matrix m) {
       if (m.getElements() == null) return;
+      checkMatrixRank(m.getDimensions().length);
       valueClass = getClass(m.getElements());
     } else {
       valueClass = getClass(value);
@@ -1065,14 +1067,27 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
     if (value.getClass().isArray()) {
       encodeVariantBodyArray(value, typeHint, typeId);
     } else if (value instanceof Matrix m) {
-      encodeVariantBodyArray(m.getElements(), typeHint, typeId);
-
-      jsonWriter.name("Dimensions");
-      jsonWriter.beginArray();
-      for (int dimension : m.getDimensions()) {
-        jsonWriter.value(dimension);
+      int[] dimensions = m.getDimensions();
+      Object elements = m.getElements();
+      boolean encodeDimensions = dimensions.length > 1 && allDimensionsPositive(dimensions);
+      if (!encodeDimensions && Array.getLength(elements) != 0) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingError,
+            String.format(
+                "matrix has %s elements but invalid dimensions %s",
+                Array.getLength(elements), Arrays.toString(dimensions)));
       }
-      jsonWriter.endArray();
+
+      encodeVariantBodyArray(elements, typeHint, typeId);
+
+      if (encodeDimensions) {
+        jsonWriter.name("Dimensions");
+        jsonWriter.beginArray();
+        for (int dimension : dimensions) {
+          jsonWriter.value(dimension);
+        }
+        jsonWriter.endArray();
+      }
     } else {
       encodeVariantBodyValue(value, typeHint, typeId);
     }
@@ -1662,14 +1677,25 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           OpcUaDataType dataType = value.getDataType().orElseThrow();
 
           int[] dimensions = value.getDimensions();
+          checkMatrixRank(dimensions.length);
+          boolean allPositive = allDimensionsPositive(dimensions);
+          if (!allPositive && Array.getLength(flatArray) != 0) {
+            throw new UaSerializationException(
+                StatusCodes.Bad_EncodingError,
+                String.format(
+                    "matrix has %s elements but invalid dimensions %s",
+                    Array.getLength(flatArray), Arrays.toString(dimensions)));
+          }
 
           jsonWriter.beginObject();
           // "Array" member
           jsonWriter.name("Array");
           jsonWriter.beginArray();
-          for (int i = 0; i < Array.getLength(flatArray); i++) {
-            Object e = Array.get(flatArray, i);
-            encodeBuiltinTypeArrayElement(dataType.getTypeId(), e);
+          if (allPositive) {
+            for (int i = 0; i < Array.getLength(flatArray); i++) {
+              Object e = Array.get(flatArray, i);
+              encodeBuiltinTypeArrayElement(dataType.getTypeId(), e);
+            }
           }
           jsonWriter.endArray();
 
@@ -1677,7 +1703,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           jsonWriter.name("Dimensions");
           jsonWriter.beginArray();
           for (int dimension : dimensions) {
-            jsonWriter.value(dimension);
+            jsonWriter.value(allPositive ? dimension : 0);
           }
           jsonWriter.endArray();
           jsonWriter.endObject();
@@ -1710,19 +1736,30 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           }
         } else {
           int[] dimensions = value.getDimensions();
+          checkMatrixRank(dimensions.length);
+          boolean allPositive = allDimensionsPositive(dimensions);
+          if (!allPositive && Array.getLength(flatArray) != 0) {
+            throw new UaSerializationException(
+                StatusCodes.Bad_EncodingError,
+                String.format(
+                    "matrix has %s elements but invalid dimensions %s",
+                    Array.getLength(flatArray), Arrays.toString(dimensions)));
+          }
 
           jsonWriter.beginObject();
           // "Array" member
           jsonWriter.name("Array");
           jsonWriter.beginArray();
-          contextPush(EncoderContext.BUILTIN);
-          try {
-            for (int i = 0; i < Array.getLength(flatArray); i++) {
-              Object e = Array.get(flatArray, i);
-              encodeEnum(null, (UaEnumeratedType) e);
+          if (allPositive) {
+            contextPush(EncoderContext.BUILTIN);
+            try {
+              for (int i = 0; i < Array.getLength(flatArray); i++) {
+                Object e = Array.get(flatArray, i);
+                encodeEnum(null, (UaEnumeratedType) e);
+              }
+            } finally {
+              contextPop();
             }
-          } finally {
-            contextPop();
           }
           jsonWriter.endArray();
 
@@ -1730,7 +1767,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           jsonWriter.name("Dimensions");
           jsonWriter.beginArray();
           for (int dimension : dimensions) {
-            jsonWriter.value(dimension);
+            jsonWriter.value(allPositive ? dimension : 0);
           }
           jsonWriter.endArray();
           jsonWriter.endObject();
@@ -1764,14 +1801,25 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           }
         } else {
           int[] dimensions = value.getDimensions();
+          checkMatrixRank(dimensions.length);
+          boolean allPositive = allDimensionsPositive(dimensions);
+          if (!allPositive && Array.getLength(flatArray) != 0) {
+            throw new UaSerializationException(
+                StatusCodes.Bad_EncodingError,
+                String.format(
+                    "matrix has %s elements but invalid dimensions %s",
+                    Array.getLength(flatArray), Arrays.toString(dimensions)));
+          }
 
           jsonWriter.beginObject();
           // "Array" member
           jsonWriter.name("Array");
           jsonWriter.beginArray();
-          for (int i = 0; i < Array.getLength(flatArray); i++) {
-            UaStructuredType e = (UaStructuredType) Array.get(flatArray, i);
-            encodeStruct(null, e, dataTypeId);
+          if (allPositive) {
+            for (int i = 0; i < Array.getLength(flatArray); i++) {
+              UaStructuredType e = (UaStructuredType) Array.get(flatArray, i);
+              encodeStruct(null, e, dataTypeId);
+            }
           }
           jsonWriter.endArray();
 
@@ -1779,7 +1827,7 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
           jsonWriter.name("Dimensions");
           jsonWriter.beginArray();
           for (int dimension : dimensions) {
-            jsonWriter.value(dimension);
+            jsonWriter.value(allPositive ? dimension : 0);
           }
           jsonWriter.endArray();
           jsonWriter.endObject();
@@ -1802,5 +1850,28 @@ public class OpcUaJsonEncoder implements UaEncoder, AutoCloseable {
                     "encodeStructArray: namespace not registered: " + dataTypeId));
 
     encodeStructMatrix(field, value, localDataTypeId);
+  }
+
+  private static void checkMatrixRank(int rank) throws UaSerializationException {
+    if (rank > OpcUaJsonDecoder.MAX_MATRIX_RANK) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded,
+          "matrix dimension count exceeds max rank: "
+              + rank
+              + " > "
+              + OpcUaJsonDecoder.MAX_MATRIX_RANK);
+    }
+  }
+
+  private static boolean allDimensionsPositive(int[] dimensions) {
+    if (dimensions.length == 0) {
+      return false;
+    }
+    for (int dimension : dimensions) {
+      if (dimension <= 0) {
+        return false;
+      }
+    }
+    return true;
   }
 }

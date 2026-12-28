@@ -13,17 +13,22 @@ package org.eclipse.milo.opcua.stack.core.encoding.json;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ubyte;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.eclipse.milo.opcua.stack.core.NodeIds;
+import org.eclipse.milo.opcua.stack.core.OpcUaDataType;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
+import org.eclipse.milo.opcua.stack.core.UaSerializationException;
 import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.EncodingContext;
 import org.eclipse.milo.opcua.stack.core.encoding.json.OpcUaJsonEncoder.Encoding;
@@ -1285,6 +1290,102 @@ class OpcUaJsonEncoderTest {
       assertEquals(
           "{\"Array\":[{\"Value\":1.0},{\"X\":2.0,\"Value\":3.0},{\"X\":4.0,\"Value\":5.0},{\"X\":6.0,\"Value\":7.0}],\"Dimensions\":[2,2]}",
           encoder.getOutputString());
+    }
+  }
+
+  // Empty matrices with mixed zero/positive dimensions such as new Integer[2][0] must normalize
+  // to all-zero dimensions for structure fields (and omit Dimensions for Variants) so they
+  // round-trip through OpcUaJsonDecoder.
+  @Test
+  void emptyMatrixWithMixedZeroDimensionsRoundTrips() throws Exception {
+    try (var encoder = new OpcUaJsonEncoder(context)) {
+      encoder.encodeMatrix(null, new Matrix(new Integer[2][0]));
+      String builtinJson = encoder.getOutputString();
+      assertEquals("{\"Array\":[],\"Dimensions\":[0,0]}", builtinJson);
+      Matrix decodedBuiltin =
+          new OpcUaJsonDecoder(context, builtinJson).decodeMatrix(null, OpcUaDataType.Int32);
+      assertArrayEquals(new int[] {0, 0}, decodedBuiltin.getDimensions());
+      assertArrayEquals(new int[0], (int[]) decodedBuiltin.getElements());
+
+      encoder.reset();
+      encoder.encodeEnumMatrix(null, new Matrix(new ApplicationType[0], new int[] {2, 0}));
+      String enumJson = encoder.getOutputString();
+      assertEquals("{\"Array\":[],\"Dimensions\":[0,0]}", enumJson);
+      Matrix decodedEnum = new OpcUaJsonDecoder(context, enumJson).decodeEnumMatrix(null);
+      assertArrayEquals(new int[] {0, 0}, decodedEnum.getDimensions());
+      assertArrayEquals(new int[0], (int[]) decodedEnum.getElements());
+
+      encoder.reset();
+      encoder.encodeStructMatrix(null, new Matrix(new XVType[0], new int[] {2, 0}), XVType.TYPE_ID);
+      String structJson = encoder.getOutputString();
+      assertEquals("{\"Array\":[],\"Dimensions\":[0,0]}", structJson);
+      Matrix decodedStruct =
+          new OpcUaJsonDecoder(context, structJson).decodeStructMatrix(null, XVType.TYPE_ID);
+      assertArrayEquals(new int[] {0, 0}, decodedStruct.getDimensions());
+      assertArrayEquals(new XVType[0], (XVType[]) decodedStruct.getElements());
+
+      encoder.reset();
+      encoder.encodeVariant(null, new Variant(new Matrix(new Integer[2][0])));
+      String variantJson = encoder.getOutputString();
+      assertEquals("{\"UaType\":6,\"Value\":[]}", variantJson);
+      Variant decodedVariant = new OpcUaJsonDecoder(context, variantJson).decodeVariant(null);
+      assertArrayEquals(new int[0], (int[]) decodedVariant.value());
+    }
+  }
+
+  // The JSON encoder enforces the same 32-dimension matrix rank limit as the decoder across
+  // Variants and structure-field matrices.
+  @Test
+  void matrixExceedingMaxRankIsRejectedByEncoder() throws Exception {
+    int[] overLimitDimensions = new int[33];
+    Arrays.fill(overLimitDimensions, 1);
+
+    try (var encoder = new OpcUaJsonEncoder(context)) {
+      UaSerializationException variantEx =
+          assertThrows(
+              UaSerializationException.class,
+              () ->
+                  encoder.encodeVariant(
+                      null, new Variant(new Matrix(new Integer[] {1}, overLimitDimensions))));
+      assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, variantEx.getStatusCode().value());
+
+      encoder.reset();
+      UaSerializationException matrixEx =
+          assertThrows(
+              UaSerializationException.class,
+              () -> encoder.encodeMatrix(null, new Matrix(new Integer[] {1}, overLimitDimensions)));
+      assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, matrixEx.getStatusCode().value());
+
+      encoder.reset();
+      UaSerializationException enumEx =
+          assertThrows(
+              UaSerializationException.class,
+              () ->
+                  encoder.encodeEnumMatrix(
+                      null,
+                      new Matrix(
+                          new ApplicationType[] {ApplicationType.Client}, overLimitDimensions)));
+      assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, enumEx.getStatusCode().value());
+
+      encoder.reset();
+      UaSerializationException structEx =
+          assertThrows(
+              UaSerializationException.class,
+              () ->
+                  encoder.encodeStructMatrix(
+                      null,
+                      new Matrix(new XVType[] {new XVType(1.0d, 2.0f)}, overLimitDimensions),
+                      XVType.TYPE_ID));
+      assertEquals(StatusCodes.Bad_EncodingLimitsExceeded, structEx.getStatusCode().value());
+
+      // Control: a 32-dimension matrix encodes and round-trips through OpcUaJsonDecoder.
+      int[] maxDimensions = new int[32];
+      Arrays.fill(maxDimensions, 1);
+      encoder.reset();
+      encoder.encodeVariant(null, new Variant(new Matrix(new Integer[] {42}, maxDimensions)));
+      Variant decoded =
+          new OpcUaJsonDecoder(context, encoder.getOutputString()).decodeVariant(null);
+      assertArrayEquals(maxDimensions, ((Matrix) decoded.value()).getDimensions());
     }
   }
 

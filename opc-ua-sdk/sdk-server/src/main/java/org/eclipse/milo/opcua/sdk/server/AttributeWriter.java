@@ -608,18 +608,15 @@ public class AttributeWriter {
     Object o = variant.value();
     if (o == null) return value;
 
-    if (o instanceof Matrix matrix) {
-      o = matrix.nestedArrayValue();
-    }
-
-    boolean valueIsArray = o.getClass().isArray();
+    boolean isMatrix = o instanceof Matrix;
+    boolean valueIsArray = isMatrix || o.getClass().isArray();
 
     switch (valueRank) {
       case ValueRanks.ScalarOrOneDimension:
         if (valueIsArray) {
-          int[] valueDimensions = ArrayUtil.getDimensions(o);
+          int rank = isMatrix ? ((Matrix) o).getValueRank() : ArrayUtil.getValueRank(o);
 
-          if (valueDimensions.length > 1) {
+          if (rank > 1) {
             throw new UaException(StatusCodes.Bad_TypeMismatch);
           }
         }
@@ -647,7 +644,9 @@ public class AttributeWriter {
           throw new UaException(StatusCodes.Bad_TypeMismatch);
         }
 
-        if (valueRank == ValueRanks.OneDimension && !o.getClass().getComponentType().isArray()) {
+        if (valueRank == ValueRanks.OneDimension
+            && !isMatrix
+            && !o.getClass().getComponentType().isArray()) {
           if (arrayDimensions != null && arrayDimensions.length > 0) {
             if (arrayDimensions.length != 1) {
               throw new UaException(StatusCodes.Bad_TypeMismatch);
@@ -660,14 +659,15 @@ public class AttributeWriter {
           break;
         }
 
-        int[] valueDimensions = ArrayUtil.getDimensions(o);
+        int[] valueDimensions =
+            isMatrix ? ((Matrix) o).getDimensions() : ArrayUtil.getDimensions(o);
 
         if (valueDimensions.length != valueRank) {
           // OPC 10000-6, 5.2.2.16 and 5.3.1.17 carry an empty Matrix as an empty array with no
           // ArrayDimensions, so an empty value arrives with no rank of its own. Accept it and
           // store the Matrix the declared rank calls for, with a zero length in every dimension.
           // The declared maxima are not checked: an empty value has no element to exceed them.
-          if (valueDimensions.length == 1 && valueDimensions[0] == 0) {
+          if (!isMatrix && valueDimensions.length == 1 && valueDimensions[0] == 0) {
             return withValue(value, new Variant(new Matrix(o, new int[valueRank])));
           }
 

@@ -736,6 +736,7 @@ public class OpcUaBinaryEncoder implements UaEncoder {
           }
         } else {
           int[] dimensions = ((Matrix) value).getDimensions();
+          checkMatrixRank(dimensions.length);
           Object elements = ((Matrix) value).getElements();
           int length = Array.getLength(elements);
           checkArrayLength(length);
@@ -2216,15 +2217,23 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     Object elements = value.getElements();
     int[] dimensions = value.getDimensions();
     assert dimensions.length > 1;
+    checkMatrixRank(dimensions.length);
 
-    boolean noZeroDimensions = true;
-    buffer.writeIntLE(dimensions.length);
-    for (int d : dimensions) {
-      if (d <= 0) noZeroDimensions = false;
-      buffer.writeIntLE(d);
+    boolean allPositive = allDimensionsPositive(dimensions);
+    if (!allPositive && Array.getLength(elements) != 0) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          String.format(
+              "matrix has %s elements but invalid dimensions %s",
+              Array.getLength(elements), Arrays.toString(dimensions)));
     }
 
-    if (noZeroDimensions) {
+    buffer.writeIntLE(dimensions.length);
+    for (int d : dimensions) {
+      buffer.writeIntLE(allPositive ? d : 0);
+    }
+
+    if (allPositive) {
       int length = Array.getLength(elements);
       assert length == Arrays.stream(dimensions).reduce(1, (left, right) -> left * right);
 
@@ -2258,15 +2267,23 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     Object elements = value.getElements();
     int[] dimensions = value.getDimensions();
     assert dimensions.length > 1;
+    checkMatrixRank(dimensions.length);
 
-    boolean noZeroDimensions = true;
-    buffer.writeIntLE(dimensions.length);
-    for (int d : dimensions) {
-      if (d <= 0) noZeroDimensions = false;
-      buffer.writeIntLE(d);
+    boolean allPositive = allDimensionsPositive(dimensions);
+    if (!allPositive && Array.getLength(elements) != 0) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          String.format(
+              "matrix has %s elements but invalid dimensions %s",
+              Array.getLength(elements), Arrays.toString(dimensions)));
     }
 
-    if (noZeroDimensions) {
+    buffer.writeIntLE(dimensions.length);
+    for (int d : dimensions) {
+      buffer.writeIntLE(allPositive ? d : 0);
+    }
+
+    if (allPositive) {
       int length = Array.getLength(elements);
       assert length == Arrays.stream(dimensions).reduce(1, (left, right) -> left * right);
 
@@ -2290,15 +2307,23 @@ public class OpcUaBinaryEncoder implements UaEncoder {
     Object elements = value.getElements();
     int[] dimensions = value.getDimensions();
     assert dimensions.length > 1;
+    checkMatrixRank(dimensions.length);
 
-    boolean noZeroDimensions = true;
-    buffer.writeIntLE(dimensions.length);
-    for (int d : dimensions) {
-      if (d <= 0) noZeroDimensions = false;
-      buffer.writeIntLE(d);
+    boolean allPositive = allDimensionsPositive(dimensions);
+    if (!allPositive && Array.getLength(elements) != 0) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingError,
+          String.format(
+              "matrix has %s elements but invalid dimensions %s",
+              Array.getLength(elements), Arrays.toString(dimensions)));
     }
 
-    if (noZeroDimensions) {
+    buffer.writeIntLE(dimensions.length);
+    for (int d : dimensions) {
+      buffer.writeIntLE(allPositive ? d : 0);
+    }
+
+    if (allPositive) {
       int length = Array.getLength(elements);
       assert length == Arrays.stream(dimensions).reduce(1, (left, right) -> left * right);
 
@@ -2322,5 +2347,16 @@ public class OpcUaBinaryEncoder implements UaEncoder {
                     "encodeStructArray: namespace not registered: " + dataTypeId));
 
     encodeStructMatrix(field, value, localDataTypeId);
+  }
+
+  private static void checkMatrixRank(int rank) throws UaSerializationException {
+    if (rank > OpcUaBinaryDecoder.MAX_MATRIX_RANK) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded,
+          "matrix dimension count exceeds max rank: "
+              + rank
+              + " > "
+              + OpcUaBinaryDecoder.MAX_MATRIX_RANK);
+    }
   }
 }
