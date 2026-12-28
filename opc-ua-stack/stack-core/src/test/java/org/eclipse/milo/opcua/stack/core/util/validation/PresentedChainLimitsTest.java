@@ -292,6 +292,72 @@ class PresentedChainLimitsTest {
     X509Certificate validLeaf = createLeaf("interm", caKeyPair);
     assertDoesNotThrow(
         () -> buildTrustedCertPath(List.of(validLeaf, root, intermediate), Set.of(root), Set.of()));
+
+    // Even when every intermediate link and leaf signature verifies, parallel same-(subject,
+    // issuer) certificates stay tightly bounded and fail without 162-path PKIX backtracking.
+    var validBranchVerifyCount = new AtomicInteger();
+    var validBranchChain = new ArrayList<X509Certificate>();
+    validBranchChain.add(
+        new CountingCertificate(createLeaf("ca0", caKeyPair), validBranchVerifyCount));
+    for (int level = 0; level < casPerLevel.length; level++) {
+      String issuer = level == casPerLevel.length - 1 ? "otherRoot" : "ca" + (level + 1);
+      for (int i = 0; i < casPerLevel[level]; i++) {
+        validBranchChain.add(
+            new CountingCertificate(createCa("ca" + level, issuer), validBranchVerifyCount));
+      }
+    }
+    X509Certificate untrustedSignerRoot =
+        createCertificateWithKey(
+            "otherRoot", "otherRoot", otherKeyPair.getPublic(), otherKeyPair, true);
+
+    assertRefused(
+        () -> buildTrustedCertPath(validBranchChain, Set.of(untrustedSignerRoot), Set.of()));
+    assertTrue(
+        validBranchVerifyCount.get() <= 40,
+        "expected bounded verification across parallel-edge chain, got "
+            + validBranchVerifyCount.get()
+            + " signature checks");
+  }
+
+  // Cross-signed presented intermediates sharing subject and public key must build regardless of
+  // order, both when signed by distinct root DNs and during same-DN root key rollover.
+  @Test
+  void crossSignedPresentedIntermediatesSucceedRegardlessOfOrder() throws Exception {
+    X509Certificate crossToUnavailableRoot = createCa("crossCa", "unavailableRoot");
+    X509Certificate crossToTrustedRoot = createCa("crossCa", "root");
+    X509Certificate leaf = createLeaf("crossCa", caKeyPair);
+
+    for (List<X509Certificate> chain :
+        List.of(
+            List.of(leaf, crossToUnavailableRoot, crossToTrustedRoot),
+            List.of(leaf, crossToTrustedRoot, crossToUnavailableRoot))) {
+      var result = assertDoesNotThrow(() -> buildTrustedCertPath(chain, Set.of(root), Set.of()));
+      assertEquals(2, result.getCertPath().getCertificates().size());
+      assertEquals(root, result.getTrustAnchor().getTrustedCert());
+    }
+
+    // Same-DN root key rollover: two cross-signed intermediates share both subject and issuer DN,
+    // signed by different keys of O=sharedRoot, with only the second root trusted.
+    KeyPair oldRootKey = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    KeyPair newRootKey = SelfSignedCertificateGenerator.generateNistP256KeyPair();
+    X509Certificate newSharedRoot =
+        createCertificateWithKey(
+            "sharedRoot", "sharedRoot", newRootKey.getPublic(), newRootKey, true);
+    X509Certificate interByOldRoot =
+        createCertificate("rolloverCa", "sharedRoot", oldRootKey, true);
+    X509Certificate interByNewRoot =
+        createCertificate("rolloverCa", "sharedRoot", newRootKey, true);
+    X509Certificate rolloverLeaf = createLeaf("rolloverCa", caKeyPair);
+
+    for (List<X509Certificate> chain :
+        List.of(
+            List.of(rolloverLeaf, interByOldRoot, interByNewRoot),
+            List.of(rolloverLeaf, interByNewRoot, interByOldRoot))) {
+      var result =
+          assertDoesNotThrow(() -> buildTrustedCertPath(chain, Set.of(newSharedRoot), Set.of()));
+      assertEquals(2, result.getCertPath().getCertificates().size());
+      assertEquals(newSharedRoot, result.getTrustAnchor().getTrustedCert());
+    }
   }
 
   // Forward candidate counting alone does not bound final path verification work: 162 complete
@@ -318,6 +384,22 @@ class PresentedChainLimitsTest {
         "verification limit must stop final path verification before all 162 paths run");
   }
 
+  // Linearizing peer-supplied intermediates must still follow matching locally configured issuers
+  // so valid mixed chains like leaf -> configured A -> peer-supplied B -> root succeed.
+  @Test
+  void presentedIntermediateAboveConfiguredIssuerIsRetained() throws Exception {
+    X509Certificate caB = createCa("caB", "root");
+    X509Certificate caA = createCa("caA", "caB");
+    X509Certificate leaf = createLeaf("caA", caKeyPair);
+
+    var result =
+        assertDoesNotThrow(
+            () -> buildTrustedCertPath(List.of(leaf, caB), Set.of(root), Set.of(caA)));
+
+    assertEquals(3, result.getCertPath().getCertificates().size());
+    assertEquals(root, result.getTrustAnchor().getTrustedCert());
+  }
+
   private static PublicKey syntheticRsaPublicKey(int bits, BigInteger exponent) throws Exception {
     BigInteger modulus = BigInteger.ONE.shiftLeft(bits - 1).setBit(0);
     return KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(modulus, exponent));
@@ -325,6 +407,13 @@ class PresentedChainLimitsTest {
 
   private static X509Certificate createCertificateWithKey(
       String subject, String issuer, PublicKey publicKey, boolean isCa) throws Exception {
+
+    return createCertificateWithKey(subject, issuer, publicKey, caKeyPair, isCa);
+  }
+
+  private static X509Certificate createCertificateWithKey(
+      String subject, String issuer, PublicKey publicKey, KeyPair signer, boolean isCa)
+      throws Exception {
 
     Instant now = Instant.now();
 
@@ -341,7 +430,7 @@ class PresentedChainLimitsTest {
 
     byte[] encoded =
         builder
-            .build(new JcaContentSignerBuilder("SHA256withECDSA").build(caKeyPair.getPrivate()))
+            .build(new JcaContentSignerBuilder("SHA256withECDSA").build(signer.getPrivate()))
             .getEncoded();
 
     return (X509Certificate)

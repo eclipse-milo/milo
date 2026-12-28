@@ -26,11 +26,14 @@
  *
  * <p>Application certificates must identify the application with a URI subject alternative name and
  * permit digitalSignature (OPC 10000-6 §6.2.2). Some CA certificates also contain a URI. To
- * distinguish them, Milo allows a self-signed certificate with a URI to issue other certificates by
- * default only if KeyUsage includes keyCertSign and excludes digitalSignature. This applies to
- * roots from either local list and to roots from the peer, including during a dated retry. An
- * operator can approve the exact certificate of a known CA that permits digitalSignature or omits
- * KeyUsage. Approval leaves the other issuer requirements and the trust decision intact.
+ * distinguish them, Milo allows a certificate with a URI to issue other certificates by default
+ * only if KeyUsage includes keyCertSign and excludes digitalSignature. This applies to every CA
+ * certificate on a built path (both roots and intermediates), whether from either local list or
+ * from the peer, including during a dated retry. Self-signed presented certificates are excluded
+ * from the intermediate pool, and a peer-supplied root is not accepted if it shares the subject and
+ * public key of a different certificate in the trust list. An operator can approve the exact
+ * certificate of a known CA that permits digitalSignature or omits KeyUsage. Approval leaves the
+ * other issuer requirements and the trust decision intact.
  *
  * <p><b>Path length.</b> The JDK checks the BasicConstraints of intermediate CAs but treats a root
  * as an input to path validation (RFC 5280 §6.1). Milo applies the root's {@code pathLenConstraint}
