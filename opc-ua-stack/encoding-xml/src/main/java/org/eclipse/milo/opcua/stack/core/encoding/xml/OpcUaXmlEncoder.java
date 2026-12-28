@@ -125,10 +125,11 @@ public class OpcUaXmlEncoder implements UaEncoder, AutoCloseable {
       xmlStreamWriter.setPrefix("xsi", Namespaces.XML_SCHEMA_INSTANCE);
 
       String[] namespaces = context.getNamespaceTable().toArray();
-      for (int i = 0; i < namespaces.length; i++) {
-        if (i > 0) {
+      for (int i = 1; i < namespaces.length; i++) {
+        String namespaceUri = namespaces[i];
+        if (namespaceUri != null && !namespaceUri.isEmpty()) {
           xmlStreamWriter.setPrefix(
-              "ns" + i, context.getXmlNamespaceUris().getOrDefault(namespaces[i], namespaces[i]));
+              "ns" + i, context.getXmlNamespaceUris().getOrDefault(namespaceUri, namespaceUri));
         }
       }
 
