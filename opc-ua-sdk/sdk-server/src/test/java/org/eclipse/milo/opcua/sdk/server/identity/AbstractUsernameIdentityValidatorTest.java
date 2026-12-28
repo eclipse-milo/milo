@@ -16,9 +16,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import io.netty.buffer.ByteBuf;
@@ -474,6 +477,138 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals(1, validator.authenticateCount);
   }
 
+  // decryptTokenData must reject ciphertexts exceeding the plaintext bound before looking up
+  // private key material or running RSA block decryption.
+  @Test
+  void decryptTokenDataRejectsOversizedCiphertextBeforeDecryption() throws Exception {
+    CryptoUsernameIdentityValidator validator = new CryptoUsernameIdentityValidator(true);
+    Session session = encryptedSessionRejectingKeyLookup(SecurityPolicy.Basic256Sha256);
+    SecurityAlgorithm algorithm = SecurityPolicy.Basic256Sha256.getAsymmetricEncryptionAlgorithm();
+
+    // RSA-2048 OAEP-SHA1 carries 214 plaintext bytes per 256-byte block; 24 blocks exceeds the
+    // default 4096-byte plaintext bound (21 blocks including one padding block).
+    byte[] oversizedDefaultCiphertext = new byte[24 * 256];
+
+    UaException defaultException =
+        assertThrows(
+            UaException.class,
+            () -> validator.decryptTokenData(session, algorithm, oversizedDefaultCiphertext));
+
+    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, defaultException.getStatusCode().value());
+
+    // With an explicit 40-byte plaintext limit (max 2 blocks), 3 blocks must be rejected before
+    // looking up key material.
+    byte[] oversizedBoundedCiphertext = new byte[3 * 256];
+
+    UaException boundedException =
+        assertThrows(
+            UaException.class,
+            () -> validator.decryptTokenData(session, algorithm, oversizedBoundedCiphertext, 40));
+
+    assertEquals(StatusCodes.Bad_IdentityTokenInvalid, boundedException.getStatusCode().value());
+  }
+
+  // Legacy RSA username-token validation must reject ciphertexts that cannot fit within the
+  // configured maxPasswordLength before executing any RSA decryption, while still authenticating
+  // passwords up to the configured limit.
+  @Test
+  void legacyEncryptedUsernameTokenRejectsOversizedCiphertextBeforeDecryption() throws Exception {
+    CryptoUsernameIdentityValidator validator = new CryptoUsernameIdentityValidator(true);
+    Session rejectingSession = encryptedSessionRejectingKeyLookup(SecurityPolicy.Basic256Sha256);
+
+    // Default maxPasswordLength is 1024 bytes; with 4-byte length prefix and 32-byte nonce
+    // (1060 bytes) and 214 plaintext bytes per RSA-2048 OAEP-SHA1 block, 6 blocks is the maximum
+    // allowed (5 data blocks + 1 padding block). 8 blocks must be rejected before key lookup.
+    byte[] oversizedCiphertext = new byte[8 * 256];
+
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validate(
+                    rejectingSession,
+                    encryptedToken(SecurityPolicy.Basic256Sha256, oversizedCiphertext)));
+
+    assertUniformEncryptedTokenFailure(exception);
+    assertEquals(0, validator.authenticateCount);
+
+    // Control: a valid password at the configured limit still authenticates across multiple blocks.
+    String maxPassword = "p".repeat(1024);
+    byte[] maxPasswordCiphertext =
+        encryptBlocks(
+            SecurityPolicy.Basic256Sha256, tokenData(maxPassword, SERVER_NONCE.bytesOrEmpty()));
+    UsernameIdentity identity =
+        validator.validate(
+            encryptedSession(SecurityPolicy.Basic256Sha256),
+            encryptedToken(SecurityPolicy.Basic256Sha256, maxPasswordCiphertext));
+    assertEquals(USERNAME, identity.getUsername());
+
+    // Control: a UInteger.MAX password limit must not overflow the plaintext bound calculation.
+    Session unlimitedSession =
+        encryptedSession(
+            SecurityPolicy.Basic256Sha256,
+            new OpcUaServerConfigLimits() {
+              @Override
+              public UInteger getMaxPasswordLength() {
+                return UInteger.MAX;
+              }
+            });
+    UsernameIdentity unlimitedIdentity =
+        validator.validate(
+            unlimitedSession, encryptedToken(SecurityPolicy.Basic256Sha256, maxPasswordCiphertext));
+    assertEquals(USERNAME, unlimitedIdentity.getUsername());
+
+    // Existing subclasses overriding the 3-arg decryptTokenData must still run for valid
+    // ciphertexts while oversized ciphertexts are rejected before the override is invoked.
+    int[] overrideCalls = {0};
+    AbstractUsernameIdentityValidator threeArgSubclass =
+        new AbstractUsernameIdentityValidator() {
+          @Override
+          protected byte[] decryptTokenData(
+              Session session, SecurityAlgorithm algorithm, byte[] dataBytes) throws UaException {
+            overrideCalls[0]++;
+            return super.decryptTokenData(session, algorithm, dataBytes);
+          }
+
+          @Override
+          protected @Nullable UsernameIdentity authenticateUsernamePassword(
+              Session session, String username, String password) {
+            return new DefaultUsernameIdentity(username);
+          }
+        };
+
+    UaException rejected =
+        assertThrows(
+            UaException.class,
+            () ->
+                threeArgSubclass.validateIdentityToken(
+                    rejectingSession,
+                    encryptedToken(SecurityPolicy.Basic256Sha256, oversizedCiphertext),
+                    new UserTokenPolicy(
+                        "username",
+                        UserTokenType.UserName,
+                        null,
+                        null,
+                        SecurityPolicy.Basic256Sha256.getUri()),
+                    NO_SIGNATURE));
+    assertUniformEncryptedTokenFailure(rejected);
+    assertEquals(0, overrideCalls[0], "oversized ciphertext must fail before 3-arg override runs");
+
+    Identity accepted =
+        threeArgSubclass.validateIdentityToken(
+            encryptedSession(SecurityPolicy.Basic256Sha256),
+            encryptedToken(SecurityPolicy.Basic256Sha256, maxPasswordCiphertext),
+            new UserTokenPolicy(
+                "username",
+                UserTokenType.UserName,
+                null,
+                null,
+                SecurityPolicy.Basic256Sha256.getUri()),
+            NO_SIGNATURE);
+    assertEquals(USERNAME, ((UsernameIdentity) accepted).getUsername());
+    assertEquals(1, overrideCalls[0], "3-arg decryptTokenData override must run for valid tokens");
+  }
+
   @Test
   void encryptedPasswordWithValidNonceAuthenticates() throws UaException {
     TestUsernameIdentityValidator validator =
@@ -870,6 +1005,145 @@ class AbstractUsernameIdentityValidatorTest {
     assertEquals(0, validator.authenticateCount);
   }
 
+  // Enhanced username-token validation must reject oversized EccEncryptedSecret payloads before
+  // verifying signatures or running key agreement, while still accepting passwords at the limit.
+  @ParameterizedTest
+  @MethodSource("representativeEnhancedProfiles")
+  void enhancedEncryptedUsernameTokenRejectsOversizedSecretBeforeDecryption(
+      SecurityPolicyProfile profile) throws Exception {
+
+    ApplicationIdentity clientIdentity = applicationIdentity(profile);
+    KeyPair receiverEphemeralKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
+    ByteString receiverPublicKey =
+        EccEncryptedSecret.encodeEphemeralPublicKey(profile, receiverEphemeralKeyPair.getPublic());
+    ByteString oversizedSecret =
+        EccEncryptedSecret.encrypt(
+            profile,
+            clientIdentity.keyPair(),
+            new X509Certificate[] {clientIdentity.certificate()},
+            receiverPublicKey,
+            SERVER_NONCE,
+            ByteString.of("x".repeat(16_384).getBytes(StandardCharsets.UTF_8)),
+            true);
+
+    X509Certificate rejectingClientCert = spy(clientIdentity.certificate());
+    doThrow(new AssertionError("enhanced decryption must not run for oversized secret"))
+        .when(rejectingClientCert)
+        .getPublicKey();
+
+    TokenFixture guardedFixture =
+        new TokenFixture(
+            rejectingClientCert,
+            receiverEphemeralKeyPair,
+            receiverPublicKey,
+            new UserNameIdentityToken(
+                "username", "user", oversizedSecret, profile.securityPolicy().getUri()));
+    TestUsernameValidator validator = new TestUsernameValidator("password");
+
+    UaException exception =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateIdentityToken(
+                    session(guardedFixture, SERVER_NONCE),
+                    guardedFixture.token(),
+                    policy(profile.securityPolicy()),
+                    new SignatureData(null, null)));
+
+    assertUniformEncryptedTokenFailure(exception);
+    assertEquals(0, validator.authenticateCount);
+
+    // Control: a password right at the default 1024-byte limit still authenticates.
+    String maxPassword = "p".repeat(1024);
+    TokenFixture maxLengthFixture = tokenFixture(profile, maxPassword);
+    TestUsernameValidator maxLengthValidator = new TestUsernameValidator(maxPassword);
+    Identity identity =
+        maxLengthValidator.validateIdentityToken(
+            session(maxLengthFixture, SERVER_NONCE),
+            maxLengthFixture.token(),
+            policy(profile.securityPolicy()),
+            new SignatureData(null, null));
+    assertEquals("user", ((UsernameIdentity) identity).getUsername());
+
+    // Control: a client that sent only its leaf certificate on the channel may embed a full
+    // certificate chain exceeding 4096 bytes in EccEncryptedSecret and still authenticate.
+    X509Certificate extraCert = secondaryApplicationIdentity(profile).certificate();
+    int extraCertLength = extraCert.getEncoded().length;
+    int multiCertCount = (5000 / extraCertLength) + 2;
+    X509Certificate[] multiCertChain = new X509Certificate[multiCertCount];
+    multiCertChain[0] = clientIdentity.certificate();
+    for (int i = 1; i < multiCertChain.length; i++) {
+      multiCertChain[i] = extraCert;
+    }
+    KeyPair fullChainReceiverKeyPair = EccEncryptedSecret.generateEphemeralKeyPair(profile);
+    ByteString fullChainReceiverPublicKey =
+        EccEncryptedSecret.encodeEphemeralPublicKey(profile, fullChainReceiverKeyPair.getPublic());
+    ByteString fullChainSecret =
+        EccEncryptedSecret.encrypt(
+            profile,
+            clientIdentity.keyPair(),
+            multiCertChain,
+            fullChainReceiverPublicKey,
+            SERVER_NONCE,
+            ByteString.of(PASSWORD.getBytes(StandardCharsets.UTF_8)),
+            false);
+    assertTrue(
+        fullChainSecret.length() > 4096 + PASSWORD.length(),
+        "test fixture should carry an embedded chain larger than 4096 bytes");
+    TokenFixture fullChainFixture =
+        new TokenFixture(
+            clientIdentity.certificate(),
+            fullChainReceiverKeyPair,
+            fullChainReceiverPublicKey,
+            new UserNameIdentityToken(
+                "username", "user", fullChainSecret, profile.securityPolicy().getUri()));
+    TestUsernameValidator fullChainValidator = new TestUsernameValidator(PASSWORD);
+    Identity fullChainIdentity =
+        fullChainValidator.validateIdentityToken(
+            session(fullChainFixture, SERVER_NONCE),
+            fullChainFixture.token(),
+            policy(profile.securityPolicy()),
+            new SignatureData(null, null));
+    assertEquals("user", ((UsernameIdentity) fullChainIdentity).getUsername());
+
+    // An oversized embedded certificate chain (> 65536 bytes) must be rejected before signature
+    // verification or key agreement.
+    int oversizedChainCount = (66_000 / extraCertLength) + 2;
+    X509Certificate[] oversizedChain = new X509Certificate[oversizedChainCount];
+    oversizedChain[0] = clientIdentity.certificate();
+    for (int i = 1; i < oversizedChain.length; i++) {
+      oversizedChain[i] = extraCert;
+    }
+    ByteString oversizedChainSecret =
+        EccEncryptedSecret.encrypt(
+            profile,
+            clientIdentity.keyPair(),
+            oversizedChain,
+            receiverPublicKey,
+            SERVER_NONCE,
+            ByteString.of(PASSWORD.getBytes(StandardCharsets.UTF_8)),
+            false);
+    assertTrue(oversizedChainSecret.length() > 65_536);
+    TokenFixture oversizedChainFixture =
+        new TokenFixture(
+            rejectingClientCert,
+            receiverEphemeralKeyPair,
+            receiverPublicKey,
+            new UserNameIdentityToken(
+                "username", "user", oversizedChainSecret, profile.securityPolicy().getUri()));
+    UaException oversizedChainException =
+        assertThrows(
+            UaException.class,
+            () ->
+                validator.validateIdentityToken(
+                    session(oversizedChainFixture, SERVER_NONCE),
+                    oversizedChainFixture.token(),
+                    policy(profile.securityPolicy()),
+                    new SignatureData(null, null)));
+    assertUniformEncryptedTokenFailure(oversizedChainException);
+    assertEquals(0, validator.authenticateCount);
+  }
+
   // The limit protects the application's authentication from oversized passwords, whichever way the
   // password arrives. An unencrypted one used to be passed on whatever its length.
   @Test
@@ -1041,13 +1315,36 @@ class AbstractUsernameIdentityValidatorTest {
   }
 
   private static Session encryptedSession(SecurityPolicy securityPolicy) throws Exception {
+    return encryptedSession(securityPolicy, new OpcUaServerConfigLimits() {});
+  }
+
+  private static Session encryptedSession(
+      SecurityPolicy securityPolicy, OpcUaServerConfigLimits limits) throws Exception {
     CertificateManager certificateManager = mock(CertificateManager.class);
     when(certificateManager.getKeyPair(any())).thenReturn(Optional.of(rsaKeyPair));
+
+    return encryptedSession(securityPolicy, limits, certificateManager);
+  }
+
+  private static Session encryptedSessionRejectingKeyLookup(SecurityPolicy securityPolicy)
+      throws Exception {
+    CertificateManager certificateManager = mock(CertificateManager.class);
+    when(certificateManager.getKeyPair(any()))
+        .thenThrow(new AssertionError("decryption must not run for oversized ciphertext"));
+
+    return encryptedSession(securityPolicy, new OpcUaServerConfigLimits() {}, certificateManager);
+  }
+
+  private static Session encryptedSession(
+      SecurityPolicy securityPolicy,
+      OpcUaServerConfigLimits limits,
+      CertificateManager certificateManager)
+      throws Exception {
 
     OpcUaServer server = mock(OpcUaServer.class);
     OpcUaServerConfig config = mock(OpcUaServerConfig.class);
     when(config.getCertificateManager()).thenReturn(certificateManager);
-    when(config.getLimits()).thenReturn(new OpcUaServerConfigLimits() {});
+    when(config.getLimits()).thenReturn(limits);
     when(server.getConfig()).thenReturn(config);
 
     EndpointDescription endpoint = mock(EndpointDescription.class);

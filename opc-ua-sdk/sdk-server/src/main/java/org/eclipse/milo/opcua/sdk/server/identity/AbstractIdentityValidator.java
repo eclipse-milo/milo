@@ -49,6 +49,10 @@ import org.eclipse.milo.opcua.stack.core.util.DigestUtil;
  */
 public abstract class AbstractIdentityValidator implements IdentityValidator {
 
+  private static final int DEFAULT_MAX_TOKEN_PLAINTEXT_LENGTH = 4096;
+
+  private static final ThreadLocal<Integer> SCOPED_MAX_TOKEN_PLAINTEXT_LENGTH = new ThreadLocal<>();
+
   /**
    * Validate a token using the Session's current endpoint and security configuration.
    *
@@ -211,20 +215,95 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
   /**
    * Decrypt the data contained in a {@link UserNameIdentityToken} or {@link IssuedIdentityToken}.
    *
-   * <p>Returns only the decrypted plaintext bytes rather than a ciphertext-sized buffer, and
-   * rejects ciphertexts whose length is not a positive multiple of the asymmetric cipher block
-   * size.
+   * <p>Returns only the decrypted plaintext bytes rather than a ciphertext-sized buffer, rejects
+   * ciphertexts whose length is not a positive multiple of the asymmetric cipher block size, and
+   * bounds the ciphertext block count using a default plaintext limit of 4096 bytes.
    *
    * @param session the current {@link Session}.
    * @param algorithm the asymmetric encryption algorithm.
    * @param dataBytes the encrypted data.
    * @return the decrypted data.
-   * @throws UaException if the ciphertext length is invalid or decryption fails.
+   * @throws UaException if the ciphertext length is invalid, exceeds the allowed block count, or
+   *     decryption fails.
    * @see IssuedIdentityToken#getTokenData()
    * @see UserNameIdentityToken#getPassword()
    */
   protected byte[] decryptTokenData(Session session, SecurityAlgorithm algorithm, byte[] dataBytes)
       throws UaException {
+
+    Integer scopedMaxPlainTextLength = SCOPED_MAX_TOKEN_PLAINTEXT_LENGTH.get();
+    int maxPlainTextLength =
+        scopedMaxPlainTextLength != null
+            ? scopedMaxPlainTextLength
+            : DEFAULT_MAX_TOKEN_PLAINTEXT_LENGTH;
+
+    return decryptTokenData(session, algorithm, dataBytes, maxPlainTextLength);
+  }
+
+  /**
+   * Checks that {@code dataBytes} does not exceed the ciphertext length allowed for {@code
+   * maxPlainTextLength} when a session certificate is present, then invokes {@link
+   * #decryptTokenData(Session, SecurityAlgorithm, byte[])} with {@code maxPlainTextLength} scoped
+   * for the default implementation. This preserves subclasses overriding the three-argument
+   * overload while still rejecting oversized ciphertexts before decryption.
+   */
+  final byte[] decryptTokenDataWithBound(
+      Session session, SecurityAlgorithm algorithm, byte[] dataBytes, int maxPlainTextLength)
+      throws UaException {
+
+    if (maxPlainTextLength < 0) {
+      throw new IllegalArgumentException("maxPlainTextLength must be >= 0: " + maxPlainTextLength);
+    }
+
+    SessionServerCertificate original = session.getOriginalServerCertificate();
+    if (original != null
+        && original.createSessionCertificate() != null
+        && original.createSessionCertificate().isNotNull()) {
+      X509Certificate certificate =
+          CertificateUtil.decodeCertificate(original.createSessionCertificate().bytesOrEmpty());
+      validateEncryptedTokenMaxLength(certificate, algorithm, dataBytes, maxPlainTextLength);
+    }
+
+    Integer previous = SCOPED_MAX_TOKEN_PLAINTEXT_LENGTH.get();
+    SCOPED_MAX_TOKEN_PLAINTEXT_LENGTH.set(maxPlainTextLength);
+    try {
+      return decryptTokenData(session, algorithm, dataBytes);
+    } finally {
+      if (previous == null) {
+        SCOPED_MAX_TOKEN_PLAINTEXT_LENGTH.remove();
+      } else {
+        SCOPED_MAX_TOKEN_PLAINTEXT_LENGTH.set(previous);
+      }
+    }
+  }
+
+  /**
+   * Decrypt the data contained in a {@link UserNameIdentityToken} or {@link IssuedIdentityToken},
+   * rejecting ciphertexts whose block count exceeds what is required to hold {@code
+   * maxPlainTextLength} bytes before performing any asymmetric decryption.
+   *
+   * <p>Returns only the decrypted plaintext bytes rather than a ciphertext-sized buffer. Allows one
+   * additional block beyond the minimum block count for {@code maxPlainTextLength} to accommodate
+   * Part 4 zero padding.
+   *
+   * @param session the current {@link Session}.
+   * @param algorithm the asymmetric encryption algorithm.
+   * @param dataBytes the encrypted data.
+   * @param maxPlainTextLength the maximum expected plaintext length, in bytes.
+   * @return the decrypted data.
+   * @throws UaException if the ciphertext length is invalid, exceeds the allowed block count, or
+   *     decryption fails.
+   * @throws IllegalArgumentException if {@code maxPlainTextLength} is negative.
+   * @see IssuedIdentityToken#getTokenData()
+   * @see UserNameIdentityToken#getPassword()
+   */
+  protected byte[] decryptTokenData(
+      Session session, SecurityAlgorithm algorithm, byte[] dataBytes, int maxPlainTextLength)
+      throws UaException {
+
+    if (maxPlainTextLength < 0) {
+      throw new IllegalArgumentException("maxPlainTextLength must be >= 0: " + maxPlainTextLength);
+    }
 
     SessionServerCertificate original = session.getOriginalServerCertificate();
 
@@ -233,18 +312,9 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
 
     int cipherTextBlockSize =
         SecureChannel.getAsymmetricCipherTextBlockSize(certificate, algorithm);
-    if (cipherTextBlockSize <= 0
-        || dataBytes.length == 0
-        || dataBytes.length % cipherTextBlockSize != 0) {
-      throw new UaException(
-          StatusCodes.Bad_SecurityChecksFailed,
-          "ciphertext length "
-              + dataBytes.length
-              + " is not a positive multiple of block size "
-              + cipherTextBlockSize);
-    }
+    int blockCount =
+        validateEncryptedTokenBlockCount(certificate, algorithm, dataBytes, maxPlainTextLength);
 
-    int blockCount = dataBytes.length / cipherTextBlockSize;
     int plainTextBufferSize = cipherTextBlockSize * blockCount;
 
     byte[] plainTextBytes = new byte[plainTextBufferSize];
@@ -278,6 +348,70 @@ public abstract class AbstractIdentityValidator implements IdentityValidator {
     } finally {
       Arrays.fill(plainTextBytes, (byte) 0);
     }
+  }
+
+  private static void validateEncryptedTokenMaxLength(
+      X509Certificate certificate,
+      SecurityAlgorithm algorithm,
+      byte[] dataBytes,
+      int maxPlainTextLength)
+      throws UaException {
+
+    int cipherTextBlockSize =
+        SecureChannel.getAsymmetricCipherTextBlockSize(certificate, algorithm);
+    int plainTextBlockSize = SecureChannel.getAsymmetricPlainTextBlockSize(certificate, algorithm);
+    if (cipherTextBlockSize <= 0 || plainTextBlockSize <= 0) {
+      return;
+    }
+
+    long blockCount = ((long) dataBytes.length + cipherTextBlockSize - 1L) / cipherTextBlockSize;
+    long maxBlocks = maxEncryptedTokenBlocks(maxPlainTextLength, plainTextBlockSize);
+    if (blockCount > maxBlocks) {
+      throw new UaException(
+          StatusCodes.Bad_IdentityTokenInvalid,
+          "ciphertext block count " + blockCount + " exceeds maximum " + maxBlocks);
+    }
+  }
+
+  private static int validateEncryptedTokenBlockCount(
+      X509Certificate certificate,
+      SecurityAlgorithm algorithm,
+      byte[] dataBytes,
+      int maxPlainTextLength)
+      throws UaException {
+
+    int cipherTextBlockSize =
+        SecureChannel.getAsymmetricCipherTextBlockSize(certificate, algorithm);
+    int plainTextBlockSize = SecureChannel.getAsymmetricPlainTextBlockSize(certificate, algorithm);
+    if (cipherTextBlockSize <= 0
+        || dataBytes.length == 0
+        || dataBytes.length % cipherTextBlockSize != 0) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed,
+          "ciphertext length "
+              + dataBytes.length
+              + " is not a positive multiple of block size "
+              + cipherTextBlockSize);
+    }
+    if (plainTextBlockSize <= 0) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed,
+          "invalid plaintext block size " + plainTextBlockSize);
+    }
+
+    int blockCount = dataBytes.length / cipherTextBlockSize;
+    long maxBlocks = maxEncryptedTokenBlocks(maxPlainTextLength, plainTextBlockSize);
+    if (blockCount > maxBlocks) {
+      throw new UaException(
+          StatusCodes.Bad_IdentityTokenInvalid,
+          "ciphertext block count " + blockCount + " exceeds maximum " + maxBlocks);
+    }
+
+    return blockCount;
+  }
+
+  private static long maxEncryptedTokenBlocks(int maxPlainTextLength, int plainTextBlockSize) {
+    return ((long) maxPlainTextLength + plainTextBlockSize - 1L) / plainTextBlockSize + 1L;
   }
 
   private Cipher getCipher(SecurityAlgorithm algorithm, KeyPair keyPair) throws UaException {

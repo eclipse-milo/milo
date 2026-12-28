@@ -81,6 +81,17 @@ public final class EccEncryptedSecret {
   private static final byte[] SECRET_LABEL = "opcua-secret".getBytes(StandardCharsets.UTF_8);
   private static final int AEAD_PADDING_BLOCK_SIZE = 16;
 
+  /**
+   * Maximum encoded length of the embedded sender certificate chain when secret size is bounded.
+   */
+  private static final int MAX_SENDER_CERTIFICATE_CHAIN_BYTES = 65_536;
+
+  /** Upper bound on non-certificate, non-payload envelope bytes (header, key data, signature). */
+  private static final int MAX_ENVELOPE_OVERHEAD_BYTES = 4096;
+
+  /** Maximum supported signature size in bytes (4096-bit RSA). */
+  private static final int MAX_SIGNATURE_SIZE_BYTES = 512;
+
   /*
    * OPC 10000-4, 7.40.2.3 defines SigningTime as the time the EncryptedSecret signature was
    * created, and 7.40.2.5 reuses that field for EccEncryptedSecret:
@@ -330,15 +341,67 @@ public final class EccEncryptedSecret {
       long maxSigningTimeSkewMillis)
       throws UaException {
 
+    return decrypt(
+        profile,
+        receiverEphemeralKeyPair,
+        receiverPublicKey,
+        senderCertificate,
+        expectedNonce,
+        encodedSecret,
+        maxSigningTimeSkewMillis,
+        Long.MAX_VALUE);
+  }
+
+  /**
+   * Decrypts and validates an {@code EccEncryptedSecret} payload, rejecting payloads whose embedded
+   * certificate chain or encrypted secret exceeds the allowed bounds before verifying signatures or
+   * performing key agreement and decryption.
+   *
+   * @param profile the expected user-token security policy profile.
+   * @param receiverEphemeralKeyPair the receiver ephemeral key pair issued for the session.
+   * @param receiverPublicKey the encoded receiver public key that was advertised to the sender.
+   * @param senderCertificate the sender application instance certificate known from the
+   *     SecureChannel, or {@code null} to require an embedded certificate.
+   * @param expectedNonce the expected session nonce.
+   * @param encodedSecret the encoded {@code EccEncryptedSecret} bytes.
+   * @param maxSigningTimeSkewMillis the maximum allowed absolute difference, in milliseconds,
+   *     between the payload SigningTime and the current time.
+   * @param maxSecretLength the maximum expected plaintext secret length, in bytes, or {@link
+   *     Long#MAX_VALUE} to disable size pre-checks.
+   * @return the decrypted token secret.
+   * @throws UaException if the payload is malformed, exceeds limits, fails validation, or cannot be
+   *     decrypted.
+   * @throws IllegalArgumentException if {@code maxSecretLength} is negative.
+   */
+  public static ByteString decrypt(
+      SecurityPolicyProfile profile,
+      KeyPair receiverEphemeralKeyPair,
+      ByteString receiverPublicKey,
+      @Nullable X509Certificate senderCertificate,
+      ByteString expectedNonce,
+      ByteString encodedSecret,
+      long maxSigningTimeSkewMillis,
+      long maxSecretLength)
+      throws UaException {
+
     requireEnhancedSecretProfile(profile);
     requireNonNull(receiverEphemeralKeyPair, "receiverEphemeralKeyPair");
     requireNonNull(receiverPublicKey, "receiverPublicKey");
     requireNonNull(expectedNonce, "expectedNonce");
     requireNonNull(encodedSecret, "encodedSecret");
+    if (maxSecretLength < 0) {
+      throw new IllegalArgumentException("maxSecretLength must be >= 0: " + maxSecretLength);
+    }
 
     ParsedSecret parsed =
         parse(
-            profile, senderCertificate, receiverPublicKey, encodedSecret, maxSigningTimeSkewMillis);
+            profile,
+            senderCertificate,
+            receiverPublicKey,
+            expectedNonce.length(),
+            encodedSecret,
+            maxSigningTimeSkewMillis,
+            maxSecretLength);
 
     ProviderProfile providerProfile = PROVIDER_RESOLVER.resolve(profile);
     PublicKey senderEphemeralPublicKey =
@@ -451,11 +514,34 @@ public final class EccEncryptedSecret {
       SecurityPolicyProfile expectedProfile,
       @Nullable X509Certificate knownSenderCertificate,
       ByteString expectedReceiverPublicKey,
+      int expectedNonceLength,
       ByteString encodedSecret,
-      long maxSigningTimeSkewMillis)
+      long maxSigningTimeSkewMillis,
+      long maxSecretLength)
       throws UaException {
 
     byte[] encodedBytes = encodedSecret.bytesOrEmpty();
+    boolean bounded = maxSecretLength < Long.MAX_VALUE;
+    long maxEncryptedPayloadLength =
+        bounded
+            ? maxEncryptedPayloadLength(expectedProfile, expectedNonceLength, maxSecretLength)
+            : Long.MAX_VALUE;
+
+    if (bounded) {
+      long maxEncodedLength =
+          saturatingAdd(
+              maxEncryptedPayloadLength,
+              (long) MAX_SENDER_CERTIFICATE_CHAIN_BYTES + MAX_ENVELOPE_OVERHEAD_BYTES);
+      if (encodedBytes.length > maxEncodedLength) {
+        throw new UaException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            "EccEncryptedSecret length "
+                + encodedBytes.length
+                + " exceeds maximum "
+                + maxEncodedLength);
+      }
+    }
+
     ByteBuf buffer = Unpooled.wrappedBuffer(encodedBytes);
     OpcUaBinaryDecoder decoder = new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE);
     decoder.setBuffer(buffer);
@@ -489,7 +575,27 @@ public final class EccEncryptedSecret {
         throw new UaException(StatusCodes.Bad_SecurityPolicyRejected, securityPolicyUri);
       }
 
+      if (bounded && buffer.readableBytes() >= Integer.BYTES) {
+        int declaredCertificateLength = buffer.getIntLE(buffer.readerIndex());
+        if (declaredCertificateLength > MAX_SENDER_CERTIFICATE_CHAIN_BYTES) {
+          throw new UaException(
+              StatusCodes.Bad_EncodingLimitsExceeded,
+              "EccEncryptedSecret certificate length "
+                  + declaredCertificateLength
+                  + " exceeds maximum "
+                  + MAX_SENDER_CERTIFICATE_CHAIN_BYTES);
+        }
+      }
+
       ByteString senderCertificateBytes = decoder.decodeByteString();
+      if (bounded && senderCertificateBytes.length() > MAX_SENDER_CERTIFICATE_CHAIN_BYTES) {
+        throw new UaException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            "EccEncryptedSecret certificate length "
+                + senderCertificateBytes.length()
+                + " exceeds maximum "
+                + MAX_SENDER_CERTIFICATE_CHAIN_BYTES);
+      }
       X509Certificate senderCertificate =
           resolveSenderCertificate(senderCertificateBytes, knownSenderCertificate);
 
@@ -516,11 +622,32 @@ public final class EccEncryptedSecret {
       }
 
       int encryptedPayloadStart = buffer.readerIndex();
-      int signatureSize = signatureSize(expectedProfile, senderCertificate.getPublicKey());
+      int remainingAfterKeyData = bodyEndIndex - encryptedPayloadStart;
+      if (maxEncryptedPayloadLength != Long.MAX_VALUE
+          && remainingAfterKeyData
+              > saturatingAdd(maxEncryptedPayloadLength, MAX_SIGNATURE_SIZE_BYTES)) {
+        throw new UaException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            "EccEncryptedSecret encrypted payload length exceeds maximum "
+                + maxEncryptedPayloadLength);
+      }
+
+      int signatureSize = signatureSize(expectedProfile, senderCertificate);
       int signatureStart = bodyEndIndex - signatureSize;
 
       if (signatureStart <= encryptedPayloadStart) {
         throw new UaException(StatusCodes.Bad_DecodingError, "missing encrypted payload");
+      }
+
+      int encryptedPayloadLength = signatureStart - encryptedPayloadStart;
+      if (maxEncryptedPayloadLength != Long.MAX_VALUE
+          && encryptedPayloadLength > maxEncryptedPayloadLength) {
+        throw new UaException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            "EccEncryptedSecret encrypted payload length "
+                + encryptedPayloadLength
+                + " exceeds maximum "
+                + maxEncryptedPayloadLength);
       }
 
       /*
@@ -909,6 +1036,20 @@ public final class EccEncryptedSecret {
     }
   }
 
+  private static int signatureSize(SecurityPolicyProfile profile, X509Certificate certificate)
+      throws UaException {
+    return switch (profile.authAxis()) {
+      case ECDSA_NIST_P256_SHA256, ECDSA_BRAINPOOL_P256R1_SHA256 ->
+          EccSignatureUtil.ECDSA_P256_SHA256_P1363_SIGNATURE_LENGTH;
+      case ECDSA_NIST_P384_SHA384, ECDSA_BRAINPOOL_P384R1_SHA384 ->
+          EccSignatureUtil.ECDSA_P384_SHA384_P1363_SIGNATURE_LENGTH;
+      case ED25519 -> EccSignatureUtil.ED25519_SIGNATURE_LENGTH;
+      case ED448 -> EccSignatureUtil.ED448_SIGNATURE_LENGTH;
+      case RSA_PKCS1_SHA256 -> signatureSize(profile, certificate.getPublicKey());
+      default -> throw unsupported(profile, "signature size");
+    };
+  }
+
   private static int signatureSize(SecurityPolicyProfile profile, PublicKey publicKey)
       throws UaException {
     return switch (profile.authAxis()) {
@@ -927,6 +1068,25 @@ public final class EccEncryptedSecret {
       }
       default -> throw unsupported(profile, "signature size");
     };
+  }
+
+  private static long maxEncryptedPayloadLength(
+      SecurityPolicyProfile profile, int expectedNonceLength, long maxSecretLength) {
+    // Plaintext payload: ByteString(nonce) + ByteString(secret) + up to 255 padding bytes +
+    // UInt16 PayloadPaddingSize, followed by the AEAD authentication tag.
+    long overhead =
+        (long) Integer.BYTES
+            + expectedNonceLength
+            + Integer.BYTES
+            + 255L
+            + Short.BYTES
+            + profile.symmetricSignatureSize();
+    return saturatingAdd(maxSecretLength, overhead);
+  }
+
+  private static long saturatingAdd(long a, long b) {
+    long sum = a + b;
+    return sum < a ? Long.MAX_VALUE : sum;
   }
 
   /**

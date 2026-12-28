@@ -98,10 +98,15 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
     byte[] tokenBytes = token.getPassword().bytesOrEmpty();
 
     if (algorithm != SecurityAlgorithm.None) {
+      long maxPlainTextLength =
+          (long) Integer.BYTES + getMaxPasswordLength(session) + lastNonceLength;
+      int clampedMaxPlainTextLength = (int) Math.min(maxPlainTextLength, Integer.MAX_VALUE);
+
       byte[] plainTextBytes;
 
       try {
-        plainTextBytes = decryptTokenData(session, algorithm, tokenBytes);
+        plainTextBytes =
+            decryptTokenDataWithBound(session, algorithm, tokenBytes, clampedMaxPlainTextLength);
       } catch (UaException e) {
         logTokenFailure("Failed to decrypt legacy username token", session, e);
         throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
@@ -217,6 +222,12 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
                     StatusCodes.Bad_IdentityTokenInvalid,
                     "missing enhanced user-token public key"));
 
+    ByteString encodedSecret = token.getPassword();
+    if (encodedSecret == null || encodedSecret.isNullOrEmpty()) {
+      throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
+    }
+
+    long maxPasswordLength = getMaxPasswordLength(session);
     X509Certificate clientCertificate = channel.getClientCertificate();
 
     ByteString passwordBytes;
@@ -228,18 +239,14 @@ public abstract class AbstractUsernameIdentityValidator extends AbstractIdentity
               receiverPublicKey,
               clientCertificate,
               session.getLastNonce(),
-              token.getPassword(),
-              session
-                  .getServer()
-                  .getConfig()
-                  .getLimits()
-                  .getMaxEccEncryptedSecretSigningTimeSkew());
+              encodedSecret,
+              session.getServer().getConfig().getLimits().getMaxEccEncryptedSecretSigningTimeSkew(),
+              maxPasswordLength);
     } catch (UaException e) {
       logTokenFailure("Failed to validate enhanced username token", session, e);
       throw new UaException(StatusCodes.Bad_IdentityTokenInvalid);
     }
 
-    long maxPasswordLength = getMaxPasswordLength(session);
     if (passwordBytes.length() > maxPasswordLength) {
       LOGGER.debug(
           "Enhanced username token password length {} exceeds limit {} for session {}",
