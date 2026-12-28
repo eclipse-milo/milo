@@ -945,6 +945,7 @@ public class SessionManager {
           session.setIdentity(identity, identityToken);
           session.setLastNonce(serverNonce);
           session.setLocaleIds(request.getLocaleIds());
+          session.updateLastActivity();
 
           var response =
               new ActivateSessionResponse(
@@ -1022,6 +1023,7 @@ public class SessionManager {
             session.setClientAddress(context.clientAddress());
             session.setLastNonce(serverNonce);
             session.setLocaleIds(request.getLocaleIds());
+            session.updateLastActivity();
 
             // Part 4 §5.7.3.1: requests sent via the previous channel are now rejected. Answer
             // the Publish requests still queued from it, or the Subscriptions would spend
@@ -1087,6 +1089,10 @@ public class SessionManager {
       session.setIdentity(identity, identityToken);
       session.setLocaleIds(request.getLocaleIds());
       session.setLastNonce(serverNonce);
+
+      // Part 4 §5.7.2.1: the Session timeout runs from the last Service request on the Session.
+      // ActivateSession is one, so the timeout no longer runs from CreateSession.
+      session.updateLastActivity();
 
       return new ActivateSessionResponse(
           createResponseHeader(request, StatusCode.GOOD, additionalHeader),
