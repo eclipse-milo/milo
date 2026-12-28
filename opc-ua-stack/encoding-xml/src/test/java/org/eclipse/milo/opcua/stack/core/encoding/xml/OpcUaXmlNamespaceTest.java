@@ -212,6 +212,25 @@ class OpcUaXmlNamespaceTest {
         1, document(output).getElementsByTagNameNS(AMB_XML, "RootCauseDataType").getLength());
   }
 
+  // A sparse NamespaceTable (from a server with empty NamespaceArray slots) yields null entries in
+  // toArray(). OpcUaXmlEncoder.reset() must skip unassigned indices rather than failing with NPE
+  // on Map.of().getOrDefault(null, ...) or binding an empty prefix URI.
+  @Test
+  void sparseNamespaceTableSkipsUnassignedIndicesDuringXmlEncoding() throws Exception {
+    var context = new DefaultEncodingContext();
+    context.getNamespaceTable().set(4, DI);
+    context.getNamespaceTable().set(6, AMB);
+
+    EncodingContext mapped = context.withXmlNamespaceUris(MAPPINGS);
+    String output = encode(mapped, rootCause());
+    validate(output);
+
+    Document body = document(output);
+    assertEquals(
+        "ns=4;i=42",
+        body.getElementsByTagNameNS(Namespaces.OPC_UA_XSD, "Identifier").item(0).getTextContent());
+  }
+
   // Part 6 5.3.5: local field names belong to their declaring schema, including inherited fields.
   // This also exercises both NodeId overloads and restores the enclosing namespace after nesting.
   @Test

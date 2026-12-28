@@ -12,7 +12,6 @@ package org.eclipse.milo.opcua.stack.core;
 
 import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;
-import java.util.Comparator;
 import java.util.Map;
 import java.util.function.Consumer;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UNumber;
@@ -110,13 +109,31 @@ public abstract class UriArray<I extends UNumber> {
   }
 
   /**
-   * @return an array of registered URIs, ordered by index ascending.
+   * @return an array of registered URIs indexed by their table index, with {@code null} at any
+   *     unassigned indices.
    */
   public synchronized String[] toArray() {
-    return uriMap.entrySet().stream()
-        .sorted(Comparator.comparingInt(e -> e.getKey().intValue()))
-        .map(Map.Entry::getValue)
-        .toArray(String[]::new);
+    if (uriMap.isEmpty()) {
+      return new String[0];
+    }
+
+    int maxIndex = -1;
+    for (I index : uriMap.keySet()) {
+      long value = index.longValue();
+      if (value >= Integer.MAX_VALUE) {
+        throw new IllegalStateException("URI index exceeds maximum array length: " + value);
+      }
+      if (value > maxIndex) {
+        maxIndex = (int) value;
+      }
+    }
+
+    String[] array = new String[maxIndex + 1];
+    for (Map.Entry<I, String> entry : uriMap.entrySet()) {
+      array[entry.getKey().intValue()] = entry.getValue();
+    }
+
+    return array;
   }
 
   /**

@@ -86,4 +86,15 @@ class UriArrayTest {
 
     assertArrayEquals(new String[] {"foo", "bar", "baz"}, array.toArray());
   }
+
+  // Reproduces #2529: compacting unassigned indices in toArray() shifts subsequent URIs to lower
+  // indices, breaking callers that index the returned array by table index.
+  @Test
+  void toArrayPreservesSparseIndices() {
+    array.set(0, "foo");
+    array.set(1, "bar");
+    array.set(4, "baz");
+
+    assertArrayEquals(new String[] {"foo", "bar", null, null, "baz"}, array.toArray());
+  }
 }

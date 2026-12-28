@@ -13,6 +13,7 @@ package org.eclipse.milo.opcua.sdk.client;
 import static java.util.Objects.requireNonNullElse;
 import static org.eclipse.milo.opcua.sdk.client.session.SessionFsm.SessionInitializer;
 import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.uint;
+import static org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.Unsigned.ushort;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -191,11 +192,12 @@ public class OpcUaClient {
   // Package-private and non-final so tests can shorten the bound. See disconnectAsync().
   static long disconnectCloseSessionTimeoutMillis = 5_000L;
 
+  private static final Logger LOGGER = LoggerFactory.getLogger(OpcUaClient.class);
+
   static {
-    Logger logger = LoggerFactory.getLogger(OpcUaClient.class);
-    logger.info("Java version: {}", System.getProperty("java.version"));
-    logger.info("Eclipse Milo OPC UA Stack version: {}", Stack.VERSION);
-    logger.info("Eclipse Milo OPC UA Client SDK version: {}", SDK_VERSION);
+    LOGGER.info("Java version: {}", System.getProperty("java.version"));
+    LOGGER.info("Eclipse Milo OPC UA Stack version: {}", Stack.VERSION);
+    LOGGER.info("Eclipse Milo OPC UA Client SDK version: {}", SDK_VERSION);
   }
 
   /**
@@ -1407,34 +1409,81 @@ public class OpcUaClient {
   }
 
   private void updateNamespaceTable(String[] namespaceArray) {
-    if (namespaceArray.length > UShort.MAX_VALUE) {
-      logger.warn("NamespaceTable returned by server contains {} entries", namespaceArray.length);
+    updateNamespaceTable(getNamespaceTable(), namespaceArray);
+  }
+
+  private void updateServerTable(String[] serverArray) {
+    updateServerTable(getServerTable(), serverArray);
+  }
+
+  static void updateNamespaceTable(NamespaceTable namespaceTable, String[] namespaceArray) {
+    int maxEntries = UShort.MAX_VALUE + 1;
+    if (namespaceArray.length > maxEntries) {
+      LOGGER.warn(
+          "NamespaceTable returned by server contains {} entries; truncating to {}",
+          namespaceArray.length,
+          maxEntries);
     }
 
-    NamespaceTable namespaceTable = getNamespaceTable();
+    if (namespaceArray.length > 0 && !Namespaces.OPC_UA.equals(namespaceArray[0])) {
+      LOGGER.warn(
+          "NamespaceArray[0] returned by server was '{}', expected '{}'",
+          namespaceArray[0],
+          Namespaces.OPC_UA);
+    }
+
+    int limit = Math.min(namespaceArray.length, maxEntries);
 
     namespaceTable.update(uriTable -> {
       uriTable.clear();
+      uriTable.put(ushort(0), Namespaces.OPC_UA);
 
-      namespaceTable.add(Namespaces.OPC_UA);
-      for (String uri : namespaceArray) {
-        namespaceTable.add(uri);
+      for (int i = 1; i < limit; i++) {
+        String uri = namespaceArray[i];
+        if (uri == null || uri.isEmpty()) {
+          continue;
+        }
+
+        UShort existingIndex = uriTable.inverse().get(uri);
+        if (existingIndex != null) {
+          LOGGER.warn(
+              "Duplicate namespace URI '{}' at index {} (already registered at index {}); ignoring",
+              uri,
+              i,
+              existingIndex);
+          continue;
+        }
+
+        uriTable.put(ushort(i), uri);
       }
     });
   }
 
-  private void updateServerTable(String[] serverArray) {
+  static void updateServerTable(ServerTable serverTable, String[] serverArray) {
     if (serverArray.length > UShort.MAX_VALUE) {
-      logger.warn("ServerTable returned by server contains {} entries", serverArray.length);
+      LOGGER.warn("ServerTable returned by server contains {} entries", serverArray.length);
     }
 
-    ServerTable serverTable = getServerTable();
+    serverTable.update(uriTable -> {
+      uriTable.clear();
 
-    serverTable.update(map -> {
-      map.clear();
+      for (int i = 0; i < serverArray.length; i++) {
+        String uri = serverArray[i];
+        if (uri == null || uri.isEmpty()) {
+          continue;
+        }
 
-      for (String uri : serverArray) {
-        serverTable.add(uri);
+        UInteger existingIndex = uriTable.inverse().get(uri);
+        if (existingIndex != null) {
+          LOGGER.warn(
+              "Duplicate server URI '{}' at index {} (already registered at index {}); ignoring",
+              uri,
+              i,
+              existingIndex);
+          continue;
+        }
+
+        uriTable.put(uint(i), uri);
       }
     });
   }
