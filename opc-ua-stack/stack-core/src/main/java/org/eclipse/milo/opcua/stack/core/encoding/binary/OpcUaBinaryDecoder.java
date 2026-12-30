@@ -70,6 +70,15 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   /** The most elements an array is allocated room for before any of them have been decoded. */
   private static final int MAX_INITIAL_ARRAY_CAPACITY = 1024;
 
+  /** The maximum number of dimensions a decoded Matrix or Variant array may declare. */
+  static final int MAX_MATRIX_RANK = 32;
+
+  /**
+   * Maximum number of zero-byte elements decoded during a single top-level decode operation across
+   * nested structures and ExtensionObject bodies.
+   */
+  static final int MAX_ZERO_BYTE_ELEMENTS = 16_384;
+
   /** Bytes read per block by fixed-width array decoders. */
   private static final int ARRAY_BLOCK_SIZE = 8192;
 
@@ -162,13 +171,28 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     if (length == -1) {
       return null;
     } else {
-      checkArrayLength(length);
-
       @SuppressWarnings("unchecked")
       IntFunction<T[]> newArray = n -> (T[]) Array.newInstance(clazz, n);
 
-      return decodeElements(length, newArray, read);
+      return decodeArray(length, newArray, read);
     }
+  }
+
+  /**
+   * Decode {@code length} elements with {@code read} into an array created by {@code newArray}.
+   *
+   * @param length the number of elements to decode; must be non-negative.
+   * @param newArray creates an array of the requested capacity.
+   * @param read decodes a single element.
+   * @param <T> the element type.
+   * @return an array of {@code length} decoded elements.
+   * @throws UaSerializationException if {@code length} is negative or exceeds the decoder's
+   *     encoding limits or zero-byte element budget.
+   */
+  public <T> T[] decodeArray(int length, IntFunction<T[]> newArray, Supplier<T> read)
+      throws UaSerializationException {
+    checkArrayLength(length);
+    return decodeBoundedElements(length, newArray, read);
   }
 
   public int decodeBit() throws UaSerializationException {
@@ -525,7 +549,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
             int[] dimensions = decodeDimensions();
 
             if (dimensions.length > 0) {
-              int dimensionsLength = calculateMatrixLength(dimensions);
+              int dimensionsLength = calculateMatrixLength(dimensions, false);
               if (dimensionsLength != length) {
                 throw new UaSerializationException(
                     StatusCodes.Bad_DecodingError,
@@ -601,6 +625,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     } else {
       checkArrayLength(length);
       checkRemainingBytes(length, Integer.BYTES);
+      checkMatrixRank(length);
 
       int[] is = new int[length];
       for (int i = 0; i < length; i++) {
@@ -1371,7 +1396,12 @@ public class OpcUaBinaryDecoder implements UaDecoder {
   private UaStructuredType decodeNested(DataTypeCodec codec) throws UaSerializationException {
     int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
     try {
-      return codec.decode(context, this);
+      int previousBudgetScope = ZeroByteElementBudget.enter();
+      try {
+        return codec.decode(context, this);
+      } finally {
+        ZeroByteElementBudget.exit(previousBudgetScope);
+      }
     } finally {
       NestingLevels.DECODED_STRUCTURES.exit(previous);
     }
@@ -1566,25 +1596,20 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       }
 
       // No remaining-bytes check: a structure with no fields encodes as zero bytes.
-      int capacity = Math.min(length, MAX_INITIAL_ARRAY_CAPACITY);
-      UaStructuredType[] values = (UaStructuredType[]) Array.newInstance(codec.getType(), capacity);
-
-      if (length > 0) {
-        // The elements are siblings, so they share one nesting level, entered once for the array.
-        int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
-        try {
-          for (int i = 0; i < length; i++) {
-            if (i == values.length) {
-              values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
-            }
-            values[i] = codec.decode(context, this);
-          }
-        } finally {
-          NestingLevels.DECODED_STRUCTURES.exit(previous);
-        }
+      if (length == 0) {
+        return (UaStructuredType[]) Array.newInstance(codec.getType(), 0);
       }
 
-      return values;
+      // The elements are siblings, so they share one nesting level, entered once for the array.
+      int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
+      try {
+        return decodeBoundedElements(
+            length,
+            n -> (UaStructuredType[]) Array.newInstance(codec.getType(), n),
+            () -> codec.decode(context, this));
+      } finally {
+        NestingLevels.DECODED_STRUCTURES.exit(previous);
+      }
     }
   }
 
@@ -1665,6 +1690,43 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     }
   }
 
+  private long bitPosition() {
+    return ((long) buffer.readerIndex() << 3) - bitsRemaining;
+  }
+
+  private <T> T[] decodeBoundedElements(
+      int length, IntFunction<T[]> newArray, Supplier<T> decodeElement)
+      throws UaSerializationException {
+
+    if (length == 0) {
+      return newArray.apply(0);
+    }
+
+    int previousBudgetScope = ZeroByteElementBudget.enter();
+    try {
+      T[] values = newArray.apply(Math.min(length, MAX_INITIAL_ARRAY_CAPACITY));
+
+      for (int i = 0; i < length; i++) {
+        long positionBefore = bitPosition();
+        T element = decodeElement.get();
+
+        if (bitPosition() == positionBefore) {
+          ZeroByteElementBudget.record(context);
+        }
+
+        if (i == values.length) {
+          values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
+        }
+
+        values[i] = element;
+      }
+
+      return values;
+    } finally {
+      ZeroByteElementBudget.exit(previousBudgetScope);
+    }
+  }
+
   /**
    * Decode {@code length} elements with {@code decodeElement} into an array created by {@code
    * newArray}.
@@ -1693,8 +1755,20 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     return values;
   }
 
-  private int calculateMatrixLength(int[] dimensions) throws UaSerializationException {
-    int length = 1;
+  private static void checkMatrixRank(int rank) throws UaSerializationException {
+    if (rank > MAX_MATRIX_RANK) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded,
+          String.format("matrix rank exceeds max rank (rank=%s, max=%s)", rank, MAX_MATRIX_RANK));
+    }
+  }
+
+  private int calculateMatrixLength(int[] dimensions, boolean allowEmpty)
+      throws UaSerializationException {
+
+    checkMatrixRank(dimensions.length);
+
+    int zeros = 0;
 
     for (int dimension : dimensions) {
       if (dimension < 0) {
@@ -1703,26 +1777,51 @@ public class OpcUaBinaryDecoder implements UaDecoder {
             String.format("matrix dimension must not be negative (dimension=%s)", dimension));
       }
 
-      checkArrayLength(dimension);
-
-      if (length == 0 || dimension == 0) {
-        length = 0;
-      } else {
-        try {
-          length = Math.multiplyExact(length, dimension);
-        } catch (ArithmeticException e) {
+      if (dimension == 0) {
+        if (!allowEmpty) {
           throw new UaSerializationException(
-              StatusCodes.Bad_EncodingLimitsExceeded,
-              String.format(
-                  "matrix length exceeds Integer.MAX_VALUE (dimensions=%s)",
-                  Arrays.toString(dimensions)));
+              StatusCodes.Bad_DecodingError,
+              String.format("matrix dimension must be positive (dimension=%s)", dimension));
         }
+        zeros++;
       }
     }
 
-    checkArrayLength(length);
+    if (zeros > 0) {
+      if (zeros != dimensions.length) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_DecodingError,
+            String.format(
+                "matrix dimensions must be all zero or all positive (dimensions=%s)",
+                Arrays.toString(dimensions)));
+      }
+      return 0;
+    }
 
-    return length;
+    int maxMessageSize = context.getEncodingLimits().getMaxMessageSize();
+    long length = 1L;
+
+    for (int dimension : dimensions) {
+      if (dimension > maxMessageSize) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            String.format(
+                "matrix dimension exceeds max message size (dimension=%s, max=%s)",
+                dimension, maxMessageSize));
+      }
+
+      length *= dimension;
+
+      if (length > maxMessageSize) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            String.format(
+                "matrix length exceeds max message size (dimensions=%s, max=%s)",
+                Arrays.toString(dimensions), maxMessageSize));
+      }
+    }
+
+    return (int) length;
   }
 
   @Override
@@ -1730,7 +1829,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     int[] dimensions = decodeMatrixDimensions();
     if (dimensions == null) return Matrix.ofNull();
 
-    int length = calculateMatrixLength(dimensions);
+    int length = calculateMatrixLength(dimensions, true);
     checkRemainingBytes(length, MIN_BUILTIN_ELEMENT_SIZE);
 
     Object flatArray = decodeBuiltinTypeArray(dataType.getTypeId(), length);
@@ -1749,7 +1848,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     int[] dimensions = decodeMatrixDimensions();
     if (dimensions == null) return Matrix.ofNull();
 
-    int length = calculateMatrixLength(dimensions);
+    int length = calculateMatrixLength(dimensions, true);
 
     DataTypeCodec codec = context.getDataTypeManager().getCodec(dataTypeId);
 
@@ -1761,11 +1860,22 @@ public class OpcUaBinaryDecoder implements UaDecoder {
     // Kept as Object[]: DataTypeCodec.getType() is unbounded, so generic codecs may report a
     // component type that is not a UaStructuredType (the encoder supports such matrices too).
     // No remaining-bytes check: a structure with no fields encodes as zero bytes.
-    Object[] flatArray =
-        decodeElements(
-            length,
-            n -> (Object[]) Array.newInstance(codec.getType(), n),
-            () -> decodeNested(codec));
+    Object[] flatArray;
+    if (length == 0) {
+      flatArray = (Object[]) Array.newInstance(codec.getType(), 0);
+    } else {
+      // The elements are siblings, so they share one nesting level, entered once for the matrix.
+      int previous = NestingLevels.DECODED_STRUCTURES.enter(context);
+      try {
+        flatArray =
+            decodeBoundedElements(
+                length,
+                n -> (Object[]) Array.newInstance(codec.getType(), n),
+                () -> codec.decode(context, this));
+      } finally {
+        NestingLevels.DECODED_STRUCTURES.exit(previous);
+      }
+    }
 
     return new Matrix(flatArray, dimensions, OpcUaDataType.ExtensionObject, dataTypeId.expanded());
   }
@@ -1801,6 +1911,7 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       }
 
       checkRemainingBytes(length, Integer.BYTES);
+      checkMatrixRank(length);
 
       int[] dimensions = new int[length];
       for (int i = 0; i < length; i++) {
@@ -1808,6 +1919,47 @@ public class OpcUaBinaryDecoder implements UaDecoder {
       }
 
       return dimensions;
+    }
+  }
+
+  /**
+   * Per-thread counter for decoded elements that consume no input bytes or bits.
+   *
+   * <p>The counter is scoped to the outermost decode operation on the current thread so nested
+   * structure arrays, fixed-length BSD arrays, and ExtensionObject bodies decoded inline share one
+   * cumulative budget. Leaving the outermost scope resets the count so reused threads never retain
+   * stale state.
+   */
+  private static final class ZeroByteElementBudget {
+
+    // state[0] = active decode scope depth, state[1] = cumulative zero-byte elements in scope
+    private static final ThreadLocal<int[]> STATE = ThreadLocal.withInitial(() -> new int[2]);
+
+    static int enter() {
+      int[] state = STATE.get();
+      int previous = state[0];
+      state[0] = previous + 1;
+      return previous;
+    }
+
+    static void exit(int previous) {
+      int[] state = STATE.get();
+      state[0] = previous;
+      if (previous == 0) {
+        state[1] = 0;
+      }
+    }
+
+    static void record(EncodingContext context) throws UaSerializationException {
+      int limit = Math.min(context.getEncodingLimits().getMaxMessageSize(), MAX_ZERO_BYTE_ELEMENTS);
+      int[] state = STATE.get();
+      int count = ++state[1];
+
+      if (count > limit) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            "zero-byte structure element count exceeds limit: " + limit);
+      }
     }
   }
 }

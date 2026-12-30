@@ -45,6 +45,7 @@ import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.asn1.x509.KeyUsage;
+import org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.cert.CertIOException;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
@@ -54,6 +55,10 @@ import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
+import org.eclipse.milo.opcua.stack.core.security.DefaultClientCertificateValidator;
+import org.eclipse.milo.opcua.stack.core.security.DefaultServerCertificateValidator;
+import org.eclipse.milo.opcua.stack.core.security.MemoryCertificateQuarantine;
+import org.eclipse.milo.opcua.stack.core.security.MemoryTrustListManager;
 import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.util.CrlTestUtil;
@@ -705,6 +710,129 @@ public class CertificateValidationUtilTest {
           buildTrustedCertPath(chain, Set.of(leaf), emptySet(), approved)
               .getTrustAnchor()
               .getTrustedCert());
+    }
+
+    // Presenting a self-signed root with the same subject and public key as a trusted legacy
+    // application certificate must not allow the application certificate to enter the path as a
+    // trusted intermediate CA. Direct presentation of the trusted application certificate remains
+    // accepted.
+    @Test
+    void peerSuppliedRootCannotTurnTrustedApplicationIntoIntermediateCa() throws Exception {
+      X509Certificate peerLeaf =
+          new CaSignedCertificateBuilder(rsaKeyPair1, application, rsaKeyPair2.getPrivate())
+              .setCommonName("Issued Leaf")
+              .setApplicationUri("urn:eclipse:milo:test:issued-leaf")
+              .setIsCa(false)
+              .setKeyUsage(
+                  KeyUsage.digitalSignature
+                      | KeyUsage.nonRepudiation
+                      | KeyUsage.keyEncipherment
+                      | KeyUsage.dataEncipherment)
+              .setExtendedKeyUsage(
+                  List.of(KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth))
+              .build();
+
+      X509Certificate substituteRoot = createSubstituteRoot(application, rsaKeyPair2);
+      List<X509Certificate> chain = List.of(peerLeaf, application, substituteRoot);
+
+      assertRejected(chain, Set.of(application), emptySet());
+
+      var trustList = new MemoryTrustListManager();
+      trustList.addTrustedCertificate(application);
+
+      var serverValidator =
+          new DefaultServerCertificateValidator(trustList, new MemoryCertificateQuarantine());
+      var clientValidator =
+          new DefaultClientCertificateValidator(trustList, new MemoryCertificateQuarantine());
+
+      // Control: direct trust in the self-signed application certificate still works.
+      serverValidator.validateCertificateChain(List.of(application), null, null);
+      clientValidator.validateCertificateChain(List.of(application), null, null);
+
+      UaException serverError =
+          assertThrows(
+              UaException.class, () -> serverValidator.validateCertificateChain(chain, null, null));
+      assertEquals(StatusCodes.Bad_SecurityChecksFailed, serverError.getStatusCode().value());
+
+      UaException clientError =
+          assertThrows(
+              UaException.class, () -> clientValidator.validateCertificateChain(chain, null, null));
+      assertEquals(StatusCodes.Bad_SecurityChecksFailed, clientError.getStatusCode().value());
+    }
+
+    // Issuer eligibility applies to every CA certificate on a built path, not only roots. A
+    // CA-signed application certificate with cA=true, digitalSignature, and a URI SAN cannot act
+    // as an intermediate CA unless explicitly approved.
+    @Test
+    void caSignedUriBearingApplicationCertificateCannotActAsIntermediateCa() throws Exception {
+      X509Certificate caSignedApp =
+          new CaSignedCertificateBuilder(
+                  rsaKeyPair2, caRoot, testCertificates.getPrivateKey(ALIAS_CA_ROOT))
+              .setCommonName("CA-Signed Legacy App")
+              .setOrganization("Eclipse Milo")
+              .setApplicationUri("urn:eclipse:milo:test:ca-signed-legacy-app")
+              .setIsCa(true)
+              .setPathLengthConstraint(0)
+              .setKeyUsage(KeyUsage.digitalSignature | KeyUsage.keyCertSign)
+              .build();
+
+      X509Certificate childLeaf =
+          new CaSignedCertificateBuilder(rsaKeyPair1, caSignedApp, rsaKeyPair2.getPrivate())
+              .setCommonName("Child Leaf")
+              .setApplicationUri("urn:eclipse:milo:test:child-leaf")
+              .setIsCa(false)
+              .setKeyUsage(KeyUsage.digitalSignature)
+              .build();
+
+      List<X509Certificate> chain = List.of(childLeaf, caSignedApp, caRoot);
+
+      // Control: the CA-signed application certificate itself validates as an end entity.
+      assertEquals(
+          caRoot,
+          buildTrustedCertPath(List.of(caSignedApp, caRoot), Set.of(caSignedApp), emptySet())
+              .getTrustAnchor()
+              .getTrustedCert());
+
+      assertRejected(chain, Set.of(caSignedApp), emptySet());
+      assertRejected(chain, Set.of(caRoot), emptySet());
+
+      // Explicitly approving the intermediate restores issuance when a trusted cert is on the path.
+      assertEquals(
+          caRoot,
+          buildTrustedCertPath(chain, Set.of(caRoot), emptySet(), Set.of(caSignedApp))
+              .getTrustAnchor()
+              .getTrustedCert());
+    }
+
+    private X509Certificate createSubstituteRoot(X509Certificate target, KeyPair keyPair)
+        throws Exception {
+      long now = System.currentTimeMillis();
+      X500Name name = X500Name.getInstance(target.getSubjectX500Principal().getEncoded());
+      var certBuilder =
+          new X509v3CertificateBuilder(
+              name,
+              target.getSerialNumber().add(BigInteger.ONE),
+              new Date(now - ONE_DAY_MS),
+              new Date(now + 365 * ONE_DAY_MS),
+              name,
+              SubjectPublicKeyInfo.getInstance(keyPair.getPublic().getEncoded()));
+
+      certBuilder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+      certBuilder.addExtension(
+          Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+      certBuilder.addExtension(
+          Extension.subjectKeyIdentifier,
+          false,
+          new SubjectKeyIdentifier(new byte[] {1, 2, 3, 4, 5, 6, 7, 8}));
+
+      ContentSigner signer =
+          new JcaContentSignerBuilder("SHA256withRSA")
+              .setProvider(BOUNCY_CASTLE_PROVIDER)
+              .build(keyPair.getPrivate());
+
+      return new JcaX509CertificateConverter()
+          .setProvider(BOUNCY_CASTLE_PROVIDER)
+          .getCertificate(certBuilder.build(signer));
     }
 
     private void assertRejected(

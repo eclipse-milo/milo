@@ -153,14 +153,14 @@ public class OpcUaBinaryDecoderTest {
     ByteBuf buffer = Unpooled.buffer();
     buffer.writeIntLE(2);
     buffer.writeIntLE(0);
-    buffer.writeIntLE(2);
+    buffer.writeIntLE(0);
 
     Matrix matrix =
         new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
             .setBuffer(buffer)
             .decodeMatrix(null, OpcUaDataType.Int32);
 
-    assertArrayEquals(new int[] {0, 2}, matrix.getDimensions());
+    assertArrayEquals(new int[] {0, 0}, matrix.getDimensions());
     assertEquals(0, Array.getLength(matrix.getElements()));
   }
 
@@ -169,7 +169,7 @@ public class OpcUaBinaryDecoderTest {
     ByteBuf buffer = Unpooled.buffer();
     buffer.writeIntLE(2);
     buffer.writeIntLE(0);
-    buffer.writeIntLE(2);
+    buffer.writeIntLE(0);
 
     Matrix matrix =
         new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
@@ -179,7 +179,7 @@ public class OpcUaBinaryDecoderTest {
                 XVType.TYPE_ID.toNodeIdOrThrow(
                     DefaultEncodingContext.INSTANCE.getNamespaceTable()));
 
-    assertArrayEquals(new int[] {0, 2}, matrix.getDimensions());
+    assertArrayEquals(new int[] {0, 0}, matrix.getDimensions());
     assertEquals(0, Array.getLength(matrix.getElements()));
     assertEquals(XVType.TYPE_ID, matrix.getDataTypeId().orElseThrow());
   }
@@ -323,7 +323,7 @@ public class OpcUaBinaryDecoderTest {
     ByteBuf buffer = Unpooled.buffer();
     buffer.writeIntLE(2);
     buffer.writeIntLE(0);
-    buffer.writeIntLE(2);
+    buffer.writeIntLE(0);
 
     Matrix matrix =
         new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
@@ -415,5 +415,142 @@ public class OpcUaBinaryDecoderTest {
     assertEquals(1, values.length);
     assertEquals(7, values[0].symbolicId());
     assertEquals(0, buffer.readableBytes(), "element decoder consumed the wrong number of bytes");
+  }
+
+  // OPC 10000-6 §5.2.2.16: every Variant ArrayDimensions entry must be greater than zero.
+  // Accepting a zero dimension allowed shapes like [46340, 46340, 0] with zero elements to pass
+  // decoding as a Matrix whose dimensions have a huge non-zero prefix.
+  @ParameterizedTest
+  @MethodSource("nonPositiveVariantMatrixDimensions")
+  void decodeVariantRejectsNonPositiveMatrixDimensions(int[] dimensions) {
+    ByteBuf buffer = Unpooled.buffer();
+    buffer.writeByte(OpcUaDataType.Int32.getTypeId() | 0xC0);
+    buffer.writeIntLE(0);
+    buffer.writeIntLE(dimensions.length);
+    for (int dimension : dimensions) {
+      buffer.writeIntLE(dimension);
+    }
+
+    UaSerializationException ex =
+        assertThrows(
+            UaSerializationException.class,
+            () ->
+                new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
+                    .setBuffer(buffer)
+                    .decodeVariant());
+
+    assertEquals(new StatusCode(StatusCodes.Bad_DecodingError), ex.getStatusCode());
+  }
+
+  static Stream<int[]> nonPositiveVariantMatrixDimensions() {
+    return Stream.of(new int[] {46340, 46340, 0}, new int[] {0, 0});
+  }
+
+  // Matrix rank is bounded to prevent high-rank allocations during decoding and unflattening.
+  @Test
+  void decodeVariantRejectsMatrixRankAboveLimit() {
+    int rank = 33;
+    ByteBuf buffer = Unpooled.buffer();
+    buffer.writeByte(OpcUaDataType.Int32.getTypeId() | 0xC0);
+    buffer.writeIntLE(1);
+    buffer.writeIntLE(42);
+    buffer.writeIntLE(rank);
+    for (int i = 0; i < rank; i++) {
+      buffer.writeIntLE(1);
+    }
+
+    UaSerializationException ex =
+        assertThrows(
+            UaSerializationException.class,
+            () ->
+                new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
+                    .setBuffer(buffer)
+                    .decodeVariant());
+
+    assertEquals(new StatusCode(StatusCodes.Bad_EncodingLimitsExceeded), ex.getStatusCode());
+  }
+
+  // Inline structure-field matrices allow an all-zero empty shape (e.g. [0, 0]) but must reject
+  // mixed zero and positive dimensions such as [46340, 46340, 0] or [0, 2].
+  @ParameterizedTest
+  @MethodSource("mixedZeroMatrixDimensions")
+  void decodeMatrixRejectsMixedZeroAndPositiveDimensions(int[] dimensions) throws Exception {
+    ByteBuf builtinBuffer = Unpooled.buffer();
+    builtinBuffer.writeIntLE(dimensions.length);
+    for (int dimension : dimensions) {
+      builtinBuffer.writeIntLE(dimension);
+    }
+
+    UaSerializationException builtinEx =
+        assertThrows(
+            UaSerializationException.class,
+            () ->
+                new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
+                    .setBuffer(builtinBuffer)
+                    .decodeMatrix(null, OpcUaDataType.Int32));
+    assertEquals(new StatusCode(StatusCodes.Bad_DecodingError), builtinEx.getStatusCode());
+
+    ByteBuf structBuffer = Unpooled.buffer();
+    structBuffer.writeIntLE(dimensions.length);
+    for (int dimension : dimensions) {
+      structBuffer.writeIntLE(dimension);
+    }
+
+    UaSerializationException structEx =
+        assertThrows(
+            UaSerializationException.class,
+            () ->
+                new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
+                    .setBuffer(structBuffer)
+                    .decodeStructMatrix(
+                        null,
+                        XVType.TYPE_ID.toNodeIdOrThrow(
+                            DefaultEncodingContext.INSTANCE.getNamespaceTable())));
+    assertEquals(new StatusCode(StatusCodes.Bad_DecodingError), structEx.getStatusCode());
+  }
+
+  static Stream<int[]> mixedZeroMatrixDimensions() {
+    return Stream.of(new int[] {46340, 46340, 0}, new int[] {0, 2});
+  }
+
+  // Inline structure-field matrices enforce the same maximum rank as Variant matrices.
+  @Test
+  void decodeMatrixRejectsRankAboveLimit() throws Exception {
+    int rank = 33;
+    ByteBuf builtinBuffer = Unpooled.buffer();
+    builtinBuffer.writeIntLE(rank);
+    for (int i = 0; i < rank; i++) {
+      builtinBuffer.writeIntLE(1);
+    }
+    builtinBuffer.writeIntLE(42);
+
+    UaSerializationException builtinEx =
+        assertThrows(
+            UaSerializationException.class,
+            () ->
+                new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
+                    .setBuffer(builtinBuffer)
+                    .decodeMatrix(null, OpcUaDataType.Int32));
+    assertEquals(new StatusCode(StatusCodes.Bad_EncodingLimitsExceeded), builtinEx.getStatusCode());
+
+    ByteBuf structBuffer = Unpooled.buffer();
+    structBuffer.writeIntLE(rank);
+    for (int i = 0; i < rank; i++) {
+      structBuffer.writeIntLE(1);
+    }
+    structBuffer.writeDoubleLE(1.0);
+    structBuffer.writeFloatLE(2.0f);
+
+    UaSerializationException structEx =
+        assertThrows(
+            UaSerializationException.class,
+            () ->
+                new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE)
+                    .setBuffer(structBuffer)
+                    .decodeStructMatrix(
+                        null,
+                        XVType.TYPE_ID.toNodeIdOrThrow(
+                            DefaultEncodingContext.INSTANCE.getNamespaceTable())));
+    assertEquals(new StatusCode(StatusCodes.Bad_EncodingLimitsExceeded), structEx.getStatusCode());
   }
 }

@@ -64,6 +64,8 @@ import org.jspecify.annotations.Nullable;
 @NullMarked
 public class JsonStructCodec extends GenericDataTypeCodec<JsonStruct> {
 
+  private static final int MAX_MATRIX_RANK = 32;
+
   private final Lazy<Map<StructureField, Object>> hints = new Lazy<>();
 
   private final StructureDefinition definition;
@@ -360,28 +362,41 @@ public class JsonStructCodec extends GenericDataTypeCodec<JsonStruct> {
     return matrix
         .getDataType()
         .map(dataType ->
-            decodeBuiltinDataTypeMatrix(matrix.getElements(), dataType, matrix.getDimensions(), 0))
+            decodeBuiltinDataTypeMatrix(matrix.getElements(), dataType, matrix.getDimensions()))
         .orElse(JsonNull.INSTANCE);
   }
 
   private static JsonElement decodeBuiltinDataTypeMatrix(
-      Object flatArray, OpcUaDataType dataType, int[] dimensions, int offset) {
-    var jsonArray = new JsonArray();
+      Object flatArray, OpcUaDataType dataType, int[] dimensions) {
+    int[] strides = computeMatrixStrides(flatArray, dimensions);
+    if (strides == null) {
+      return new JsonArray();
+    }
 
-    if (dimensions.length == 1) {
-      for (int i = 0; i < dimensions[0]; i++) {
+    return decodeBuiltinDataTypeMatrix(flatArray, dataType, dimensions, strides, 0, 0);
+  }
+
+  private static JsonElement decodeBuiltinDataTypeMatrix(
+      Object flatArray,
+      OpcUaDataType dataType,
+      int[] dimensions,
+      int[] strides,
+      int dimIndex,
+      int offset) {
+
+    var jsonArray = new JsonArray();
+    int len = dimensions[dimIndex];
+
+    if (dimIndex == dimensions.length - 1) {
+      for (int i = 0; i < len; i++) {
         jsonArray.add(JsonConversions.from(Array.get(flatArray, offset + i), dataType));
       }
     } else {
-      int[] dimensionsTail = Arrays.copyOfRange(dimensions, 1, dimensions.length);
-
-      for (int i = 0; i < dimensions[0]; i++) {
+      int stride = strides[dimIndex];
+      for (int i = 0; i < len; i++) {
         JsonElement e =
             decodeBuiltinDataTypeMatrix(
-                flatArray,
-                dataType,
-                dimensionsTail,
-                offset + i * Arrays.stream(dimensionsTail).reduce(1, (a, b) -> a * b));
+                flatArray, dataType, dimensions, strides, dimIndex + 1, offset + i * stride);
         jsonArray.add(e);
       }
     }
@@ -391,11 +406,21 @@ public class JsonStructCodec extends GenericDataTypeCodec<JsonStruct> {
 
   static JsonElement decodeEnumMatrix(Matrix matrix) {
     return decodeBuiltinDataTypeMatrix(
-        matrix.getElements(), OpcUaDataType.Int32, matrix.getDimensions(), 0);
+        matrix.getElements(), OpcUaDataType.Int32, matrix.getDimensions());
   }
 
   static JsonElement decodeStructMatrix(EncodingContext context, Matrix matrix, boolean subtyped) {
-    return decodeStructMatrix(context, matrix.getElements(), subtyped, matrix.getDimensions(), 0);
+    return decodeStructMatrix(context, matrix.getElements(), subtyped, matrix.getDimensions());
+  }
+
+  private static JsonElement decodeStructMatrix(
+      EncodingContext context, Object flatArray, boolean decodeExtensionObject, int[] dimensions) {
+    int[] strides = computeMatrixStrides(flatArray, dimensions);
+    if (strides == null) {
+      return new JsonArray();
+    }
+
+    return decodeStructMatrix(context, flatArray, decodeExtensionObject, dimensions, strides, 0, 0);
   }
 
   private static JsonElement decodeStructMatrix(
@@ -403,12 +428,15 @@ public class JsonStructCodec extends GenericDataTypeCodec<JsonStruct> {
       Object flatArray,
       boolean decodeExtensionObject,
       int[] dimensions,
+      int[] strides,
+      int dimIndex,
       int offset) {
 
     var jsonArray = new JsonArray();
+    int len = dimensions[dimIndex];
 
-    if (dimensions.length == 1) {
-      for (int i = 0; i < dimensions[0]; i++) {
+    if (dimIndex == dimensions.length - 1) {
+      for (int i = 0; i < len; i++) {
         Object value = Array.get(flatArray, offset + i);
 
         if (decodeExtensionObject) {
@@ -421,21 +449,91 @@ public class JsonStructCodec extends GenericDataTypeCodec<JsonStruct> {
         }
       }
     } else {
-      int[] dimensionsTail = Arrays.copyOfRange(dimensions, 1, dimensions.length);
-
-      for (int i = 0; i < dimensions[0]; i++) {
+      int stride = strides[dimIndex];
+      for (int i = 0; i < len; i++) {
         JsonElement e =
             decodeStructMatrix(
                 context,
                 flatArray,
                 decodeExtensionObject,
-                dimensionsTail,
-                offset + i * Arrays.stream(dimensionsTail).reduce(1, (a, b) -> a * b));
+                dimensions,
+                strides,
+                dimIndex + 1,
+                offset + i * stride);
         jsonArray.add(e);
       }
     }
 
     return jsonArray;
+  }
+
+  /**
+   * Validate matrix rank and dimensions and compute per-dimension element strides.
+   *
+   * @return the per-dimension strides, or {@code null} when the matrix has zero elements.
+   */
+  private static int @Nullable [] computeMatrixStrides(Object flatArray, int[] dimensions) {
+    if (dimensions.length == 0) {
+      return null;
+    }
+
+    if (dimensions.length > MAX_MATRIX_RANK) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_EncodingLimitsExceeded,
+          String.format(
+              "matrix rank exceeds max rank (rank=%s, max=%s)",
+              dimensions.length, MAX_MATRIX_RANK));
+    }
+
+    int elementCount = Array.getLength(flatArray);
+    boolean hasZero = false;
+
+    for (int dimension : dimensions) {
+      if (dimension < 0) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_DecodingError,
+            String.format("matrix dimension must not be negative (dimension=%s)", dimension));
+      }
+      if (dimension == 0) {
+        hasZero = true;
+      }
+    }
+
+    if (hasZero) {
+      if (elementCount != 0) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_DecodingError,
+            String.format(
+                "matrix dimensions do not match array length (dimensionsLength=0, arrayLength=%s)",
+                elementCount));
+      }
+      return null;
+    }
+
+    int[] strides = new int[dimensions.length];
+    int product = 1;
+    for (int i = dimensions.length - 1; i >= 0; i--) {
+      strides[i] = product;
+      try {
+        product = Math.multiplyExact(product, dimensions[i]);
+      } catch (ArithmeticException e) {
+        throw new UaSerializationException(
+            StatusCodes.Bad_EncodingLimitsExceeded,
+            String.format(
+                "matrix length exceeds Integer.MAX_VALUE (dimensions=%s)",
+                Arrays.toString(dimensions)));
+      }
+    }
+
+    if (product != elementCount) {
+      throw new UaSerializationException(
+          StatusCodes.Bad_DecodingError,
+          String.format(
+              "matrix dimensions do not match array length (dimensionsLength=%s, arrayLength=%s)",
+              product, elementCount));
+    }
+
+    return strides;
   }
 
   // endregion

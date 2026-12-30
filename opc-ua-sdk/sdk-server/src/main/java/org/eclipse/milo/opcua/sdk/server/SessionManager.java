@@ -17,6 +17,8 @@ import static org.eclipse.milo.opcua.stack.core.util.DigestUtil.sha1;
 
 import com.google.common.base.Objects;
 import com.google.common.math.DoubleMath;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import java.math.RoundingMode;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
@@ -43,6 +45,9 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.UaRuntimeException;
 import org.eclipse.milo.opcua.stack.core.channel.SecureChannel;
+import org.eclipse.milo.opcua.stack.core.encoding.DefaultEncodingContext;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryDecoder;
+import org.eclipse.milo.opcua.stack.core.encoding.binary.OpcUaBinaryEncoder;
 import org.eclipse.milo.opcua.stack.core.security.CertificateGroup;
 import org.eclipse.milo.opcua.stack.core.security.ChannelBoundSignatureData;
 import org.eclipse.milo.opcua.stack.core.security.EccEncryptedSecret;
@@ -51,6 +56,7 @@ import org.eclipse.milo.opcua.stack.core.security.SecurityPolicy;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ByteString;
 import org.eclipse.milo.opcua.stack.core.types.builtin.DiagnosticInfo;
 import org.eclipse.milo.opcua.stack.core.types.builtin.ExtensionObject;
+import org.eclipse.milo.opcua.stack.core.types.builtin.LocalizedText;
 import org.eclipse.milo.opcua.stack.core.types.builtin.NodeId;
 import org.eclipse.milo.opcua.stack.core.types.builtin.StatusCode;
 import org.eclipse.milo.opcua.stack.core.types.builtin.unsigned.UInteger;
@@ -85,6 +91,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class SessionManager {
+
+  /** OPC 10000-4 §5.7.2.2: clientNonce length is between 32 and 128 bytes inclusive. */
+  private static final int MAX_CLIENT_NONCE_LENGTH = 128;
+
+  private static final int MAX_SESSION_STRING_LENGTH = 4096;
+  private static final int MAX_APPLICATION_NAME_LENGTH = 512;
+  private static final int MAX_LOCALE_ID_LENGTH = 64;
+  private static final int MAX_LOCALE_IDS = 32;
 
   private final Logger logger = LoggerFactory.getLogger(getClass());
 
@@ -267,6 +281,23 @@ public class SessionManager {
       throw new UaException(StatusCodes.Bad_Shutdown);
     }
 
+    validateStringLength(request.getSessionName(), MAX_SESSION_STRING_LENGTH, "sessionName");
+    validateStringLength(request.getEndpointUrl(), MAX_SESSION_STRING_LENGTH, "endpointUrl");
+    validateStringLength(request.getServerUri(), MAX_SESSION_STRING_LENGTH, "serverUri");
+
+    ApplicationDescription clientDescription =
+        sanitizeClientDescription(request.getClientDescription());
+
+    ByteString clientNonce = requireNonNullElse(request.getClientNonce(), ByteString.NULL_VALUE);
+    if (clientNonce.length() > MAX_CLIENT_NONCE_LENGTH) {
+      throw new UaException(
+          StatusCodes.Bad_NonceInvalid,
+          "clientNonce length "
+              + clientNonce.length()
+              + " exceeds maximum "
+              + MAX_CLIENT_NONCE_LENGTH);
+    }
+
     ByteString serverNonce = NonceUtil.generateNonce(32);
     NodeId authenticationToken = new NodeId(0, NonceUtil.generateNonce(32));
     long maxRequestMessageSize = server.getConfig().getEncodingLimits().getMaxMessageSize();
@@ -276,8 +307,6 @@ public class SessionManager {
             Math.min(
                 server.getConfig().getLimits().getMaxSessionTimeout(),
                 request.getRequestedSessionTimeout()));
-
-    ApplicationDescription clientDescription = request.getClientDescription();
 
     long secureChannelId = context.getSecureChannel().getChannelId();
     SecurityPolicy securityPolicy = context.getSecureChannel().getSecurityPolicy();
@@ -294,8 +323,6 @@ public class SessionManager {
         EndpointFilter.filterByHostOrDefault(candidateEndpoints, request.getEndpointUrl()).stream()
             .map(SessionManager::stripNonEssentialFields)
             .toArray(EndpointDescription[]::new);
-
-    ByteString clientNonce = request.getClientNonce();
 
     if (securityPolicy != SecurityPolicy.None) {
       NonceUtil.validateNonce(clientNonce);
@@ -921,6 +948,7 @@ public class SessionManager {
 
         if (session.getSecureChannelId() == secureChannelId) {
           verifyClientSignature(session, request, securityConfiguration);
+          validateLocaleIds(request.getLocaleIds());
 
           /*
            * Identity change
@@ -980,6 +1008,7 @@ public class SessionManager {
           EndpointDescription endpoint = findSessionEndpoint(context);
 
           verifyClientSignature(session, request, newSecurityConfiguration);
+          validateLocaleIds(request.getLocaleIds());
 
           ByteString clientCertificateBytes =
               context.getSecureChannel().getRemoteCertificateBytes();
@@ -1060,6 +1089,7 @@ public class SessionManager {
       }
 
       verifyClientSignature(session, request, session.getSecurityConfiguration());
+      validateLocaleIds(request.getLocaleIds());
 
       UserIdentityToken identityToken =
           decodeIdentityToken(
@@ -1505,6 +1535,99 @@ public class SessionManager {
       } catch (UaRuntimeException e) {
         throw new UaException(StatusCodes.Bad_SecurityChecksFailed);
       }
+    }
+  }
+
+  private static @Nullable ApplicationDescription sanitizeClientDescription(
+      @Nullable ApplicationDescription clientDescription) throws UaException {
+
+    if (clientDescription == null) {
+      return null;
+    }
+
+    validateStringLength(
+        clientDescription.getApplicationUri(), MAX_SESSION_STRING_LENGTH, "applicationUri");
+    validateStringLength(
+        clientDescription.getProductUri(), MAX_SESSION_STRING_LENGTH, "productUri");
+    validateStringLength(
+        clientDescription.getGatewayServerUri(), MAX_SESSION_STRING_LENGTH, "gatewayServerUri");
+    validateStringLength(
+        clientDescription.getDiscoveryProfileUri(),
+        MAX_SESSION_STRING_LENGTH,
+        "discoveryProfileUri");
+
+    LocalizedText applicationName = clientDescription.getApplicationName();
+    if (applicationName != null) {
+      validateStringLength(
+          applicationName.getText(), MAX_APPLICATION_NAME_LENGTH, "applicationName.text");
+      validateStringLength(
+          applicationName.getLocale(), MAX_LOCALE_ID_LENGTH, "applicationName.locale");
+    }
+
+    if (clientDescription.getDiscoveryUrls() == null) {
+      return clientDescription;
+    }
+
+    ApplicationType applicationType = clientDescription.getApplicationType();
+    Integer applicationTypeValue = clientDescription.getApplicationTypeValue();
+
+    // Do not retain discoveryUrls on the Session's client ApplicationDescription.
+    if (applicationType != null || applicationTypeValue == null) {
+      return new ApplicationDescription(
+          clientDescription.getApplicationUri(),
+          clientDescription.getProductUri(),
+          applicationName,
+          applicationType,
+          clientDescription.getGatewayServerUri(),
+          clientDescription.getDiscoveryProfileUri(),
+          null);
+    }
+
+    // Preserve unknown numeric ApplicationType values while dropping discoveryUrls.
+    ByteBuf buffer = Unpooled.buffer();
+    try {
+      OpcUaBinaryEncoder encoder =
+          new OpcUaBinaryEncoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer);
+      encoder.encodeString(null, clientDescription.getApplicationUri());
+      encoder.encodeString(null, clientDescription.getProductUri());
+      encoder.encodeLocalizedText(null, applicationName);
+      encoder.encodeInt32(null, applicationTypeValue);
+      encoder.encodeString(null, clientDescription.getGatewayServerUri());
+      encoder.encodeString(null, clientDescription.getDiscoveryProfileUri());
+      encoder.encodeStringArray(null, null);
+
+      OpcUaBinaryDecoder decoder =
+          new OpcUaBinaryDecoder(DefaultEncodingContext.INSTANCE).setBuffer(buffer);
+      return new ApplicationDescription.Codec()
+          .decodeType(DefaultEncodingContext.INSTANCE, decoder);
+    } finally {
+      buffer.release();
+    }
+  }
+
+  private static void validateLocaleIds(String @Nullable [] localeIds) throws UaException {
+    if (localeIds == null) {
+      return;
+    }
+
+    if (localeIds.length > MAX_LOCALE_IDS) {
+      throw new UaException(
+          StatusCodes.Bad_InvalidArgument,
+          "localeIds length " + localeIds.length + " exceeds maximum " + MAX_LOCALE_IDS);
+    }
+
+    for (String localeId : localeIds) {
+      validateStringLength(localeId, MAX_LOCALE_ID_LENGTH, "localeId");
+    }
+  }
+
+  private static void validateStringLength(@Nullable String value, int maxLength, String fieldName)
+      throws UaException {
+
+    if (value != null && value.length() > maxLength) {
+      throw new UaException(
+          StatusCodes.Bad_InvalidArgument,
+          fieldName + " length " + value.length() + " exceeds maximum " + maxLength);
     }
   }
 

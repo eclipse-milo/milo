@@ -14,7 +14,6 @@ import com.google.common.collect.Iterators;
 import com.google.common.collect.PeekingIterator;
 import com.google.common.primitives.Ints;
 import java.math.BigInteger;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -56,9 +55,6 @@ import org.opcfoundation.opcua.binaryschema.SwitchOperand;
 import org.opcfoundation.opcua.binaryschema.TypeDescription;
 
 public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDataTypeCodec {
-
-  /** The most elements an array is allocated room for before any of them have been decoded. */
-  private static final int MAX_INITIAL_ARRAY_CAPACITY = 1024;
 
   private final Map<String, FieldType> fields = new HashMap<>();
   private final Map<String, FieldType> lengthFields = new HashMap<>();
@@ -136,6 +132,15 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
         int length = fieldLength(field, members);
 
         if ("Bit".equals(typeName) && typeNamespaceIsUa) {
+          int maxLength = context.getEncodingLimits().getMaxMessageSize();
+          if (length > maxLength) {
+            throw new UaSerializationException(
+                StatusCodes.Bad_EncodingLimitsExceeded,
+                String.format(
+                    "array length exceeds max message size (field=%s, length=%s, max=%s)",
+                    fieldName, length, maxLength));
+          }
+
           BigInteger bitAccumulation = BigInteger.valueOf(0L);
 
           for (int i = 0; i < length; i++) {
@@ -152,11 +157,13 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
           if (length >= 0) {
             Function<OpcUaBinaryDecoder, Object> reader;
             if (typeNamespaceIsUa && (reader = getReader(typeName)) != null) {
-              values = decodeElements(context, fieldName, length, () -> reader.apply(decoder));
+              values =
+                  decodeElements(context, decoder, fieldName, length, () -> reader.apply(decoder));
             } else {
               values =
                   decodeElements(
                       context,
+                      decoder,
                       fieldName,
                       length,
                       () -> decodeField(context, fieldName, typeNamespace, typeName, decoder));
@@ -182,11 +189,16 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
   /**
    * Decode the {@code length} elements of the array in {@code fieldName}.
    *
-   * <p>{@code length} comes from the message, so the array starts small and grows as elements are
-   * decoded. The number of bytes left can't limit it, because a structure may encode as no bytes.
+   * <p>Delegated to {@link OpcUaBinaryDecoder#decodeArray(int, java.util.function.IntFunction,
+   * Supplier)} so the array grows as elements are decoded and zero-byte elements are bounded by the
+   * decoder's per-message element budget.
    */
   private static Object[] decodeElements(
-      EncodingContext context, String fieldName, int length, Supplier<Object> decodeElement)
+      EncodingContext context,
+      OpcUaBinaryDecoder decoder,
+      String fieldName,
+      int length,
+      Supplier<Object> decodeElement)
       throws UaSerializationException {
 
     int maxLength = context.getEncodingLimits().getMaxMessageSize();
@@ -199,17 +211,7 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
               fieldName, length, maxLength));
     }
 
-    var values = new Object[Math.min(length, MAX_INITIAL_ARRAY_CAPACITY)];
-
-    for (int i = 0; i < length; i++) {
-      if (i == values.length) {
-        values = Arrays.copyOf(values, (int) Math.min(length, 2L * values.length));
-      }
-
-      values[i] = decodeElement.get();
-    }
-
-    return values;
+    return decoder.decodeArray(length, Object[]::new, decodeElement);
   }
 
   @Override
@@ -307,13 +309,13 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
         if (valueArray != null) {
           BiConsumer<OpcUaBinaryEncoder, Object> writer;
           if (typeNamespaceIsUa && (writer = getWriter(typeName)) != null) {
-            for (Object value : valueArray) {
-              writer.accept(encoder, value);
-            }
+            BiConsumer<OpcUaBinaryEncoder, Object> elementWriter = writer;
+            encoder.encodeArrayElements(valueArray, value -> elementWriter.accept(encoder, value));
           } else {
-            for (Object value : valueArray) {
-              encodeField(context, field.getName(), typeNamespace, typeName, value, encoder);
-            }
+            encoder.encodeArrayElements(
+                valueArray,
+                value ->
+                    encodeField(context, field.getName(), typeNamespace, typeName, value, encoder));
           }
         }
       }
@@ -487,7 +489,7 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
     int length = 1;
 
     if (field.getLength() != null) {
-      length = field.getLength().intValue();
+      length = Ints.saturatedCast(field.getLength());
     } else if (field.getLengthField() != null) {
       MemberT lengthMember = members.get(field.getLengthField());
 
@@ -500,7 +502,14 @@ public abstract class AbstractBsdCodec<StructureT, MemberT> implements BinaryDat
                 .orElse("Int32");
 
         Number value = (Number) memberTypeToOpcUaScalar(lengthMember, lengthTypeName);
-        length = Ints.saturatedCast(value.longValue());
+        if (value instanceof ULong uLong) {
+          length =
+              uLong.toBigInteger().compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) > 0
+                  ? Integer.MAX_VALUE
+                  : uLong.intValue();
+        } else {
+          length = Ints.saturatedCast(value.longValue());
+        }
       }
     }
 

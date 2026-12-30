@@ -65,8 +65,8 @@ public class DefaultClientCertificateValidator implements CertificateValidator {
   }
 
   /**
-   * Creates a validator with explicit approval for self-signed CAs whose URI subject alternative
-   * name and KeyUsage would otherwise identify them as possible application certificates.
+   * Creates a validator with explicit approval for CAs whose URI subject alternative name and
+   * KeyUsage would otherwise identify them as possible application certificates.
    *
    * <p>Use this only for known CAs. Approval applies to the exact certificate, including its
    * encoding, and must be renewed when the CA certificate changes. The CA must still be supplied by

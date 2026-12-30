@@ -12,8 +12,14 @@ package org.eclipse.milo.opcua.stack.core.util;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Array;
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -122,5 +128,61 @@ public class ArrayUtilTest {
     assertEquals(1, ArrayUtil.getValueRank(new int[1]));
     assertEquals(2, ArrayUtil.getValueRank(new int[1][1]));
     assertEquals(3, ArrayUtil.getValueRank(new int[1][1][1]));
+  }
+
+  // Unflattening an empty array with a non-zero dimension prefix must short-circuit to an empty
+  // nested array in O(rank) rather than allocating inner arrays for the non-zero prefix.
+  @Test
+  void unflattenEmptyArrayShortCircuitsToEmptyNestedArray() {
+    Object unflattened = ArrayUtil.unflatten(new Integer[0], new int[] {46340, 46340, 0});
+
+    Integer[][][] result = assertInstanceOf(Integer[][][].class, unflattened);
+    assertEquals(0, result.length);
+    assertArrayEquals(new int[] {0, 0, 0}, ArrayUtil.getDimensions(result));
+  }
+
+  // Unflattening a high-rank array must allocate only one dimension per recursion level rather
+  // than allocating a full multi-dimensional array at every recursive step.
+  @Test
+  void unflattenHighRankArrayAllocatesSingleLevelPerDimension() {
+    int rank = 12;
+    int[] dimensions = new int[rank];
+    Arrays.fill(dimensions, 2);
+    int totalElements = 1 << rank;
+
+    int[] flat = new int[totalElements];
+    for (int i = 0; i < totalElements; i++) {
+      flat[i] = i;
+    }
+
+    var threads = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+    assumeTrue(
+        threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled(),
+        "per-thread allocation counters are not available");
+
+    long before = threads.getCurrentThreadAllocatedBytes();
+    Object unflattened = ArrayUtil.unflatten(flat, dimensions);
+    long allocated = threads.getCurrentThreadAllocatedBytes() - before;
+
+    assertArrayEquals(flat, (int[]) ArrayUtil.flatten(unflattened));
+    // Single-level allocation for 4096 ints in a 12D binary tree takes under 256 KiB;
+    // allocating full sub-arrays at every recursion level takes over 1 MiB.
+    assertTrue(
+        allocated < 512 * 1024,
+        "expected single-level allocation under 512 KiB, allocated " + allocated + " bytes");
+  }
+
+  // Unflattening must validate non-negative dimensions and an exact element-count match.
+  @Test
+  void unflattenRejectsNegativeOrMismatchedDimensions() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ArrayUtil.unflatten(new Integer[0], new int[] {-1, 2}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ArrayUtil.unflatten(new Integer[] {1, 2}, new int[] {2, 2}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ArrayUtil.unflatten(new Integer[] {1}, new int[] {0, 2}));
   }
 }

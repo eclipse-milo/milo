@@ -30,6 +30,7 @@ import java.security.cert.CertPathValidator;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertPathValidatorException.BasicReason;
 import java.security.cert.CertStore;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.CertificateNotYetValidException;
@@ -136,6 +137,7 @@ public class CertificateValidationUtil {
   // of these curves, signature verification is routed to Bouncy Castle.
   private static final ECParameterSpec BRAINPOOL_P256R1 = brainpoolParameterSpec("brainpoolP256r1");
   private static final ECParameterSpec BRAINPOOL_P384R1 = brainpoolParameterSpec("brainpoolP384r1");
+  private static final ECParameterSpec BRAINPOOL_P512R1 = brainpoolParameterSpec("brainpoolP512r1");
 
   /**
    * Given a possibly partial certificate chain with at least one certificate in it, builds a path
@@ -146,12 +148,12 @@ public class CertificateValidationUtil {
    * <p>Each certificate has its signature and subject/issuer chaining checked. Revocation and other
    * more detailed checks are not done at this stage.
    *
-   * <p>Issuers must assert cA in BasicConstraints. A self-signed issuer with a URI subject
-   * alternative name must also have a KeyUsage that includes keyCertSign and excludes
-   * digitalSignature. This keeps older application certificates with cA set from acting as CAs. For
-   * a known CA that also permits digitalSignature or omits KeyUsage, use {@link
-   * #buildTrustedCertPath(List, Collection, Collection, Set)}. A directly trusted self-signed
-   * certificate always anchors its own path when presented as the end entity.
+   * <p>Issuers must assert cA in BasicConstraints. Any CA certificate on the path (root or
+   * intermediate) with a URI subject alternative name must also have a KeyUsage that includes
+   * keyCertSign and excludes digitalSignature. This keeps older application certificates with cA
+   * set from acting as CAs. For a known CA that also permits digitalSignature or omits KeyUsage,
+   * use {@link #buildTrustedCertPath(List, Collection, Collection, Set)}. A directly trusted
+   * self-signed certificate always anchors its own path when presented as the end entity.
    *
    * <p>The root CA's {@code pathLenConstraint} limits the number of non-self-issued intermediate
    * CAs in the path. This applies to roots from either collection and to roots supplied by the
@@ -184,11 +186,14 @@ public class CertificateValidationUtil {
    *
    * <p>The work done for a chain is limited. {@link StatusCodes#Bad_SecurityChecksFailed} is thrown
    * before any path is built if {@code certificateChain} has more than 16 certificates, or if a
-   * certificate in it that is in neither collection repeats a certificate policy, has a policy or
-   * name constraints extension that cannot be read, or has unusually many policies or names. It is
-   * also thrown, without looking for a more specific reason, when too many candidate certificates
-   * have been examined without finding a path. Policy mappings are not followed: a policy an issuer
-   * maps to another one is no longer valid below that issuer.
+   * certificate in it that is in neither collection uses an unsupported or oversized public key,
+   * repeats a certificate policy, has a policy or name constraints extension that cannot be read,
+   * or has unusually many policies or names. Presented intermediate certificates are reduced to a
+   * single verified issuer chain starting from the end-entity certificate before path building.
+   * {@link StatusCodes#Bad_SecurityChecksFailed} is also thrown, without looking for a more
+   * specific reason, when too many candidate certificates, verification steps, or chain-ordering
+   * signature checks have been performed without finding a path. Policy mappings are not followed:
+   * a policy an issuer maps to another one is no longer valid below that issuer.
    *
    * <p>The {@link CertPath} and {@link TrustAnchor} from the result is meant to be further
    * validated by {@link #validateTrustedCertPath(CertPath, TrustAnchor, Collection, Set, boolean)},
@@ -223,8 +228,8 @@ public class CertificateValidationUtil {
 
   /**
    * Builds a path as in {@link #buildTrustedCertPath(List, Collection, Collection)}, with explicit
-   * approval for self-signed CAs that have a URI subject alternative name and either permit
-   * digitalSignature or omit KeyUsage.
+   * approval for CAs that have a URI subject alternative name and either permit digitalSignature or
+   * omit KeyUsage.
    *
    * <p>Approval matches the full encoded certificate. It neither supplies the certificate for path
    * building nor establishes trust. The issuer must still assert cA and, if KeyUsage is present,
@@ -280,6 +285,8 @@ public class CertificateValidationUtil {
     }
 
     Set<TrustAnchor> trustAnchors = new HashSet<>();
+    Set<X509Certificate> configuredIntermediates = new LinkedHashSet<>();
+
     for (X509Certificate c : trustedCertificates) {
       if (certificateIsSelfSigned(c)) {
         if (certificateChain.get(0).equals(c)) {
@@ -294,14 +301,20 @@ public class CertificateValidationUtil {
                 "self-signed certificate '{}' has BasicConstraint cA bit set",
                 c.getSubjectX500Principal().getName());
           }
-        } else if (canIssueAsRoot(c, approvals)) {
+        } else if (canIssue(c, approvals)) {
           trustAnchors.add(new TrustAnchor(c, null));
         }
+      } else if (canIssue(c, approvals)) {
+        configuredIntermediates.add(c);
       }
     }
     for (X509Certificate c : issuerCertificates) {
-      if (canIssueAsRoot(c, approvals) && certificateIsSelfSigned(c)) {
-        trustAnchors.add(new TrustAnchor(c, null));
+      if (canIssue(c, approvals)) {
+        if (certificateIsSelfSigned(c)) {
+          trustAnchors.add(new TrustAnchor(c, null));
+        } else {
+          configuredIntermediates.add(c);
+        }
       }
     }
 
@@ -311,7 +324,7 @@ public class CertificateValidationUtil {
           buildPathToConfiguredOrPresentedRoot(
               certificateChain,
               trustedCertificates,
-              issuerCertificates,
+              configuredIntermediates,
               trustAnchors,
               approvals,
               candidateLimit,
@@ -334,7 +347,7 @@ public class CertificateValidationUtil {
         if (isTrustedOutsideValidityPeriod(
             certificateChain,
             trustedCertificates,
-            issuerCertificates,
+            configuredIntermediates,
             trustAnchors,
             approvals,
             candidateLimit)) {
@@ -349,15 +362,17 @@ public class CertificateValidationUtil {
       throw e;
     }
 
-    return requireTrustedCertificate(certPathResult, trustedCertificates);
+    return requireTrustedCertificate(certPathResult, trustedCertificates, approvals);
   }
 
   /**
-   * A URI can identify either an application or a CA. Application certificates require
+   * Returns whether {@code certificate} may issue other certificates on a built path.
+   *
+   * <p>A URI can identify either an application or a CA. Application certificates require
    * digitalSignature (OPC 10000-6 §6.2.2), so a CA that permits certificate signing and excludes
    * digitalSignature can still issue certificates without explicit approval.
    */
-  private static boolean canIssueAsRoot(
+  private static boolean canIssue(
       X509Certificate certificate, Set<X509Certificate> approvedUriIssuers) {
     if (!certificateIsCa(certificate)) {
       return false;
@@ -379,13 +394,44 @@ public class CertificateValidationUtil {
   }
 
   /**
-   * Returns {@code certPathResult} if a certificate on its path, trust anchor included, is in
-   * {@code trustedCertificates}.
+   * Returns whether every CA certificate on {@code result}'s path (every intermediate CA and the
+   * trust anchor) satisfies {@link #canIssue}. A directly trusted self-signed end-entity
+   * certificate has an empty cert path and no issuer CAs.
+   */
+  private static boolean hasEligibleIssuers(
+      PKIXCertPathBuilderResult result, Set<X509Certificate> approvals) {
+
+    List<? extends Certificate> certPath = result.getCertPath().getCertificates();
+    if (certPath.isEmpty()) {
+      return true;
+    }
+
+    if (!canIssue(result.getTrustAnchor().getTrustedCert(), approvals)) {
+      return false;
+    }
+
+    for (int i = 1; i < certPath.size(); i++) {
+      X509Certificate intermediate = (X509Certificate) certPath.get(i);
+      if (!canIssue(intermediate, approvals)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Returns {@code certPathResult} if every CA certificate on its path is eligible to issue and at
+   * least one certificate on the path (trust anchor included) is in {@code trustedCertificates}.
    *
-   * @throws UaException with {@link StatusCodes#Bad_CertificateUntrusted} if none is.
+   * @throws UaException with {@link StatusCodes#Bad_SecurityChecksFailed} if any CA on the path is
+   *     ineligible, or {@link StatusCodes#Bad_CertificateUntrusted} if no trusted certificate is
+   *     present.
    */
   private static PKIXCertPathBuilderResult requireTrustedCertificate(
-      PKIXCertPathBuilderResult certPathResult, Collection<X509Certificate> trustedCertificates)
+      PKIXCertPathBuilderResult certPathResult,
+      Collection<X509Certificate> trustedCertificates,
+      Set<X509Certificate> approvals)
       throws UaException {
 
     if (LOGGER.isTraceEnabled()) {
@@ -396,7 +442,13 @@ public class CertificateValidationUtil {
       LOGGER.trace("certificate path: {}", path);
     }
 
-    if (!containsTrustedCertificate(certPathResult, trustedCertificates)) {
+    if (!hasEligibleIssuers(certPathResult, approvals)) {
+      throw new UaException(
+          StatusCodes.Bad_SecurityChecksFailed,
+          "certificate path contains a certificate that is not eligible to issue certificates");
+    }
+
+    if (!containsTrustedCertificate(certPathResult, trustedCertificates, approvals)) {
       throw new UaException(
           StatusCodes.Bad_CertificateUntrusted,
           "certificate chain did not contain a trusted certificate");
@@ -427,29 +479,36 @@ public class CertificateValidationUtil {
   private static PKIXCertPathBuilderResult buildPathToConfiguredOrPresentedRoot(
       List<X509Certificate> certificateChain,
       Collection<X509Certificate> trustedCertificates,
-      Collection<X509Certificate> issuerCertificates,
+      Set<X509Certificate> configuredIntermediates,
       Set<TrustAnchor> trustAnchors,
       Set<X509Certificate> approvedUriIssuers,
       CandidateLimitChecker candidateLimit,
       @Nullable Date date)
       throws UaException {
 
+    List<X509Certificate> presentedIntermediates =
+        linearizePresentedIntermediates(
+            certificateChain, configuredIntermediates, approvedUriIssuers, date, candidateLimit);
+
     PKIXCertPathBuilderResult configuredRootResult;
     try {
       configuredRootResult =
           buildCertPath(
-              certificateChain,
+              certificateChain.get(0),
+              presentedIntermediates,
               trustedCertificates,
-              issuerCertificates,
+              configuredIntermediates,
               trustAnchors,
+              approvedUriIssuers,
               candidateLimit,
               date);
     } catch (UaException e) {
       PKIXCertPathBuilderResult presentedRootResult =
           buildPathToPresentedRoot(
               certificateChain,
+              presentedIntermediates,
               trustedCertificates,
-              issuerCertificates,
+              configuredIntermediates,
               approvedUriIssuers,
               candidateLimit,
               date);
@@ -461,21 +520,23 @@ public class CertificateValidationUtil {
       throw e;
     }
 
-    if (containsTrustedCertificate(configuredRootResult, trustedCertificates)) {
+    if (containsTrustedCertificate(configuredRootResult, trustedCertificates, approvedUriIssuers)) {
       return configuredRootResult;
     }
 
     PKIXCertPathBuilderResult presentedRootResult =
         buildPathToPresentedRoot(
             certificateChain,
+            presentedIntermediates,
             trustedCertificates,
-            issuerCertificates,
+            configuredIntermediates,
             approvedUriIssuers,
             candidateLimit,
             date);
 
     if (presentedRootResult != null
-        && containsTrustedCertificate(presentedRootResult, trustedCertificates)) {
+        && containsTrustedCertificate(
+            presentedRootResult, trustedCertificates, approvedUriIssuers)) {
       return presentedRootResult;
     }
 
@@ -488,8 +549,9 @@ public class CertificateValidationUtil {
    *
    * <p>The root is the last certificate in the chain. Path building does not check a trust anchor's
    * extensions, so in a chain of more than one certificate the root must meet the same issuer
-   * requirements as a configured root and, when it has a KeyUsage extension, assert keyCertSign.
-   * Its self-signature must verify.
+   * requirements as a configured root, assert keyCertSign when it has a KeyUsage extension, and not
+   * match the subject and public key of a different certificate in {@code trustedCertificates}. Its
+   * self-signature must verify.
    *
    * <p>The root anchors the path only because the peer sent it. The caller decides whether the path
    * is trusted.
@@ -499,8 +561,9 @@ public class CertificateValidationUtil {
    */
   private static @Nullable PKIXCertPathBuilderResult buildPathToPresentedRoot(
       List<X509Certificate> certificateChain,
+      List<X509Certificate> presentedIntermediates,
       Collection<X509Certificate> trustedCertificates,
-      Collection<X509Certificate> issuerCertificates,
+      Set<X509Certificate> configuredIntermediates,
       Set<X509Certificate> approvedUriIssuers,
       CandidateLimitChecker candidateLimit,
       @Nullable Date date) {
@@ -508,12 +571,16 @@ public class CertificateValidationUtil {
     X509Certificate candidateRoot = certificateChain.get(certificateChain.size() - 1);
 
     if (certificateChain.size() > 1) {
-      if (!canIssueAsRoot(candidateRoot, approvedUriIssuers)) {
+      if (!canIssue(candidateRoot, approvedUriIssuers)) {
         return null;
       }
 
       boolean[] keyUsage = candidateRoot.getKeyUsage();
       if (keyUsage != null && !hasKeyUsage(keyUsage, 5)) {
+        return null;
+      }
+
+      if (matchesDifferentTrustedCertificate(candidateRoot, trustedCertificates)) {
         return null;
       }
     }
@@ -524,15 +591,40 @@ public class CertificateValidationUtil {
       }
 
       return buildCertPath(
-          certificateChain,
+          certificateChain.get(0),
+          presentedIntermediates,
           trustedCertificates,
-          issuerCertificates,
+          configuredIntermediates,
           Set.of(new TrustAnchor(candidateRoot, null)),
+          approvedUriIssuers,
           candidateLimit,
           date);
     } catch (UaException ignored) {
       return null;
     }
+  }
+
+  /**
+   * Returns whether {@code candidateRoot} shares both its subject name and public key with a
+   * different certificate in {@code trustedCertificates}.
+   */
+  private static boolean matchesDifferentTrustedCertificate(
+      X509Certificate candidateRoot, Collection<X509Certificate> trustedCertificates) {
+
+    X500Principal candidateSubject = candidateRoot.getSubjectX500Principal();
+    byte[] candidateKeyEncoded = candidateRoot.getPublicKey().getEncoded();
+
+    for (X509Certificate trusted : trustedCertificates) {
+      if (!trusted.equals(candidateRoot)
+          && candidateSubject.equals(trusted.getSubjectX500Principal())
+          && candidateKeyEncoded != null
+          && Arrays.equals(candidateKeyEncoded, trusted.getPublicKey().getEncoded())) {
+
+        return true;
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -549,7 +641,7 @@ public class CertificateValidationUtil {
   private static boolean isTrustedOutsideValidityPeriod(
       List<X509Certificate> certificateChain,
       Collection<X509Certificate> trustedCertificates,
-      Collection<X509Certificate> issuerCertificates,
+      Set<X509Certificate> configuredIntermediates,
       Set<TrustAnchor> trustAnchors,
       Set<X509Certificate> approvedUriIssuers,
       CandidateLimitChecker candidateLimit) {
@@ -572,7 +664,7 @@ public class CertificateValidationUtil {
           buildPathToConfiguredOrPresentedRoot(
               certificateChain,
               trustedCertificates,
-              issuerCertificates,
+              configuredIntermediates,
               trustAnchors,
               approvedUriIssuers,
               candidateLimit,
@@ -582,7 +674,8 @@ public class CertificateValidationUtil {
       // when a CA sits between it and the end-entity certificate.
       result.getTrustAnchor().getTrustedCert().checkValidity(insideValidityPeriod);
 
-      return containsTrustedCertificate(result, trustedCertificates);
+      return hasEligibleIssuers(result, approvedUriIssuers)
+          && containsTrustedCertificate(result, trustedCertificates, approvedUriIssuers);
     } catch (UaException | CertificateExpiredException | CertificateNotYetValidException e) {
       return false;
     }
@@ -596,11 +689,34 @@ public class CertificateValidationUtil {
         certificate.getNotAfter());
   }
 
-  /** Returns whether a certificate on {@code result}'s path, trust anchor included, is trusted. */
+  /**
+   * Returns whether {@code result}'s path contains a trusted certificate that is eligible for its
+   * role on the path: the end-entity certificate (or a directly trusted self-signed anchor) always
+   * qualifies, while any intermediate CA or issuing trust anchor must also pass {@link #canIssue}.
+   */
   private static boolean containsTrustedCertificate(
-      PKIXCertPathBuilderResult result, Collection<X509Certificate> trustedCertificates) {
+      PKIXCertPathBuilderResult result,
+      Collection<X509Certificate> trustedCertificates,
+      Set<X509Certificate> approvals) {
 
-    return pathCertificates(result).stream().anyMatch(trustedCertificates::contains);
+    List<? extends Certificate> certPath = result.getCertPath().getCertificates();
+    if (certPath.isEmpty()) {
+      return trustedCertificates.contains(result.getTrustAnchor().getTrustedCert());
+    }
+
+    if (trustedCertificates.contains((X509Certificate) certPath.get(0))) {
+      return true;
+    }
+
+    for (int i = 1; i < certPath.size(); i++) {
+      X509Certificate intermediate = (X509Certificate) certPath.get(i);
+      if (trustedCertificates.contains(intermediate) && canIssue(intermediate, approvals)) {
+        return true;
+      }
+    }
+
+    X509Certificate anchor = result.getTrustAnchor().getTrustedCert();
+    return trustedCertificates.contains(anchor) && canIssue(anchor, approvals);
   }
 
   /** Returns the certificates of {@code result}'s path followed by its trust anchor. */
@@ -1336,20 +1452,246 @@ public class CertificateValidationUtil {
   }
 
   /**
-   * Builds a path from {@code certificateChain}'s end-entity certificate to one of {@code
-   * trustAnchors}, keeping only certificates that are within their validity period at {@code date},
-   * or at the current time when {@code date} is {@code null}.
+   * Maximum number of verified presented intermediates retained for a single {@code (subject,
+   * issuer)} pair, allowing same-DN CA key rollover while bounding parallel edges.
+   */
+  private static final int MAX_PRESENTED_CERTS_PER_SUBJECT_ISSUER = 2;
+
+  /**
+   * Maximum number of additional presented intermediates that share an already-seen {@code
+   * (subject, issuer)} pair within a single path-preparation pass.
+   */
+  private static final int MAX_PRESENTED_SAME_EDGE_SPLITS = 2;
+
+  private record SubjectIssuer(X500Principal subject, X500Principal issuer) {}
+
+  /**
+   * Reduces the presented certificates following the end-entity certificate to verified issuer
+   * links reachable from the end-entity certificate (including paths through locally configured
+   * intermediates).
+   *
+   * <p>The JDK path builder checks signatures only after completing a path, so presenting multiple
+   * certificates with the same subject and issuer names at each level causes backtracking across
+   * all combinations. Verifying each link up front preserves unordered chains, mixed configured
+   * intermediate chains, cross-signed intermediates to distinct issuers, and bounded same-DN key
+   * rollover while preventing parallel-edge blowup.
+   */
+  private static List<X509Certificate> linearizePresentedIntermediates(
+      List<X509Certificate> certificateChain,
+      Set<X509Certificate> configuredIntermediates,
+      Set<X509Certificate> approvals,
+      @Nullable Date date,
+      CandidateLimitChecker candidateLimit)
+      throws UaException {
+
+    if (certificateChain.size() <= 1) {
+      return List.of();
+    }
+
+    X509Certificate endEntity = certificateChain.get(0);
+    if (endEntity.getSubjectX500Principal().equals(endEntity.getIssuerX500Principal())) {
+      candidateLimit.recordLinearizationCheck();
+      if (certificateIsSelfSigned(endEntity)) {
+        return List.of();
+      }
+    }
+
+    Date checkDate = date != null ? date : new Date();
+    var pool = new ArrayList<X509Certificate>(certificateChain.size() - 1);
+    var seen = new HashSet<X509Certificate>();
+    seen.add(endEntity);
+
+    for (int i = 1; i < certificateChain.size(); i++) {
+      X509Certificate candidate = certificateChain.get(i);
+      if (seen.add(candidate)
+          && canIssue(candidate, approvals)
+          && isValidAt(candidate, checkDate)) {
+        pool.add(candidate);
+      }
+    }
+
+    if (pool.isEmpty()) {
+      return List.of();
+    }
+
+    var linearized = new ArrayList<X509Certificate>();
+    boolean[] used = new boolean[pool.size()];
+    Deque<X509Certificate> queue = new ArrayDeque<>();
+    Set<X509Certificate> visited = new HashSet<>();
+    Map<SubjectIssuer, Integer> verifiedEdgeCounts = new HashMap<>();
+    int sameEdgeSplits = 0;
+    queue.addLast(endEntity);
+    visited.add(endEntity);
+
+    while (!queue.isEmpty() && linearized.size() < pool.size()) {
+      X509Certificate current = queue.removeFirst();
+      X500Principal issuerPrincipal = current.getIssuerX500Principal();
+      String aki = authorityKeyIdentifier(current);
+
+      var preferred = new ArrayList<Integer>();
+      var fallback = new ArrayList<Integer>();
+      var other = new ArrayList<Integer>();
+
+      for (int i = 0; i < pool.size(); i++) {
+        if (used[i]) {
+          continue;
+        }
+        X509Certificate candidate = pool.get(i);
+        if (!candidate.getSubjectX500Principal().equals(issuerPrincipal)) {
+          continue;
+        }
+
+        if (aki == null) {
+          preferred.add(i);
+        } else {
+          String ski = subjectKeyIdentifier(candidate);
+          if (aki.equals(ski)) {
+            preferred.add(i);
+          } else if (ski == null) {
+            fallback.add(i);
+          } else {
+            other.add(i);
+          }
+        }
+      }
+
+      var orderedIndices =
+          new ArrayList<Integer>(preferred.size() + fallback.size() + other.size());
+      orderedIndices.addAll(preferred);
+      orderedIndices.addAll(fallback);
+      orderedIndices.addAll(other);
+
+      for (int idx : orderedIndices) {
+        X509Certificate candidate = pool.get(idx);
+
+        // Self-signed certificates anchor a path rather than acting as intermediates.
+        if (candidate.getSubjectX500Principal().equals(candidate.getIssuerX500Principal())) {
+          candidateLimit.recordLinearizationCheck();
+          if (certificateIsSelfSigned(candidate)) {
+            used[idx] = true;
+            continue;
+          }
+        }
+
+        var edge =
+            new SubjectIssuer(
+                candidate.getSubjectX500Principal(), candidate.getIssuerX500Principal());
+        int existingCount = verifiedEdgeCounts.getOrDefault(edge, 0);
+        if (existingCount >= MAX_PRESENTED_CERTS_PER_SUBJECT_ISSUER
+            || (existingCount > 0 && sameEdgeSplits >= MAX_PRESENTED_SAME_EDGE_SPLITS)) {
+          continue;
+        }
+
+        candidateLimit.recordLinearizationCheck();
+        if (verifies(current, candidate)) {
+          used[idx] = true;
+          verifiedEdgeCounts.put(edge, existingCount + 1);
+          if (existingCount > 0) {
+            sameEdgeSplits++;
+          }
+          linearized.add(candidate);
+          if (visited.add(candidate)) {
+            queue.addLast(candidate);
+          }
+        }
+      }
+
+      // Also follow matching locally configured issuers so peer-supplied intermediates above a
+      // configured CA (e.g. leaf -> configured A -> peer-supplied B -> root) are retained.
+      if (linearized.size() < pool.size() && !configuredIntermediates.isEmpty()) {
+        var configuredPreferred = new ArrayList<X509Certificate>();
+        var configuredFallback = new ArrayList<X509Certificate>();
+        var configuredOther = new ArrayList<X509Certificate>();
+
+        for (X509Certificate candidate : configuredIntermediates) {
+          if (visited.contains(candidate)
+              || !candidate.getSubjectX500Principal().equals(issuerPrincipal)
+              || !isValidAt(candidate, checkDate)) {
+            continue;
+          }
+
+          if (aki == null) {
+            configuredPreferred.add(candidate);
+          } else {
+            String ski = subjectKeyIdentifier(candidate);
+            if (aki.equals(ski)) {
+              configuredPreferred.add(candidate);
+            } else if (ski == null) {
+              configuredFallback.add(candidate);
+            } else {
+              configuredOther.add(candidate);
+            }
+          }
+        }
+
+        var orderedConfigured =
+            new ArrayList<X509Certificate>(
+                configuredPreferred.size() + configuredFallback.size() + configuredOther.size());
+        orderedConfigured.addAll(configuredPreferred);
+        orderedConfigured.addAll(configuredFallback);
+        orderedConfigured.addAll(configuredOther);
+
+        for (X509Certificate candidate : orderedConfigured) {
+          candidateLimit.recordLinearizationCheck();
+          if (verifies(current, candidate) && visited.add(candidate)) {
+            queue.addLast(candidate);
+          }
+        }
+      }
+    }
+
+    return linearized;
+  }
+
+  private static boolean isValidAt(X509Certificate certificate, Date date) {
+    try {
+      certificate.checkValidity(date);
+      return true;
+    } catch (CertificateExpiredException | CertificateNotYetValidException e) {
+      return false;
+    }
+  }
+
+  private static boolean verifies(X509Certificate certificate, X509Certificate issuer) {
+    PublicKey key = issuer.getPublicKey();
+
+    try {
+      if (usesUnsupportedCurve(issuer)) {
+        certificate.verify(key, bouncyCastleProvider());
+      } else {
+        certificate.verify(key);
+      }
+      return true;
+    } catch (NoSuchAlgorithmException e) {
+      if (!usesUnsupportedCurve(issuer)) {
+        try {
+          certificate.verify(key, bouncyCastleProvider());
+          return true;
+        } catch (GeneralSecurityException | RuntimeException ignored) {
+          return false;
+        }
+      }
+      return false;
+    } catch (GeneralSecurityException | RuntimeException e) {
+      return false;
+    }
+  }
+
+  /**
+   * Builds a path from {@code certificate} to one of {@code trustAnchors}, keeping only
+   * certificates that are within their validity period at {@code date}, or at the current time when
+   * {@code date} is {@code null}.
    */
   private static PKIXCertPathBuilderResult buildCertPath(
-      List<X509Certificate> certificateChain,
+      X509Certificate certificate,
+      List<X509Certificate> presentedIntermediates,
       Collection<X509Certificate> trustedCertificates,
-      Collection<X509Certificate> issuerCertificates,
+      Set<X509Certificate> configuredIntermediates,
       Set<TrustAnchor> trustAnchors,
+      Set<X509Certificate> approvals,
       CandidateLimitChecker candidateLimit,
       @Nullable Date date)
       throws UaException {
-
-    X509Certificate certificate = certificateChain.get(0);
 
     X509CertSelector selector = new X509CertSelector();
     selector.setCertificate(certificate);
@@ -1357,19 +1699,17 @@ public class CertificateValidationUtil {
     try {
       PKIXBuilderParameters builderParams = new PKIXBuilderParameters(trustAnchors, selector);
 
-      // Add a CertStore containing potential intermediate certs
-      var intermediates = new ArrayList<>(certificateChain.subList(1, certificateChain.size()));
+      // Add a CertStore containing potential intermediate certs. Self-signed certificates and
+      // certificates not eligible to issue are excluded so only eligible non-self-signed CAs can
+      // act as intermediates.
+      var intermediates = new LinkedHashSet<X509Certificate>();
 
-      for (X509Certificate c : trustedCertificates) {
-        if (certificateIsCa(c) && !certificateIsSelfSigned(c)) {
+      for (X509Certificate c : presentedIntermediates) {
+        if (canIssue(c, approvals) && !certificateIsSelfSigned(c)) {
           intermediates.add(c);
         }
       }
-      for (X509Certificate c : issuerCertificates) {
-        if (certificateIsCa(c) && !certificateIsSelfSigned(c)) {
-          intermediates.add(c);
-        }
-      }
+      intermediates.addAll(configuredIntermediates);
 
       if (!intermediates.isEmpty()) {
         CertStore certStore =
@@ -1385,7 +1725,7 @@ public class CertificateValidationUtil {
       List<X509Certificate> anchorCertificates =
           trustAnchors.stream().map(TrustAnchor::getTrustedCert).collect(Collectors.toList());
       configureSignatureProvider(
-          builderParams, certificateChain, intermediates, anchorCertificates);
+          builderParams, List.of(certificate), intermediates, anchorCertificates);
 
       // Disable revocation checking in the CertPathBuilder; it will be
       // checked by a PKIXCertPathValidator after the CertPath is built.
@@ -1395,6 +1735,7 @@ public class CertificateValidationUtil {
       builderParams.setPolicyMappingInhibited(true);
 
       builderParams.addCertPathChecker(candidateLimit);
+      builderParams.addCertPathChecker(candidateLimit.verificationChecker());
 
       if (date != null) {
         builderParams.setDate(date);
@@ -1406,10 +1747,21 @@ public class CertificateValidationUtil {
 
       var result = (PKIXCertPathBuilderResult) builder.build(builderParams);
       if (RootPathLengthChecker.permits(result)) {
+        if (!hasEligibleIssuers(result, approvals)) {
+          throw new CertPathBuilderException(
+              "certificate path contains a certificate that is not eligible to issue certificates");
+        }
         return result;
       }
 
-      return rebuildWithRootLimits(builder, builderParams, certificate, trustedCertificates);
+      PKIXCertPathBuilderResult rebuilt =
+          rebuildWithRootLimits(
+              builder, builderParams, certificate, trustedCertificates, approvals);
+      if (!hasEligibleIssuers(rebuilt, approvals)) {
+        throw new CertPathBuilderException(
+            "certificate path contains a certificate that is not eligible to issue certificates");
+      }
+      return rebuilt;
     } catch (GeneralSecurityException e) {
       // Presented certificates are only path candidates. Their validity cannot establish why
       // construction failed, so preserve the builder's failure instead of guessing from the list.
@@ -1426,7 +1778,8 @@ public class CertificateValidationUtil {
       CertPathBuilder builder,
       PKIXBuilderParameters parameters,
       X509Certificate endEntity,
-      Collection<X509Certificate> trustedCertificates)
+      Collection<X509Certificate> trustedCertificates,
+      Set<X509Certificate> approvals)
       throws GeneralSecurityException {
 
     // Limits above the builder's maximum are equivalent. A maximum of -1 means unlimited.
@@ -1452,7 +1805,10 @@ public class CertificateValidationUtil {
 
       try {
         var result = (PKIXCertPathBuilderResult) builder.build(retry);
-        if (containsTrustedCertificate(result, trustedCertificates)) {
+        if (!hasEligibleIssuers(result, approvals)) {
+          continue;
+        }
+        if (containsTrustedCertificate(result, trustedCertificates, approvals)) {
           return result;
         }
 
@@ -1932,11 +2288,12 @@ public class CertificateValidationUtil {
 
     ECParameterSpec params = ecPublicKey.getParams();
 
-    return isSameCurve(BRAINPOOL_P256R1, params) || isSameCurve(BRAINPOOL_P384R1, params);
+    return isSameCurve(BRAINPOOL_P256R1, params)
+        || isSameCurve(BRAINPOOL_P384R1, params)
+        || isSameCurve(BRAINPOOL_P512R1, params);
   }
 
-  private static boolean isSameCurve(
-      @Nullable ECParameterSpec expected, @Nullable ECParameterSpec actual) {
+  static boolean isSameCurve(@Nullable ECParameterSpec expected, @Nullable ECParameterSpec actual) {
 
     if (expected == null || actual == null) {
       return false;
@@ -1972,7 +2329,7 @@ public class CertificateValidationUtil {
    *
    * @return the resolved Bouncy Castle {@link Provider}.
    */
-  private static Provider bouncyCastleProvider() {
+  static Provider bouncyCastleProvider() {
     Provider provider = Security.getProvider(BC_PROVIDER_NAME);
 
     return provider != null ? provider : BC_FALLBACK;

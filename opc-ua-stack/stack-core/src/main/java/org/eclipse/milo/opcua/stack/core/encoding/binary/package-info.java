@@ -34,7 +34,8 @@
  * known minimum size, the bytes left in the buffer. Arrays grow as their elements are decoded
  * rather than being allocated at their declared length, so memory use follows the data actually
  * present. Structure arrays skip the remaining-bytes check, because a structure with no fields
- * encodes as zero bytes.
+ * encodes as zero bytes; decoded elements that consume no input are bounded instead by a
+ * per-message element budget shared across nested structures and ExtensionObject bodies.
  *
  * <p>The encoder applies the decoder's limits to what it writes. A String, ByteString, XmlElement,
  * or array longer than MaxMessageSize, and a value nested deeper than MaxRecursionDepth, fail with
