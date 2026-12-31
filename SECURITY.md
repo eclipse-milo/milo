@@ -16,7 +16,7 @@ Milo is an OPC UA stack and SDK library; security depends on how the application
 
 | Area | Qualifies for a CVE | Not a CVE |
 | --- | --- | --- |
-| **Server DoS** | A Milo flaw triggered before Session activation that disrupts service beyond the caller's connection (JVM-wide OOM, crash, or starvation) | Requires an activated Session (even if it crashes the JVM), stays isolated to one connection, or is ordinary load within limits |
+| **Server DoS** | A Milo flaw triggered before Session activation that disrupts service beyond the caller's connection (JVM-wide OOM, crash, or starvation) | Requires an activated Session (even if it crashes the JVM), relies on loopback bypassing default connection limits, stays isolated to one connection, or is ordinary load within limits |
 | **Authentication & crypto** | Bypasses enabled authentication, signing, encryption, or certificate validation | The check was disabled, misconfigured, or uses a deprecated security policy |
 | **Authorization & isolation** | Bypasses explicitly configured access controls (`AccessController`, `RolePermissions`, `UserAccessLevel`, `UserExecutable`, `AccessRestrictions`) or accesses or interferes with another Session | Permissive defaults or a missing `RoleMapper` |
 | **Client** | A server bypasses the client's enabled server-certificate, endpoint, or crypto validation, or disrupts the client beyond that connection during discovery or handshake before trust is established | A server crashes or exhausts the client after it is trusted, or after connecting with validation disabled |
