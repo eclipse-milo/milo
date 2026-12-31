@@ -383,6 +383,61 @@ class UascClientAcknowledgeHandlerTest {
             StatusCodes.Bad_DecodingError));
   }
 
+  // Part 6 §7.1.2.2: MessageSize includes the 8 bytes of the message header. Before Acknowledge, a
+  // Hello is passed on without decoding, so Bad_DecodingError can only come from the length check.
+  // Without the check the short message is passed on and the handshake stays pending.
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7})
+  void replyToHelloShorterThanHeaderFailsHandshakeWithDecodingError(int messageLength) {
+    undecodableReplyToHelloFailsHandshakeWithUaException(
+        "Hello", header("HEL", messageLength), StatusCodes.Bad_DecodingError);
+  }
+
+  // The same bound applies after Acknowledge, where UascClientMessageHandler splits the input into
+  // messages. It refuses a Hello of an accepted length with Bad_TcpMessageTypeInvalid.
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2, 3, 4, 5, 6, 7})
+  void replyToOpenSecureChannelShorterThanHeaderFailsHandshakeWithDecodingError(int messageLength)
+      throws Exception {
+
+    undecodableReplyToOpenSecureChannelFailsHandshakeWithUaExceptionCause(
+        "Hello", header("HEL", messageLength), StatusCodes.Bad_DecodingError);
+  }
+
+  // The lower bound is inclusive: a message that is only a header is passed on whole.
+  // undecodableRepliesToOpenSecureChannel() covers the same length after Acknowledge.
+  @Test
+  void replyToHelloEqualToHeaderPassesLengthCheck() {
+    var wheelTimer = new HashedWheelTimer();
+    var channel = new EmbeddedChannel();
+    var handshakeFuture = new CompletableFuture<ClientSecureChannel>();
+
+    try {
+      channel
+          .pipeline()
+          .addLast(
+              new UascClientAcknowledgeHandler(
+                  config(wheelTimer, 60_000),
+                  application(),
+                  new AtomicLong(1L)::getAndIncrement,
+                  handshakeFuture));
+      drainOutbound(channel);
+
+      channel.writeInbound(header("HEL", 8));
+
+      ByteBuf message = channel.readInbound();
+      assertNotNull(message, "a message that is only a header must be passed on");
+      assertEquals(8, message.readableBytes());
+      message.release();
+
+      assertFalse(handshakeFuture.isDone());
+      assertTrue(channel.isOpen());
+    } finally {
+      channel.finishAndReleaseAll();
+      wheelTimer.stop();
+    }
+  }
+
   // An OpenSecureChannel request the client cannot split into chunks within the server's limits is
   // never sent. The handshake must fail with the encoder's status; it used to fail with the
   // Bad_ConnectionClosed of the close that follows. A client's certificate chain can leave no room

@@ -49,6 +49,7 @@ import org.eclipse.milo.opcua.stack.core.channel.MessageEncodeException;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeysListener;
 import org.eclipse.milo.opcua.stack.core.channel.SecurityKeyset;
 import org.eclipse.milo.opcua.stack.core.channel.headers.AsymmetricSecurityHeader;
+import org.eclipse.milo.opcua.stack.core.channel.headers.HeaderDecoder;
 import org.eclipse.milo.opcua.stack.core.channel.headers.SecureMessageHeader;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.MessageType;
@@ -83,9 +84,8 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
-
-  private static final long PROTOCOL_VERSION = 0L;
+public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest>
+    implements HeaderDecoder {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(UascClientMessageHandler.class);
 
@@ -451,7 +451,7 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
       return;
     }
 
-    if (buffer.readableBytes() >= 8) {
+    if (buffer.readableBytes() >= HEADER_LENGTH) {
       int frameStart = buffer.readerIndex();
       int messageLength = getMessageLength(buffer, channelParameters.getLocalReceiveBufferSize());
 
@@ -1206,18 +1206,6 @@ public class UascClientMessageHandler extends ByteToMessageCodec<UascRequest> {
           remoteCertificateChain,
           securityPolicy,
           endpoint.getSecurityMode());
-    }
-  }
-
-  private static int getMessageLength(ByteBuf buffer, int maxMessageLength) throws UaException {
-    long messageLength = buffer.getUnsignedIntLE(buffer.readerIndex() + 4);
-
-    if (messageLength <= maxMessageLength) {
-      return (int) messageLength;
-    } else {
-      throw new UaException(
-          StatusCodes.Bad_TcpMessageTooLarge,
-          String.format("max message length exceeded (%s > %s)", messageLength, maxMessageLength));
     }
   }
 

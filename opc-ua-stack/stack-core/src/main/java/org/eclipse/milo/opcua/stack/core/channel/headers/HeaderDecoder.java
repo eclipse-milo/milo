@@ -26,18 +26,31 @@ public interface HeaderDecoder {
    * Get the message length from a {@link ByteBuf} containing a {@link TcpMessageEncoder}. The
    * reader index will not be advanced.
    *
+   * <p>The buffer must contain at least {@link #HEADER_LENGTH} readable bytes.
+   *
    * @param buffer {@link ByteBuf} to extract from.
-   * @return The message length, which includes the size of the header.
+   * @param maxMessageLength the maximum message length to accept, including the size of the header.
+   * @return the message length, which includes the size of the header.
+   * @throws UaException with {@code Bad_DecodingError} if the message length is less than {@link
+   *     #HEADER_LENGTH}, or {@code Bad_TcpMessageTooLarge} if it is greater than {@code
+   *     maxMessageLength}.
    */
   default int getMessageLength(ByteBuf buffer, int maxMessageLength) throws UaException {
     long messageLength = buffer.getUnsignedIntLE(buffer.readerIndex() + HEADER_LENGTH_INDEX);
 
-    if (messageLength <= maxMessageLength) {
-      return (int) messageLength;
-    } else {
+    if (messageLength < HEADER_LENGTH) {
+      throw new UaException(
+          StatusCodes.Bad_DecodingError,
+          String.format(
+              "message length is shorter than the header (%s < %s)", messageLength, HEADER_LENGTH));
+    }
+
+    if (messageLength > maxMessageLength) {
       throw new UaException(
           StatusCodes.Bad_TcpMessageTooLarge,
           String.format("max message length exceeded (%s > %s)", messageLength, maxMessageLength));
     }
+
+    return (int) messageLength;
   }
 }
