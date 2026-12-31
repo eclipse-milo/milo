@@ -26,6 +26,7 @@ import org.eclipse.milo.opcua.stack.core.StatusCodes;
 import org.eclipse.milo.opcua.stack.core.UaException;
 import org.eclipse.milo.opcua.stack.core.channel.ChannelParameters;
 import org.eclipse.milo.opcua.stack.core.channel.EncodingLimits;
+import org.eclipse.milo.opcua.stack.core.channel.headers.HeaderDecoder;
 import org.eclipse.milo.opcua.stack.core.channel.messages.AcknowledgeMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.ErrorMessage;
 import org.eclipse.milo.opcua.stack.core.channel.messages.HelloMessage;
@@ -50,9 +51,8 @@ import org.slf4j.LoggerFactory;
  * is received the handler installs {@link UascClientMessageHandler}, which continues with {@code
  * OpenSecureChannel} and normal service request handling.
  */
-public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMessageType> {
-
-  private static final long PROTOCOL_VERSION = 0L;
+public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMessageType>
+    implements HeaderDecoder {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(UascClientAcknowledgeHandler.class);
 
@@ -230,7 +230,7 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
       throws Exception {
     int maxChunkSize = application.getEncodingContext().getEncodingLimits().getMaxChunkSize();
 
-    if (buffer.readableBytes() >= 8) {
+    if (buffer.readableBytes() >= HEADER_LENGTH) {
       // The message type comes first on the wire, so a peer that does not speak UA-TCP, such as an
       // HTTP server, is reported as an invalid message type rather than an oversized message.
       MessageType messageType = MessageType.fromMediumInt(buffer.getMediumLE(buffer.readerIndex()));
@@ -370,18 +370,6 @@ public class UascClientAcknowledgeHandler extends ByteToMessageCodec<UaRequestMe
       failHandshake(e);
     } finally {
       ctx.close();
-    }
-  }
-
-  private static int getMessageLength(ByteBuf buffer, int maxMessageLength) throws UaException {
-    long messageLength = buffer.getUnsignedIntLE(buffer.readerIndex() + 4);
-
-    if (messageLength <= maxMessageLength) {
-      return (int) messageLength;
-    } else {
-      throw new UaException(
-          StatusCodes.Bad_TcpMessageTooLarge,
-          String.format("max message length exceeded (%s > %s)", messageLength, maxMessageLength));
     }
   }
 }
