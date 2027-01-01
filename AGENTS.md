@@ -100,20 +100,13 @@ data flow, validation layers, runtime boundaries, invariants, and extension guid
 
 Use these steps to verify any completed work. Implementation plans should include these as success criteria.
 
-1. **Format and compile** using the `maven-command-runner` agent:
+1. **Format and compile**:
     - `mise exec -- mvn -q spotless:apply` - Format code
     - `mise exec -- mvn -q clean compile` - Compile (skip tests)
-2. **Test** using the `maven-command-runner` agent when the change adds, removes, or modifies
-   tests: run the full suite before and after pruning, as described in [Testing](#testing).
+2. **Test** when the change adds, removes, or modifies tests: run the full suite before and after
+   pruning, as described in [Testing](#testing).
 
 No separate review-agent gate is required. Reviews are handled manually or by workflow-specific
 gates when requested.
 
 Before committing, ensure all verification steps pass.
-
----
-
-> **Build Rule:** ALWAYS use the `maven-command-runner` agent for Maven commands.
-> - Codex: delegate Maven commands to a worker subagent using
->   `.codex/agents/maven-command-runner.md`.
-> - Claude: use `.claude/agents/maven-command-runner.md`.
